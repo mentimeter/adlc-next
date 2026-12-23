@@ -426,6 +426,31 @@ fn cap_stop_hook_repeats(
     Ok(())
 }
 
+/// Adds `leaderNotice` to a turn-ended reply while a child holder waits for the owner, once
+/// for each wait. Returns whether it added one.
+fn add_leader_notice(
+    repo: &crate::git::Repo,
+    dir: &Path,
+    st: &RunState,
+    scheduled: bool,
+    reply: &mut Value,
+) -> bool {
+    if scheduled {
+        return false;
+    }
+    let Some(notice) = super::leader_wait::turn_notice(repo, st) else {
+        return false;
+    };
+    if notice["wait"]
+        .as_str()
+        .is_some_and(|wait| super::leader_wait::notice_shown(dir, wait))
+    {
+        return false;
+    }
+    reply["leaderNotice"] = notice;
+    true
+}
+
 fn stage_turn_reply(st: &mut RunState, session: &str, commit: &mut WakeCommit, reply: &mut Value) {
     prepare_turn_wake(st, session, commit.plan.as_ref(), reply);
     if st.status == RunStatus::Open
@@ -1809,6 +1834,7 @@ impl Engine {
                         st,
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")}),
                     );
+                    add_leader_notice(repo, dir, st, scheduled, &mut reply);
                     stage_turn_reply(st, session, commit, &mut reply);
                     notifications.persist(
                         repo,
@@ -1840,6 +1866,7 @@ impl Engine {
                         "{saved}Away answers could not be taken: {} {} Call adlc_next with action next.", error.message, error.next
                     )}),
                 );
+                add_leader_notice(repo, dir, st, scheduled, &mut reply);
                 stage_turn_reply(st, session, commit, &mut reply);
                 notifications.persist(
                     repo,
@@ -1862,6 +1889,7 @@ impl Engine {
                 reply["wakeAfterMs"] = json!(wake);
             }
             let mut reply = titled_open(st, reply);
+            add_leader_notice(repo, dir, st, scheduled, &mut reply);
             stage_turn_reply(st, session, commit, &mut reply);
             notifications.persist(repo, dir, st, &Value::Object(obj.clone()), &mut reply, None)?;
             finish_turn_reply(dir, st, session, commit)?;
@@ -1928,6 +1956,7 @@ impl Engine {
                     .expect("current route change")
                     .notified = true;
                 let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
+                add_leader_notice(repo, dir, st, scheduled, &mut reply);
                 stage_turn_reply(st, session, commit, &mut reply);
                 persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
                 finish_turn_reply(dir, st, session, commit)?;
@@ -1942,12 +1971,19 @@ impl Engine {
             let attended = obj.get("attended").and_then(Value::as_bool) != Some(false);
             if attended && let Some(nudge) = crate::native_question::reask_nudge(st, &step, dir) {
                 let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
+                add_leader_notice(repo, dir, st, scheduled, &mut reply);
                 stage_turn_reply(st, session, commit, &mut reply);
                 persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
                 finish_turn_reply(dir, st, session, commit)?;
                 return Ok(reply);
             }
-            return Ok(titled_open(st, silent));
+            let mut reply = titled_open(st, silent);
+            if add_leader_notice(repo, dir, st, scheduled, &mut reply) {
+                stage_turn_reply(st, session, commit, &mut reply);
+                persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
+                finish_turn_reply(dir, st, session, commit)?;
+            }
+            return Ok(reply);
         }
         let Some(step) = self.open_step(st, repo) else {
             return Ok(titled_open(st, silent));

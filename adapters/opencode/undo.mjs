@@ -646,7 +646,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
       // offering an unusable prompt. Without a context hook API, keep the plugin-level default.
       const tools = sessionTools.get(sessionID);
       const questions = await hasContextHook() ? (!!tools && Object.hasOwn(tools, "question")) : capabilities.questions;
-      args.capabilities = { questions };
+      args.capabilities = { questions, approvalPrompt: capabilities.approvalPrompt };
       if (action === "start") {
         const registered = await ctx.tool.list().catch(() => []);
         args.capabilities = { ...capabilities, questions, approvalPage: registered.some(t => RENDER.test(t.id)) };
@@ -694,7 +694,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
     name: "adlc_next",
     options: { codemode: false },
     // The two rules after the first sentence are the core's OWNER_TEXT_RULE and PROGRESS_RULE, word for word.
-    description: "Use only for owner /adlc-next requests or runs already open in this session. "
+    description: "Use only for owner /adlc-next requests or runs already open in this session, or for child runs that this chat leads. "
       + "Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them. "
       + "To tell the owner where the run is, name the packet's stepPhase.label, never a step count. When a packet has phaseIntro, first tell the owner that line, word for word, once. "
       + "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately. "
@@ -880,6 +880,14 @@ function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
           await ctx.session.synthetic({ sessionID: id, text: r.nudge, resume: true });
         } catch {
           await ctx.session.prompt({ sessionID: id, text: r.nudge, delivery: "queue" });
+        }
+      }
+      const notice = r.leaderNotice;
+      if (typeof notice?.session === "string" && notice.session && typeof notice.text === "string" && notice.text) {
+        try {
+          await ctx.session.synthetic({ sessionID: notice.session, text: notice.text, resume: true });
+        } catch {
+          await ctx.session.prompt({ sessionID: notice.session, text: notice.text, delivery: "queue" }).catch(() => {});
         }
       }
     } catch {

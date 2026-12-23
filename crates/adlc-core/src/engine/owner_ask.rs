@@ -510,6 +510,24 @@ fn relay(reply: &mut Value) {
     if !reply.get("ask").is_some_and(Value::is_object) {
         return;
     }
+    if reply.get("leaderWait").is_some() {
+        if let Some(object) = reply.as_object_mut() {
+            for field in [
+                "questionPrompt",
+                "questionPage",
+                "approvalPrompt",
+                "openSpec",
+                "approvalPage",
+                "confirmPrompt",
+                "confirmPage",
+                "nativeQuestion",
+                "forward",
+            ] {
+                object.remove(field);
+            }
+        }
+        return;
+    }
     let hand_back = crate::build_steps::HAND_BACK;
     let hands_back = [&reply["instruction"], &reply["refusal"]["next"]]
         .iter()

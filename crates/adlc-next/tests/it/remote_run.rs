@@ -2113,6 +2113,339 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
     leader_opt_in_in_claude_code();
 }
 
+/// A leader's child run at `plan-approval`, with the leader `remote` and the holder
+/// `holder`. The planner question D1 is answered and the ticket is ready for approval.
+fn leader_plan_approval(label: &str) -> (Model, String) {
+    let (mut model, run) = leader_model(label, None, None);
+    let answered = model.one(Call::send_with(
+        "answer",
+        json!({"session":"holder","question":"D1","text":"CSV"}),
+    ));
+    assert_eq!(answered["ok"], true, "{answered}");
+    let ticket = model.repo.join(format!(
+        ".adlc/changes/{}/ticket.json",
+        support::planning::folder(&model.repo, &run)
+    ));
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&ticket).unwrap()).unwrap();
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        decision["noChange"] = json!(true);
+    }
+    std::fs::write(&ticket, value.to_string()).unwrap();
+    let packet = model.one(Call::send_with("done", json!({"session":"holder"})));
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    (model, run)
+}
+
+/// Contract §7.2, "Packet field: `ask`", and §12, "Leader answers": the recorded leader pulls
+/// the waiting child run's wait through `status`, gets the same form or approval prompt, and
+/// the owner's pick keeps the child run as holder. A child turn end notifies the leader.
+#[test]
+fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
+    let cases = adlc_conformance::vectors::load("planning/leader-wait.jsonl").unwrap();
+    for case in &cases {
+        let expect = case.get("expect");
+        match case.str("scenario") {
+            "status-question" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                let status = model.one(Call::send_with(
+                    "status",
+                    json!({"session":"remote","run":run,"capabilities":{"questions":true,"approvalPrompt":true}}),
+                ));
+                assert_eq!(status["ok"], true, "{}: {status}", case.at());
+                assert_eq!(status["waitingFor"], "owner", "{}: {status}", case.at());
+                assert_eq!(
+                    status["ask"]["kind"],
+                    expect["ask"],
+                    "{}: {status}",
+                    case.at()
+                );
+                assert_eq!(
+                    status["questions"][0]["id"],
+                    "D1",
+                    "{}: {status}",
+                    case.at()
+                );
+                assert_eq!(
+                    status["questionPrompt"]["tool"],
+                    "question",
+                    "{}: {status}",
+                    case.at()
+                );
+                assert_eq!(
+                    status["questionPrompt"]["args"]["questions"][0]["header"],
+                    "D1",
+                    "{}: {status}",
+                    case.at()
+                );
+                for field in expect["present"].as_array().unwrap() {
+                    let field = field.as_str().unwrap();
+                    assert!(
+                        status.get(field).is_some_and(|value| !value.is_null()),
+                        "{}: missing {field}: {status}",
+                        case.at()
+                    );
+                }
+                for field in expect["absent"].as_array().unwrap() {
+                    let field = field.as_str().unwrap();
+                    assert!(
+                        status.get(field).is_none(),
+                        "{}: {field}: {status}",
+                        case.at()
+                    );
+                }
+                let instruction = status["instruction"].as_str().unwrap();
+                for part in expect["instructionIncludes"].as_array().unwrap() {
+                    let part = part.as_str().unwrap();
+                    assert!(
+                        instruction.contains(part),
+                        "{}: {part}: {instruction}",
+                        case.at()
+                    );
+                }
+                let answer_text = expect["answerText"].as_str().unwrap();
+                assert!(status["forward"].is_string(), "{}: {status}", case.at());
+                let answered = chat_in_table(
+                    &model.repo,
+                    &model.repo,
+                    json!({"session":"remote","tool":"question",
+                        "input":status["questionPrompt"]["args"],
+                        "answers":[[answer_text]],"nonces":[status["forward"]]}),
+                    "planning",
+                );
+                assert_eq!(answered["ok"], true, "{}: {answered}", case.at());
+                assert!(
+                    answered["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("continue")),
+                    "{}: {answered}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                assert_eq!(saved["session"], "holder", "{}: {saved}", case.at());
+                assert_eq!(
+                    saved["answers"][0]["by"],
+                    expect["answerBy"],
+                    "{}: {saved}",
+                    case.at()
+                );
+                assert_eq!(
+                    saved["answers"][0]["text"],
+                    answer_text,
+                    "{}: {saved}",
+                    case.at()
+                );
+                let logged = model
+                    .log(&run)
+                    .into_iter()
+                    .find(|entry| {
+                        entry["request"]["op"] == "answer" && entry["request"]["question"] == "D1"
+                    })
+                    .unwrap();
+                assert_eq!(
+                    logged["request"]["source"],
+                    expect["logSource"],
+                    "{}: {logged}",
+                    case.at()
+                );
+                let replay = chat_in_table(
+                    &model.repo,
+                    &model.repo,
+                    json!({"session":"remote","tool":"question",
+                        "input":status["questionPrompt"]["args"],
+                        "answers":[["CSV"]],"nonces":[status["forward"]]}),
+                    "planning",
+                );
+                assert_eq!(replay["ok"], true, "{}: {replay}", case.at());
+                assert!(
+                    replay["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("Nothing was recorded")),
+                    "{}: {replay}",
+                    case.at()
+                );
+                assert_eq!(
+                    state(&model.repo, &run)["answers"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1,
+                    "{}: {replay}",
+                    case.at()
+                );
+                let adopted = model
+                    .log(&run)
+                    .iter()
+                    .any(|entry| entry["event"] == "session-adopted" && entry["to"] == "remote");
+                assert_eq!(adopted, expect["adopts"], "{}", case.at());
+            }
+            "status-approval" => {
+                let (mut model, run) = leader_plan_approval(&format!("leader-wait-{}", case.line));
+                let status = model.one(Call::send_with(
+                    "status",
+                    json!({"session":"remote","run":run,"capabilities":{"questions":true,"approvalPrompt":true}}),
+                ));
+                assert_eq!(status["ok"], true, "{}: {status}", case.at());
+                assert_eq!(status["waitingFor"], "owner", "{}: {status}", case.at());
+                assert_eq!(
+                    status["ask"]["kind"],
+                    expect["ask"],
+                    "{}: {status}",
+                    case.at()
+                );
+                assert_eq!(
+                    status["approvalPrompt"]["tool"],
+                    "question",
+                    "{}: {status}",
+                    case.at()
+                );
+                assert_eq!(
+                    status["approvalPrompt"]["args"]["questions"][0]["header"],
+                    "Plan approval",
+                    "{}: {status}",
+                    case.at()
+                );
+                assert!(
+                    status["openSpec"]["path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with("spec.md")),
+                    "{}: {status}",
+                    case.at()
+                );
+                for field in expect["present"].as_array().unwrap() {
+                    let field = field.as_str().unwrap();
+                    assert!(
+                        status.get(field).is_some_and(|value| !value.is_null()),
+                        "{}: missing {field}: {status}",
+                        case.at()
+                    );
+                }
+                for field in expect["absent"].as_array().unwrap() {
+                    let field = field.as_str().unwrap();
+                    assert!(
+                        status.get(field).is_none(),
+                        "{}: {field}: {status}",
+                        case.at()
+                    );
+                }
+                let instruction = status["instruction"].as_str().unwrap();
+                for part in expect["instructionIncludes"].as_array().unwrap() {
+                    let part = part.as_str().unwrap();
+                    assert!(
+                        instruction.contains(part),
+                        "{}: {part}: {instruction}",
+                        case.at()
+                    );
+                }
+                assert!(status["forward"].is_string(), "{}: {status}", case.at());
+                let approved = chat_in_table(
+                    &model.repo,
+                    &model.repo,
+                    json!({"session":"remote","tool":"question",
+                        "input":status["approvalPrompt"]["args"],
+                        "answers":[["Approve"]],"nonces":[status["forward"]]}),
+                    "planning",
+                );
+                assert_eq!(approved["ok"], true, "{}: {approved}", case.at());
+                assert!(
+                    approved["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("continue")),
+                    "{}: {approved}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                assert_eq!(saved["session"], "holder", "{}: {saved}", case.at());
+                let approval = saved["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|answer| {
+                        answer["question"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("approval-"))
+                    })
+                    .unwrap()
+                    .clone();
+                assert_eq!(approval["by"], expect["answerBy"], "{}: {saved}", case.at());
+                assert_eq!(
+                    approval["text"],
+                    expect["answerText"],
+                    "{}: {saved}",
+                    case.at()
+                );
+                let entry = model
+                    .log(&run)
+                    .into_iter()
+                    .find(|entry| entry["event"] == "plan-approved")
+                    .unwrap();
+                assert_eq!(
+                    entry["source"],
+                    expect["approvalSource"],
+                    "{}: {entry}",
+                    case.at()
+                );
+                assert_ne!(entry["source"], "agent-relayed", "{}: {entry}", case.at());
+                let commit = entry["commit"].as_str().unwrap();
+                assert_eq!(
+                    adlc_evidence::actor(&model.repo, commit).unwrap(),
+                    expect["actor"],
+                    "{}: {entry}",
+                    case.at()
+                );
+                let adopted = model
+                    .log(&run)
+                    .iter()
+                    .any(|entry| entry["event"] == "session-adopted" && entry["to"] == "remote");
+                assert_eq!(adopted, expect["adopts"], "{}", case.at());
+            }
+            "turn-ended" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                let ended = model.one(Call::send_with(
+                    "turn-ended",
+                    json!({"session":"holder","harness":"opencode","turnId":"turn-wait"}),
+                ));
+                assert_eq!(
+                    ended["leaderNotice"]["session"],
+                    expect["noticeSession"],
+                    "{}: {ended}",
+                    case.at()
+                );
+                assert_eq!(ended["leaderNotice"]["run"], run, "{}: {ended}", case.at());
+                let notice = ended["leaderNotice"]["text"].as_str().unwrap();
+                assert!(notice.contains(&run), "{}: {notice}", case.at());
+                for part in expect["noticeIncludes"].as_array().unwrap() {
+                    let part = part.as_str().unwrap();
+                    assert!(notice.contains(part), "{}: {part}: {notice}", case.at());
+                }
+                let duplicate = model.one(Call::send_with(
+                    "turn-ended",
+                    json!({"session":"holder","harness":"opencode","turnId":"turn-wait"}),
+                ));
+                assert_eq!(duplicate["duplicate"], true, "{}: {duplicate}", case.at());
+                assert_eq!(
+                    duplicate.get("leaderNotice").is_some(),
+                    expect["duplicateNotice"].as_bool().unwrap(),
+                    "{}: {duplicate}",
+                    case.at()
+                );
+                let repeat = model.one(Call::send_with(
+                    "turn-ended",
+                    json!({"session":"holder","harness":"opencode","turnId":"turn-wait-2"}),
+                ));
+                assert_eq!(
+                    repeat.get("leaderNotice").is_some(),
+                    expect["repeatNotice"].as_bool().unwrap(),
+                    "{}: {repeat}",
+                    case.at()
+                );
+            }
+            other => panic!("{}: unknown scenario {other}", case.at()),
+        }
+    }
+}
+
 /// Contract §12, "Leader answers": an opted-in leader chat approves the plan or asks for a
 /// change. The approval is signed `Adlc-Actor: leader`, never as a person's, and a base that
 /// requires a signed person refuses it.

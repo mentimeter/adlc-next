@@ -60,6 +60,7 @@ test("forwards each session's current tools and its separate OpenChamber leader"
     delete later.question;
     await fake.drive({ session: "worker", args: { action: "status" } });
     assert.equal(last("status").capabilities.questions, false);
+    assert.equal(last("status").capabilities.approvalPrompt, true);
     snapshot("worker", []);
     sessions.set("worker", { parentID: "harness-parent", metadata: { openchamber: { kind: "operator-child", parentID: "leader" } } });
     await fake.drive({ session: "worker", args: { action: "next" } });

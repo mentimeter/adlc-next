@@ -263,15 +263,24 @@ pub fn serve_watched(
                     }
                 });
                 written?;
-                let asks = ["approvalPrompt", "openSpec", "confirmPrompt", "confirmPage"]
-                    .iter()
-                    .any(|field| reply.get(*field).is_some());
+                let leader_form = reply.get("leaderWait").is_some()
+                    && reply.get("questionPrompt").is_some();
+                let asks = leader_form
+                    || ["approvalPrompt", "openSpec", "confirmPrompt", "confirmPage"]
+                        .iter()
+                        .any(|field| reply.get(*field).is_some());
                 if asks && native_question_reply(engine, &request, &reply) {
                     // A run whose adapter asks through the harness prompt has no plugin on
                     // serve. A reader of this reply may be the agent, so it gets no nonce and
                     // no prompt that needs one (contract §8, "The serve verb").
                     if let Some(object) = reply.as_object_mut() {
-                        for field in ["approvalPrompt", "openSpec", "confirmPrompt", "confirmPage"] {
+                        for field in [
+                            "approvalPrompt",
+                            "openSpec",
+                            "confirmPrompt",
+                            "confirmPage",
+                            "questionPrompt",
+                        ] {
                             object.remove(field);
                         }
                     }
@@ -281,9 +290,11 @@ pub fn serve_watched(
                         let (nonce, hash) = crate::forward::create().map_err(|error| Refusal::new(
                             "forward-io", format!("Cannot protect the prompt: {error}."),
                             "Call adlc_next with action next to retry."))?;
+                        let session = request["session"].as_str().unwrap_or_default();
                         if reply.get("confirmPrompt").is_some() || reply.get("confirmPage").is_some() {
-                            let session = request["session"].as_str().unwrap_or_default();
                             crate::confirm::issue_forward(&repo, session, &reply, &hash)?;
+                        } else if leader_form && reply.get("approvalPrompt").is_none() {
+                            crate::forward::issue_leader_form(&repo, &reply, session, &hash)?;
                         } else {
                             crate::forward::issue_approval(&repo, &reply, &hash)?;
                         }
