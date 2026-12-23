@@ -512,8 +512,9 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                 ));
             }
         } else if !decision.no_change && changed_since(&saved, id, &plan.spec).is_empty() {
-            // Linking is best effort: a decision without a link passes once a section above
-            // the `---` line changed since the answer (contract §3, `decisions`).
+            // Linking is best effort: an answer without a link passes once a section above
+            // the `---` line changed since the answer (contract §3, `decisions`). Until
+            // then the planner is still needed to act on the answer.
             problems.push(decision_problem(
                 id,
                 "needs a changed specSection, a specSection with confirms: true, or noChange: true.",
@@ -561,8 +562,38 @@ pub fn unlinked_answers(plan: &Plan, state_dir: &Path) -> Vec<(String, Vec<&'sta
             let changed = changed_since(&saved, &d.id, &plan.spec);
             (d.id, changed)
         })
-        .filter(|(_, changed)| !changed.is_empty())
         .collect()
+}
+
+/// The best-effort plan warnings: each `### Changes` file whose Check was inferred or missing,
+/// and each answer without a spec link with the section the core inferred or the fallback.
+/// The core records them in the run record and shows them to reviewers (contract §4,
+/// "Changed files and their checks", and §3, `decisions`).
+pub fn plan_warnings(plan: &Plan, state_dir: &Path) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for link in plan.spec.inferred_check_links() {
+        match link.check {
+            Some(number) => warnings.push(format!("`{}`: Check {number} (inferred)", link.file)),
+            None => warnings.push(format!("`{}`: No check (inferred)", link.file)),
+        }
+    }
+    let saved = baselines(state_dir).unwrap_or_else(|_| json!({}));
+    for decision in ticket::decisions(&plan.ticket) {
+        if decision.outcome() != ticket::Outcome::Unlinked || decision.confirms {
+            continue;
+        }
+        let changed = changed_since(&saved, &decision.id, &plan.spec);
+        match changed.as_slice() {
+            [section] => {
+                warnings.push(format!("{}: linked to `{section}` (inferred)", decision.id))
+            }
+            _ => warnings.push(format!(
+                "{}: no spec link; `Done when` (confirms: false)",
+                decision.id
+            )),
+        }
+    }
+    warnings
 }
 
 /// The text that "reflects" compares: lowercase, without `` ` `` and `*`, with each run of

@@ -517,7 +517,7 @@ fn save_base_proof(
 pub(crate) fn base_proof_step() -> Step {
     Step {
         id: "base-proof",
-        instruction: "The core checks the unchecked commits. When test proof is needed, it runs the base commit alone and with the branch's tests. Write tests only in files that the selected test command collects. Commit the change, then call done; the core runs the proof itself.",
+        instruction: "The core checks the unchecked commits. When test proof is needed, it runs the base commit alone and with the branch's tests. Write tests only in files that the selected test command collects. Change only test files (testFiles and test.dataFiles globs); the core refuses any other change. Commit the change, then call done; the core runs the proof itself.",
         may_write: steps::may_write_test_first(),
         why: "Retroactive mode is checked against its merge-base, without claiming tests were written first.",
         check: base_proof,

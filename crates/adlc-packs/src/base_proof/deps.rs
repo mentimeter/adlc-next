@@ -173,7 +173,15 @@ pub(super) fn copy<'a>(
             checkout: &checkout,
             folder,
         };
-        copy.dir(&source, &tree.join(&folder.path), &folder.path, &mut links)?;
+        let target = tree.join(&folder.path);
+        if clone_dir(&source, &target) {
+            if let Err(error) = copy.fix_clone(&target, &folder.path, &mut links) {
+                let _ = std::fs::remove_dir_all(&target);
+                return Err(error);
+            }
+        } else {
+            copy.dir(&source, &target, &folder.path, &mut links)?;
+        }
     }
     // A link can lead into another dependency folder, so the links are checked
     // only when every folder is in the export.
@@ -234,6 +242,53 @@ struct Link<'a> {
     folder: &'a Folder<'a>,
 }
 
+/// A tool cache inside a dependency folder is never proof input and can be large. Dependency
+/// folders themselves are never skipped.
+fn skipped_cache(name: &str) -> bool {
+    if name == ".vitest-cache" || name == ".next" {
+        return true;
+    }
+    if crate::steps::dependency_dir_names()
+        .iter()
+        .any(|folder| folder == name)
+    {
+        return false;
+    }
+    adlc_pack_model::manifest::local_caches().contains(name)
+}
+
+/// Clone a dependency folder as a whole when the platform has a copy-on-write clone. On
+/// macOS that is APFS `clonefile`; a failure falls back to the recursive copy.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn clone_dir(source: &Path, target: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    const CLONE_NOFOLLOW: u32 = 0x0001;
+    // OS boundary: the standard library has no call for a copy-on-write directory clone.
+    unsafe extern "C" {
+        fn clonefile(
+            source: *const std::ffi::c_char,
+            target: *const std::ffi::c_char,
+            flags: u32,
+        ) -> std::ffi::c_int;
+    }
+    let (Ok(source), Ok(target)) = (
+        CString::new(source.as_os_str().as_bytes()),
+        CString::new(target.as_os_str().as_bytes()),
+    ) else {
+        return false;
+    };
+    // SAFETY: both pointers are valid NUL-terminated path strings for the call duration.
+    // `clonefile` creates `target` and never modifies `source`.
+    unsafe { clonefile(source.as_ptr(), target.as_ptr(), CLONE_NOFOLLOW) == 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_dir(_source: &Path, _target: &Path) -> bool {
+    false
+}
+
 struct Copy<'a> {
     tree: &'a Path,
     checkout: &'a Checkout,
@@ -260,8 +315,7 @@ impl<'a> Copy<'a> {
             };
             let shown = format!("{shown}/{text}");
             let kind = entry.file_type().map_err(|e| io(&shown, e))?;
-            // A tool cache inside dependencies is never proof input and can be large.
-            if kind.is_dir() && matches!(text, ".vitest-cache" | ".turbo" | ".cache" | ".next") {
+            if kind.is_dir() && skipped_cache(text) {
                 continue;
             }
             let to = target.join(&name);
@@ -287,6 +341,97 @@ impl<'a> Copy<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Applies the copy rules to a cloned dependency folder: removes tool caches and turns
+    /// absolute links into relative ones. The clone lives in the export, never in the
+    /// checkout, so fixing it cannot touch the source.
+    fn fix_clone(
+        &self,
+        target: &Path,
+        shown: &str,
+        links: &mut Vec<Link<'a>>,
+    ) -> Result<(), PackError> {
+        for entry in std::fs::read_dir(target).map_err(|e| io(shown, e))? {
+            let entry = entry.map_err(|e| io(shown, e))?;
+            let name = entry.file_name();
+            let Some(text) = name.to_str() else {
+                return Err(refusal(
+                    format!("The dependency folder `{shown}` holds a path that is not UTF-8."),
+                    self.folder,
+                ));
+            };
+            let shown = format!("{shown}/{text}");
+            let kind = entry.file_type().map_err(|e| io(&shown, e))?;
+            let path = entry.path();
+            if kind.is_dir() {
+                if skipped_cache(text) {
+                    std::fs::remove_dir_all(&path).map_err(|e| io(&shown, e))?;
+                } else {
+                    self.fix_clone(&path, &shown, links)?;
+                }
+            } else if kind.is_symlink() {
+                let absolute = self.relink(&path, &shown)?;
+                links.push(Link {
+                    path,
+                    shown,
+                    absolute,
+                    folder: self.folder,
+                });
+            } else if !kind.is_file() {
+                return Err(refusal(
+                    format!(
+                        "The dependency `{shown}` is not a regular file, folder or symlink, so base-proof cannot copy it."
+                    ),
+                    self.folder,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Rewrites a cloned link in place: an absolute link to the checkout becomes relative to
+    /// the export, and a relative link is checked to stay inside it. Returns whether the
+    /// link was absolute.
+    fn relink(&self, path: &Path, shown: &str) -> Result<bool, PackError> {
+        let mut link = std::fs::read_link(path).map_err(|e| io(shown, e))?;
+        let parent = path
+            .parent()
+            .and_then(|parent| parent.strip_prefix(self.tree).ok())
+            .ok_or_else(|| outside(shown, self.folder))?;
+        let absolute = link.is_absolute();
+        if absolute {
+            let inside = self
+                .checkout
+                .inside(&link)
+                .ok_or_else(|| outside(shown, self.folder))?;
+            link = relative(parent, &inside);
+        }
+        let mut depth = parent.components().count();
+        for part in link.components() {
+            match part {
+                Component::Normal(_) => depth += 1,
+                Component::CurDir => {}
+                Component::ParentDir if depth > 0 => depth -= 1,
+                _ => return Err(outside(shown, self.folder)),
+            }
+        }
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(path).map_err(|e| io(shown, e))?;
+            std::os::unix::fs::symlink(&link, path).map_err(|e| io(shown, e))?;
+            Ok(absolute)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (link, absolute);
+            Err(refusal(
+                format!(
+                    "The dependency `{shown}` is a link; base-proof copies dependency links only on Unix hosts."
+                ),
+                self.folder,
+            ))
+        }
     }
 
     /// A relative link that stays inside the export keeps the same meaning there.

@@ -91,6 +91,26 @@ fn retroactive_steps_are_a_superset_of_normal_checks() {
 }
 
 #[test]
+fn base_proof_dispatches_a_test_author_only_for_extra_work() {
+    if fixture::isolated(
+        "retroactive_steps::base_proof_dispatches_a_test_author_only_for_extra_work",
+    ) {
+        return;
+    }
+    let run = Run::open_with_request(
+        true,
+        false,
+        false,
+        false,
+        Some("Also return seven from an extra answer"),
+    );
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+    let brief = packet["dispatch"]["brief"].as_str().unwrap_or_default();
+    assert!(brief.contains("Write the failing test"), "{packet}");
+}
+
+#[test]
 fn base_proof_replaces_test_first_before_build() {
     if fixture::isolated("retroactive_steps::base_proof_replaces_test_first_before_build") {
         return;

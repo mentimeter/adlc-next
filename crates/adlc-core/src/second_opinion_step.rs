@@ -130,6 +130,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 may_write: vec!["**".into()],
                 frozen,
                 changed_checks: crate::build_steps::checks_changed_after_approval(ctx),
+                plan_warnings: crate::planning::plan_warnings(ctx),
                 signals: signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids()),
                 config: &config,
                 provider,

@@ -1349,6 +1349,94 @@ impl Spec {
     pub(crate) fn check_changed_files(&self) -> Vec<Problem> {
         Vec::new()
     }
+
+    /// The Check that the core infers for each `### Changes` file whose entry names no
+    /// `Check N` and no `No check:`. A unique Check command that names the file or its
+    /// folder wins; otherwise a `### Test plan` line that holds the file in a code span and
+    /// names one Check. `check` is `None` when no Check or more than one match.
+    pub fn inferred_check_links(&self) -> Vec<InferredLink> {
+        let checks = self.checks();
+        let numbers: Vec<usize> = checks.iter().map(|check| check.number).collect();
+        let mut links = Vec::new();
+        for (offset, entry) in items(&self.changes) {
+            if names_check(&entry, &numbers) || no_check_reason(&entry) {
+                continue;
+            }
+            for file in changed_paths(&entry) {
+                let folder = file.rsplit_once('/').map(|(folder, _)| folder);
+                let mut from_commands: Vec<usize> = checks
+                    .iter()
+                    .filter(|check| {
+                        program::words(&check.command).is_ok_and(|words| {
+                            words.iter().any(|word| {
+                                word_names_path(&word.text, file)
+                                    || folder.is_some_and(|folder| {
+                                        word_names_path(&word.text, folder)
+                                            || word
+                                                .text
+                                                .strip_prefix("./")
+                                                .unwrap_or(&word.text)
+                                                .strip_prefix(folder)
+                                                .is_some_and(|rest| rest.starts_with('/'))
+                                    })
+                            })
+                        })
+                    })
+                    .map(|check| check.number)
+                    .collect();
+                from_commands.sort_unstable();
+                from_commands.dedup();
+                let check = if from_commands.len() == 1 {
+                    Some(from_commands[0])
+                } else {
+                    let mut from_plan: Vec<usize> = Vec::new();
+                    for (_, line) in self.test_plan_lines() {
+                        if line.contains(&format!("`{file}`")) {
+                            from_plan.extend(check_numbers_named(line, &numbers));
+                        }
+                    }
+                    from_plan.sort_unstable();
+                    from_plan.dedup();
+                    if from_plan.len() == 1 {
+                        Some(from_plan[0])
+                    } else {
+                        None
+                    }
+                };
+                links.push(InferredLink {
+                    file: file.to_string(),
+                    line: self.changes_start + offset,
+                    check,
+                });
+            }
+        }
+        links
+    }
+}
+
+/// A Check inferred for a `### Changes` file that names none (contract §4, "Changed files and
+/// their checks").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferredLink {
+    pub file: String,
+    /// The 1-based line of the entry under `### Changes`.
+    pub line: usize,
+    /// The Check number, or `None` when no Check or more than one matches.
+    pub check: Option<usize>,
+}
+
+/// The Check numbers named in `text` that are in `numbers`, in order.
+fn check_numbers_named(text: &str, numbers: &[usize]) -> Vec<usize> {
+    text.split("Check ")
+        .skip(1)
+        .filter_map(|rest| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits
+                .parse::<usize>()
+                .ok()
+                .filter(|number| numbers.contains(number))
+        })
+        .collect()
 }
 
 /// The outcome number and the reason when a trimmed line starts like a check line but is not
@@ -1443,7 +1531,6 @@ fn same_command(a: &str, b: &str) -> bool {
 }
 
 /// An entry with `No check:` and a reason after it.
-#[allow(dead_code)]
 fn no_check_reason(entry: &str) -> bool {
     entry
         .split("No check:")
@@ -1452,7 +1539,6 @@ fn no_check_reason(entry: &str) -> bool {
 }
 
 /// An entry that names `Check N` for one of the spec's checks.
-#[allow(dead_code)]
 fn names_check(entry: &str, numbers: &[usize]) -> bool {
     entry.split("Check ").skip(1).any(|rest| {
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -1512,7 +1598,6 @@ const FILE_EXTENSIONS: &[&str] = &[
 ];
 
 /// A check word that runs or names the path, such as `test/fee.test.mjs` or `--file=docs/a.md`.
-#[allow(dead_code)]
 fn word_names_path(word: &str, path: &str) -> bool {
     let word = word.strip_prefix("./").unwrap_or(word);
     word == path

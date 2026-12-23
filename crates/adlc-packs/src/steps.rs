@@ -286,7 +286,7 @@ pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> PackError {
     )
 }
 /// The full log of the command `id` at `step`.
-fn log_path(ctx: &Ctx, step: &str, id: &str) -> PathBuf {
+pub(crate) fn log_path(ctx: &Ctx, step: &str, id: &str) -> PathBuf {
     ctx.run_dir
         .join("output")
         .join(step)

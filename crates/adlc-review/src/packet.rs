@@ -253,6 +253,14 @@ pub struct Packet {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub changed_checks: Vec<String>,
+    /// The best-effort plan warnings: inferred or missing check links and unlinked answers.
+    /// The text is data and never blocks (contract §4, "Changed files and their checks").
+    #[serde(
+        default,
+        rename = "planWarnings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub plan_warnings: Vec<String>,
     /// The targets that a practice's cheap judgment left out of its measurement, each with the
     /// judge's reason (contract §11.2, "A judgment per target"). The text is data. A reviewer
     /// can raise a finding that a target was dropped wrongly.
@@ -1093,6 +1101,7 @@ impl Packet {
             unproven_tests: vec![],
             visual_changes: visual_changes(top, run),
             changed_checks: vec![],
+            plan_warnings: vec![],
             dropped_targets: vec![],
             measurement_findings: vec![],
             large_files: crate::large_files::advisory(top, base, from, to),

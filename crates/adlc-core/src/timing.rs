@@ -93,6 +93,9 @@ pub(crate) fn log_fields(request: &Value, reply: &Value) -> Map<String, Value> {
             if !trace.every_package.is_empty() {
                 fields.insert("everyPackage".into(), json!(trace.every_package));
             }
+            if !trace.narrow_fallbacks.is_empty() {
+                fields.insert("testNarrowFallback".into(), json!(trace.narrow_fallbacks));
+            }
         }
     });
     if let Some(code) = reply["refusal"]["code"].as_str() {
@@ -738,6 +741,25 @@ mod tests {
         scope(|| {
             let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
             assert!(fields.get("everyPackage").is_none());
+        });
+        scope(|| {
+            trace::narrow_fallback("not-one-package");
+            trace::narrow_fallback("not-one-package");
+            trace::narrow_fallback("file-category");
+            let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
+            assert_eq!(
+                fields["testNarrowFallback"],
+                json!(["not-one-package", "file-category"])
+            );
+        });
+        scope(|| {
+            trace::narrow_fallback("runner-form");
+            let fields = log_fields(&json!({"op":"status"}), &json!({"ok":true}));
+            assert!(fields.get("testNarrowFallback").is_none());
+        });
+        scope(|| {
+            let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
+            assert!(fields.get("testNarrowFallback").is_none());
         });
     }
 }

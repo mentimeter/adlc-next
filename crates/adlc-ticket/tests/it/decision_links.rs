@@ -3,8 +3,8 @@
 use adlc_conformance::{fixture::Scratch, vectors};
 use adlc_ticket::{
     plan::{
-        check_decisions, check_plan, record_missing_baselines, reset_answer_baseline,
-        unlinked_answers,
+        check_decisions, check_plan, plan_warnings, record_missing_baselines,
+        reset_answer_baseline, unlinked_answers,
     },
     program::Lookup,
     ticket::{self, Outcome},
@@ -93,6 +93,21 @@ fn decision_link_vectors() {
                 assert_eq!(unlinked, vec![("D1".to_string(), changed)], "{at}");
             } else {
                 assert!(unlinked.is_empty(), "{at}: {unlinked:?}");
+            }
+            if let Some(warnings) = v.get("warnings") {
+                assert_eq!(
+                    plan_warnings(&plan, &state)
+                        .into_iter()
+                        .filter(|warning| warning.starts_with("D1:"))
+                        .collect::<Vec<_>>(),
+                    warnings
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|warning| warning.as_str().unwrap().to_string())
+                        .collect::<Vec<_>>(),
+                    "{at}"
+                );
             }
         } else {
             let refusal = v["refusal"].as_str().unwrap();

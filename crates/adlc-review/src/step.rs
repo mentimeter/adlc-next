@@ -160,6 +160,8 @@ pub struct Context<'a> {
     /// The Appendix checks, and the files that they run, that changed after the plan
     /// approval, one line each, for the packet.
     pub changed_checks: Vec<String>,
+    /// The best-effort plan warnings for the review packet.
+    pub plan_warnings: Vec<String>,
     pub signals: Vec<String>,
     pub config: &'a ModelsConfig,
     pub provider: Option<&'a dyn Provider>,
@@ -863,6 +865,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     )?;
     state.controls = packet.controls.clone();
     packet.changed_checks = ctx.changed_checks.clone();
+    packet.plan_warnings = ctx.plan_warnings.clone();
     packet.dropped_targets = adlc_packs::measure_judgment::dropped_lines(ctx.run_dir);
     packet.measurement_findings = adlc_packs::measure_findings::reviewer_lines(ctx.run_dir);
     let mut approved_packet = if let Some(plan) = ctx.approved_plan {

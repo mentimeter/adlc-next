@@ -250,6 +250,7 @@ fn a_control_lowers_a_correctness_finding_to_a_follow_up_and_records_it() {
         may_write: vec!["src/**".into()],
         frozen: vec![],
         changed_checks: vec![],
+        plan_warnings: vec![],
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),

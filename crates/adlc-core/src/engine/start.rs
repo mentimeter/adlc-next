@@ -1322,6 +1322,7 @@ impl Engine {
                 related_tests: BTreeMap::new(),
                 flaky_tests: BTreeMap::new(),
                 unrelated_tests: BTreeMap::new(),
+                plan_warnings: Vec::new(),
                 stats: None,
                 review_level: None,
                 run_files: Default::default(),

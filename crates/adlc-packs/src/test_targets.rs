@@ -11,6 +11,44 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Why a selected test command could not be narrowed to the changed test files.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NarrowFallback {
+    /// The command is not a runner form that the core can narrow.
+    RunnerForm,
+    /// A changed file is not a test file of the runner form.
+    FileCategory,
+    /// The changed test files are in no workspace package, or in more than one.
+    NotOnePackage,
+    /// The configured command does not select the package that owns a changed file.
+    PackageNotSelected,
+    /// The narrowed command could not be quoted as plain words.
+    Unquotable,
+}
+
+impl NarrowFallback {
+    /// The reason in the `testNarrowFallback` log field.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RunnerForm => "runner-form",
+            Self::FileCategory => "file-category",
+            Self::NotOnePackage => "not-one-package",
+            Self::PackageNotSelected => "package-not-selected",
+            Self::Unquotable => "unquotable",
+        }
+    }
+}
+
+/// The reason to record when every narrowing form is rejected: the first that is more than
+/// a runner form, else the runner form.
+fn fallback_reason(first: NarrowFallback, next: NarrowFallback) -> NarrowFallback {
+    if first == NarrowFallback::RunnerForm {
+        next
+    } else {
+        first
+    }
+}
+
 /// `selected` with each Cargo, Vitest, or Jest test command limited to the test targets
 /// or test files of the changed test files it covers. A command it cannot limit stays as it is.
 /// `test-first` uses it at HEAD, and `build` uses it when CI runs the broad tests.
@@ -31,14 +69,26 @@ pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) 
                 })
             })
             .collect();
-        let narrowed = cargo_test_targets(top, command, &covered)
-            .or_else(|| js_test_targets(top, command, &covered))
-            .or_else(|| turbo_test_targets(top, command, &covered));
-        if narrowed.is_none() && !covered.is_empty() {
-            // The narrow form was rejected; the broad command runs. Record why this pass is slow.
-            crate::trace::cause("test-narrow-fallback");
+        if covered.is_empty() {
+            return command.to_string();
         }
-        narrowed.unwrap_or_else(|| command.to_string())
+        let attempt = cargo_test_targets_why(top, command, &covered)
+            .or_else(|first| {
+                js_test_targets_why(top, command, &covered)
+                    .map_err(|next| fallback_reason(first, next))
+            })
+            .or_else(|first| {
+                turbo_test_targets_why(top, command, &covered)
+                    .map_err(|next| fallback_reason(first, next))
+            });
+        match attempt {
+            Ok(narrowed) => narrowed,
+            Err(reason) => {
+                // The narrow form was rejected; the broad command runs. Record why this pass is slow.
+                crate::trace::narrow_fallback(reason.as_str());
+                command.to_string()
+            }
+        }
     };
     SelectedTest {
         command: narrowed(&selected.command),
@@ -71,17 +121,25 @@ pub(crate) fn file_test_pack() -> Option<&'static crate::manifest::Pack> {
 /// `command` limited to the changed JS/TS test `files` when it runs Vitest (`vitest run`)
 /// or Jest (`jest`) directly or through a plain `package.json` script, or `None`.
 pub fn js_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
+    js_test_targets_why(top, command, files).ok()
+}
+
+fn js_test_targets_why(
+    top: &Path,
+    command: &str,
+    files: &[&str],
+) -> Result<String, NarrowFallback> {
     if files.is_empty() {
-        return None;
+        return Err(NarrowFallback::FileCategory);
     }
-    let file_pack = file_test_pack()?;
+    let file_pack = file_test_pack().ok_or(NarrowFallback::RunnerForm)?;
     if !files.iter().all(|file| is_js_test_file(file_pack, file)) {
-        return None;
+        return Err(NarrowFallback::FileCategory);
     }
     if let Some(narrowed) = direct_js_test_targets(file_pack, command, files) {
-        return Some(narrowed);
+        return Ok(narrowed);
     }
-    script_js_test_targets(top, file_pack, command, files)
+    script_js_test_targets(top, file_pack, command, files).ok_or(NarrowFallback::RunnerForm)
 }
 
 /// The `turbo run` options that a narrowed turbo command keeps. `--affected` is left out: the
@@ -168,31 +226,44 @@ fn turbo_run(text: &str, prefixes: bool) -> Option<(Vec<String>, String, Vec<Str
 /// package, with the files: `turbo run <task> --filter=<package> -- <files>`. `None` when the
 /// core cannot prove the package or the runner form.
 pub fn turbo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
+    turbo_test_targets_why(top, command, files).ok()
+}
+
+fn turbo_test_targets_why(
+    top: &Path,
+    command: &str,
+    files: &[&str],
+) -> Result<String, NarrowFallback> {
     if files.is_empty() {
-        return None;
+        return Err(NarrowFallback::FileCategory);
     }
-    let pack = file_test_pack()?;
+    let pack = file_test_pack().ok_or(NarrowFallback::RunnerForm)?;
     if !files.iter().all(|file| is_js_test_file(pack, file)) {
-        return None;
+        return Err(NarrowFallback::FileCategory);
     }
     let (program, task, kept) = match turbo_run(command, true) {
         Some(found) => found,
         None => {
             // A root script that runs turbo. The narrowed command starts turbo through the
             // same package manager.
-            let script = crate::test_proof::script_of(command)?;
+            let runner_form = || NarrowFallback::RunnerForm;
+            let script = crate::test_proof::script_of(command).ok_or_else(runner_form)?;
             if script.file != "package.json" || script.pass_through().is_none() {
-                return None;
+                return Err(runner_form());
             }
-            let root = read_manifest(top, "package.json")?;
-            let text = root.get("scripts")?.get(&script.name)?.as_str()?;
-            let (_, task, kept) = turbo_run(text, false)?;
+            let root = read_manifest(top, "package.json").ok_or_else(runner_form)?;
+            let text = root
+                .get("scripts")
+                .and_then(|scripts| scripts.get(&script.name))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(runner_form)?;
+            let (_, task, kept) = turbo_run(text, false).ok_or_else(runner_form)?;
             let start: &[&str] = match script.manager.as_str() {
                 "pnpm" => &["pnpm", "exec", "turbo"],
                 "yarn" => &["yarn", "turbo"],
                 "npm" => &["npx", "--no-install", "turbo"],
                 "bun" => &["bunx", "turbo"],
-                _ => return None,
+                _ => return Err(runner_form()),
             };
             (
                 start.iter().map(|word| (*word).to_owned()).collect(),
@@ -201,28 +272,36 @@ pub fn turbo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
             )
         }
     };
-    let (folder, name) = crate::mutation::workspace::one_package(top, files)?;
-    let manifest = read_manifest(top, &format!("{folder}/package.json"))?;
-    let text = manifest.get("scripts")?.get(&task)?.as_str()?;
+    let (folder, name) =
+        crate::mutation::workspace::one_package(top, files).ok_or(NarrowFallback::NotOnePackage)?;
+    let manifest =
+        read_manifest(top, &format!("{folder}/package.json")).ok_or(NarrowFallback::RunnerForm)?;
+    let text = manifest
+        .get("scripts")
+        .and_then(|scripts| scripts.get(&task))
+        .and_then(serde_json::Value::as_str)
+        .ok_or(NarrowFallback::RunnerForm)?;
     if !crate::test_runner::plain_script(text) {
-        return None;
+        return Err(NarrowFallback::RunnerForm);
     }
-    let script_words = crate::test_runner::program_words(text)?;
-    let (runner, inner) = match_direct_js_runner(pack, &script_words)?;
+    let script_words = crate::test_runner::program_words(text).ok_or(NarrowFallback::RunnerForm)?;
+    let (runner, inner) =
+        match_direct_js_runner(pack, &script_words).ok_or(NarrowFallback::RunnerForm)?;
     let dir = match inner {
         None => folder.clone(),
         Some(inner) => format!("{folder}/{}", inner.trim_start_matches("./")),
     };
-    let rendered = render_js_test_files(Some(&dir), files)?;
+    let rendered = render_js_test_files(Some(&dir), files).ok_or(NarrowFallback::Unquotable)?;
     let mut narrowed: Vec<String> = Vec::new();
     for word in program {
-        narrowed.push(crate::mutation::related::literal(&word)?);
+        narrowed.push(crate::mutation::related::literal(&word).ok_or(NarrowFallback::Unquotable)?);
     }
     narrowed.push("run".into());
-    narrowed.push(crate::mutation::related::literal(&task)?);
+    narrowed.push(crate::mutation::related::literal(&task).ok_or(NarrowFallback::Unquotable)?);
     narrowed.push(format!("--filter={name}"));
     for option in kept {
-        narrowed.push(crate::mutation::related::literal(&option)?);
+        narrowed
+            .push(crate::mutation::related::literal(&option).ok_or(NarrowFallback::Unquotable)?);
     }
     narrowed.push("--".into());
     if runner == JsTestRunner::Jest {
@@ -230,8 +309,8 @@ pub fn turbo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
     }
     narrowed.extend(rendered);
     let narrowed = narrowed.join(" ");
-    crate::command::parse(&narrowed).ok()?;
-    Some(narrowed)
+    crate::command::parse(&narrowed).map_err(|_| NarrowFallback::Unquotable)?;
+    Ok(narrowed)
 }
 
 /// The `package.json` at `relative` from `top`, when it is a plain file that the core reads.
@@ -571,22 +650,35 @@ fn script_js_test_targets(
 /// filter per module. libtest runs a test that matches any filter. When one file is a
 /// whole target, the command has no filter, so that target runs all its tests.
 pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
+    cargo_test_targets_why(top, command, files).ok()
+}
+
+fn cargo_test_targets_why(
+    top: &Path,
+    command: &str,
+    files: &[&str],
+) -> Result<String, NarrowFallback> {
+    let runner_form = || NarrowFallback::RunnerForm;
+    let file_category = || NarrowFallback::FileCategory;
     if files.is_empty() {
-        return None;
+        return Err(file_category());
     }
     let words = crate::command::words(command);
-    let (program, args) = words.split_first()?;
-    let name = Path::new(program).file_name()?.to_str()?;
+    let (program, args) = words.split_first().ok_or_else(runner_form)?;
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(runner_form)?;
     if !matches!(name, "cargo" | "cargo.exe") {
-        return None;
+        return Err(runner_form());
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let args = match args.as_slice() {
         [toolchain, "test", rest @ ..] if toolchain.starts_with('+') => rest,
         ["test", rest @ ..] => rest,
-        _ => return None,
+        _ => return Err(runner_form()),
     };
-    let selection = packages(args)?;
+    let selection = packages(args).ok_or_else(runner_form)?;
     let mut owners: Vec<String> = Vec::new();
     let mut targets: Vec<String> = Vec::new();
     let mut filters: Vec<String> = Vec::new();
@@ -598,7 +690,7 @@ pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
                 found
             }
             None => {
-                let (dir, target, module) = module_of(top, file)?;
+                let (dir, target, module) = module_of(top, file).ok_or_else(file_category)?;
                 let filter = format!("{module}::");
                 if !filters.contains(&filter) {
                     filters.push(filter);
@@ -606,14 +698,14 @@ pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
                 (dir, target)
             }
         };
-        let package = package_name(&top.join(dir).join("Cargo.toml"))?;
+        let package = package_name(&top.join(dir).join("Cargo.toml")).ok_or_else(file_category)?;
         let selected = match &selection {
             Selection::Packages(names) => names.contains(&package.as_str()),
             Selection::Workspace => true,
             Selection::Current => dir.is_empty(),
         };
         if !selected {
-            return None;
+            return Err(NarrowFallback::PackageNotSelected);
         }
         if !owners.contains(&package) {
             owners.push(package);
@@ -630,7 +722,7 @@ pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
     let mut narrowed = if only_owners {
         command.trim_end().to_string()
     } else {
-        with_packages(command, &owners)?
+        with_packages(command, &owners).ok_or(NarrowFallback::RunnerForm)?
     };
     for target in targets {
         narrowed.push_str(" --test ");
@@ -643,7 +735,7 @@ pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
             narrowed.push_str(&filter);
         }
     }
-    Some(narrowed)
+    Ok(narrowed)
 }
 
 /// `command` with its package selection replaced by one `-p <package>` per owner, at the
@@ -2416,22 +2508,50 @@ mod tests {
     fn anything_unproven_keeps_the_configured_command() {
         let top = workspace();
         let core = ["crates/core/tests/plan.rs"];
-        for command in [
-            "cargo test --offline -p demo-gate",
-            "cargo test --offline -p demo-gate -p 'demo-core'",
-            "cargo test --offline -p demo-gate -p demo-core --features \"a b\"",
-            "cargo test --offline",
-            "cargo test --offline -p demo-core --lib",
-            "cargo test --offline -p demo-core --test other",
-            "cargo test --offline -p demo-core plan_",
-            "cargo test --offline -p demo-core -- --nocapture",
-            "cargo test --offline -p 'demo-*'",
-            "cargo nextest run -p demo-core",
-            "cargo build -p demo-core",
-            "make test",
-            "",
+        for (command, reason) in [
+            (
+                "cargo test --offline -p demo-gate",
+                NarrowFallback::PackageNotSelected,
+            ),
+            (
+                "cargo test --offline -p demo-gate -p 'demo-core'",
+                NarrowFallback::RunnerForm,
+            ),
+            (
+                "cargo test --offline -p demo-gate -p demo-core --features \"a b\"",
+                NarrowFallback::RunnerForm,
+            ),
+            ("cargo test --offline", NarrowFallback::PackageNotSelected),
+            (
+                "cargo test --offline -p demo-core --lib",
+                NarrowFallback::RunnerForm,
+            ),
+            (
+                "cargo test --offline -p demo-core --test other",
+                NarrowFallback::RunnerForm,
+            ),
+            (
+                "cargo test --offline -p demo-core plan_",
+                NarrowFallback::RunnerForm,
+            ),
+            (
+                "cargo test --offline -p demo-core -- --nocapture",
+                NarrowFallback::RunnerForm,
+            ),
+            (
+                "cargo test --offline -p 'demo-*'",
+                NarrowFallback::RunnerForm,
+            ),
+            ("cargo nextest run -p demo-core", NarrowFallback::RunnerForm),
+            ("cargo build -p demo-core", NarrowFallback::RunnerForm),
+            ("make test", NarrowFallback::RunnerForm),
+            ("", NarrowFallback::RunnerForm),
         ] {
-            assert_eq!(cargo_test_targets(&top, command, &core), None, "{command}");
+            assert_eq!(
+                cargo_test_targets_why(&top, command, &core),
+                Err(reason),
+                "{command}"
+            );
         }
         for files in [
             &["crates/core/tests/support/mod.rs"][..],
@@ -2467,6 +2587,11 @@ mod tests {
             assert_eq!(
                 cargo_test_targets(&top, "cargo test --offline -p demo-core", files),
                 None,
+                "{files:?}"
+            );
+            assert_eq!(
+                cargo_test_targets_why(&top, "cargo test --offline -p demo-core", files),
+                Err(NarrowFallback::FileCategory),
                 "{files:?}"
             );
         }
@@ -2615,8 +2740,12 @@ mod tests {
             partial: vec![],
             derived: false,
         };
-        let kept = for_changed_tests(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
+        let (kept, trace) = crate::trace::recording(|| {
+            for_changed_tests(&top, &full, &["crates/core/tests/support/mod.rs".into()])
+        });
         assert_eq!(kept.command, full.command);
+        assert_eq!(trace.narrow_fallbacks, vec!["file-category"]);
+        assert!(trace.causes.contains(&"test-narrow-fallback"));
         let two = SelectedTest {
             command: "cargo test --offline -p demo-gate -p demo-core".into(),
             paths: Some(vec!["crates/core/**".into()]),
@@ -3000,6 +3129,46 @@ mod tests {
             assert_eq!(
                 turbo_test_targets(top, command, changed).as_deref(),
                 expected,
+                "{row}"
+            );
+        }
+        for (row, command, changed, reason) in [
+            (
+                "non-test data file",
+                "vitest run",
+                &["src/a.test.ts", "fixtures/data.json"][..],
+                NarrowFallback::FileCategory,
+            ),
+            (
+                "jest already has a name filter",
+                "jest -t adds",
+                &files[..1],
+                NarrowFallback::RunnerForm,
+            ),
+        ] {
+            assert_eq!(
+                js_test_targets_why(top, command, changed),
+                Err(reason),
+                "{row}"
+            );
+        }
+        for (row, command, changed, reason) in [
+            (
+                "turbo files in two packages",
+                "turbo run test --affected",
+                &["apps/web/src/page.test.ts", "apps/api/src/list.test.ts"][..],
+                NarrowFallback::NotOnePackage,
+            ),
+            (
+                "not a turbo command",
+                "pnpm run lint",
+                &["apps/api/src/list.test.ts"][..],
+                NarrowFallback::RunnerForm,
+            ),
+        ] {
+            assert_eq!(
+                turbo_test_targets_why(top, command, changed),
+                Err(reason),
                 "{row}"
             );
         }

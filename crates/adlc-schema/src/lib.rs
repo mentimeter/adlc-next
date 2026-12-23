@@ -509,6 +509,8 @@ pub const SPECS: &[Spec] = &[
             // For an `unlinked` outcome: the sections above the `---` line that changed since
             // the answer, which the approval request names.
             opt("changed", Ty::StrList),
+            // The plan warnings for this answer and the spec.
+            opt("warnings", Ty::StrList),
             // `first-done`: the baseline is saved only when it is missing, as for an agreed
             // decision that the planner wrote, and a `done` after the edit keeps it. Without
             // the field, the answer resets the baseline.
@@ -654,6 +656,11 @@ pub const SPECS: &[Spec] = &[
             // The file under `### Changes` that no check covers, or that git ignores, or the
             // evidence path that the plan names.
             opt("path", Ty::NonEmptyStr),
+            // The inferred Check for each `### Changes` file without a check link: file path to
+            // Check number, or `null` when no Check or more than one matches.
+            opt("inferred", Ty::Obj),
+            // The text under `### Test plan` in place of the fixture sentence.
+            opt("testPlan", Ty::Str),
             // Why the line that starts like the missing outcome's check line is prose.
             opt(
                 "near",
@@ -1311,6 +1318,9 @@ pub const SPECS: &[Spec] = &[
             // The record's `flakyTests` and `unrelatedTests` lists, in position order.
             opt("expectFlakyTests", Ty::List),
             opt("expectUnrelatedTests", Ty::List),
+            // The best-effort plan warnings, as run state keeps them for the record's
+            // `planWarnings` (contract §7.2, "The run record").
+            opt("planWarnings", Ty::StrList),
             // The run's `stats` section, as run state keeps it for the record. The record holds
             // it as it is, and the vector's `sha256` pins the bytes with it.
             opt("stats", Ty::Obj),

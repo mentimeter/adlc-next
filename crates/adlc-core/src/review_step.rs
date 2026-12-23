@@ -182,6 +182,7 @@ fn with_context<T>(
             may_write,
             frozen,
             changed_checks: crate::build_steps::checks_changed_after_approval(ctx),
+            plan_warnings: crate::planning::plan_warnings(ctx),
             signals: signal_ids,
             config: &config,
             provider,

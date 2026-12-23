@@ -785,6 +785,14 @@ pub struct RunState {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub unrelated_tests: BTreeMap<usize, Vec<Value>>,
+    /// The best-effort plan warnings of the approved plan, as the run record keeps them in
+    /// `planWarnings` (contract §7.2, "The run record").
+    #[serde(
+        default,
+        rename = "planWarnings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub plan_warnings: Vec<String>,
     /// The run's measurements up to its finish, as the run record keeps them in `stats`.
     /// The core takes them once, when the run first finishes (contract 7.2, "Run stats").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2425,6 +2433,7 @@ pub(crate) mod tests {
             related_tests: BTreeMap::new(),
             flaky_tests: BTreeMap::new(),
             unrelated_tests: BTreeMap::new(),
+            plan_warnings: Vec::new(),
             stats: None,
             review_level: None,
             team_review_skip: None,

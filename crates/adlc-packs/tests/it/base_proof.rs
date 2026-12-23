@@ -1417,6 +1417,8 @@ fn typescript(body: &str) -> Scenario {
 #[cfg(unix)]
 fn install(top: &Path) {
     write(top, "node_modules/dep/index.js", "module.exports = 1;\n");
+    write(top, "node_modules/.vite/cache.txt", "stale\n");
+    write(top, "node_modules/dep/.cache/y", "stale\n");
     std::fs::create_dir_all(top.join("node_modules/.bin")).unwrap();
     std::fs::create_dir_all(top.join("node_modules/@synthetic")).unwrap();
     std::os::unix::fs::symlink("../dep/index.js", top.join("node_modules/.bin/dep")).unwrap();
@@ -1442,7 +1444,7 @@ fn typescript_change(top: &Path) {
 #[test]
 fn typescript_base_proof_uses_a_copy_of_installed_dependencies() {
     let s = typescript(
-        "set -e\ntest -f node_modules/dep/index.js\ntest \"$(readlink node_modules/.bin/dep)\" = ../dep/index.js\ntest -f node_modules/.bin/dep\ntest -f node_modules/@synthetic/lib/index.ts\ntest -f packages/lib/node_modules/inner/index.js\ntest \"$(readlink node_modules/example/bin/tool)\" = ../lib/tool\ntest \"$(readlink node_modules/example/bin/alias)\" = ../lib/tool\ntest \"$(readlink node_modules/inner)\" = ../packages/lib/node_modules/inner/index.js\ntest \"$(readlink packages/lib/node_modules/dep)\" = ../../../node_modules/dep\ntest -f node_modules/inner\ntest -f packages/lib/node_modules/dep/index.js\nif test -f src/answer.test.ts; then\n  test \"$(cat node_modules/example/bin/tool)\" = tool || exit 0\n  test ! -e node_modules/.cache || exit 0\n  exit 1\nfi\ntest \"$(cat node_modules/example/bin/alias)\" = tool\nmkdir node_modules/.cache\necho run-a > node_modules/.cache/results\necho changed > node_modules/dep/index.js\necho changed > node_modules/example/bin/tool",
+        "set -e\ntest ! -e node_modules/.vite\ntest ! -e node_modules/dep/.cache\ntest -f node_modules/dep/index.js\ntest \"$(readlink node_modules/.bin/dep)\" = ../dep/index.js\ntest -f node_modules/.bin/dep\ntest -f node_modules/@synthetic/lib/index.ts\ntest -f packages/lib/node_modules/inner/index.js\ntest \"$(readlink node_modules/example/bin/tool)\" = ../lib/tool\ntest \"$(readlink node_modules/example/bin/alias)\" = ../lib/tool\ntest \"$(readlink node_modules/inner)\" = ../packages/lib/node_modules/inner/index.js\ntest \"$(readlink packages/lib/node_modules/dep)\" = ../../../node_modules/dep\ntest -f node_modules/inner\ntest -f packages/lib/node_modules/dep/index.js\nif test -f src/answer.test.ts; then\n  test \"$(cat node_modules/example/bin/tool)\" = tool || exit 0\n  test ! -e node_modules/.cache || exit 0\n  exit 1\nfi\ntest \"$(cat node_modules/example/bin/alias)\" = tool\nmkdir node_modules/.cache\necho run-a > node_modules/.cache/results\necho changed > node_modules/dep/index.js\necho changed > node_modules/example/bin/tool",
     );
     install(&s.top);
     // Absolute links into the checkout, also through another name for it and
@@ -1488,6 +1490,28 @@ fn typescript_base_proof_uses_a_copy_of_installed_dependencies() {
             .unwrap()
             .is_absolute()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_test_file_the_command_does_not_collect_is_refused_before_any_export() {
+    let s = Scenario::new("npx vitest run --affected", true);
+    write(&s.top, "src/__tests__/x.stories.ts", "export default {};\n");
+    support::commit(&s.top);
+    let packet = base_proof::proof_command(&s.top, &s.state).unwrap();
+    assert_eq!(packet.commands, vec!["npx vitest run --affected"]);
+    assert!(packet.collects.iter().any(|glob| glob == "**/*.test.ts"));
+    assert_eq!(packet.log, "output/base-proof/collect.log");
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert!(error.message.contains("npx vitest run"), "{error}");
+    assert!(
+        error.message.contains("src/__tests__/x.stories.ts"),
+        "{error}"
+    );
+    assert!(error.message.contains("collect.log"), "{error}");
+    assert!(error.message.contains("**/*.test.ts"), "{error}");
+    assert!(!s.state.join("output/base-proof/run-a.log").exists());
+    assert!(s.state.join("output/base-proof/collect.log").exists());
 }
 
 #[cfg(unix)]

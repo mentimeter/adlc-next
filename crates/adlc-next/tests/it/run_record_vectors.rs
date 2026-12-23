@@ -36,6 +36,7 @@ fn run_record_vectors_pass() {
             "relatedTests": case.value.get("relatedTests").cloned().unwrap_or(json!({})),
             "flakyTests": case.value.get("flakyTests").cloned().unwrap_or(json!({})),
             "unrelatedTests": case.value.get("unrelatedTests").cloned().unwrap_or(json!({})),
+            "planWarnings": case.value.get("planWarnings").cloned().unwrap_or(json!([])),
             "stats": case.value.get("stats"),
             "reviewLevel": case.value.get("reviewLevel"),
             "runFiles": case.value.get("runFiles").cloned().unwrap_or(json!({})),
@@ -72,6 +73,14 @@ fn run_record_vectors_pass() {
             if record.get(key) != case.value.get(expect) {
                 failures.push(format!("{}: got {key} {}", case.at(), record[key]));
             }
+        }
+        // `planWarnings` is in the record exactly when the run state holds warnings.
+        if record.get("planWarnings") != case.value.get("planWarnings") {
+            failures.push(format!(
+                "{}: got plan warnings {}",
+                case.at(),
+                record["planWarnings"]
+            ));
         }
         // `stats` is in the record exactly when the run state holds it.
         if record.get("stats") != case.value.get("stats") {
