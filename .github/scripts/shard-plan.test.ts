@@ -78,6 +78,7 @@ test("the tests of a set that shares a template land in one shard, weighed as on
 
 test("a filterset groups a shard's tests by binary", () => {
   assert.equal(filterset(["b::it x::y", "a z", "b::it w"]), "(binary_id(a) & (test(=z))) | (binary_id(b::it) & (test(=w) | test(=x::y)))");
+  assert.equal(filterset(["adlc-next::bin/adlc-next x::y"]), "(binary_id(adlc-next::bin/adlc-next) & (test(=x::y)))");
   assert.equal(filterset([]), "none()");
 });
 

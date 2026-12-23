@@ -118,7 +118,7 @@ export function filterset(tests: string[]): string {
     const binary = identity.slice(0, space);
     const name = identity.slice(space + 1);
     // Rust test names hold only these characters, so they need no escaping in a filterset.
-    if (space < 1 || !/^[\w:-]+$/.test(binary) || !/^\w+(?:::\w+)*$/.test(name)) {
+    if (space < 1 || !/^[\w:\/-]+$/.test(binary) || !/^\w+(?:::\w+)*$/.test(name)) {
       throw new Error(`Test ${JSON.stringify(identity)} has a name that shard-plan.ts cannot put in a filterset. Add escaping for it.`);
     }
     binaries.set(binary, [...(binaries.get(binary) ?? []), name]);
