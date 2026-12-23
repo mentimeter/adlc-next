@@ -8,9 +8,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::Command;
 
 /// The answer for each repository and exact ref text.
 type Kept = HashMap<(PathBuf, String), Option<String>>;
@@ -22,10 +21,6 @@ thread_local! {
     static KEPT: RefCell<Kept> = RefCell::new(HashMap::new());
     /// The kept answers of [`reuse_listing`]. They drop with the other kept answers.
     static LISTINGS: RefCell<Listings> = RefCell::new(HashMap::new());
-    /// The open ref batch of each repository. It closes at a check boundary and at the end of
-    /// the request. A ref change by this thread keeps it open: git reads each ref again for
-    /// each name.
-    static BATCHES: RefCell<HashMap<PathBuf, RefBatch>> = RefCell::new(HashMap::new());
 }
 
 /// Git subcommands that never change a ref. Any other subcommand counts as a ref change.
@@ -134,14 +129,13 @@ fn changes_refs<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> bool {
     true
 }
 
-/// Drop this thread's kept ref answers, and close its ref batches.
+/// Drop this thread's kept ref answers. The request's object batches, which also answer
+/// refs, close with the read phase in [`crate::memo`].
 pub(crate) fn clear() {
     forget();
-    // Close outside the borrow: a batch waits for its git process to end.
-    drop(BATCHES.with_borrow_mut(std::mem::take));
 }
 
-/// Drop this thread's kept ref answers, and keep its ref batches open. Use it around a ref
+/// Drop this thread's kept ref answers, and keep the object batches open. Use it around a ref
 /// change that this thread makes: the batches read each ref again for each name.
 pub(crate) fn forget() {
     KEPT.with_borrow_mut(HashMap::clear);
@@ -228,11 +222,11 @@ pub(crate) fn reuse_listing<E>(
     Ok(answer)
 }
 
-/// The object id that `git rev-parse --verify <name>` prints in `repo`, read with one
-/// `git cat-file --batch-check` that every ref read of the request shares until the next
-/// check boundary. Git reads the ref again for each name, so the batch sees each ref change,
-/// also one that this thread makes. It closes at each check boundary and at the end of the
-/// request, so a person's check never inherits it.
+/// The object id that `git rev-parse --verify <name>` prints in `repo`, read with the
+/// request's one `git cat-file --batch-command` ([`crate::memo`]), which every object and ref
+/// read of the read phase shares. Git reads the ref again for each name, so the batch sees
+/// each ref change, also one that this thread makes. It closes at each check boundary and at
+/// the end of the request, so a person's check never inherits it.
 ///
 /// `None` means that the caller runs its own `rev-parse --verify`: outside a request, for a
 /// name that the batch does not take, when the batch fails, and for each answer that is not
@@ -240,21 +234,122 @@ pub(crate) fn reuse_listing<E>(
 /// that names a missing object, where `rev-parse --verify` prints the id, so only a found
 /// object is an answer.
 pub fn batched_rev(repo: &Path, name: &str) -> Option<String> {
+    batched_ref(repo, name).flatten()
+}
+
+/// Like [`batched_rev`], but also answers that `name` names nothing: `Some(None)`. Only a
+/// peeled name, such as `HEAD^{commit}`, can name nothing in the batch's answer, because git
+/// must read its object to peel it, both in the batch and in `rev-parse --verify`.
+pub(crate) fn batched_ref(repo: &Path, name: &str) -> Option<Option<String>> {
     if !crate::memo::active() || !batchable(name) {
         return None;
     }
-    // Open the batch outside the borrow: building the reader can run git.
-    if !BATCHES.with_borrow(|batches| batches.contains_key(repo)) {
-        let batch = RefBatch::open(repo)?;
-        BATCHES.with_borrow_mut(|batches| batches.insert(repo.to_path_buf(), batch));
+    match crate::memo::ask_ref(repo, name)? {
+        crate::batch::RefAnswer::Found(oid) => Some(Some(oid)),
+        crate::batch::RefAnswer::Missing if peeled(name) => Some(None),
+        _ => None,
     }
-    let (answer, broken) = BATCHES.with_borrow_mut(|batches| {
-        let answer = batches.get_mut(repo).map(|batch| batch.ask(name));
-        let broken = matches!(answer, Some(Err(()))).then(|| batches.remove(repo));
-        (answer, broken)
-    });
-    drop(broken);
-    answer?.ok().flatten()
+}
+
+/// Environment that changes which repository, objects or refs git reads. A command that sets
+/// it, or a core that runs with it, does not take the batch's answer.
+const REPOSITORY_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_REF_PARANOIA",
+];
+
+/// The output of the git command `command` when it is a `rev-parse --verify` of one name that
+/// the request's object batch answers ([`batched_ref`]), built without a new git process.
+/// `None` means that git runs.
+///
+/// The command must read like the batch: the hardened reader's environment, which turns off
+/// replace objects, no option that names another repository, and a working folder. Then the
+/// batch reads the same refs and objects as the command, so the answer is the same. The batch
+/// reads each ref again for each name, so the answer is as live as git's own.
+///
+/// A name that names an object prints its id, as git does. A peeled name that names nothing
+/// gives exit code 1 with `--quiet` or `-q`; without them git runs, so that its error message
+/// reaches the caller.
+pub(crate) fn verify_answer(command: &Command) -> Option<std::process::Output> {
+    if !command.get_args().any(|arg| arg == "--verify") || !crate::memo::free() {
+        return None;
+    }
+    let dir = command.get_current_dir()?;
+    let mut hardened = false;
+    for (key, value) in command.get_envs() {
+        if REPOSITORY_ENV.iter().any(|name| key == OsStr::new(name)) && value.is_some() {
+            return None;
+        }
+        hardened |= key == OsStr::new("GIT_NO_REPLACE_OBJECTS") && value == Some(OsStr::new("1"));
+    }
+    if !hardened
+        || REPOSITORY_ENV
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+    {
+        return None;
+    }
+    let mut args = command.get_args().map(OsStr::to_str);
+    // Global options before the subcommand: only those that do not change ref reads.
+    loop {
+        match args.next()?? {
+            "rev-parse" => break,
+            "-c" => {
+                args.next()??;
+            }
+            "--work-tree" => {
+                args.next()??;
+            }
+            "--literal-pathspecs" | "--no-literal-pathspecs" | "--no-replace-objects" => {}
+            _ => return None,
+        }
+    }
+    let (mut verify, mut quiet, mut name) = (false, false, None);
+    let rest: Vec<&str> = args.collect::<Option<_>>()?;
+    for (index, arg) in rest.iter().enumerate() {
+        match *arg {
+            "--verify" if name.is_none() => verify = true,
+            "-q" | "--quiet" if name.is_none() => quiet = true,
+            "--end-of-options" if index + 2 == rest.len() => {}
+            arg if name.is_none() && index + 1 == rest.len() => name = Some(arg),
+            _ => return None,
+        }
+    }
+    let name = name.filter(|_| verify)?;
+    let status = |code: i32| {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        #[cfg(unix)]
+        let raw = code << 8;
+        #[cfg(windows)]
+        let raw = code as u32;
+        std::process::ExitStatus::from_raw(raw)
+    };
+    match batched_ref(dir, name)? {
+        Some(oid) => Some(std::process::Output {
+            status: status(0),
+            stdout: format!("{oid}\n").into_bytes(),
+            stderr: Vec::new(),
+        }),
+        None if quiet => Some(std::process::Output {
+            status: status(1),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        }),
+        None => None,
+    }
+}
+
+/// Whether `name` ends with `^{commit}` or `^{tree}`.
+fn peeled(name: &str) -> bool {
+    name.ends_with("^{commit}") || name.ends_with("^{tree}")
 }
 
 /// A ref name, with at most a `^{commit}` or `^{tree}` suffix, in the characters of a plain
@@ -271,65 +366,6 @@ fn batchable(name: &str) -> bool {
         && base
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
-}
-
-/// One `git cat-file --batch-check=%(objectname)` with the hardened reader.
-struct RefBatch {
-    child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
-}
-
-impl RefBatch {
-    fn open(repo: &Path) -> Option<Self> {
-        let mut child = crate::git_read_command(repo)
-            .ok()?
-            .args(["cat-file", "--batch-check=%(objectname)"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        #[cfg(test)]
-        crate::git::SPAWNS.set(crate::git::SPAWNS.get() + 1);
-        let input = child.stdin.take();
-        let output = BufReader::new(child.stdout.take()?);
-        Some(Self {
-            child,
-            input,
-            output,
-        })
-    }
-
-    /// The object id for `name`, or `None` for any other answer. An error means that the
-    /// batch can no longer answer.
-    fn ask(&mut self, name: &str) -> Result<Option<String>, ()> {
-        if !matches!(self.child.try_wait(), Ok(None)) {
-            return Err(());
-        }
-        let input = self.input.as_mut().ok_or(())?;
-        writeln!(input, "{name}")
-            .and_then(|()| input.flush())
-            .map_err(drop)?;
-        let mut line = String::new();
-        (&mut self.output)
-            .take(256)
-            .read_line(&mut line)
-            .map_err(drop)?;
-        let line = line.strip_suffix('\n').ok_or(())?;
-        Ok(crate::object_id(line).then(|| line.to_string()))
-    }
-}
-
-impl Drop for RefBatch {
-    fn drop(&mut self) {
-        // Close the input, so git ends; read what is left, so it cannot block on its output.
-        self.input.take();
-        if std::io::copy(&mut self.output, &mut std::io::sink()).is_err() {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
-    }
 }
 
 #[cfg(test)]
@@ -481,9 +517,9 @@ mod tests {
         assert_eq!(reads.get(), 8, "each request reads again");
     }
 
-    /// The open ref batches of this thread.
+    /// The open batches of this thread, which answer refs and objects.
     fn open_batches() -> usize {
-        BATCHES.with_borrow(HashMap::len)
+        crate::memo::batch_count()
     }
 
     /// The answer of a fresh `git rev-parse --verify --quiet` for `name`.
@@ -513,24 +549,33 @@ mod tests {
             format!("{}\n", "1".repeat(head.len())),
         )
         .unwrap();
-        let rows: &[(&str, bool)] = &[
-            ("HEAD", true),
-            ("refs/adlc/none", false),
-            ("refs/adlc/cert/T-1", true),
-            ("refs/adlc/none^{commit}", false),
-            ("HEAD^{commit}", true),
-            ("refs/adlc/gone", false),
-            ("HEAD^{tree}", true),
-            ("refs/adlc/cert/T-1^{commit}", true),
-            ("-HEAD", false),
-            ("HEAD@{0}", false),
-            ("HEAD~1", false),
+        // Each row: the name, whether the batch names an object, and whether the batch
+        // answers at all. A peeled name that names nothing is an answer: `rev-parse` fails too.
+        let rows: &[(&str, bool, bool)] = &[
+            ("HEAD", true, true),
+            ("refs/adlc/none", false, false),
+            ("refs/adlc/cert/T-1", true, true),
+            ("refs/adlc/none^{commit}", false, true),
+            ("refs/adlc/none^{tree}", false, true),
+            ("HEAD^{commit}", true, true),
+            ("refs/adlc/gone", false, false),
+            ("refs/adlc/gone^{commit}", false, true),
+            ("HEAD^{tree}", true, true),
+            ("refs/adlc/cert/T-1^{commit}", true, true),
+            ("-HEAD", false, false),
+            ("HEAD@{0}", false, false),
+            ("HEAD~1", false, false),
         ];
         crate::reuse_object_reads(|| {
-            for (name, answered) in rows {
+            for (name, named, answered) in rows {
                 let answer = batched_rev(top, name);
-                assert_eq!(answer.is_some(), *answered, "{name}");
+                assert_eq!(answer.is_some(), *named, "{name}");
                 if answer.is_some() {
+                    assert_eq!(answer, rev_parse(top, name), "{name}");
+                }
+                let answer = batched_ref(top, name);
+                assert_eq!(answer.is_some(), *answered, "{name}");
+                if let Some(answer) = answer {
                     assert_eq!(answer, rev_parse(top, name), "{name}");
                 }
             }

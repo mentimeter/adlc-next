@@ -278,6 +278,13 @@ pub(crate) fn active() -> bool {
     MEMO.with_borrow(|memo| memo.depth > 0)
 }
 
+/// Whether a request scope is active and its reads are free to use now. A git command that
+/// runs while the memo builds a kept answer, such as a publisher, finds the memo in use and
+/// reads without it.
+pub(crate) fn free() -> bool {
+    MEMO.with(|memo| memo.try_borrow().is_ok_and(|memo| memo.depth > 0))
+}
+
 /// Runs `write` with the open writer of `kind` for `repo`, and starts the writer at the first
 /// such write of the request. `None` outside a request, when the writer cannot start, and when
 /// `write` gets no answer; then the writer closes, and the caller runs one-shot git instead.
@@ -540,6 +547,51 @@ fn from_batch<T>(
     }))
 }
 
+/// The answer of the request's object batch for the name `name` in `repo`. It opens the batch
+/// when the read phase has none. Unlike an object read, a ref read uses the batch also under a
+/// deadline: git answers it at once. `None` outside a request, and when the batch cannot
+/// start or answer; then the batch closes, and the caller runs git.
+pub(crate) fn ask_ref(repo: &Path, name: &str) -> Option<crate::batch::RefAnswer> {
+    if !active() {
+        return None;
+    }
+    // The batch needs the object id width. Read it before the memo is borrowed.
+    let width = if MEMO.with_borrow(|memo| memo.batches.contains_key(repo)) {
+        None
+    } else {
+        Some(full_width(repo)?)
+    };
+    // Open the batch outside the borrow: building the reader can run git. A ref read of that
+    // git, while the batch opens, runs git itself.
+    if let Some(width) = width {
+        thread_local! {
+            static OPENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        struct Opening;
+        impl Drop for Opening {
+            fn drop(&mut self) {
+                OPENING.set(false);
+            }
+        }
+        if OPENING.replace(true) {
+            return None;
+        }
+        let _opening = Opening;
+        let objects = MEMO
+            .with_borrow_mut(|memo| memo.objects.entry(repo.to_path_buf()).or_default().clone());
+        let batch = crate::batch::Batch::new(repo, objects, Some(width)).ok()?;
+        MEMO.with_borrow_mut(|memo| memo.batches.insert(repo.to_path_buf(), batch));
+    }
+    let (answer, broken) = MEMO.with_borrow_mut(|memo| {
+        let answer = memo.batches.get_mut(repo)?.ref_id(name);
+        let broken = answer.is_err().then(|| memo.batches.remove(repo));
+        Some((answer.ok(), broken))
+    })?;
+    // Close a broken batch outside the borrow: it waits for its git process to end.
+    drop(broken);
+    answer
+}
+
 pub(crate) fn key(repo: &Path, args: &[&str], input: &[u8]) -> Option<Key> {
     if !input.is_empty() || !MEMO.with_borrow(|memo| memo.depth > 0) {
         return None;
@@ -745,7 +797,7 @@ pub(crate) fn insert_diff(key: DiffKey, bytes: Vec<u8>) {
 }
 
 /// The raw diff of two committed trees, as `adlc_signals::diff_between` reads it.
-const TREE_DIFF: [&str; 8] = [
+pub(crate) const TREE_DIFF: [&str; 8] = [
     "diff",
     "--no-ext-diff",
     "--no-textconv",
@@ -1305,7 +1357,7 @@ mod tests {
         let repo = crate::git::fixtures::Repo::empty();
         let oid = "a".repeat(40);
         let spec = format!("{oid}:.adlc/config.json");
-        let rows: [(&str, &[&str], bool); 15] = [
+        let rows: [(&str, &[&str], bool); 14] = [
             ("blob at a path", &["cat-file", "blob", &spec], true),
             ("show of a path", &["show", &spec], true),
             (
@@ -1362,11 +1414,6 @@ mod tests {
                 false,
             ),
             (
-                "object format",
-                &["rev-parse", "--show-object-format"],
-                true,
-            ),
-            (
                 "object folder",
                 &[
                     "rev-parse",
@@ -1388,6 +1435,14 @@ mod tests {
                 assert_eq!(!ran(&repo.0, args), kept, "{name}");
             });
         }
+        // The object format that the request knows answers without git, the first time too.
+        reuse_object_reads(|| {
+            let args = ["rev-parse", "--show-object-format"];
+            assert!(
+                !ran(&repo.0, &args) && !ran(&repo.0, &args),
+                "object format"
+            );
+        });
     }
 
     /// The empty tree id needs no git start in a request, and it is the id that git

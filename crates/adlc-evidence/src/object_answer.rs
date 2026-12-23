@@ -4,7 +4,8 @@
 //! [`crate::reuse_object_output`] keeps reads whose output depends only on objects that
 //! they name by full id. Most such reads can also be answered from the request's one
 //! `git cat-file --batch`, without a new git process: a blob or commit, the type of an
-//! object, an entry at a path, a tree listing and a peeled tree or commit id. This module
+//! object, an entry at a path, a tree listing, the raw diff of two trees, the object format
+//! and a peeled tree or commit id. This module
 //! builds git's exact output for those reads. Every read that it does not fully
 //! understand, such as an unusual tree entry mode, a tag to peel or list, a missing object,
 //! a path through a submodule or a deep recursive listing, gets `None`, and the caller runs
@@ -49,6 +50,18 @@ pub(crate) fn answer(repo: &Path, args: &[&str], width: usize) -> Option<Vec<u8>
     }
     let objects = Objects { repo, width };
     match read {
+        // No request changes the object format of a repository.
+        ["rev-parse", "--show-object-format"] => Some(
+            match width {
+                40 => "sha1\n",
+                64 => "sha256\n",
+                _ => return None,
+            }
+            .into(),
+        ),
+        [diff @ .., from, to, "--"] if *diff == crate::memo::TREE_DIFF => {
+            objects.tree_diff(from, to)
+        }
         ["cat-file", kind @ ("blob" | "commit"), spec] => {
             let (actual, bytes) = objects.resolve(spec)?;
             (actual == *kind).then_some(bytes)
@@ -65,8 +78,10 @@ pub(crate) fn answer(repo: &Path, args: &[&str], width: usize) -> Option<Vec<u8>
         ["rev-parse", "--verify", spec]
         | ["rev-parse", "--verify", "--end-of-options", spec]
         | ["rev-parse", spec] => objects.peel(spec),
-        ["ls-tree", options @ .., oid, "--", path] => objects.entry(options, oid, path),
-        ["ls-tree", options @ .., oid] => objects.listing(options, oid),
+        ["ls-tree", options @ .., oid, "--", path] => {
+            objects.entry(without_end(options), oid, path)
+        }
+        ["ls-tree", options @ .., oid] => objects.listing(without_end(options), oid),
         _ => None,
     }
 }
@@ -236,6 +251,106 @@ impl Objects<'_> {
         Some(out)
     }
 
+    /// `git diff --raw --no-abbrev -z --no-renames <from> <to> --` of two trees or commits:
+    /// each changed path that is not a tree, in git's order, with `A`, `D` or `M`. A change of
+    /// type, a tree that is not sorted as git writes it, or more than [`MAX_TREES`] trees on
+    /// both sides gets `None`, and git prints it.
+    fn tree_diff(&self, from: &str, to: &str) -> Option<Vec<u8>> {
+        let (_, old) = self.tree(from)?;
+        let (_, new) = self.tree(to)?;
+        let mut out = Vec::new();
+        let mut trees = 2;
+        self.diff_trees(&mut out, &mut trees, b"", Some(&old), Some(&new))?;
+        Some(out)
+    }
+
+    /// The raw diff lines of the trees `old` and `new` at `prefix`. `None` on one side is
+    /// a tree that the other side adds or deletes.
+    fn diff_trees(
+        &self,
+        out: &mut Vec<u8>,
+        trees: &mut usize,
+        prefix: &[u8],
+        old: Option<&[u8]>,
+        new: Option<&[u8]>,
+    ) -> Option<()> {
+        let sorted = |tree: Option<&[u8]>| -> Option<Vec<(Vec<u8>, Entry)>> {
+            let Some(tree) = tree else {
+                return Some(Vec::new());
+            };
+            let keyed: Vec<_> = entries(tree, self.width)?
+                .into_iter()
+                .map(|entry| (sort_key(&entry), entry))
+                .collect();
+            // Git writes the entries of a tree in this order; another order takes git.
+            keyed
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0)
+                .then_some(keyed)
+        };
+        let mut old = sorted(old)?.into_iter().peekable();
+        let mut new = sorted(new)?.into_iter().peekable();
+        loop {
+            let order = match (old.peek(), new.peek()) {
+                (None, None) => return Some(()),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some((a, _)), Some((b, _))) => a.cmp(b),
+            };
+            let (a, b) = match order {
+                std::cmp::Ordering::Less => (old.next().map(|(_, e)| e), None),
+                std::cmp::Ordering::Greater => (None, new.next().map(|(_, e)| e)),
+                std::cmp::Ordering::Equal => {
+                    (old.next().map(|(_, e)| e), new.next().map(|(_, e)| e))
+                }
+            };
+            let entry = a.as_ref().or(b.as_ref())?;
+            let mut path = prefix.to_vec();
+            path.extend_from_slice(&entry.name);
+            if entry.kind == "tree" {
+                if let (Some(a), Some(b)) = (&a, &b)
+                    && a.oid == b.oid
+                {
+                    continue;
+                }
+                let mut read = |entry: &Option<Entry>| -> Option<Option<Vec<u8>>> {
+                    let Some(entry) = entry else {
+                        return Some(None);
+                    };
+                    *trees += 1;
+                    if *trees > MAX_TREES {
+                        return None;
+                    }
+                    let (kind, bytes) = self.read(&entry.oid)?;
+                    (kind == "tree").then_some(Some(bytes))
+                };
+                let (a, b) = (read(&a)?, read(&b)?);
+                path.push(b'/');
+                self.diff_trees(out, trees, &path, a.as_deref(), b.as_deref())?;
+                continue;
+            }
+            let zero_id = "0".repeat(self.width);
+            let side = |entry: &Option<Entry>| match entry {
+                Some(entry) => (entry.mode, entry.oid.clone()),
+                None => ("000000", zero_id.clone()),
+            };
+            let ((old_mode, old_id), (new_mode, new_id)) = (side(&a), side(&b));
+            let status = match (&a, &b) {
+                (None, _) => 'A',
+                (_, None) => 'D',
+                _ if old_mode == new_mode && old_id == new_id => continue,
+                _ if file_type(old_mode) != file_type(new_mode) => return None,
+                _ => 'M',
+            };
+            out.extend_from_slice(
+                format!(":{old_mode} {new_mode} {old_id} {new_id} {status}").as_bytes(),
+            );
+            out.push(0);
+            out.extend_from_slice(&path);
+            out.push(0);
+        }
+    }
+
     /// One line of `git ls-tree -z`: `<mode> <type> <id>[ <size>]\t<path>\0`, or the path
     /// alone with `--name-only`.
     fn print(
@@ -269,6 +384,32 @@ impl Objects<'_> {
         out.extend_from_slice(path);
         out.push(0);
         Some(())
+    }
+}
+
+/// `options` without a last `--end-of-options`, which only marks the object id after it as
+/// no option.
+fn without_end<'a, 'b>(options: &'a [&'b str]) -> &'a [&'b str] {
+    options
+        .strip_suffix(&["--end-of-options"])
+        .unwrap_or(options)
+}
+
+/// The name by which git sorts a tree entry: a tree sorts as if its name ends with `/`.
+fn sort_key(entry: &Entry) -> Vec<u8> {
+    let mut key = entry.name.clone();
+    if entry.kind == "tree" {
+        key.push(b'/');
+    }
+    key
+}
+
+/// The kind of file that a mode names, as git compares two modes for a change of type.
+fn file_type(mode: &str) -> &'static str {
+    match mode {
+        "100644" | "100755" => "file",
+        "120000" => "link",
+        _ => "other",
     }
 }
 
@@ -396,6 +537,38 @@ mod tests {
         ];
         let broken = fixtures::git_bytes(&repo.0, &args, broken.as_bytes());
         let broken = String::from_utf8(broken).unwrap().trim().to_string();
+        // A later commit for the tree diffs: a change, a mode change, a deleted folder, a
+        // file that becomes a folder and a new folder, so git's order of names counts.
+        put(&repo.0, "a/b.txt", "synthetic b changed\n");
+        fixtures::git(&repo.0, &["update-index", "--chmod=-x", "tools/run.sh"]);
+        std::fs::remove_dir_all(repo.0.join("a/b/c")).unwrap();
+        std::fs::remove_file(repo.0.join("empty.txt")).unwrap();
+        put(&repo.0, "empty.txt/inner.txt", "synthetic inner\n");
+        put(&repo.0, "empty.txt.more", "synthetic more\n");
+        put(&repo.0, "x/y/z.txt", "synthetic z\n");
+        fixtures::git(&repo.0, &["add", "-A"]);
+        fixtures::git(&repo.0, &["commit", "-q", "-m", "synthetic later"]);
+        let later_head = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        let later_tree = fixtures::git(&repo.0, &["rev-parse", "HEAD^{tree}"]);
+        // A file that becomes a link is a change of type, which git prints.
+        let typed = {
+            #[cfg(unix)]
+            {
+                std::fs::remove_file(repo.0.join("a/b.txt")).unwrap();
+                std::os::unix::fs::symlink("../x/y/z.txt", repo.0.join("a/b.txt")).unwrap();
+                fixtures::git(&repo.0, &["add", "-A"]);
+                fixtures::git(&repo.0, &["commit", "-q", "-m", "synthetic link"]);
+            }
+            fixtures::git(&repo.0, &["rev-parse", "HEAD"])
+        };
+        let tree_diff = |from: &str, to: &str| -> Vec<String> {
+            let mut row: Vec<String> = crate::memo::TREE_DIFF
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            row.extend([from.to_string(), to.to_string(), "--".to_string()]);
+            row
+        };
         let missing = "0".repeat(head.len());
         let spec = |path: &str| format!("{head}:{path}");
         let rows = |rows: Vec<Vec<&str>>| -> Vec<Vec<String>> {
@@ -436,6 +609,24 @@ mod tests {
             vec!["ls-tree", "-l", "-z", &head, "--", "missing/file"],
             vec!["ls-tree", "-z", &head, "--", "a/missing"],
             vec!["--literal-pathspecs", "ls-tree", "-z", &head, "--", "*.txt"],
+            vec![
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--end-of-options",
+                &head,
+            ],
+            vec!["ls-tree", "-z", "--end-of-options", &head, "--", "a/b.txt"],
+            vec!["rev-parse", "--show-object-format"],
+        ]);
+        let mut answered = answered;
+        answered.extend([
+            tree_diff(&first, &head),
+            tree_diff(&head, &later_head),
+            tree_diff(&later_head, &first),
+            tree_diff(&tree, &later_tree),
+            tree_diff(&head, &head),
         ]);
         let unusual = rows(vec![
             // The wrong type, a missing object and a missing path are git's errors.
@@ -465,6 +656,11 @@ mod tests {
             vec!["ls-tree", "-r", "-l", "-z", &head],
             vec!["ls-tree", "-z", &blob],
         ]);
+        let mut unusual = unusual;
+        #[cfg(unix)]
+        unusual.push(tree_diff(&later_head, &typed));
+        unusual.push(tree_diff(&blob, &head));
+        let _ = &typed;
         // The gate's view: a bare git folder that reads the checkout's objects through its
         // alternates. It prints the same bytes as the checkout.
         let bare = repo.0.join(".git/view.git");

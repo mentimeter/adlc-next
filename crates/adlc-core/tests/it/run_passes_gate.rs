@@ -2556,7 +2556,7 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
             .iter()
             .map(|v| v.as_str().unwrap())
             .collect();
-        if args.ends_with(&["cat-file", "--batch"]) {
+        if args.ends_with(&["cat-file", "--batch-command"]) {
             open += 1;
         }
         if args.last() == Some(&"--version") {

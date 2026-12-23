@@ -1,4 +1,4 @@
-//! One framed object reader per repository in a request scope.
+//! One framed object and ref reader per repository in a request scope.
 use crate::Error;
 use std::{
     cell::RefCell,
@@ -66,6 +66,17 @@ thread_local! {
     static GRACEFUL_CLOSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The batch's answer for a name.
+#[derive(Debug, PartialEq)]
+pub(crate) enum RefAnswer {
+    /// The name resolves to an object in the object store.
+    Found(String),
+    /// The name resolves to nothing, or to an object that is not in the object store.
+    Missing,
+    /// Any other answer, such as an ambiguous short id.
+    Other,
+}
+
 pub(crate) struct Batch {
     child: Child,
     input: Option<ChildStdin>,
@@ -85,12 +96,14 @@ impl Batch {
         let oid_width =
             oid_width.ok_or_else(|| failure("cannot determine repository object format"))?;
         let mut child = crate::git_read_command(repo)?
-            .args(["cat-file", "--batch"])
+            .args(["cat-file", "--batch-command"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(failure)?;
+        #[cfg(test)]
+        crate::git::SPAWNS.set(crate::git::SPAWNS.get() + 1);
         let input = child.stdin.take();
         let output = BufReader::new(child.stdout.take().expect("piped batch output"));
         Ok(Self {
@@ -173,13 +186,48 @@ impl Batch {
             return Err(failure("batch process exited before the object request"));
         }
         trace(serde_json::json!({"event":"adlc_batch_request", "oid":oid}));
-        writeln!(self.input.as_mut().expect("open batch input"), "{oid}").map_err(failure)?;
+        writeln!(
+            self.input.as_mut().expect("open batch input"),
+            "contents {oid}"
+        )
+        .map_err(failure)?;
         self.input
             .as_mut()
             .expect("open batch input")
             .flush()
             .map_err(failure)?;
         Ok(())
+    }
+
+    /// The object id that `name` names, as git resolves it now: git reads the ref again for
+    /// each name, so the answer sees every ref change, also one by this thread. An error
+    /// means that the batch can no longer answer.
+    pub(crate) fn ref_id(&mut self, name: &str) -> Result<RefAnswer, ()> {
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return Err(());
+        }
+        let input = self.input.as_mut().ok_or(())?;
+        writeln!(input, "info {name}")
+            .and_then(|()| input.flush())
+            .map_err(drop)?;
+        let mut line = String::new();
+        (&mut self.output)
+            .take(512)
+            .read_line(&mut line)
+            .map_err(drop)?;
+        let line = line.strip_suffix('\n').ok_or(())?;
+        if line.strip_suffix(" missing") == Some(name) {
+            return Ok(RefAnswer::Missing);
+        }
+        if line.strip_suffix(" ambiguous") == Some(name) {
+            return Ok(RefAnswer::Other);
+        }
+        match line.split(' ').collect::<Vec<_>>().as_slice() {
+            [oid, _, size] if crate::object_id(oid) && size.parse::<u64>().is_ok() => {
+                Ok(RefAnswer::Found((*oid).to_string()))
+            }
+            _ => Err(()),
+        }
     }
 
     /// The message bytes of the commit `oid` when git prints them as they are stored, given
@@ -382,7 +430,7 @@ mod tests {
             crate::memo::full_width(&repo.0),
         )
         .unwrap();
-        writeln!(batch.input.as_mut().unwrap(), "{}", oid.trim()).unwrap();
+        writeln!(batch.input.as_mut().unwrap(), "contents {}", oid.trim()).unwrap();
         batch.input.as_mut().unwrap().flush().unwrap();
         GRACEFUL_CLOSES.set(0);
         drop(batch);
