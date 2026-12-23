@@ -547,7 +547,26 @@ fn archive_path_links_are_refused_before_request_and_click() {
     assert!(failures.is_empty(), "accepted links: {failures:#?}");
 }
 
-#[cfg(unix)]
+/// Whether `pid` waits for a `flock` on the file with `inode`. Linux lists each blocked
+/// request in `/proc/locks` with `->` before the lock type.
+#[cfg(target_os = "linux")]
+fn waits_on_lock(pid: u32, inode: u64) -> bool {
+    std::fs::read_to_string("/proc/locks")
+        .unwrap()
+        .lines()
+        .any(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            fields.get(1) == Some(&"->")
+                && fields.get(2) == Some(&"FLOCK")
+                && fields.get(5) == Some(&pid.to_string().as_str())
+                && fields
+                    .get(6)
+                    .and_then(|file| file.rsplit(':').next())
+                    .is_some_and(|ino| ino == inode.to_string())
+        })
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn archive_refuses_directory_swapped_while_waiting_for_run_lock() {
     use std::{
@@ -585,18 +604,14 @@ fn archive_refuses_directory_swapped_while_waiting_for_run_lock() {
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, archive this run"},"nonces":[prompt["forward"]]}).to_string().as_bytes()).unwrap();
-    let confirmation_lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(model.repo.join(".git/adlc-next/confirmations/state.lock"))
-        .unwrap();
+    // The child reads the folder identities before it waits for the run lock. A blocked
+    // request of the child on this lock file proves that the read happened before the swap.
+    let lock_inode = {
+        use std::os::unix::fs::MetadataExt;
+        run_lock.metadata().unwrap().ino()
+    };
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match confirmation_lock.try_lock() {
-            Err(std::fs::TryLockError::WouldBlock) => break,
-            Ok(()) => confirmation_lock.unlock().unwrap(),
-            Err(error) => panic!("confirmation lock: {error}"),
-        }
+    while !waits_on_lock(child.id(), lock_inode) {
         if Instant::now() >= deadline {
             child.kill().unwrap();
             child.wait().unwrap();
@@ -614,7 +629,12 @@ fn archive_refuses_directory_swapped_while_waiting_for_run_lock() {
         replacement.join("state.json"),
     )
     .unwrap();
-    std::fs::write(replacement.join("state.lock"), "").unwrap();
+    // The same lock file in the new folder: only the folder identity shows the swap.
+    std::fs::hard_link(
+        original.join(&run).join("state.lock"),
+        replacement.join("state.lock"),
+    )
+    .unwrap();
     drop(run_lock);
     let output = child.wait_with_output().unwrap();
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
