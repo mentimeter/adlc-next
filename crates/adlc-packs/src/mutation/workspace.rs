@@ -843,6 +843,7 @@ mod tests {
     /// only when no package has that exact name.
     #[test]
     fn pnpm_folder_prefers_the_exact_package_name() {
+        // scratch: allow: this unit test removes its own folder at the end.
         let base = std::env::temp_dir().join(format!("adlc-pnpm-filter-{}", std::process::id()));
         for (name, packages, expected) in [
             (
