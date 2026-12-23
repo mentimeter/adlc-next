@@ -2270,6 +2270,16 @@ impl Reruns {
     /// Rust files that define a function of its name, so a name it shares with a frozen or
     /// changed test makes it one of the run's own tests.
     fn kind_of(&self, ctx: &Ctx, test: &crate::test_targets::FailedTest) -> (bool, bool) {
+        // A Vitest name `<file> > <suite> > <test>` is the run's by its file.
+        if let Some((file, _)) = test.name.split_once(" > ") {
+            let file = file.trim();
+            let own = |files: &[String]| {
+                files
+                    .iter()
+                    .any(|own| own == file || own.ends_with(&format!("/{file}")))
+            };
+            return (own(&self.frozen_files), own(&self.changed_files));
+        }
         if let Some(target) = test.integration_target() {
             return (
                 self.frozen.contains(target)
@@ -2300,6 +2310,9 @@ impl Reruns {
         };
         if !matches!(check.source, CheckSource::Test { .. }) {
             return Rerun::None;
+        }
+        if !crate::command::is_cargo_command(&check.command) {
+            return self.attempt_js(ctx, step, check, ran, exit);
         }
         if !self.unsure.is_empty() {
             return Rerun::None;
@@ -2357,6 +2370,129 @@ impl Reruns {
             )),
             Err(error) => Rerun::Failed(format!(
                 "The rerun of only the failed test files (`{command}`) did not run, so this counts as a real failure: {error}"
+            )),
+        }
+    }
+
+    /// Whether `file`, as a test runner names it, can be one of the run's test files. A runner
+    /// can name a file from its own root, such as a package folder, so a run file whose path
+    /// ends with `file` counts too.
+    fn own_js_file(&self, ctx: &Ctx, file: &str) -> bool {
+        let test = crate::test_targets::FailedTest {
+            target: file.to_owned(),
+            name: format!("{file} > "),
+        };
+        self.kind_of(ctx, &test) != (false, false)
+    }
+
+    /// Rerun a failed Vitest, Jest or task-runner test command once (contract §6, "`build`: a
+    /// failed test command"). The core must name each failed test from the Vitest failure
+    /// headers, and the Vitest summaries must count exactly those. No failed test may be in a
+    /// test file of the run. A direct or plain-script `vitest run` or `jest` command reruns only
+    /// the failed test files, with fewer workers. Any other command runs once more as
+    /// configured, and must pass as a whole.
+    fn attempt_js(
+        &self,
+        ctx: &Ctx,
+        step: &str,
+        check: &CheckCommand,
+        ran: &command::Ran,
+        exit: i32,
+    ) -> Rerun {
+        // A process that outlived the command can write below the runner's last line.
+        if ran.late_output {
+            return Rerun::None;
+        }
+        let output = saved_output(ctx, step, &check.id, ran);
+        let names = crate::failed_tests::names_of(&check.command, &output);
+        let files: Vec<&str> = names
+            .iter()
+            .filter_map(|name| name.split_once(" > ").map(|(file, _)| file.trim()))
+            .collect();
+        if names.is_empty()
+            || files.len() != names.len()
+            || crate::failed_tests::vitest_failed_count(&output) != Some(names.len())
+            || files.iter().any(|file| self.own_js_file(ctx, file))
+        {
+            return Rerun::None;
+        }
+        let mut unique: Vec<&str> = Vec::new();
+        for file in &files {
+            if !unique.contains(file) {
+                unique.push(file);
+            }
+        }
+        // A runner names files from its own root. Only files that exist from the repository
+        // top can narrow the command.
+        let narrow: Vec<&str> = if unique.iter().all(|file| ctx.top.join(file).is_file()) {
+            unique
+        } else {
+            Vec::new()
+        };
+        let (command, narrowed) = crate::test_targets::js_failed_rerun(
+            ctx.top,
+            &check.command,
+            &narrow,
+            crate::test_targets::fewer_test_threads(),
+        );
+        let (results, ask) = match &check.source {
+            CheckSource::Test { results, ask } => (results.clone(), ask.clone()),
+            _ => (None, None),
+        };
+        let rerun = if narrowed {
+            CheckCommand {
+                id: format!("{}-rerun", check.id),
+                label: format!("{} (rerun of the failed test files)", check.label),
+                command: command.clone(),
+                // The rerun covers no frozen test, so the first run's results still prove them.
+                source: CheckSource::Test {
+                    results: None,
+                    ask: None,
+                },
+            }
+        } else {
+            // The whole run writes the results that prove the frozen tests afresh.
+            if let Some(path) = &results
+                && let Err(error) = std::fs::remove_file(path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Rerun::Failed(format!(
+                    "The core cannot remove the first run's test results file before it runs the test command once more: {error}. This counts as a real failure."
+                ));
+            }
+            CheckCommand {
+                id: format!("{}-full", check.id),
+                label: format!("{} (whole command once more)", check.label),
+                command: command.clone(),
+                source: CheckSource::Test { results, ask },
+            }
+        };
+        let first_log = flaky_log(ctx, step, &check.id, ran);
+        match rerun.run(ctx, step) {
+            Ok(second) if second.passed() => {
+                let mut failed = names.clone();
+                failed.sort();
+                failed.dedup();
+                let rerun_log = flaky_log(ctx, step, &rerun.id, &second);
+                let whole = (!narrowed).then(|| (rerun.id.clone(), second));
+                Rerun::Passed(Box::new((
+                    adlc_evidence::FlakyRerun {
+                        command: check.command.clone(),
+                        exit,
+                        failed,
+                        rerun: command,
+                        first_log,
+                        rerun_log,
+                    },
+                    whole,
+                )))
+            }
+            Ok(second) => Rerun::Failed(format!(
+                "The rerun (`{command}`) failed too, so this is a real failure.\n{}",
+                shown_output(ctx, step, &rerun, &second)
+            )),
+            Err(error) => Rerun::Failed(format!(
+                "The rerun (`{command}`) did not run, so this counts as a real failure: {error}"
             )),
         }
     }
@@ -2564,6 +2700,16 @@ fn output_of(ctx: &Ctx, step: &str, id: &str, ran: &command::Ran) -> String {
             || ran.tail.clone(),
             |bytes| String::from_utf8_lossy(&bytes).into_owned(),
         )
+}
+
+/// The saved log of command `id`, with the kept end of a long test output, for the
+/// failed-test record (contract §6, "The failed tests of a step"). Its tail when the log is
+/// missing.
+fn saved_output(ctx: &Ctx, step: &str, id: &str, ran: &command::Ran) -> String {
+    std::fs::read(log_path(ctx, step, id)).map_or_else(
+        |_| ran.tail.clone(),
+        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+    )
 }
 
 /// Whether one of the Rust `files` defines a function named `function`. A file that exists
@@ -2851,7 +2997,7 @@ fn run_checks_with(
                     failed_tests.push(crate::failed_tests::Failed::of(
                         command,
                         &exit,
-                        &full_output(ctx, step, &check, &ran),
+                        &saved_output(ctx, step, &check.id, &ran),
                     ));
                 }
                 let mut failure = format!(

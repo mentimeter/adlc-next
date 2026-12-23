@@ -149,6 +149,9 @@ fn failure_blocks(output: &str) -> Option<BTreeMap<(String, String), Vec<String>
 /// It accepts plain commands (§11.1, "Rerun of failed tests by name") and commands with a
 /// target, a name filter or `--`, such as `cargo test --offline -p core --test it`.
 pub fn report(command: &str, output: &str, roots: &[String]) -> Option<Vec<BaseFailedTest>> {
+    if !command::is_cargo_command(command) {
+        return vitest_report(output, roots);
+    }
     let found = test_targets::cargo_failed_tests(command, output)
         .or_else(|| test_targets::cargo_identified_failed_tests(command, output))?;
     if !test_targets::identified_output_agrees(output, &found)
@@ -167,6 +170,55 @@ pub fn report(command: &str, output: &str, roots: &[String]) -> Option<Vec<BaseF
         tests.push(BaseFailedTest {
             target: test.target.clone(),
             name: test.name.clone(),
+            lines,
+        });
+    }
+    tests.sort();
+    tests
+        .windows(2)
+        .all(|pair| (&pair[0].target, &pair[0].name) != (&pair[1].target, &pair[1].name))
+        .then_some(tests)
+}
+
+/// The failed tests of a Vitest report, with their normalized failure lines, sorted by file
+/// and name. Each failed test has a failure header `FAIL  <file> > <suite> > <test>`
+/// ([`crate::failed_tests::vitest_name`]). Its failure lines run up to the next header, the
+/// next `⎯` rule or the summary. The target of a test is its file. `None` when the Vitest
+/// summaries count other failed tests, when a test is named twice, or when a failed test has
+/// no failure lines.
+pub fn vitest_report(output: &str, roots: &[String]) -> Option<Vec<BaseFailedTest>> {
+    let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
+    let mut open = false;
+    for line in crate::steps::strip_colors(output).lines() {
+        let line = line.trim_end();
+        if let Some(name) = crate::failed_tests::vitest_name(line) {
+            blocks.push((name.to_owned(), Vec::new()));
+            open = true;
+            continue;
+        }
+        let plain = line.trim_start();
+        if plain.starts_with('⎯') || plain.starts_with("Test Files ") || plain.starts_with("Tests ")
+        {
+            open = false;
+            continue;
+        }
+        if open && let Some((_, lines)) = blocks.last_mut() {
+            lines.push(line.to_owned());
+        }
+    }
+    if blocks.is_empty() || crate::failed_tests::vitest_failed_count(output) != Some(blocks.len()) {
+        return None;
+    }
+    let mut tests = Vec::new();
+    for (name, block) in blocks {
+        let lines = crate::static_base::failure_lines(&block.join("\n"), roots);
+        if lines.is_empty() {
+            return None;
+        }
+        let (file, _) = name.split_once(" > ")?;
+        tests.push(BaseFailedTest {
+            target: file.trim().to_owned(),
+            name,
             lines,
         });
     }
@@ -668,8 +720,53 @@ mod tests {
             "    red_on_base\n\n",
             "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
         );
+        // A Vitest report: each failure header and its failure lines, then the summary.
+        let vitest = concat!(
+            " ❯ src/a.test.ts (2 tests | 1 failed) 4ms\n",
+            "   × math > adds 2ms\n",
+            "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯\n\n",
+            " FAIL  src/a.test.ts > math > adds\n",
+            "AssertionError: expected 2 to be 3\n",
+            " ❯ src/a.test.ts:5:17\n\n",
+            "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\n\n",
+            " Test Files  1 failed (1)\n",
+            "      Tests  1 failed | 1 passed (2)\n",
+        );
+        let vitest_turbo = vitest
+            .lines()
+            .map(|line| format!("web:test: {line}\n"))
+            .collect::<String>();
+        let vitest_more = vitest.replace("Tests  1 failed", "Tests  2 failed");
+        let vitest_no_lines = vitest.replace(
+            "AssertionError: expected 2 to be 3\n ❯ src/a.test.ts:5:17\n",
+            "",
+        );
         // (case, command, output, expected tests as `target name`)
-        let rows: [(&str, &str, &str, Option<&[&str]>); 10] = [
+        let rows: [(&str, &str, &str, Option<&[&str]>); 14] = [
+            (
+                "a vitest report",
+                "pnpm vitest run",
+                vitest,
+                Some(&["src/a.test.ts src/a.test.ts > math > adds"]),
+            ),
+            (
+                "a vitest report with a turbo prefix",
+                "pnpm run test:affected",
+                &vitest_turbo,
+                Some(&["src/a.test.ts src/a.test.ts > math > adds"]),
+            ),
+            (
+                "a vitest summary that counts another failed test",
+                "pnpm vitest run",
+                &vitest_more,
+                None,
+            ),
+            (
+                "a vitest failure without its lines",
+                "pnpm vitest run",
+                &vitest_no_lines,
+                None,
+            ),
             (
                 "a broad command with one package and one target",
                 "cargo test --offline -p core --test it",

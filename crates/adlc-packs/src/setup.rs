@@ -664,15 +664,24 @@ fn failed_tests(text: &str) -> Vec<String> {
 pub(crate) struct RunTests(std::collections::BTreeSet<String>);
 
 impl RunTests {
-    /// The function names in `files`, relative to `top`. A file that cannot be read adds none.
+    /// The function names in `files`, relative to `top`, and the paths of `files`. A file that
+    /// cannot be read adds no function name.
     pub(crate) fn read(top: &Path, files: &[String]) -> Self {
         let mut names = std::collections::BTreeSet::new();
         for file in files {
+            names.insert(file.clone());
             if let Ok(text) = fs::read_to_string(top.join(file)) {
                 names.extend(fn_names(&text));
             }
         }
         Self(names)
+    }
+
+    /// Whether `name` is a Vitest test name `<file> > <suite> > <test>` whose file is a run
+    /// file. `None` for any other name.
+    fn vitest_file(&self, name: &str) -> Option<bool> {
+        let (file, _) = name.split_once(" > ")?;
+        Some(self.0.contains(file.trim()))
     }
 
     pub(crate) fn from_names<I: IntoIterator<Item = String>>(names: I) -> Self {
@@ -681,6 +690,9 @@ impl RunTests {
 
     /// Whether the libtest name `name`, such as `module::case - should panic`, is a run test.
     fn has(&self, name: &str) -> bool {
+        if let Some(run) = self.vitest_file(name) {
+            return run;
+        }
         let name = name.split(" - ").next().unwrap_or(name);
         let last = name.rsplit("::").next().unwrap_or(name).trim();
         self.0.contains(last)
@@ -696,6 +708,9 @@ impl RunTests {
     /// part `tests` marks a unit test module such as `config::tests::parse`, where the
     /// first part is a module, so then the first part does not count.
     pub(crate) fn named_in(&self, name: &str) -> bool {
+        if let Some(run) = self.vitest_file(name) {
+            return run;
+        }
         let name = name.split(" - ").next().unwrap_or(name);
         let parts: Vec<&str> = name.split("::").map(str::trim).collect();
         parts

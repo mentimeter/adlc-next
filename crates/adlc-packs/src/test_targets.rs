@@ -78,6 +78,104 @@ pub fn js_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<Stri
     script_js_test_targets(top, file_pack, command, files)
 }
 
+/// Whether `word` sets the worker limit of a Vitest or Jest run, or runs its files in one
+/// worker.
+fn sets_js_workers(word: &str) -> bool {
+    matches!(
+        word,
+        "--maxWorkers" | "-w" | "--runInBand" | "-i" | "--no-file-parallelism" | "--maxThreads"
+    ) || ["--maxWorkers=", "--maxThreads=", "--fileParallelism="]
+        .iter()
+        .any(|prefix| word.starts_with(prefix))
+}
+
+/// `command` with `--maxWorkers=<workers>` once, for a direct or plain-script `vitest run` or
+/// `jest` command, such as the rerun of its failed test files (contract §6, "`build`: a failed
+/// test command"). A command or script that already sets a worker limit keeps its text. `None`
+/// for any other command, such as a task runner: it reruns as configured.
+pub fn js_fewer_workers(top: &Path, command: &str, workers: usize) -> Option<String> {
+    let pack = crate::manifest::builtin()
+        .ok()?
+        .iter()
+        .find(|pack| pack.id == "typescript")?;
+    let limit = format!("--maxWorkers={workers}");
+    let words = crate::command::words(command);
+    let keeps = |runner: &[adlc_ticket::program::Word]| {
+        runner.iter().any(|word| sets_js_workers(&word.text))
+            || words.iter().any(|word| sets_js_workers(word))
+    };
+    let trimmed = command.trim_end();
+    if let Some(args) = crate::test_runner::program_words(command)
+        && match_direct_js_runner(pack, &args).is_some()
+    {
+        return Some(if keeps(&args) {
+            trimmed.to_owned()
+        } else {
+            format!("{trimmed} {limit}")
+        });
+    }
+    let script = crate::test_proof::script_of(command)?;
+    let bytes = match std::fs::symlink_metadata(top.join(&script.file)) {
+        Ok(meta) if meta.is_file() => std::fs::read(top.join(&script.file)).ok()?,
+        _ => return None,
+    };
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let manifest: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let text = manifest.get("scripts")?.get(&script.name)?.as_str()?;
+    if !crate::test_runner::plain_script(text) {
+        return None;
+    }
+    let script_words = crate::test_runner::program_words(text)?;
+    match_direct_js_runner(pack, &script_words)?;
+    if keeps(&script_words) {
+        return Some(trimmed.to_owned());
+    }
+    let mut out = trimmed.to_owned();
+    match script.pass_through() {
+        Some(separator) => {
+            for word in separator {
+                out.push(' ');
+                out.push_str(word);
+            }
+        }
+        // The command already passes words to the script. npm passes them only after `--`.
+        None if script.manager == "npm" && !words.iter().any(|word| word == "--") => {
+            return None;
+        }
+        None => {}
+    }
+    out.push(' ');
+    out.push_str(&limit);
+    crate::command::parse(&out).ok()?;
+    Some(out)
+}
+
+/// The rerun of the failed test `files` of a JavaScript test command, and whether it runs
+/// only those files (contract §6, "`build`: a failed test command"). A direct or plain-script
+/// `vitest run` or `jest` command runs only the files when the core can narrow it, with
+/// [`js_fewer_workers`]. Any other command, such as a task runner, runs once more as
+/// configured.
+pub fn js_failed_rerun(
+    top: &Path,
+    command: &str,
+    files: &[&str],
+    workers: usize,
+) -> (String, bool) {
+    let fewer = || js_fewer_workers(top, command, workers);
+    match js_test_targets(top, command, files) {
+        Some(narrowed) => {
+            let limited = js_fewer_workers(top, &narrowed, workers)
+                .or_else(|| fewer().and_then(|fewer| js_test_targets(top, &fewer, files)))
+                .unwrap_or(narrowed);
+            (limited, true)
+        }
+        None => (
+            fewer().unwrap_or_else(|| command.trim_end().to_owned()),
+            false,
+        ),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JsTestRunner {
     Vitest,
@@ -2434,6 +2532,82 @@ mod tests {
                     "{row}: must not duplicate `--` in `{full_cmd}`"
                 );
             }
+        }
+        // The worker limit of a whole or narrowed rerun (contract §6, "`build`: a failed test
+        // command"): added once to a direct or plain-script `vitest run` or `jest`, kept when
+        // the command or its script already sets one, and none for a task runner.
+        std::fs::write(
+            top.join("package.json"),
+            r#"{"scripts":{"test":"vitest run","jest":"jest --ci","serial":"vitest run --no-file-parallelism","all":"turbo run test --affected"}}"#,
+        )
+        .unwrap();
+        let workers = [
+            (
+                "direct vitest",
+                "vitest run",
+                Some("vitest run --maxWorkers=2"),
+            ),
+            ("direct jest", "npx jest", Some("npx jest --maxWorkers=2")),
+            ("npm script", "npm test", Some("npm test -- --maxWorkers=2")),
+            (
+                "narrowed npm script",
+                "npm test -- src/a.test.ts",
+                Some("npm test -- src/a.test.ts --maxWorkers=2"),
+            ),
+            ("pnpm script", "pnpm test", Some("pnpm test --maxWorkers=2")),
+            (
+                "jest script",
+                "pnpm run jest",
+                Some("pnpm run jest --maxWorkers=2"),
+            ),
+            (
+                "already set in the command",
+                "vitest run --maxWorkers=8",
+                Some("vitest run --maxWorkers=8"),
+            ),
+            (
+                "already serial",
+                "npx jest --runInBand",
+                Some("npx jest --runInBand"),
+            ),
+            (
+                "already set in the script",
+                "pnpm serial",
+                Some("pnpm serial"),
+            ),
+            ("task runner script", "pnpm run all", None),
+            ("task runner", "turbo run test", None),
+            ("cargo", "cargo test", None),
+        ];
+        for (row, command, expected) in workers {
+            assert_eq!(
+                js_fewer_workers(top, command, 2).as_deref(),
+                expected,
+                "{row}"
+            );
+        }
+        // The rerun of failed test files: narrowed when the core can, with the worker limit.
+        let reruns = [
+            (
+                "direct",
+                "pnpm exec vitest run",
+                "pnpm exec vitest run --maxWorkers=2 src/a.test.ts",
+                true,
+            ),
+            (
+                "script",
+                "npm test",
+                "npm test -- src/a.test.ts --maxWorkers=2",
+                true,
+            ),
+            ("task runner", "pnpm run all", "pnpm run all", false),
+        ];
+        for (row, command, expected, narrowed) in reruns {
+            assert_eq!(
+                js_failed_rerun(top, command, &["src/a.test.ts"], 2),
+                (expected.to_owned(), narrowed),
+                "{row}"
+            );
         }
     }
 

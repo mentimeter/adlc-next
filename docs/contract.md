@@ -4032,6 +4032,14 @@ A failed test command in any step keeps its failed tests, so nobody has to run a
   once, at most 200 per command. The line is the `mutation.stopAt` of the pack that "Mutation: stopping at the first
   failed test" picks for the command. Output without a command, such as a CI log, reads only lines with a prefix. A name with a backtick or a control character is left
   out. Output with no such line names no test, and the refusal says so.
+- A Vitest failure header also names a failed test: `FAIL  [project]  <file> > <suite> > <test>`. The project, as
+  `[name]` or `|name|`, is optional. The core reads the header after colour codes and after a turbo task prefix such as
+  `web:test: `. The name is `<file> > <suite> > <test>`, and `<file>` must be a test file of the TypeScript pack. A
+  header without ` > ` names no test. A test of the run matches such a name by its file: the run file is the file, or
+  ends with `/<file>`.
+- The record reads the whole saved log of the command. A test command's log over 1 MiB keeps its first 1 MiB, a marker
+  line and its last 1 MiB, so the failure summary at the end of a long output stays in the log. Per-test proof at
+  `build` ("Per-test results at `build`") reads only the first 1 MiB: a result line after the marker proves nothing.
 - The refusal names the failed tests of each command and the record.
 - At the mutation baseline, when no failed test is a test of the run, the next action says that the failure is
   outside the change. It says to call done once more, as such a failure can be flaky, and to ask the owner when the
@@ -4520,6 +4528,34 @@ A flaky pass is recorded, not hidden:
   whole command's run.
 - The `tests` reviewer's packet names it in `flakyTests` (see "`tests` reviewer: `flakyTests`").
 - The gate status comment names it (§10).
+
+A test command that is not a Cargo command, such as a Vitest, Jest or turbo command, gets one rerun when all of these
+hold:
+
+- It exited with a nonzero exit code, and no output came after the command ended.
+- The core names each failed test from the Vitest failure headers ("The failed tests of a step"). The Vitest summary
+  lines `Tests  <n> failed` count exactly as many failed tests. A Jest command names no test this way, so it gets no
+  rerun.
+- No failed test is in a test file of the run: a file of the tests of test-first or a test file that the change adds or
+  edits.
+
+The rerun command depends on the command:
+
+| Command | Rerun |
+|---|---|
+| A direct or plain-script `vitest run` or `jest` | Only the failed test files, narrowed as `test.broadTests: "ci"` narrows a command at `build`, when every file exists from the repository root. Else the whole command. |
+| Any other command, such as a turbo script | The whole command once more, as configured. The turbo cache keeps the passed tasks cheap. |
+
+A direct or plain-script `vitest run` or `jest` rerun also gets a worker limit, so a test that fails only under load
+has fewer tests beside it. The core adds `--maxWorkers=<n>` once, where `<n>` is half of the threads that the machine
+can run, and at least 1. A command or script that already sets a worker limit, such as `--maxWorkers`, `--runInBand` or
+`--no-file-parallelism`, runs as configured. A task runner gets no limit. The checks are the worker rows of
+`js_test_targets_narrows_vitest_and_jest_and_keeps_test_runner_plan` in
+[`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
+
+A whole-command rerun must pass as a whole, and its results prove the tests of test-first again. A pass is a flaky pass,
+with the failed test names in `failed`. The pinning test is `a_javascript_test_failure_outside_the_change_reruns_once`
+in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
 Only the test commands of `build` get a rerun, including identifiable Cargo failures in a related-test plan. The same
 build checks that `static-checks` runs on a moved tree get it too. `test-first`, `base-proof`, mutation, the quick test
@@ -27822,7 +27858,8 @@ matches the run's own tests by target name: `<crate>/tests/<name>.rs` and `<crat
 
 The whole output must agree with this list. See "Rerun: the whole output must agree".
 
-Other packs select no failed test files, so their failed test commands get no rerun.
+Other packs select no failed test files this way. A Vitest, Jest or turbo command gets the rerun of §6, "`build`: a
+failed test command", from its Vitest failure headers.
 
 The checks are `cargo_failed_targets_reads_the_complete_no_fail_fast_list` and
 `cargo_failed_targets_refuses_what_it_cannot_select` in

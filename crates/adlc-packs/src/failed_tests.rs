@@ -74,10 +74,82 @@ pub fn names_of(command: &str, output: &str) -> Vec<String> {
     read(&stops, output)
 }
 
+/// A turbo task prefix such as `web:test: ` or `@acme/web:test: `, left out of `line`.
+fn without_task_prefix(line: &str) -> &str {
+    match line.split_once(": ") {
+        Some((head, rest))
+            if !head.is_empty()
+                && !head.contains(char::is_whitespace)
+                && head.matches(':').count() == 1
+                && !head.starts_with(':')
+                && !head.ends_with(':') =>
+        {
+            rest
+        }
+        _ => line,
+    }
+}
+
+/// The failed test that a Vitest failure header names: `FAIL  [project]  <file> > <suite> >
+/// <test>`, with an optional project as `[name]` or `|name|`. The name is `<file> > <suite> >
+/// <test>`. The file must be a test file of the TypeScript pack, so a line of another runner
+/// names none (contract §6, "The failed tests of a step").
+pub(crate) fn vitest_name(line: &str) -> Option<&str> {
+    let rest = without_task_prefix(line.trim_start())
+        .trim_start()
+        .strip_prefix("FAIL ")?
+        .trim_start();
+    let rest = match rest.chars().next()? {
+        open @ ('[' | '|') => {
+            let close = if open == '[' { ']' } else { '|' };
+            let (_, after) = rest[1..].split_once(close)?;
+            after.trim_start()
+        }
+        _ => rest,
+    };
+    let name = rest.trim_end();
+    let (file, _) = name.split_once(" > ")?;
+    let typescript = crate::manifest::builtin()
+        .ok()?
+        .iter()
+        .find(|pack| pack.id == "typescript")?;
+    typescript.is_test(file.trim()).then_some(name)
+}
+
+/// The failed tests that the Vitest summaries of `output` count: the sum of each
+/// `Tests  <n> failed` line, also after a turbo task prefix. `None` when no summary counts a
+/// failed test, so the core cannot tell that the failure headers name every failed test.
+pub(crate) fn vitest_failed_count(output: &str) -> Option<usize> {
+    let mut total = 0usize;
+    for line in crate::steps::strip_colors(output).lines() {
+        let line = without_task_prefix(line.trim_start()).trim_start();
+        let Some(rest) = line.strip_prefix("Tests ") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some((count, after)) = rest.split_once(' ') else {
+            continue;
+        };
+        if after.starts_with("failed")
+            && let Ok(count) = count.parse::<usize>()
+        {
+            total = total.checked_add(count)?;
+        }
+    }
+    (total > 0).then_some(total)
+}
+
 fn read(stops: &[&crate::manifest::StopAt], output: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for line in crate::steps::strip_colors(output).lines() {
         let line = line.trim_end_matches('\r');
+        if let Some(name) = vitest_name(line)
+            && plain_name(name)
+            && !names.iter().any(|known| known == name)
+            && names.len() < NAMES_LIMIT
+        {
+            names.push(name.to_owned());
+        }
         for stop in stops {
             if let Some(name) = line
                 .strip_prefix(stop.prefix.as_str())
@@ -307,6 +379,31 @@ mod tests {
             ("./run-tests", "tests/test_a.py::test_two FAILED\n", &[]),
             ("./run-tests", "test a::two ... FAILED\n", &["a::two"]),
             ("cargo test", "test a::two ... FAILED\n", &["a::two"]),
+            // Vitest failure headers: plain, with a project, coloured and with a turbo prefix.
+            (
+                "pnpm vitest run",
+                " FAIL  src/a.test.ts > math > adds\n",
+                &["src/a.test.ts > math > adds"],
+            ),
+            (
+                "pnpm vitest run",
+                " FAIL  [unit]  src/a.test.ts > math > adds\n FAIL  |web| src/b.spec.tsx > renders\n",
+                &["src/a.test.ts > math > adds", "src/b.spec.tsx > renders"],
+            ),
+            (
+                "npm test",
+                "\u{1b}[41m FAIL \u{1b}[49m \u{1b}[2msrc/\u{1b}[22ma.test.ts\u{1b}[2m > \u{1b}[22madds\n",
+                &["src/a.test.ts > adds"],
+            ),
+            (
+                "pnpm run test:affected",
+                "@acme/web:test:  FAIL  src/a.test.ts > math > adds\nweb:test:  FAIL  [unit]  src/c.test.ts > c\n",
+                &["src/a.test.ts > math > adds", "src/c.test.ts > c"],
+            ),
+            // A header without ` > ` or without a test file names none.
+            ("pnpm vitest run", " FAIL  src/a.test.ts\n", &[]),
+            ("pnpm vitest run", " FAIL  src/a.ts > math > adds\n", &[]),
+            ("npx jest", "FAIL src/a.test.ts\n", &[]),
         ];
         for (command, output, expected) in commands {
             let failed = Failed::of(command, "exit code 1", output);
