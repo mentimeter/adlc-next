@@ -268,6 +268,7 @@ fn opencode_plugin_tests_with_the_fake_core() {
     for name in [
         "adapters/opencode/test/confirmation-forward.test.mjs",
         "adapters/opencode/test/judge-dispatch.test.mjs",
+        "adapters/opencode/test/leader-notice.test.mjs",
         "adapters/opencode/test/model-base.test.mjs",
         "adapters/opencode/test/nonce-capacity.test.mjs",
         "adapters/opencode/test/nonce-forward.test.mjs",
