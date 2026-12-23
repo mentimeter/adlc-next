@@ -2516,6 +2516,54 @@ fn static_base_vectors_pass() {
 }
 
 #[test]
+fn failed_first_vectors_pass() {
+    const FILE: &str = "packs/failed-first.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../../conformance/vectors/packs/failed-first.jsonl"),
+    )
+    .expect("read failed-first vectors");
+    assert!(!cases.is_empty(), "add vectors to {FILE}");
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let step = case
+            .value
+            .get("step")
+            .and_then(Value::as_str)
+            .unwrap_or("build");
+        let record = json!({
+            "schema": "adlc.failed-tests/1",
+            "step": step,
+            "tree": null,
+            "commands": [{
+                "command": case.str("command"),
+                "exit": "exit code 101",
+                "tests": case.get("tests"),
+                "tail": "",
+            }],
+        });
+        let before: Vec<String> = case
+            .value
+            .get("before")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|name| name.as_str().unwrap().to_string())
+            .collect();
+        let reruns = adlc_packs::failed_tests::named_reruns(&record, "build", &before);
+        let got = reruns.first().map(|rerun| rerun.rerun.as_str());
+        let expected = case.value.get("rerun").and_then(Value::as_str);
+        let expected_len = if expected.is_some() { 1 } else { 0 };
+        if got != expected || reruns.len() != expected_len {
+            failures.push(format!("{}: got {got:?}, expected {expected:?}", case.at()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn test_outside_run_vectors_pass() {
     const FILE: &str = "test-first/test-outside-run.jsonl";
     let cases = adlc_conformance::vectors::parse(
@@ -4036,6 +4084,137 @@ fn a_test_command_stopped_at_its_time_limit_goes_to_the_owner() {
                 assert!(message.contains(fact), "{name}: {fact}\n{message}");
             }
             assert!(next.starts_with("Do not change code for this"), "{next}");
+        }
+    }
+}
+
+/// A scenario whose first build fails in the frozen test `new_mod::tests::missing` and the
+/// changed test `flaky::tests::mine`, and whose done-when checks append to `.git/checks`.
+/// Each build's fake `cargo` appends its arguments to `.git/calls`.
+#[cfg(unix)]
+fn failed_first_scenario(label: &str) -> Scenario {
+    let s = Scenario::new(label, true, "./cargo test --no-fail-fast");
+    s.spec("./check-one", "./check-two");
+    for name in ["check-one", "check-two"] {
+        evidence_repo::write_executable(
+            &s.top.join(name),
+            "#!/bin/sh\necho ran >> .git/checks\n",
+            0o755,
+        );
+    }
+    evidence_repo::write_executable(&s.top.join("cargo"), "#!/bin/sh\nexit 1\n", 0o755);
+    s.red();
+    std::fs::write(
+        s.top.join("src/flaky.rs"),
+        "// Synthetic change.\n#[test]\nfn mine() {}\n",
+    )
+    .unwrap();
+    s
+}
+
+/// The shell lines that print the failed-test lines, the libtest report and Cargo's
+/// `--no-fail-fast` closing list for `names`, then exit 101.
+#[cfg(unix)]
+fn failed_first_body(names: &[&str]) -> String {
+    let failed: String = names
+        .iter()
+        .map(|name| format!("echo 'test {name} ... FAILED'\n"))
+        .collect();
+    format!(
+        "{failed}printf '%s\\n' {} '' 'error: 1 target failed:' '    `-p shipping --lib`'\nexit 101",
+        unit_failure_lines(names)
+    )
+}
+
+/// After a `test-failed` refusal at `build`, the next `done` runs only the named failed
+/// tests first (contract §6, "`build`: the named failed tests first on a retry"). A failure
+/// refuses at once with the same cause and record; a pass runs the full build. Each row:
+/// name and whether the second build passes.
+#[cfg(unix)]
+#[test]
+fn a_build_retry_runs_only_the_named_failed_tests_first() {
+    let names = ["new_mod::tests::missing", "flaky::tests::mine"];
+    let exact = "test --no-fail-fast -- --exact new_mod::tests::missing flaky::tests::mine";
+    let pass = "echo 'test missing ... ok'\necho 'test result: ok. 1 passed'\nexit 0";
+    let rows: [(&str, bool); 2] = [("still fails", false), ("named tests pass", true)];
+    for (name, passes) in rows {
+        let s = failed_first_scenario(&format!("failed-first-{}", name.replace(' ', "-")));
+        let calls = s.top.join(".git/calls");
+        let checks = s.top.join(".git/checks");
+        let first = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/calls\n{}",
+            failed_first_body(&names)
+        );
+        evidence_repo::write_executable(&s.top.join("cargo"), &first, 0o755);
+        let Verdict::NotReady { message, .. } = steps::build(&s.ctx()) else {
+            panic!("{name}: first build must refuse");
+        };
+        assert!(
+            message.contains("failed with exit code 101"),
+            "{name}: {message}"
+        );
+        let record = adlc_packs::failed_tests::last(&s.state).expect("failed-test record");
+        assert_eq!(record["step"], "build", "{name}");
+        assert_eq!(record["commands"][0]["tests"], json!(names), "{name}");
+        let _ = std::fs::remove_file(&calls);
+        let _ = std::fs::remove_file(&checks);
+        let second = if passes {
+            format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/calls\n{pass}\n")
+        } else {
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/calls\n{}",
+                failed_first_body(&names)
+            )
+        };
+        evidence_repo::write_executable(&s.top.join("cargo"), &second, 0o755);
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+        let calls_now: Vec<String> = std::fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        if passes {
+            assert_eq!(verdict, Verdict::Pass, "{name}");
+            assert_eq!(calls_now, [exact, "test --no-fail-fast"], "{name}");
+            assert_eq!(
+                std::fs::read_to_string(&checks)
+                    .unwrap_or_default()
+                    .lines()
+                    .count(),
+                2,
+                "{name}: the full build runs its done-when checks"
+            );
+            assert!(
+                adlc_packs::failed_tests::last(&s.state).is_none(),
+                "{name}: a passing build removes the failed-test record"
+            );
+        } else {
+            let Verdict::NotReady { message, .. } = verdict else {
+                panic!("{name}: expected a refusal, got {verdict:?}");
+            };
+            assert!(
+                trace.causes.contains(&"test-failed"),
+                "{name}: {:?}",
+                trace.causes
+            );
+            assert!(
+                message.contains("ran only the named failed tests") && message.contains(exact),
+                "{name}: {message}"
+            );
+            assert_eq!(calls_now, [exact], "{name}: no other command runs");
+            assert!(!checks.exists(), "{name}: no done-when check runs");
+            let record = adlc_packs::failed_tests::last(&s.state).expect("failed-test record");
+            assert_eq!(record["step"], "build", "{name}");
+            assert_eq!(
+                record["commands"][0]["command"], "./cargo test --no-fail-fast",
+                "{name}"
+            );
+            assert_eq!(record["commands"][0]["tests"], json!(names), "{name}");
+            let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+            let failure = adlc_packs::test_failure::last(&s.state, &tree)
+                .expect("the build failure record for this tree");
+            assert_eq!(failure.tests.frozen, ["new_mod::tests::missing"], "{name}");
+            assert_eq!(failure.tests.changed, ["flaky::tests::mine"], "{name}");
         }
     }
 }

@@ -220,6 +220,84 @@ pub fn last(run_dir: &Path) -> Option<Value> {
     (record["schema"] == SCHEMA).then_some(record)
 }
 
+/// Removes the failed-test record of an earlier check.
+pub fn clear(run_dir: &Path) -> Result<(), crate::PackError> {
+    match std::fs::remove_file(run_dir.join(FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(crate::PackError::new(
+            format!("Cannot remove the old {FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )),
+    }
+}
+
+/// One failed test command of a failed-test record that the core can rerun alone, by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedRerun {
+    /// The failed command that the record names.
+    pub command: String,
+    /// The command that reruns only the named failed tests of `command`.
+    pub rerun: String,
+    /// The failed tests that `rerun` runs, in record order, each once.
+    pub tests: Vec<String>,
+}
+
+/// The failed test commands of a failed-test `record` of `step` that the core can rerun
+/// alone, each with the command that reruns only its named failed tests (contract §6,
+/// "`build`: the named failed tests first on a retry"). Empty when the record is of another
+/// step, names no such tests, or names only tests that failed at `test-first` (`before`),
+/// which stay a failure for the owner ("Tests that failed before the change").
+pub fn named_reruns(record: &Value, step: &str, before: &[String]) -> Vec<NamedRerun> {
+    if record["step"] != step {
+        return Vec::new();
+    }
+    let Some(commands) = record["commands"].as_array() else {
+        return Vec::new();
+    };
+    let mut reruns: Vec<NamedRerun> = Vec::new();
+    let mut tests: Vec<String> = Vec::new();
+    for entry in commands {
+        let Some(command) = entry["command"].as_str() else {
+            continue;
+        };
+        let Some(names) = entry["tests"].as_array() else {
+            continue;
+        };
+        let Some(names) = names
+            .iter()
+            .map(|test| {
+                test.as_str()
+                    .filter(|name| plain_name(name))
+                    .map(str::to_owned)
+            })
+            .collect::<Option<Vec<String>>>()
+            .filter(|names| !names.is_empty())
+        else {
+            continue;
+        };
+        let mut unique: Vec<String> = Vec::new();
+        for name in names {
+            if !unique.contains(&name) {
+                unique.push(name);
+            }
+        }
+        let Some(rerun) = crate::test_targets::cargo_rerun_named(command, &unique) else {
+            continue;
+        };
+        tests.extend(unique.iter().cloned());
+        reruns.push(NamedRerun {
+            command: command.to_owned(),
+            rerun,
+            tests: unique,
+        });
+    }
+    if tests.is_empty() || tests.iter().all(|name| before.contains(name)) {
+        return Vec::new();
+    }
+    reruns
+}
+
 fn backticked(names: &[String]) -> String {
     names
         .iter()
