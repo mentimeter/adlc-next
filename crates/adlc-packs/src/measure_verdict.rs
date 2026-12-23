@@ -3,7 +3,9 @@
 //! A pure function: result files, rules and the set of added targets in, a verdict and its
 //! reasons out. No model, no command, no clock and no floating point. Rates are compared by
 //! whole-number cross multiplication.
-use adlc_evidence::measure::{BaseMode, Counts, MAX_POOLED_CHECKS, Measurement, Overflow, Rules};
+use adlc_evidence::measure::{
+    BaseMode, Counts, GainScope, MAX_POOLED_CHECKS, Measurement, Overflow, Rules,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The result of a measurement, or of one of its reasons.
@@ -31,6 +33,43 @@ pub struct Trial {
     pub head: Result<Measurement, String>,
 }
 
+/// What a line that is not a pass broke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// A result file, a trial, a target, a label set or a count is missing or cannot be compared.
+    Incomplete,
+    /// Skipped and errored checks over `maxSkippedRate`.
+    Skips,
+    /// An added target below `added.minPassRate`.
+    AddedPassRate,
+    /// An added target below `added.minGainPoints`.
+    AddedGain,
+    /// A label set of an added target that drops past `existing.maxDropPoints`, with
+    /// `added.gainScope` `any`.
+    AddedDrop,
+    /// An existing group that drops past `existing.maxDropPoints`.
+    ExistingDrop,
+    /// An existing group over `existing.maxNewFailed`.
+    ExistingNewFailed,
+    /// A group below `head.minPassRate`.
+    HeadFloor,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Incomplete => "incomplete",
+            Self::Skips => "skips",
+            Self::AddedPassRate => "added-pass-rate",
+            Self::AddedGain => "added-gain",
+            Self::AddedDrop => "added-drop",
+            Self::ExistingDrop => "existing-drop",
+            Self::ExistingNewFailed => "existing-new-failed",
+            Self::HeadFloor => "head-floor",
+        }
+    }
+}
+
 /// One group, one added target or one global check, with the counts and the limit it met.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
@@ -42,6 +81,12 @@ pub struct Line {
     pub outcome: Outcome,
     /// A group with too few decided checks to decide. The line is a `Pass` that the report shows.
     pub small: bool,
+    /// The added target of the line. `None` for a group of all other targets, a side or a trial.
+    pub target: Option<String>,
+    /// The `groupBy` values of the line, in `groupBy` order. Empty for a line of no label set.
+    pub groups: Vec<String>,
+    /// What the line broke. Empty for a pass.
+    pub kinds: Vec<Kind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +132,8 @@ pub fn verdict(
 }
 
 type Key = (String, BTreeMap<String, String>);
+/// A gain as its numerator and denominator.
+type Gain = (i128, u128);
 type Pool = BTreeMap<Key, Counts>;
 
 fn line(
@@ -103,6 +150,27 @@ fn line(
         detail: detail.into(),
         outcome,
         small: false,
+        target: None,
+        groups: Vec::new(),
+        kinds: if outcome == Outcome::Inconclusive {
+            vec![Kind::Incomplete]
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+impl Line {
+    /// The line of `target`, or of no target, with the `groupBy` values `groups`.
+    fn at(mut self, target: Option<&str>, groups: &[String]) -> Self {
+        self.target = target.map(str::to_owned);
+        self.groups = groups.to_vec();
+        self
+    }
+
+    fn broke(mut self, kinds: Vec<Kind>) -> Self {
+        self.kinds = kinds;
+        self
     }
 }
 
@@ -346,7 +414,7 @@ fn evaluate(
         };
         let lost = u128::from(total.skipped) + u128::from(total.errored);
         let over = lost * 100 > u128::from(rules.max_skipped_rate) * total.total();
-        lines.push(line(
+        let skips = line(
             format!("skipped and errored, {side}"),
             if over {
                 Outcome::Inconclusive
@@ -360,7 +428,12 @@ fn evaluate(
             ),
             None,
             None,
-        ));
+        );
+        lines.push(if over {
+            skips.broke(vec![Kind::Skips])
+        } else {
+            skips
+        });
     }
 
     // 5. Added targets.
@@ -370,70 +443,99 @@ fn evaluate(
         .chain(base.keys())
         .filter(|(target, _)| added.contains(target))
         .collect();
+    let any_scope = rules.added.gain_scope == GainScope::Any;
+    // With `gainScope` `any`: for each added target, whether every label set was decided, and
+    // the best gain of one label set as (gain, denominator).
+    let mut best: BTreeMap<&str, (bool, Option<Gain>)> = BTreeMap::new();
     for key in added_keys {
         let subject = if rules.group_by.is_empty() {
             key.0.clone()
         } else {
             format!("{} · {}", key.0, group_name(rules, &key.1))
         };
+        let values: Vec<String> = rules.group_by.iter().map(|k| key.1[k].clone()).collect();
+        let at = |line: Line| line.at(Some(&key.0), &values);
+        let seen = best.entry(key.0.as_str()).or_insert((true, None));
         let base_counts = if overlay { base.get(key) } else { None };
         let Some(head_counts) = head.get(key) else {
-            lines.push(line(
+            seen.0 = false;
+            lines.push(at(line(
                 subject,
                 Outcome::Inconclusive,
                 "the head side has no observation with the same labels",
                 base_counts.copied(),
                 None,
-            ));
+            )));
             continue;
         };
         if head_counts.decided() == 0 {
-            lines.push(line(
+            seen.0 = false;
+            lines.push(at(line(
                 subject,
                 Outcome::Inconclusive,
                 "the head side decided no check",
                 base_counts.copied(),
                 Some(*head_counts),
-            ));
+            )));
             continue;
         }
         if overlay {
             let Some(base_counts) = base_counts else {
-                lines.push(line(
+                seen.0 = false;
+                lines.push(at(line(
                     subject,
                     Outcome::Inconclusive,
                     "the base side has no observation with the same labels",
                     None,
                     Some(*head_counts),
-                ));
+                )));
                 continue;
             };
             if base_counts.decided() == 0 {
-                lines.push(line(
+                seen.0 = false;
+                lines.push(at(line(
                     subject,
                     Outcome::Inconclusive,
                     "the base side decided no check",
                     Some(*base_counts),
                     Some(*head_counts),
-                ));
+                )));
                 continue;
             }
         }
         let (hp, hd) = (u128::from(head_counts.passed), head_counts.decided());
         let mut failed = Vec::new();
+        let mut kinds = Vec::new();
         let mut notes = vec![format!("head rate {}%", rate(head_counts))];
         if let Some(min) = rules.added.min_pass_rate
             && hp * 100 < u128::from(min) * hd
         {
             failed.push(format!("head rate below {min}%"));
+            kinds.push(Kind::AddedPassRate);
         }
         if let (Some(min), Some(base_counts)) = (rules.added.min_gain_points, base_counts) {
             let (bp, bd) = (u128::from(base_counts.passed), base_counts.decided());
             let gain = (hp * bd) as i128 - (bp * hd) as i128;
             let den = hd * bd;
             notes.push(format!("gain {} points", points(gain, den)));
-            if gain * 100 < (u128::from(min) * den) as i128 {
+            let short = gain * 100 < (u128::from(min) * den) as i128;
+            if any_scope {
+                // One label set of the target must gain. The others must not drop.
+                let better = seen
+                    .1
+                    .is_none_or(|(g, d)| gain * d as i128 > g * den as i128);
+                if better {
+                    seen.1 = Some((gain, den));
+                }
+                if let Some(limit) = rules.existing.max_drop_points
+                    && -gain * 100 > (u128::from(limit) * den) as i128
+                {
+                    failed.push(format!("drop {} points, limit {limit}", points(-gain, den)));
+                    kinds.push(Kind::AddedDrop);
+                }
+            } else if short {
                 failed.push(format!("gain below {min} points"));
+                kinds.push(Kind::AddedGain);
             }
         }
         let detail = if failed.is_empty() {
@@ -441,17 +543,44 @@ fn evaluate(
         } else {
             format!("{}; {}", notes.join(", "), failed.join(", "))
         };
-        lines.push(line(
-            subject,
-            if failed.is_empty() {
-                Outcome::Pass
-            } else {
-                Outcome::Fail
-            },
-            detail,
-            base_counts.copied(),
-            Some(*head_counts),
-        ));
+        lines.push(
+            at(line(
+                subject,
+                if failed.is_empty() {
+                    Outcome::Pass
+                } else {
+                    Outcome::Fail
+                },
+                detail,
+                base_counts.copied(),
+                Some(*head_counts),
+            ))
+            .broke(kinds),
+        );
+    }
+    if any_scope && let Some(min) = rules.added.min_gain_points {
+        // A target with a label set that could not be decided is already `inconclusive`.
+        for (target, (decided, gain)) in best {
+            let Some((gain, den)) = gain.filter(|_| decided) else {
+                continue;
+            };
+            if gain * 100 < (u128::from(min) * den) as i128 {
+                lines.push(
+                    line(
+                        target,
+                        Outcome::Fail,
+                        format!(
+                            "best gain {} points of all its label sets; gain below {min} points on every label set",
+                            points(gain, den)
+                        ),
+                        None,
+                        None,
+                    )
+                    .at(Some(target), &[])
+                    .broke(vec![Kind::AddedGain]),
+                );
+            }
+        }
     }
 
     // 6. Existing groups.
@@ -479,13 +608,16 @@ fn evaluate(
                 (Some(b), None) if zero_fills => (*b, Counts::default()),
                 (b, h) => {
                     let side = if b.is_some() { "base" } else { "head" };
-                    lines.push(line(
-                        subject,
-                        Outcome::Inconclusive,
-                        format!("only the {side} side has this group"),
-                        b.copied(),
-                        h.copied(),
-                    ));
+                    lines.push(
+                        line(
+                            subject,
+                            Outcome::Inconclusive,
+                            format!("only the {side} side has this group"),
+                            b.copied(),
+                            h.copied(),
+                        )
+                        .at(None, key),
+                    );
                     continue;
                 }
             };
@@ -493,7 +625,7 @@ fn evaluate(
             let small = existing
                 .min_decided
                 .filter(|min| b.decided() < u128::from(*min) || h.decided() < u128::from(*min));
-            let mut failed = false;
+            let mut kinds = Vec::new();
             let mut notes = Vec::new();
             let mut small_text = None;
             if let Some(limit) = existing.max_drop_points {
@@ -512,13 +644,16 @@ fn evaluate(
                     ));
                 } else {
                     if b.decided() == 0 || h.decided() == 0 {
-                        lines.push(line(
-                            subject,
-                            Outcome::Inconclusive,
-                            "a side decided no check",
-                            Some(b),
-                            Some(h),
-                        ));
+                        lines.push(
+                            line(
+                                subject,
+                                Outcome::Inconclusive,
+                                "a side decided no check",
+                                Some(b),
+                                Some(h),
+                            )
+                            .at(None, key),
+                        );
                         continue;
                     }
                     let (bp, bd) = (u128::from(b.passed), b.decided());
@@ -527,7 +662,7 @@ fn evaluate(
                     let den = bd * hd;
                     notes.push(format!("drop {} points, limit {limit}", points(drop, den)));
                     if drop * 100 > (u128::from(limit) * den) as i128 {
-                        failed = true;
+                        kinds.push(Kind::ExistingDrop);
                     }
                 }
             }
@@ -538,9 +673,10 @@ fn evaluate(
                     b.failed, h.failed
                 ));
                 if new > i128::from(limit) {
-                    failed = true;
+                    kinds.push(Kind::ExistingNewFailed);
                 }
             }
+            let failed = !kinds.is_empty();
             let mut out = line(
                 subject,
                 if failed { Outcome::Fail } else { Outcome::Pass },
@@ -551,7 +687,9 @@ fn evaluate(
                 },
                 Some(b),
                 Some(h),
-            );
+            )
+            .at(None, key)
+            .broke(kinds);
             out.small = small_text.is_some() && !failed;
             lines.push(out);
         }
@@ -569,27 +707,34 @@ fn evaluate(
         for (key, counts) in head_groups {
             let subject = name_of(&key);
             if counts.decided() == 0 {
-                lines.push(line(
-                    subject,
-                    Outcome::Inconclusive,
-                    "the head side decided no check",
-                    None,
-                    Some(counts),
-                ));
+                lines.push(
+                    line(
+                        subject,
+                        Outcome::Inconclusive,
+                        "the head side decided no check",
+                        None,
+                        Some(counts),
+                    )
+                    .at(None, &key),
+                );
                 continue;
             }
             let below = u128::from(counts.passed) * 100 < u128::from(floor) * counts.decided();
-            lines.push(line(
-                subject,
-                if below { Outcome::Fail } else { Outcome::Pass },
-                if below {
-                    format!("head rate {}%, minimum {floor}%", rate(&counts))
-                } else {
-                    "ok".to_string()
-                },
-                None,
-                Some(counts),
-            ));
+            lines.push(
+                line(
+                    subject,
+                    if below { Outcome::Fail } else { Outcome::Pass },
+                    if below {
+                        format!("head rate {}%, minimum {floor}%", rate(&counts))
+                    } else {
+                        "ok".to_string()
+                    },
+                    None,
+                    Some(counts),
+                )
+                .at(None, &key)
+                .broke(if below { vec![Kind::HeadFloor] } else { vec![] }),
+            );
         }
     }
 
