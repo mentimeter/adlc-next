@@ -643,7 +643,7 @@ pub fn select_shared(
         .iter()
         .enumerate()
         .filter(|(_, scope)| files.iter().all(|file| covers(scope, file)));
-    let mut selected_scopes: Vec<SelectedScope> = match (covering.next(), covering.next()) {
+    let selected_scopes: Vec<SelectedScope> = match (covering.next(), covering.next()) {
         (Some((index, _)), None) => vec![SelectedScope {
             command: test.scopes[index].command.clone(),
             paths: test.scopes[index].paths.clone(),
@@ -717,6 +717,11 @@ pub fn select_shared(
             }
         }
     };
+    let derived_scopes: Vec<SelectedScope> = selected_scopes
+        .iter()
+        .filter(|scope| scope.derived)
+        .cloned()
+        .collect();
     let starts: Vec<usize> = selected_scopes
         .iter()
         .filter(|scope| !scope.derived)
@@ -727,20 +732,19 @@ pub fn select_shared(
         })
         .collect();
     let selected = with_dependents(&test.scopes, starts);
-    for (index, scope) in test.scopes.iter().enumerate() {
-        if selected.get(index).copied().unwrap_or(false)
-            && !selected_scopes.iter().any(|chosen| {
-                !chosen.derived && chosen.command == scope.command && chosen.paths == scope.paths
-            })
-        {
-            selected_scopes.push(SelectedScope {
-                command: scope.command.clone(),
-                paths: scope.paths.clone(),
-                derived: false,
-            });
-        }
-    }
-    let mut scopes = selected_scopes.into_iter();
+    let mut ordered: Vec<SelectedScope> = test
+        .scopes
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| selected.get(*index).copied().unwrap_or(false))
+        .map(|(_, scope)| SelectedScope {
+            command: scope.command.clone(),
+            paths: scope.paths.clone(),
+            derived: false,
+        })
+        .collect();
+    ordered.extend(derived_scopes);
+    let mut scopes = ordered.into_iter();
     let first = scopes.next().expect("one selected entry");
     Ok(Some(SelectedTest {
         command: first.command,

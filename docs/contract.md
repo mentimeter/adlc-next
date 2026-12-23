@@ -28244,15 +28244,15 @@ planned order. The order holds for the commands of a kept selection ("One select
 
 The retry of `build` after a failed test has its own rule (§6, "`build`: the named failed tests first on a retry").
 
-#### Check results evidence
+#### Check results record
 
-A passing `build` or `static-checks` statement records each passing check command and test command as
-`check-results` evidence: the schema `adlc.check-results/1`, the step, the git tree, the checked change snapshot,
-the frozen config digest, the binary version, the environment policy, the deferred checks, and for each run its id,
-command, working directory and the identities of the tests it ran. Only passing runs are stored; a failure is never
-stored.
+A passing `build` or `static-checks` check writes `check-results.json` in the run folder: the schema
+`adlc.check-results/1`, the step, the git tree, the checked change snapshot, the frozen config digest, the binary
+version, the environment policy, the deferred checks, and for each run its id, command, working directory and the
+identities of the tests it ran. Only passing runs are stored; a failure removes the record and is never stored. A
+passing build with deferred checks also records `deferred-checks` evidence on its statement.
 
-- A later check reads the record of the last passing `build` or `static-checks` statement.
+- A later check reads the check-results record.
 - It reuses a run only when the git tree, change snapshot, config digest, binary version, environment policy,
   command and working directory all match.
 - A review quick rerun reuses a passing test command on the same tree. `build` reuses passing Appendix checks and,

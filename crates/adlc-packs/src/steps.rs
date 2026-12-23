@@ -84,10 +84,26 @@ pub fn reuse_valid(ctx: &Ctx, reuse: &CheckResults) -> bool {
     reuse.binary_version == crate::binary_version()
         && reuse.env_policy == ENV_POLICY
         && reuse.config_digest == config_digest(ctx.top, ctx.run_dir)
-        && adlc_evidence::subject(ctx.top, "HEAD", None)
-            .is_ok_and(|subject| subject.git_tree.eq_ignore_ascii_case(&reuse.tree))
         && crate::changes::snapshot(ctx.top, ctx.run_dir)
             .is_ok_and(|snapshot| snapshot == reuse.snapshot)
+}
+
+/// Stamps the checked git tree into the passing check-results record, when the record is
+/// for `step`. The statement recorder supplies the tree it already resolved, so no extra
+/// repository read is needed.
+pub fn stamp_check_results_tree(run_dir: &Path, step: &str, tree: &str) {
+    let path = run_dir.join(CHECK_RESULTS_FILE);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return;
+    };
+    if value["step"] != step || value["schema"] != "adlc.check-results/1" {
+        return;
+    }
+    value["tree"] = serde_json::json!(tree);
+    let _ = adlc_evidence::write_atomic(&path, format!("{value}\n").as_bytes());
 }
 
 /// Saves the passing check runs with their verified inputs. Best effort: a write failure
@@ -126,15 +142,26 @@ fn save_check_results(
     }
 }
 
-/// The check-results record of `step` for `tree`, when the file holds a passing record for
-/// that step and tree. A failure is never stored.
-pub fn statement_check_results(
+/// Loads the run folder's passing check-results record, when it holds one for a build or
+/// static-checks run. The caller validates its inputs against the current tree and config.
+pub fn load_check_results(run_dir: &Path) -> Option<CheckResults> {
+    let bytes = std::fs::read(run_dir.join(CHECK_RESULTS_FILE)).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let step = value["step"]
+        .as_str()
+        .filter(|step| matches!(*step, "build" | "static-checks"))?;
+    let tree = value["tree"].as_str()?;
+    parse_check_results(&bytes, step, tree)
+}
+
+/// The deferred-checks evidence bytes of `step` for `tree`, or `None` when no check was put
+/// off. Only a deferred check adds this evidence to a statement.
+pub fn statement_deferred_checks(
     run_dir: &Path,
     step: &str,
     tree: &str,
 ) -> Result<Option<Vec<u8>>, PackError> {
-    let path = run_dir.join(CHECK_RESULTS_FILE);
-    let bytes = match std::fs::read(&path) {
+    let bytes = match std::fs::read(run_dir.join(CHECK_RESULTS_FILE)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
@@ -144,10 +171,35 @@ pub fn statement_check_results(
             ));
         }
     };
-    if parse_check_results(&bytes, step, tree).is_none() {
+    let Some(record) = parse_check_results(&bytes, step, tree) else {
+        return Ok(None);
+    };
+    if record.deferred.is_empty() {
         return Ok(None);
     }
-    Ok(Some(bytes))
+    let checks: Vec<serde_json::Value> = record
+        .deferred
+        .iter()
+        .map(|check| {
+            serde_json::json!({
+                "check": check.number,
+                "command": check.command,
+                "reason": check.reason,
+            })
+        })
+        .collect();
+    let record = serde_json::json!({
+        "schema": "adlc.deferred-checks/1",
+        "step": step,
+        "tree": tree,
+        "checks": checks,
+    });
+    serde_json::to_vec(&record).map(Some).map_err(|error| {
+        PackError::new(
+            format!("Cannot encode deferred checks: {error}."),
+            "Call done again.",
+        )
+    })
 }
 
 /// Parses a stored check-results record for `tree`, which must also match `step`.
@@ -3080,6 +3132,7 @@ fn run_check_batch(
     Ok(results_by_check)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_checks_with(
     ctx: &Ctx,
     step: &str,
@@ -6510,17 +6563,8 @@ fn build_checked<'a>(
                 },
             );
         }
-        if on_base.is_none()
-            && let Ok(subject) = adlc_evidence::subject(ctx.top, "HEAD", None)
-        {
-            save_check_results(
-                ctx,
-                step,
-                &subject.git_tree,
-                &before,
-                &passed_runs,
-                &deferred_checks,
-            );
+        if on_base.is_none() {
+            save_check_results(ctx, step, "", &before, &passed_runs, &deferred_checks);
         }
         save_flaky(ctx, step, reruns.flaky)?;
         if !tests_reused {

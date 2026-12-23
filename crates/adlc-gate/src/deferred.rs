@@ -16,19 +16,19 @@ pub(crate) fn check(
         if statement.predicate.step != "build" || statement.predicate.result != StepResult::Pass {
             continue;
         }
-        let Some(_entry) = statement
+        if !statement
             .predicate
             .evidence
             .iter()
-            .find(|entry| entry.name == "check-results")
-        else {
+            .any(|entry| entry.name == "deferred-checks")
+        {
             pending.clear();
             continue;
-        };
-        let Some(bytes) = checks::evidence_blob(reader, top, run, statement, "check-results")
+        }
+        let Some(bytes) = checks::evidence_blob(reader, top, run, statement, "deferred-checks")
         else {
             findings.push(
-                "A passing build records deferred Appendix checks, but its check-results evidence is missing or does not match the statement; publish the run's original evidence ref, then retry verify."
+                "A passing build records deferred Appendix checks, but its deferred-checks evidence is missing or does not match the statement; publish the run's original evidence ref, then retry verify."
                     .into(),
             );
             pending.clear();
@@ -36,13 +36,13 @@ pub(crate) fn check(
         };
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
             findings.push(
-                "A passing build records deferred Appendix checks, but its check-results evidence is not readable; publish the run's original evidence ref, then retry verify."
+                "A passing build records deferred Appendix checks, but its deferred-checks evidence is not readable; publish the run's original evidence ref, then retry verify."
                     .into(),
             );
             pending.clear();
             continue;
         };
-        pending = value["deferred"]
+        pending = value["checks"]
             .as_array()
             .map(|deferred| {
                 deferred

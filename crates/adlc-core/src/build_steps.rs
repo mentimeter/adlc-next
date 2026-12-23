@@ -1186,49 +1186,19 @@ pub(crate) const COMPARE_FAILED_KEY: &str = "compare-failed";
 /// The Appendix checks that the latest passing build put off to the final tree, one line
 /// each, for the review packet (contract §6, "`build`: slow checks at the end").
 pub(crate) fn deferred_checks(ctx: &CheckCtx) -> Vec<String> {
-    let Ok(entries) = adlc_evidence::checked_chain(ctx.top, ctx.run) else {
+    let Some(results) = adlc_packs::steps::load_check_results(ctx.state_dir) else {
         return Vec::new();
     };
-    for (_, bytes) in entries.into_iter().rev() {
-        let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) else {
-            continue;
-        };
-        if statement.predicate.step != "build"
-            || statement.predicate.result != adlc_evidence::StepResult::Pass
-        {
-            continue;
-        }
-        let Some(entry) = statement
-            .predicate
-            .evidence
-            .iter()
-            .find(|entry| entry.name == "check-results")
-        else {
-            return Vec::new();
-        };
-        let Ok(Some(bytes)) = adlc_evidence::read_evidence(ctx.top, ctx.run, entry) else {
-            return Vec::new();
-        };
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            return Vec::new();
-        };
-        return value["deferred"]
-            .as_array()
-            .map(|deferred| {
-                deferred
-                    .iter()
-                    .filter_map(|check| {
-                        let number = check["check"].as_u64()?;
-                        let command = check["command"].as_str().unwrap_or_default();
-                        Some(format!(
-                            "Check {number} (`{command}`): not run yet; runs on the final tree before pull-request."
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-    }
-    Vec::new()
+    results
+        .deferred
+        .iter()
+        .map(|check| {
+            format!(
+                "Check {} (`{}`): not run yet; runs on the final tree before pull-request.",
+                check.number, check.command
+            )
+        })
+        .collect()
 }
 
 /// The Appendix checks that hold the pull request a draft: each check that changed, was added
@@ -1630,7 +1600,6 @@ pub(crate) fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<S
         }
     };
     let mut static_tree = None;
-    let mut reuse = None;
     for (_, bytes) in entries {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(|error| Outcome::NotReady {
@@ -1646,21 +1615,6 @@ pub(crate) fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<S
             continue;
         }
         let digest = &statement.subject[0].digest;
-        if matches!(statement.predicate.step.as_str(), "build" | "static-checks")
-            && let Some(entry) = statement
-                .predicate
-                .evidence
-                .iter()
-                .find(|entry| entry.name == "check-results")
-            && let Ok(Some(bytes)) = adlc_evidence::read_evidence(ctx.top, ctx.run, entry)
-            && let Some(parsed) = adlc_packs::steps::parse_check_results(
-                &bytes,
-                &statement.predicate.step,
-                &digest.git_tree,
-            )
-        {
-            reuse = Some(parsed);
-        }
         match statement.predicate.step.as_str() {
             step if step == proof => pack.frozen_at = Some(digest.git_commit.clone()),
             "build" | "minimal" => pack.built_tree = Some(digest.git_tree.clone()),
@@ -1668,7 +1622,8 @@ pub(crate) fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<S
             _ => {}
         }
     }
-    pack.reuse = reuse.filter(|reuse| adlc_packs::steps::reuse_valid(pack, reuse));
+    pack.reuse = adlc_packs::steps::load_check_results(ctx.state_dir)
+        .filter(|reuse| adlc_packs::steps::reuse_valid(pack, reuse));
     if pack.frozen_at.is_some() {
         pack.frozen_base =
             crate::signals::frozen_base(ctx.top, ctx.run, ctx.state_dir).map_err(|refusal| {

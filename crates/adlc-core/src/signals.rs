@@ -3632,31 +3632,11 @@ fn deferred_checks_pending(repo: &Repo, st: &RunState) -> Result<bool, Refusal> 
         {
             continue;
         }
-        let Some(entry) = statement
+        return Ok(statement
             .predicate
             .evidence
             .iter()
-            .find(|entry| entry.name == "check-results")
-        else {
-            return Ok(false);
-        };
-        let bytes = step_evidence_bytes(&repo.top, &st.run, entry).map_err(|()| {
-            Refusal::new(
-                "evidence",
-                "Cannot read the check-results record of the build.",
-                "Restore the original evidence ref, then call done.",
-            )
-        })?;
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
-            Refusal::new(
-                "evidence",
-                "Cannot read the check-results record of the build.",
-                "Restore the original evidence ref, then call done.",
-            )
-        })?;
-        return Ok(value["deferred"]
-            .as_array()
-            .is_some_and(|deferred| !deferred.is_empty()));
+            .any(|entry| entry.name == "deferred-checks"));
     }
     Ok(false)
 }

@@ -1726,28 +1726,27 @@ fn record_unproven(
     Ok(())
 }
 
-/// Record the passing check results with their verified inputs, so a later step on the same
-/// tree and config reuses them (contract §6, "Check results evidence").
-fn record_check_results(
+/// Record the slow Appendix checks that this build put off to the final tree, so the gate
+/// can refuse a certificate that leaves them pending (contract §6, "`build`: slow checks at
+/// the end").
+fn record_deferred_checks(
     repo: &Repo,
     st: &RunState,
     step: &str,
     tree: &str,
     evidence: &mut Vec<adlc_evidence::EvidenceRef>,
 ) -> Result<(), Refusal> {
-    let Some(bytes) = adlc_packs::steps::statement_check_results(
-        &state::run_dir(&repo.common_dir, &st.run),
-        step,
-        tree,
-    )
-    .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    let run_dir = state::run_dir(&repo.common_dir, &st.run);
+    adlc_packs::steps::stamp_check_results_tree(&run_dir, step, tree);
+    let Some(bytes) = adlc_packs::steps::statement_deferred_checks(&run_dir, step, tree)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
     else {
         return Ok(());
     };
     evidence.push(structured_evidence(
         &repo.top,
         &st.run,
-        "check-results",
+        "deferred-checks",
         &bytes,
     )?);
     Ok(())
@@ -2511,7 +2510,7 @@ fn record_inner(
             &mut evidence,
             &mut notices,
         )?;
-        record_check_results(repo, st, step, &digest.git_tree, &mut evidence)?;
+        record_deferred_checks(repo, st, step, &digest.git_tree, &mut evidence)?;
     }
     if let Some(bytes) = base_proof {
         evidence.push(structured_evidence(
