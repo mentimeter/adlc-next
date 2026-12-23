@@ -22,7 +22,7 @@ pub(crate) fn explicit_gh() -> Result<Option<std::path::PathBuf>, &'static str> 
     }
 }
 
-pub(crate) fn lookup(host: &str, repo: &Path) -> Result<Secret, &'static str> {
+pub fn lookup(host: &str, repo: &Path) -> Result<Secret, &'static str> {
     lookup_with_timeout(host, repo, TIMEOUT)
 }
 

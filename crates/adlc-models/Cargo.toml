@@ -15,8 +15,6 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
-# Use the evidence redactor before persisting provider errors.
-adlc-evidence = { path = "../adlc-evidence" }
 # Config, typed packets, replies and spend records are JSON values.
 serde_json = "1"
 

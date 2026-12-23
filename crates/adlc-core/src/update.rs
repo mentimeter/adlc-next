@@ -1007,7 +1007,7 @@ pub(crate) fn build_commit_from(
         .args(["install", "--locked", "--git", source])
         .args(["--rev", &commit.sha, "--root"])
         .arg(folder)
-        .arg("adlc-core")
+        .arg("adlc-next")
         .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
         .env("ADLC_BUILD_BRANCH", branch)
         .env("ADLC_BUILD_COMMIT", &commit.sha)
@@ -1056,7 +1056,7 @@ pub(crate) fn build_commit_from(
                             )
                         } else {
                             format!(
-                                "Build it in the shell, which has no time limit: cargo install --locked --git {source} --rev {} adlc-core. Then run adlc-next doctor.",
+                                "Build it in the shell, which has no time limit: cargo install --locked --git {source} --rev {} adlc-next. Then run adlc-next doctor.",
                                 commit.sha
                             )
                         },

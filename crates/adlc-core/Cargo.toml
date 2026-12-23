@@ -7,16 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-# Cargo discovers the integration tests as one test binary, `it`. Each binary links the whole crate
-# graph again, so one binary saves link time and disk.
 
 [lib]
 # The crate has no documentation tests, so cargo test skips compiling them.
 doctest = false
-
-[[bin]]
-name = "adlc-next"
-path = "src/main.rs"
 
 [features]
 fixture-tables = []
@@ -70,7 +64,7 @@ adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }
 adlc-core = { path = ".", features = ["fixture-tables", "quiet-host"] }
 # The model disk for Windows long names; never enabled in normal builds.
 adlc-paths = { path = "../adlc-paths", features = ["model-disk"] }
-# `core::Serve` and `core::run_jsonl` drive the binary in the integration tests.
+# Shared fixtures and conformance helpers for the core unit tests.
 adlc-conformance = { path = "../adlc-conformance" }
 
 [lints]

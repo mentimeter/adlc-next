@@ -39,7 +39,7 @@ fn line_hash_names_the_line_text_and_follows_a_moved_line() {
         let line = line.strip_suffix('\r').unwrap_or(line);
         assert_eq!(
             mutant.line_sha256,
-            adlc_evidence::lower_hex(&Sha256::digest(line.as_bytes())),
+            adlc_base::lower_hex(&Sha256::digest(line.as_bytes())),
             "{mutant:?}"
         );
         let saved = serde_json::to_value(mutant).unwrap();

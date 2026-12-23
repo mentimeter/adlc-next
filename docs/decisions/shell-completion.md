@@ -7,7 +7,7 @@ A completion script that lists the words itself falls behind the binary when the
 
 ## Decision
 
-- One verb table in [`verbs.rs`](../../crates/adlc-core/src/verbs.rs) lists every verb, flag and argument.
+- One verb table in [`verbs.rs`](../../crates/adlc-next/src/verbs.rs) lists every verb, flag and argument.
   `--help` and completion read it. Tests fail when the parser and the table disagree.
 - `adlc-next completion zsh|bash|fish` prints a thin script. On Tab, the script runs the hidden verb
   `adlc-next __complete <words…>`. The binary prints the candidates.

@@ -9,10 +9,10 @@ use crate::state::{Question, RunOverride};
 use serde_json::{Map, Value};
 
 /// The `start` field that holds the owner's words for each work role.
-pub(crate) const FIELD: &str = "models";
+pub const FIELD: &str = "models";
 
 /// The key of a name for which the owner named no role.
-pub(crate) const ANY_ROLE: &str = "*";
+pub const ANY_ROLE: &str = "*";
 
 /// The prefix of the core question about named models. Only older runs asked it.
 pub(crate) const PREFIX: &str = "model-";

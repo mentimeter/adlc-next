@@ -1,5 +1,4 @@
 //! Statements and content-addressed evidence in git refs (contract 9).
-mod atomic;
 mod base_failures;
 mod base_move;
 mod batch;
@@ -24,10 +23,6 @@ mod mutation_off;
 mod mutation_tool_error;
 mod not_run;
 mod object_answer;
-mod object_id;
-#[cfg(unix)]
-mod private_group;
-mod process_tree;
 mod program;
 mod refs;
 mod remote;
@@ -38,9 +33,9 @@ pub mod run_data;
 pub mod run_folder;
 mod scrub;
 mod settings;
-mod sha;
 mod sign;
 mod signer;
+pub(crate) use adlc_base::sha;
 mod statement;
 mod time;
 mod unproven;
@@ -48,7 +43,8 @@ mod update_merge;
 pub mod visual;
 mod waiver;
 mod write_batch;
-pub use atomic::{sync_dir, write_atomic};
+pub use adlc_base::object_id;
+pub use adlc_base::{Error, sync_dir, write_atomic};
 pub use base_failures::{
     BASE_FAILURES_EVIDENCE, BASE_FAILURES_LOG_BYTES, BASE_FAILURES_SCHEMA, BaseFailedTest,
     BaseFailureCommand, BaseFailures, base_failures_log, built_with_base_failures, failed_on_base,
@@ -76,7 +72,6 @@ pub use mutation_tool_error::{
     MutationToolError, MutationToolErrorKind, MutationToolErrorStage,
 };
 pub use not_run::{NotRun, not_run};
-pub use object_id::object_id;
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
 pub use chain::{
@@ -104,6 +99,7 @@ pub use retroactive::{retroactive_bytes, retroactive_digest};
 pub const BROAD_TESTS_EVIDENCE: &str = "broad-tests";
 /// The schema of the `broad-tests` evidence.
 pub const BROAD_TESTS_SCHEMA: &str = "adlc.broad-tests/1";
+pub use adlc_base::{lower_hex, sha256, shard};
 pub use flagged::crlf_checkout;
 pub use flaky::{
     FLAKY_EVIDENCE, FLAKY_LOG_BYTES, FLAKY_SCHEMA, FlakyEvidence, FlakyRerun, flaky_log,
@@ -150,9 +146,6 @@ pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds
 pub use settings::{
     Settings, delegated_signers_allowed, delegated_signers_allowed_in, signing_settings,
 };
-pub use sha::digest as sha256;
-pub use sha::lower_hex;
-pub use sha::shard;
 pub use sign::{
     ApprovalSource, Approver, actor, approval_source, approver, eval_public_key, explicit_actor,
     has_signature, signature_header, signature_shaped, signed_or_fell_back, signing_fell_back,

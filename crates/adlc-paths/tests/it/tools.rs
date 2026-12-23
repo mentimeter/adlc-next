@@ -370,7 +370,7 @@ fn tool_calls_get_the_right_decision() {
         "python3 -c 'import subprocess; subprocess.run([\"adlc-next\", \"update\"])'",
         "true && adlc-next update v1.2.3",
         // Package managers can put another core in place.
-        "cargo install --path crates/adlc-core --force",
+        "cargo install --path crates/adlc-next --force",
         "npm i -g @mentimeter/adlc-next",
         "pnpm add -g @mentimeter/adlc-next",
         "npx @mentimeter/adlc-next update v1.2.3",

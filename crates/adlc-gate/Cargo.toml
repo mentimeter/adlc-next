@@ -18,6 +18,7 @@ doctest = false
 adlc-evidence = { path = "../adlc-evidence" }
 adlc-signals = { path = "../adlc-signals" }
 adlc-ticket = { path = "../adlc-ticket" }
+adlc-pack-model = { path = "../adlc-pack-model" }
 adlc-packs = { path = "../adlc-packs" }
 adlc-paths = { path = "../adlc-paths" }
 serde = { version = "1", features = ["derive"] }
@@ -27,6 +28,8 @@ serde_json = "1"
 # The stack vectors are read and schema-checked with the conformance helpers.
 adlc-conformance = { path = "../adlc-conformance" }
 adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }
+# Shared fixtures for the patch-id vector tests.
+adlc-evidence-fixtures = { path = "../adlc-evidence-fixtures" }
 
 [lints]
 workspace = true

@@ -1,9 +1,6 @@
 use adlc_evidence::*;
 
-#[path = "../../../adlc-evidence/tests/support/repo.rs"]
-pub mod repo;
-#[path = "../../../adlc-evidence/tests/support/template.rs"]
-pub mod template;
+pub use adlc_conformance::{repo, template};
 
 pub const ID: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 

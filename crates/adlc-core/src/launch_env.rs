@@ -513,7 +513,7 @@ pub fn common_dirs_by_files(cwd: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// The checkout's own git folder and its shared git folder.
-pub(crate) fn git_folders_by_files(top: &Path) -> Result<(PathBuf, PathBuf), String> {
+pub fn git_folders_by_files(top: &Path) -> Result<(PathBuf, PathBuf), String> {
     let dot_git = top.join(".git");
     let unreadable = |why: String| format!("cannot read {}: {why}", dot_git.display());
     let git_dir = if dot_git.is_dir() {

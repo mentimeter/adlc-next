@@ -333,7 +333,7 @@ pub fn materialise_paths(
     let Some(fixture) = input.get("fixture") else {
         return Ok(None);
     };
-    crate::path_fixture::check_path_fixture(fixture)?;
+    adlc_schema::path_fixture::check_path_fixture(fixture)?;
     let scratch = Scratch::new(base, "paths").map_err(|e| e.to_string())?;
     let root = fs::canonicalize(&scratch.path).map_err(|e| e.to_string())?;
     let text_root = root.to_string_lossy();

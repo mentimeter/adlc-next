@@ -107,7 +107,7 @@ fn plain_branch_name(name: &str) -> bool {
             .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
-pub(crate) fn checkout_top(cwd: &Path) -> Result<PathBuf, Refusal> {
+pub fn checkout_top(cwd: &Path) -> Result<PathBuf, Refusal> {
     let here = cwd
         .canonicalize()
         .map_err(|e| no_repo(cwd, &format!("cannot resolve the folder: {e}")))?;

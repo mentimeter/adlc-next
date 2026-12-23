@@ -157,7 +157,7 @@ jobs:
           echo "CC_${lower}=musl-gcc" >> "$GITHUB_ENV"
       - name: Build and prove this target
         run: |
-          cargo build --locked --release -p adlc-core --bin adlc-next --target "$T"
+          cargo build --locked --release -p adlc-next --bin adlc-next --target "$T"
           BIN="$PWD/target/$T/release/adlc-next"
           if [[ "$RUNNER_OS" == Linux ]]; then
             file "$BIN" | tee "$RUNNER_TEMP/file.txt"

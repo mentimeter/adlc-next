@@ -1,0 +1,21 @@
+[package]
+name = "adlc-evidence-fixtures"
+description = "Shared patch-id fixtures for adlc-next tests. Test-only; never published."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# The crate has no documentation tests, so cargo test skips compiling them.
+doctest = false
+
+[dependencies]
+adlc-conformance = { path = "../adlc-conformance" }
+adlc-evidence = { path = "../adlc-evidence" }
+serde_json = "1"
+
+[lints]
+workspace = true

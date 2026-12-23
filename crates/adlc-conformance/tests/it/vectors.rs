@@ -27,7 +27,7 @@ fn every_vector_file_has_a_schema() {
         .collect();
     assert!(
         unknown.is_empty(),
-        "these vector files have no entry in crates/adlc-conformance/src/schema.rs: {unknown:?}"
+        "these vector files have no entry in crates/adlc-schema/src/lib.rs: {unknown:?}"
     );
     let missing: Vec<_> = schema::SPECS
         .iter()

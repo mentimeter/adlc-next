@@ -54,9 +54,9 @@ function median(values: number[]): number {
 // them waits.
 export const TOGETHER: RegExp[] = [
   // The templates of scoped_mutation_open, scoped_review_open and scoped_review_fixed with the default config, in
-  // crates/adlc-core/tests/it/run_passes_gate.rs. Each template is built from the one before it. The four reopen
+  // crates/adlc-next/tests/it/run_passes_gate.rs. Each template is built from the one before it. The four reopen
   // tests are in the test group review-fixed-template.
-  new RegExp("^adlc-core::it run_passes_gate::(" + [
+  new RegExp("^adlc-next::it run_passes_gate::(" + [
     "chat_reopen_by_the_owners_relayed_words",
     "chat_reopen_needs_the_requesting_chats_page_and_binds_the_round",
     "feedback_round_reopens_a_certified_run_and_passes_gate",
@@ -72,7 +72,7 @@ export const TOGETHER: RegExp[] = [
     "signal_driven_mutation_runaway_guards_preflight_and_unsafe_handovers",
   ].join("|") + ")$"),
   // The template of scoped_review_open with the config that pushes the run branch, in the same file.
-  new RegExp("^adlc-core::it run_passes_gate::(" + [
+  new RegExp("^adlc-next::it run_passes_gate::(" + [
     "a_feedback_round_adopts_only_a_mechanical_conflict_resolution",
     "an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate",
     "an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate",

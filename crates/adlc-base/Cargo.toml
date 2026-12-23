@@ -1,0 +1,32 @@
+[package]
+name = "adlc-base"
+description = "Shared primitives of adlc-next: errors, digests, atomic writes and Git reads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# The crate has no documentation tests, so cargo test skips compiling them.
+doctest = false
+
+[dependencies]
+# SHA-256 names objects, run folders and evidence statements.
+sha2 = "0.11"
+# Approval evidence points and statements have a stable JSON shape.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# A job object holds a network git and its helpers, so a stop ends them all. The workspace
+# already builds this version for adlc-packs.
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+# Test folders that remove themselves.
+adlc-conformance = { path = "../adlc-conformance" }
+
+[lints]
+workspace = true

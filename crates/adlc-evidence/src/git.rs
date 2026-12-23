@@ -499,112 +499,9 @@ pub(crate) fn tree(repo: &Path, entries: &[u8]) -> Result<String, Error> {
     }
 }
 
-/// Lists untracked changes without clone-local excludes. An untracked ignore
-/// file is itself a change, including when its own rules hide it.
-pub fn untracked(repo: &Path) -> Result<Vec<String>, Error> {
-    crate::GitReader::open(repo)?.untracked()
-}
-
-/// A command-line exclude that lists every ignore file that `.gitignore` rules hide. Command-line
-/// rules come before the `.gitignore` files, and git matches the name in any case here.
-const KEEP_IGNORE_FILES: &str = "--exclude=!.[gG][iI][tT][iI][gG][nN][oO][rR][eE]";
-
-/// Whether `path` is inside a folder named `.gitignore`, in any case.
-fn in_ignore_named_folder(path: &str) -> bool {
-    let mut parts: Vec<&str> = path.split('/').collect();
-    parts.pop();
-    parts
-        .iter()
-        .any(|part| part.eq_ignore_ascii_case(".gitignore"))
-}
-
-impl crate::GitReader {
-    /// The untracked paths that committed `.gitignore` rules do not hide, and every untracked
-    /// `.gitignore` file outside a hidden folder, also one that its own rules hide.
-    ///
-    /// One `ls-files --others` reads both: a command-line rule keeps each ignore file. That rule
-    /// would also open a hidden folder named `.gitignore`. When the listing has a path inside
-    /// such a folder, two listings read the paths as before: the visible paths, and the hidden
-    /// paths with each hidden folder as one entry.
-    pub fn untracked(&self) -> Result<Vec<String>, Error> {
-        let one = self.untracked_listing(Some(KEEP_IGNORE_FILES))?;
-        if !one.iter().any(|path| in_ignore_named_folder(path)) {
-            return Ok(one);
-        }
-        let mut paths = self.untracked_listing(None)?;
-        paths.extend(self.untracked_listing(Some("--ignored"))?);
-        paths.sort();
-        paths.dedup();
-        Ok(paths)
-    }
-
-    /// One `ls-files --others` with `form`: the ignore-file rule, `--ignored` for the hidden
-    /// ignore files, or none for the visible paths.
-    fn untracked_listing(&self, form: Option<&str>) -> Result<Vec<String>, Error> {
-        let ignored = form == Some("--ignored");
-        let list = || -> Result<Vec<String>, Error> {
-            let mut command = self.command();
-            command.args([
-                "-c",
-                if cfg!(windows) {
-                    "core.excludesFile=NUL"
-                } else {
-                    "core.excludesFile=/dev/null"
-                },
-                "-c",
-                "core.ignoreCase=false",
-                "ls-files",
-                "--others",
-                "-z",
-                "--exclude-per-directory=.gitignore",
-            ]);
-            match form {
-                // Git does not read ignore rules inside an ignored directory.
-                // Collapse it instead of walking generated trees for ignore files.
-                Some("--ignored") => {
-                    command.args(["--ignored", "--directory"]);
-                }
-                Some(rule) => {
-                    command.arg(rule);
-                }
-                None => {}
-            }
-            let out = crate::git_output(&mut command, &[]).map_err(io_error)?;
-            if !out.status.success() {
-                return Err(Error::new(
-                    "Cannot list untracked files.",
-                    "Repair the index and ignore files, then retry done.",
-                ));
-            }
-            untracked_paths(&out.stdout, ignored)
-        };
-        let mut paths = list()?;
-        paths.sort();
-        paths.dedup();
-        Ok(paths)
-    }
-}
-
-fn untracked_paths(bytes: &[u8], ignored: bool) -> Result<Vec<String>, Error> {
-    bytes
-        .split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .filter(|p| {
-            !ignored
-                || p.rsplit(|b| *b == b'/')
-                    .next()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(b".gitignore"))
-        })
-        .map(|p| {
-            std::str::from_utf8(p).map(str::to_owned).map_err(|_| {
-                Error::new(
-                    "Cannot safely list a non-UTF-8 untracked path.",
-                    "Rename or remove the path, then retry.",
-                )
-            })
-        })
-        .collect()
-}
+#[cfg(test)]
+pub use adlc_base::program::untracked_paths;
+pub use adlc_base::untracked;
 
 /// Resolves a reference to a commit id. Inside a read scope, a full id that git
 /// already resolved to itself is not resolved again: a commit object never changes.
@@ -660,8 +557,7 @@ pub fn subject(
 }
 
 #[cfg(test)]
-#[path = "../tests/support/repo.rs"]
-pub(crate) mod fixtures;
+pub(crate) use adlc_conformance::repo as fixtures;
 
 #[cfg(test)]
 mod tests {

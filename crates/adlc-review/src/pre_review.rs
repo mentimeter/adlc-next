@@ -121,7 +121,7 @@ pub fn non_test_digest(top: &Path, base: &str, tree: &str, folder: &str) -> Resu
             "--",
         ],
     )?;
-    let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+    let packs = adlc_pack_model::manifest::builtin().map_err(|e| e.to_string())?;
     let run_folder = format!(".adlc/changes/{folder}/");
     let mut parts = raw.split(|byte| *byte == 0);
     let mut lines = Vec::new();

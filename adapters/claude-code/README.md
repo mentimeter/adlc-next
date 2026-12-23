@@ -225,7 +225,7 @@ machine. The agent can build the branch itself, or you build it in the setup scr
 environment:
 
 ```sh
-cargo install --locked --git https://github.com/mentimeter/adlc-next --branch <branch> adlc-core
+cargo install --locked --git https://github.com/mentimeter/adlc-next --branch <branch> adlc-next
 adlc-next setup claude-code
 ```
 
@@ -239,10 +239,10 @@ so that a push to the branch during the build cannot make the two differ:
 
 ```sh
 commit=$(git ls-remote https://github.com/mentimeter/adlc-next refs/heads/<branch> | cut -f1)
-ADLC_BUILD_COMMIT=$commit cargo install --locked --git https://github.com/mentimeter/adlc-next --rev "$commit" adlc-core
+ADLC_BUILD_COMMIT=$commit cargo install --locked --git https://github.com/mentimeter/adlc-next --rev "$commit" adlc-next
 ```
 
-For a build from a clone, use `ADLC_BUILD_COMMIT=$(git rev-parse HEAD) cargo build --release --locked -p adlc-core`.
+For a build from a clone, use `ADLC_BUILD_COMMIT=$(git rev-parse HEAD) cargo build --release --locked -p adlc-next`.
 See the version line in [the contract](../../docs/contract.md#update-the-core-adlc-next-update).
 
 ## What the hooks do

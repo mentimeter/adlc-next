@@ -202,7 +202,7 @@ impl Mutator {
                     .find('\n')
                     .map_or(source.len(), |at| start + at);
                 let text = &source[line_start..line_end];
-                let line_sha256 = adlc_evidence::lower_hex(&Sha256::digest(
+                let line_sha256 = adlc_base::lower_hex(&Sha256::digest(
                     text.strip_suffix('\r').unwrap_or(text).as_bytes(),
                 ));
                 let rule = self.rules[rule_index].name.clone();
@@ -353,7 +353,7 @@ fn pick(select: &crate::rules::Selection, mutants: Vec<Mutant>) -> Vec<Mutant> {
             (
                 select.tiers.get(&m.rule).copied().unwrap_or(u32::MAX),
                 m.column,
-                adlc_evidence::lower_hex(&Sha256::digest(m.id.as_bytes())),
+                adlc_base::lower_hex(&Sha256::digest(m.id.as_bytes())),
             )
         };
         let mut kept: Vec<(usize, Mutant)> = mutants
