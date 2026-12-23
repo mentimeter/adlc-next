@@ -28,9 +28,13 @@ pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) 
                 })
             })
             .collect();
-        cargo_test_targets(top, command, &covered)
-            .or_else(|| js_test_targets(top, command, &covered))
-            .unwrap_or_else(|| command.to_string())
+        let narrowed = cargo_test_targets(top, command, &covered)
+            .or_else(|| js_test_targets(top, command, &covered));
+        if narrowed.is_none() && !covered.is_empty() {
+            // The narrow form was rejected; the broad command runs. Record why this pass is slow.
+            crate::trace::cause("test-narrow-fallback");
+        }
+        narrowed.unwrap_or_else(|| command.to_string())
     };
     SelectedTest {
         command: narrowed(&selected.command),

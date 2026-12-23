@@ -260,6 +260,10 @@ impl<'a> Copy<'a> {
             };
             let shown = format!("{shown}/{text}");
             let kind = entry.file_type().map_err(|e| io(&shown, e))?;
+            // A tool cache inside dependencies is never proof input and can be large.
+            if kind.is_dir() && matches!(text, ".vitest-cache" | ".turbo" | ".cache" | ".next") {
+                continue;
+            }
             let to = target.join(&name);
             if kind.is_symlink() {
                 let absolute = self.link(&entry.path(), &to, &shown)?;
