@@ -13,6 +13,17 @@ use crate::state::{self, AnswerBy, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::CheckCtx;
 use crate::timing;
 use serde_json::{Value, json};
+use std::path::Path;
+
+/// The URL of the pull request that the run's `pull-request.json` records.
+fn recorded_pull_request_url(dir: &Path) -> Option<String> {
+    let bytes = std::fs::read(dir.join("pull-request.json")).ok()?;
+    let record: Value = serde_json::from_slice(&bytes).ok()?;
+    record["url"]
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+}
 
 /// The notice for the request in which git could not sign a statement (contract §12, "Signing").
 pub(crate) const SIGNING_FALLBACK_NOTICE: &str = "Git could not sign a statement of this run, so the core wrote it unsigned, and it writes the rest of this run's statements unsigned too. The run goes on, but the gate will not certify it. Do not change git config or .adlc/config.json. Tell the owner in your next reply: to get a certified run, they fix git signing, which adlc-next doctor checks, and start a new run.";
@@ -61,6 +72,12 @@ impl Engine {
                 );
             }
             text
+        } else if let Some(url) =
+            recorded_pull_request_url(&state::run_dir(&repo.common_dir, &st.run))
+        {
+            format!(
+                "Tell the owner the run is finished with this exact message:\n\n🎉 The run is finished.\n\n🔗 Pull request: {url}"
+            )
         } else {
             "Tell the owner the run is finished.".to_string()
         };
@@ -169,10 +186,6 @@ impl Engine {
                 " Tell the owner that mutation did not complete: {} The run did not record a mutation pass.",
                 error.reason
             ));
-        } else if finished
-            && let Some(line) = crate::statements::mutation_off_line(&repo.top, &state_dir, &st.run)
-        {
-            instruction.push_str(&format!(" Tell the owner: {line}"));
         }
         if finished
             && let Some(findings) = crate::review_findings::sentence(

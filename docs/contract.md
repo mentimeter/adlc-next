@@ -7082,10 +7082,9 @@ The preview has these fields. Its lists are sorted, so two previews of the same 
 
 With `off`, one line names the preview, such as
 `Mutation testing did not run (off). Preview: 42 mutants on 6 files, would have paused: no.` It reads the counts from
-the `mutation-off` evidence and `wouldPause` from the preview of the same tree. The line appears:
-
-- in the gate comment, as `Mutation testing was off for this run. No mutant tested the tests.`;
-- in the instruction of a finished run.
+the `mutation-off` evidence and `wouldPause` from the preview of the same tree. The line appears in the gate comment,
+as `Mutation testing was off for this run. No mutant tested the tests.` It does not appear in the instruction of a
+finished run.
 
 The run report shows no caveats: its steps show the mutation step as `off`.
 
@@ -8155,6 +8154,21 @@ sentence of the review error. The pinning test is `review_without_a_fix_reruns_o
 `certificate` is the core's closing action, not an agent step. It puts the run's branch on origin at the certified
 commit, in the same atomic push as the run's refs. It does not push the branch when the branch is origin's default
 branch (§9.3). So `gh pr create --head <branch>` needs no push by hand.
+
+#### The run end: the finished message
+
+When a finished run has an open pull request, the finished packet tells the agent to send this exact message to the
+owner:
+
+```
+🎉 The run is finished.
+
+🔗 Pull request: <url>
+```
+
+The URL comes from `pull-request.json` in the run folder. Other sentences of the finished instruction follow the
+message, such as review findings and artifact links. The instruction has no line for mutation that ran with `off`
+(§6, "Mutation: preview").
 
 #### The run end: local servers
 
