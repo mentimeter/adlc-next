@@ -1142,6 +1142,7 @@ mod tests {
                     test_first: None,
                     boundary: moved.clone(),
                     frozen: vec![],
+                    no_test_proof: false,
                     commits: vec![ReplayedCommit {
                         from: old_head.clone(),
                         to: moved,

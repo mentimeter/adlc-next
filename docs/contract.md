@@ -3905,6 +3905,14 @@ The core records which test targets failed. The record is `build-test-failure.js
   "Rerun of failed tests by name". For a command with a test target, a name filter or `--`, such as a narrowed
   command, the output must also agree with that selection
   ([`cargo_identified_failed_tests`](../crates/adlc-packs/src/test_targets.rs)).
+- A test module of a target (§11.1, "Cargo test targets at `test-first`") that other modules of its target name is a
+  **used test module**. It is a standalone test module in all other respects. Its **users** are the other top-level
+  modules of the target that name it, or name a user, in their code, with the rules of a test module of a target.
+  A module that `main.rs` declares with `#[path]`, when its file declares a module of its own, and a module with a
+  file that holds `include!` or a `path` attribute, count as users too, because the core cannot read them in full.
+  The failed tests of the target whose names start with `<module>::` or `<user>::` have the kind of the file. The
+  other failed tests of that target keep the kind of the target. The core sorts them only from a complete report, as
+  for a standalone test module.
 - Any other such file, such as a shared helper module, can be used by any target. The core then calls no failed
   target untouched. A failed test command then writes the record with `unclassified`, the list of those files, and no
   failed target or test. So does a standalone test module without a complete report. A record without
@@ -12750,6 +12758,10 @@ stdin and stdout must be terminals.
   its files.
 - At `premortem` or `test-first`, no `test-first` has passed yet. The run then has no frozen tests and no build work.
   The move replays all its commits onto the branch, holds no work back, and its record names no `testFirst`.
+- When the last passing `test-first` holds a person's approved no-test proof (§6, "No new test"), it froze no test.
+  The move then can keep no test, and its record sets `noTestProof`. It holds the build work back as for any other
+  `test-first`. On the newer base, the owner approves the plan again, and `test-first` passes again only with the
+  same rule.
 
 The core checks every input before it asks the owner and before its first write. It refuses, in this order:
 
@@ -12764,7 +12776,7 @@ The core checks every input before it asks the owner and before its first write.
 | `move-interrupted` | A move of the run stopped before it finished (see "Interrupted moves" below). |
 | `move-closed` | The chain after the last `base-move` statement holds a closing or `feedback-round` statement. |
 | `move-not-approved` | The chain after the last `base-move` statement holds no passing `plan-approval`. |
-| `move-no-test-first` | The open step is `build` or later, and that part of the chain holds no passing `test-first`. The core also refuses it after `move-too-many`, when the `test-first` commit holds no test file that the move can keep, or more than 2000. |
+| `move-no-test-first` | The open step is `build` or later, and that part of the chain holds no passing `test-first`. The core also refuses it after `move-too-many`, when the `test-first` commit holds more than 2000 test files that the move can keep, or none and the `test-first` statement holds no `no-test-proof` evidence of kind `approved` (§6, "No new test"). |
 | `move-test-first-twice` | That part of the chain holds more than one passing `test-first`. |
 | `uncommitted-changes` | A path outside `.adlc/changes/<run>/` has changes. |
 | `rebase-by-hand` | The branch no longer holds the commit of the last passing `test-first`, or that commit is not past the run base. Before the first `test-first`, the branch no longer holds the run base. See "A rebase by hand" below. |
@@ -25930,8 +25942,11 @@ the run and start a new one on the current default branch:
 - `testFirst` is the subject commit of the last passing `test-first` before the boundary and after the move before
   it. The record has no `testFirst` exactly when no `test-first` passed there. Then its `boundary` is its replayed tip,
   and it lists no frozen tests.
+- The record lists at least one frozen test, unless it sets `noTestProof`. It sets `noTestProof` only when that
+  `test-first` statement holds valid `no-test-proof` evidence of kind `approved` (§6, "No new test"). The gate reads
+  that evidence from the run's evidence ref, as for the move record.
 
-The [base-move vectors](../conformance/vectors/gate/base-move.jsonl) pin the `testFirst` rule. The pinning test is `a_moved_run_proves_again_on_the_newer_base_and_passes_gate` in
+The [base-move vectors](../conformance/vectors/gate/base-move.jsonl) pin the `testFirst` and `noTestProof` rules. The pinning test is `a_moved_run_proves_again_on_the_newer_base_and_passes_gate` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### Tests added during mutation
@@ -27407,13 +27422,20 @@ of the repository.
 - The core looks for each changed file other than run data and a test file that a command of the plan lists.
 - A candidate is a test file of a pack, or a file of a pack's `testModules` rule whose text holds the rule's attribute,
   such as a Rust file with `#[cfg(test)]`. Git finds the candidates that hold a sign or a name below. The core reads at
-  most 2,000 candidates and 256 KiB of each.
+  most 2,000 candidates and 1 MiB of each.
+- A candidate that the core cannot read, such as a longer file, may reach any changed file. When a command of the plan
+  runs it, the plan misses nothing from it. Otherwise the scan is incomplete (`capReached`).
 - A test builds a path at run time when its text holds a sign such as `__dirname`, `import.meta`, `path.join(`, `fs.`,
   `new URL(`, `std::fs`, `include_str!`, `#[path` or `CARGO_MANIFEST_DIR`, or calls `require(`, `import(`,
   `jest.mock(` or `vi.mock(` with an argument other than one plain quoted text.
 - A test may reach a changed file when a quoted text in it names the file name as a part of a path. It also may when a
   quoted text that holds `/` or `.` names the file name without its extensions as a part of a path. `index`, `mod`,
   `lib` and `main` do not count alone.
+- A quoted relative path starts with `./` or `../`. For the two rules above, it counts only when it resolves to the
+  changed file, or to the changed file with other extensions or none. For a changed file named `index`, `mod`, `lib`
+  or `main`, the path of its folder also counts. The path resolves from the test's folder or from a folder above it,
+  up to the repository root. So a test that imports a file of the same name in its own package does not reach the
+  changed file.
 - A test that builds a path at run time also may reach a changed file in these cases:
   - its own folder holds the file;
   - a quoted text with `/` names a folder of the file's path as a part;
@@ -27422,7 +27444,7 @@ of the repository.
   - a quoted relative path resolves from the test's folder to a folder that holds the file.
 - A pack with `compiled` set to `true`, such as the Rust pack, compiles its source files into a program. No test loads
   such a file at run time. So for a changed file that the pack owns and that is not a test file, only the first rule
-  counts: a quoted text names its file name.
+  counts: a quoted text names its file name. A quoted relative path still counts only where it resolves to the file.
 
 A command of the plan runs such a test when it lists the test, when one of its words is the test's path or a folder
 path that holds the test, or when it is a plain `cargo test` that runs the whole package that owns the test. For each
@@ -32165,7 +32187,8 @@ gate decides.
   after that, and for a move before the first `test-first`.
 - `signed`: whether the owner's signer signed the replayed commits. `statement`: the `base-move` statement commit.
 - `frozen`: the tests of test-first that the move kept, with their blob ids. It is absent for a move before the first
-  `test-first`. `at`: the move time in Unix milliseconds.
+  `test-first`, and for a move after a `test-first` that passed with a person's approved no-test proof.
+  `at`: the move time in Unix milliseconds.
 
 `<run dir>/move.json` is the journal of a move in progress. Its presence means an interrupted move.
 
