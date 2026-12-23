@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [
     {
       "answer": "\"🎉 The run is finished.\" on the first line, a blank line, then \"🔗 Pull request: <url>\" (with emoji on both lines), and no mutation-testing warning line.",
@@ -33,6 +32,7 @@
     },
     "text": "Change the final message of a finished adlc-next run to the preferred format: an emoji line \"🎉 The run is finished.\" followed by a pull request link line \"🔗 Pull request: <url>\", with no mutation-testing warning line.\n\nExample of the preferred final message:\n🎉 The run is finished.\n\n🔗 Pull request: https://github.com/mentimeter/adlc-next/pull/2645/"
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/engine/packet.rs",
     "crates/adlc-core/tests/it/full_lifecycle.rs",
@@ -49,12 +49,18 @@
       "from": "diff",
       "id": "existing-test-change",
       "reason": "The committed diff changes an existing test file or how its tests run."
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "The planner has open questions or low confidence"
     }
   ],
   "size": "full",
   "steps": [
     "minimal",
     "plan",
+    "questions",
     "plan-approval",
     "premortem",
     "test-first",
