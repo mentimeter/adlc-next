@@ -451,3 +451,72 @@ fn doctor_names_the_python_checks_that_head_configures_and_their_missing_tools()
         assert!(line.contains(tools), "{pyproject}: {line}");
     }
 }
+
+#[test]
+fn doctor_names_the_checks_that_a_repository_declares_when_a_pack_steps_aside() {
+    let check = |name: &str, kind: &str| serde_json::json!({"name": name, "kind": kind, "command": "synthetic-check {files}"});
+    // The name, the root marker, the repository checks, and the kinds that the note names as
+    // missing, or `None` for no note.
+    type Row = (
+        &'static str,
+        Option<&'static str>,
+        Vec<serde_json::Value>,
+        Option<&'static [&'static str]>,
+    );
+    let rows: [Row; 5] = [
+        ("no marker", None, Vec::new(), None),
+        (
+            "deno.json and no checks",
+            Some("deno.json"),
+            Vec::new(),
+            Some(&["format", "lint"]),
+        ),
+        (
+            "deno.jsonc and a format check",
+            Some("deno.jsonc"),
+            vec![check("fmt", "format")],
+            Some(&["lint"]),
+        ),
+        (
+            "deno.json and both checks",
+            Some("deno.json"),
+            vec![check("fmt", "format"), check("lint", "lint")],
+            Some(&[]),
+        ),
+        (
+            "no marker and both checks",
+            None,
+            vec![check("fmt", "format"), check("lint", "lint")],
+            None,
+        ),
+    ];
+    for (name, marker, checks, missing) in rows {
+        let top = crate::testutil::temp_repo("doctor-set-aside");
+        std::fs::create_dir_all(top.join("src")).unwrap();
+        std::fs::write(top.join("src/main.ts"), "export const a = 1;\n").unwrap();
+        if let Some(marker) = marker {
+            std::fs::write(top.join(marker), "{}\n").unwrap();
+        }
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            serde_json::json!({"repositoryChecks": checks}).to_string(),
+        )
+        .unwrap();
+        let lines = super::static_check_lines(&top, false).unwrap();
+        let note = lines
+            .iter()
+            .find(|line| line.starts_with("typescript: note:"));
+        match (note, missing) {
+            (None, None) => {}
+            (Some(note), Some(missing)) => {
+                assert!(note.contains(marker.unwrap()), "{name}: {note}");
+                for kind in ["format", "lint"] {
+                    let named = note.contains(&format!("\"kind\": \"{kind}\""));
+                    assert_eq!(named, missing.contains(&kind), "{name}: {note}");
+                }
+            }
+            (note, _) => panic!("{name}: expected {missing:?}, got {note:?}"),
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! Choose static check commands without running them or saving the choice.
 use crate::{
     changes::BaseFiles,
-    manifest::{ConfigMarker, StaticCheck},
+    manifest::{ConfigMarker, Pack, StaticCheck},
 };
 use serde_json::Value;
 use std::{borrow::Cow, cell::OnceCell, collections::BTreeMap, fs, io, path::Path};
@@ -274,34 +274,95 @@ impl<'a> Resolver<'a> {
 }
 
 /// Whether the repository configures the tool of `check` at `base`: the check names no
-/// `configuredBy`, or one of its markers is at the repository root at `base`. A base that
-/// cannot be read counts as configured, so the check runs and its result stays visible.
+/// `configuredBy`, or one of its markers is at the repository root at `base`, and no
+/// `setAsideBy` marker of its pack is there. A base that cannot be read counts as
+/// configured, so the check runs and its result stays visible.
 pub fn configured(top: &Path, base: &str, check: &StaticCheck) -> bool {
-    if check.configured_by.is_empty() {
+    if check.configured_by.is_empty() && check.set_aside_by.is_empty() {
         return true;
     }
     let paths: Vec<&str> = check
         .configured_by
         .iter()
+        .chain(&check.set_aside_by)
         .map(|marker| marker.file.as_str())
         .collect();
     let Ok(files) = BaseFiles::read(top, base, &paths) else {
         return true;
     };
-    configured_with(check, |file| {
-        files
-            .is_file(file)
-            .then(|| files.bytes(file).ok().flatten().unwrap_or_default())
-    })
+    configured_with(check, |file| root_file(&files, file))
+}
+
+/// The bytes of `file` in `files` when it is a regular file.
+fn root_file(files: &BaseFiles<'_>, file: &str) -> Option<Vec<u8>> {
+    files
+        .is_file(file)
+        .then(|| files.bytes(file).ok().flatten().unwrap_or_default())
 }
 
 /// Whether `check` names no `configuredBy`, or one of its markers is in the files that `read`
-/// gives: the bytes of a root file that is a regular file, or `None`.
+/// gives, and no `setAsideBy` marker is there. `read` gives the bytes of a root file that is
+/// a regular file, or `None`.
 pub fn configured_with(check: &StaticCheck, read: impl Fn(&str) -> Option<Vec<u8>>) -> bool {
-    check.configured_by.is_empty()
-        || check.configured_by.iter().any(|marker| {
-            read(&marker.file).is_some_and(|bytes| marks(&String::from_utf8_lossy(&bytes), marker))
-        })
+    (check.configured_by.is_empty() || any_marker(&check.configured_by, &read))
+        && !any_marker(&check.set_aside_by, &read)
+}
+
+fn any_marker(markers: &[ConfigMarker], read: &impl Fn(&str) -> Option<Vec<u8>>) -> bool {
+    markers.iter().any(|marker| {
+        read(&marker.file).is_some_and(|bytes| marks(&String::from_utf8_lossy(&bytes), marker))
+    })
+}
+
+/// The `setAsideBy` marker of `pack` that is at the repository root at `base`, if any. A base
+/// that cannot be read sets nothing aside (contract §11.1, "Packs that step aside").
+pub fn set_aside(top: &Path, base: &str, pack: &Pack) -> Option<String> {
+    if pack.set_aside_by.is_empty() {
+        return None;
+    }
+    let paths: Vec<&str> = pack
+        .set_aside_by
+        .iter()
+        .map(|marker| marker.file.as_str())
+        .collect();
+    let files = BaseFiles::read(top, base, &paths).ok()?;
+    set_aside_with(&pack.set_aside_by, |file| root_file(&files, file))
+}
+
+/// The first of `markers` in the files that `read` gives, in words, if any.
+pub fn set_aside_with(
+    markers: &[ConfigMarker],
+    read: impl Fn(&str) -> Option<Vec<u8>>,
+) -> Option<String> {
+    markers
+        .iter()
+        .find(|marker| any_marker(std::slice::from_ref(marker), &read))
+        .map(|marker| describe(std::slice::from_ref(marker)))
+}
+
+/// Why the shipped command of `check` does not run, after "the run base", given the files
+/// that `read` gives: "has <marker>, which sets the pack aside" or "has no <markers>".
+pub fn not_configured_reason(
+    check: &StaticCheck,
+    read: impl Fn(&str) -> Option<Vec<u8>>,
+) -> String {
+    match set_aside_with(&check.set_aside_by, read) {
+        Some(marker) => format!("has {marker}, which sets the pack aside"),
+        None => format!("has no {}", describe_markers(check)),
+    }
+}
+
+/// [`not_configured_reason`] for the files at the repository root at `base`.
+pub fn not_configured_reason_at(top: &Path, base: &str, check: &StaticCheck) -> String {
+    let paths: Vec<&str> = check
+        .set_aside_by
+        .iter()
+        .map(|marker| marker.file.as_str())
+        .collect();
+    match BaseFiles::read(top, base, &paths) {
+        Ok(files) => not_configured_reason(check, |file| root_file(&files, file)),
+        Err(_) => format!("has no {}", describe_markers(check)),
+    }
 }
 
 /// Whether the text of a TOML or INI file has the table of `marker`, or one of its subtables,
@@ -346,8 +407,12 @@ fn marks(text: &str, marker: &ConfigMarker) -> bool {
 /// The markers of `check` in words, such as "ruff.toml or a [tool.ruff] table in
 /// pyproject.toml".
 pub fn describe_markers(check: &StaticCheck) -> String {
-    let words: Vec<String> = check
-        .configured_by
+    describe(&check.configured_by)
+}
+
+/// `markers` in words, joined with "or".
+pub fn describe(markers: &[ConfigMarker]) -> String {
+    let words: Vec<String> = markers
         .iter()
         .map(|marker| match (&marker.table, &marker.key) {
             (None, _) => marker.file.clone(),

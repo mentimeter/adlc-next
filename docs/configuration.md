@@ -165,6 +165,26 @@ the pack checks:
   of the check with `paths` or with the formatter's own ignore list. See
   [the contract](contract.md#formatters-and-run-documents).
 
+#### A Deno repository
+
+A `deno.json` or `deno.jsonc` file at the repository root sets the TypeScript pack aside. The pack's type check,
+tool setup and test runner forms then do not run, and mutation skips its files. The security lint still runs.
+[The contract](contract.md#packs-that-step-aside) has the exact rule.
+
+Declare the repository's own checks instead. For example:
+
+```json
+{ "test": { "command": "deno test --allow-read" },
+  "repositoryChecks": [
+    { "name": "format", "kind": "format", "command": "deno fmt --check {files}", "paths": ["**/*.ts", "**/*.tsx"] },
+    { "name": "lint", "kind": "lint", "command": "deno lint {files}", "paths": ["**/*.ts", "**/*.tsx"] },
+    { "name": "types", "command": "deno check {files}", "paths": ["**/*.ts", "**/*.tsx"] } ] }
+```
+
+- `adlc-next init` proposes format and lint checks from your CI workflows, as for any repository. It finds no test
+  command in `deno.json`, so set `test.command` yourself.
+- `adlc-next doctor` and `init` print a `typescript: note:` line while the config has no format or lint check.
+
 When a static check fails, the core runs it on the base branch too. When it fails there in the same way, the run
 asks you instead of the agent. The agent cannot fix a failure that the change did not cause. See
 [the contract](contract.md#static-checks-that-failed-on-the-base).

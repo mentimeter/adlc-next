@@ -2,6 +2,7 @@
   "schema": "adlc.pack/1",
   "id": "typescript",
   "files": ["**/*.ts", "**/*.tsx"],
+  "setAsideBy": [{ "file": "deno.json" }, { "file": "deno.jsonc" }],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/*.test.js", "**/*.spec.js", "**/*.test.jsx", "**/*.spec.jsx", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "testSupport": ["**/__mocks__/**", "**/__fixtures__/**", "**/setupTests.*", "**/e2e/**", "**/__snapshots__/**"],
   "ignoreLists": ["**/.prettierignore", "**/.eslintignore", "**/.stylelintignore", "**/.markdownlintignore", "**/.oxlintignore", "**/.gitignore"],

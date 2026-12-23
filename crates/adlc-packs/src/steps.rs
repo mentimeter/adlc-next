@@ -6256,8 +6256,8 @@ pub fn static_check_instruction(top: &Path, run_dir: &Path) -> Result<Option<Str
                 },
                 Source::Unconfigured => {
                     entries.push(format!(
-                        "{key} does not run (the run base has no {}; set staticChecks {key} in .adlc/config.json to run it)",
-                        crate::static_commands::describe_markers(check)
+                        "{key} does not run (the run base {}; set staticChecks {key} in .adlc/config.json to run it)",
+                        crate::static_commands::not_configured_reason_at(top, &base, check)
                     ));
                     continue;
                 }

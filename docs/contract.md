@@ -6620,6 +6620,8 @@ of the switched build are pinned by `switched_workers_decide_the_same_verdicts_a
   [test module](#inline-test-modules). The rest of the file is mutated as usual.
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
+- **Files of a pack that steps aside.** `result.json` lists each such file under `skipped` with reason
+  `pack set aside`. See §11.1, "Packs that step aside".
 - **Stories, test support files and verification files.** The core does not mutate a story, a test support file or a
   verification file of a pack practice (§5, "Paths that change no behavior"). It reads the stories from the config of
   the run base. `result.json` lists each such file under `skipped` with reason `story`, `test support` or
@@ -27623,6 +27625,7 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
   unknown keys. The run reads this config at the run base (§6, "The run's config").
 - A repository adds checks of its own with `repositoryChecks`. See "Repository checks".
 - A command check may set `configuredBy`. See "Checks that the repository configures".
+- A pack may set `setAsideBy`. See "Packs that step aside".
 
 #### Checks that the repository configures
 
@@ -27650,6 +27653,39 @@ The test `python_static_checks_run_only_when_the_run_base_configures_their_tool`
 [`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) pins these rules on the Python workspace.
 `configured_by_names_root_files_tables_and_keys_of_a_command_check` in
 [`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs) pins the markers that the loader takes.
+
+#### Packs that step aside
+
+Some repositories run the files of a pack with another toolchain, such as a TypeScript runtime that brings its own
+type check and test runner. A pack marks such a toolchain with `setAsideBy`: a nonempty list of root markers, with the
+fields of `configuredBy`. When one marker is at the repository root at the run base, the pack **steps aside**.
+
+| Part of the pack | When the pack steps aside |
+| --- | --- |
+| Command checks | The shipped command does not run, as for a check without its `configuredBy` marker. A `.adlc/config.json` `staticChecks` override still runs. |
+| Tool setup | The core checks no `setup.tools`, because no shipped command runs. |
+| Test runner forms | The core asks no test command for runner results. `build` trusts the exit code, as for a command with no form. |
+| Mutation | The core mutates none of the pack's files. `result.json` lists each one under `skipped` with reason `pack set aside`. |
+| Lint checks, `files`, `testFiles` and grammars | No change. The core still runs the lint check and sorts the files. |
+
+- The core reads the markers at the run base, as it reads `configuredBy`. A marker that only the change adds sets
+  nothing aside. A base that the core cannot read sets nothing aside.
+- The instruction sentence of "Package scripts" names the marker: `<pack>/<id> does not run (the run base has
+  <marker>, which sets the pack aside; set staticChecks <pack>/<id> in .adlc/config.json to run it)`.
+- The repository declares its own format, lint and type checks as repository checks, with `"kind": "format"` and
+  `"kind": "lint"`. See "Repository checks". The test command comes from `test.command`, as for every repository.
+- `doctor` and `init` print one note for each pack that steps aside in the working tree:
+  `<pack>: note: <marker> at the repository root sets the <pack> pack aside.` The note names the repository check
+  kinds that `.adlc/config.json` does not have yet, and the type check.
+- The TypeScript pack sets `setAsideBy` to `deno.json` and `deno.jsonc`.
+
+`a_set_aside_marker_at_the_run_base_skips_the_type_check_and_its_setup` and
+`mutation_skips_the_files_of_a_pack_that_steps_aside` in
+[`typescript_pack.rs`](../crates/adlc-packs/tests/it/typescript_pack.rs) pin the rules on a synthetic repository.
+`set_aside_by_names_root_markers_for_the_command_checks_of_a_pack` in
+[`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs) pins the markers that the loader takes.
+`doctor_names_the_checks_that_a_repository_declares_when_a_pack_steps_aside` in
+[`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) pins the note.
 
 #### Repository checks
 

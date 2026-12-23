@@ -761,6 +761,45 @@ fn configured_by_names_root_files_tables_and_keys_of_a_command_check() {
 }
 
 #[test]
+fn set_aside_by_names_root_markers_for_the_command_checks_of_a_pack() {
+    let value: Value = serde_json::from_str(RUST).unwrap();
+    // The markers, and the error that the loader or the schema gives, or `None` for a pass.
+    for (markers, error) in [
+        (json!([{"file": "other.toml"}]), None),
+        (json!([{"file": "a.json"}, {"file": "a.jsonc"}]), None),
+        (json!([{"file": "Cargo.toml", "table": "other"}]), None),
+        (json!([]), Some("setAsideBy")),
+        (json!([{"file": "src/other.toml"}]), Some("setAsideBy")),
+        (
+            json!([{"file": "Cargo.toml", "key": "name"}]),
+            Some("setAsideBy"),
+        ),
+        (
+            json!([{"file": "Cargo.toml", "other": 1}]),
+            Some("setAsideBy"),
+        ),
+    ] {
+        let mut changed = value.clone();
+        changed["setAsideBy"] = markers.clone();
+        match (parse("rust", &changed.to_string()), error) {
+            (Ok(pack), None) => {
+                let count = markers.as_array().unwrap().len();
+                assert_eq!(pack.set_aside_by.len(), count, "{markers}");
+                // The core runs a lint check itself, so only command checks step aside.
+                for check in &pack.static_checks {
+                    let want = if check.lint.is_some() { 0 } else { count };
+                    assert_eq!(check.set_aside_by.len(), want, "{markers}: {}", check.id);
+                }
+            }
+            (Err(found), Some(error)) => {
+                assert!(found.message.contains(error), "{markers}: {found}")
+            }
+            (found, error) => panic!("{markers}: expected {error:?}, got {found:?}"),
+        }
+    }
+}
+
+#[test]
 fn check_outputs_are_exact_relative_paths() {
     let rust = builtin()
         .unwrap()

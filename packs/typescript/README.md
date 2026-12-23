@@ -29,6 +29,10 @@ npm install --save-dev typescript @types/node
 
 The security lint needs no Node and no lint tool. It runs inside the core.
 
+A `deno.json` or `deno.jsonc` file at the repository root sets the pack aside. Then the pack needs no Node and no
+installed tools, and the repository declares its own checks. See
+[a Deno repository](../../docs/configuration.md#a-deno-repository).
+
 ## What the pack checks
 
 | Step | Checks |

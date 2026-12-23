@@ -61,6 +61,9 @@ pub struct StaticCheck {
     /// list is not empty, the shipped command runs only when one of them is at the run base
     /// (contract §11.1, "Checks that the repository configures").
     pub configured_by: Vec<ConfigMarker>,
+    /// The pack's `setAsideBy` markers, on a command check only. When one of them is at the
+    /// run base, the shipped command does not run (contract §11.1, "Packs that step aside").
+    pub set_aside_by: Vec<ConfigMarker>,
 }
 /// A file at the repository root, and optionally a table and a key in it, that shows that the
 /// repository configures a tool.
@@ -388,6 +391,9 @@ pub struct Pack {
     pub check_outputs: Vec<String>,
     /// Tools that doctor checks with `--version`.
     pub version_checks: Vec<VersionCheck>,
+    /// Root files that show that another toolchain runs the pack's files. When one is at the
+    /// run base, the pack's tools step aside (contract §11.1, "Packs that step aside").
+    pub set_aside_by: Vec<ConfigMarker>,
 }
 impl Pack {
     pub fn owns(&self, path: &str) -> bool {
@@ -1100,6 +1106,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             }),
             nearest,
             configured_by,
+            set_aside_by: Vec::new(),
         });
     }
     if !safe_id(source) {
@@ -1121,6 +1128,17 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         return Err(error(format!(
             "/checkOutputs entry `{bad}` must be an exact relative path with no glob, `.` or `..` part."
         )));
+    }
+    let set_aside_by = match value.get("setAsideBy") {
+        None => Vec::new(),
+        Some(markers) => config_markers(markers).ok_or_else(|| {
+            error(
+                "/setAsideBy must list at least one marker, each with a root file name without slashes, an optional dotted table of plain names, and a key only with a table.".into(),
+            )
+        })?,
+    };
+    for check in checks.iter_mut().filter(|check| check.lint.is_none()) {
+        check.set_aside_by = set_aside_by.clone();
     }
     let mut version_checks = Vec::new();
     for entry in value
@@ -1387,6 +1405,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         rules: value["rules"].as_str().map(String::from),
         check_outputs,
         version_checks,
+        set_aside_by,
     })
 }
 

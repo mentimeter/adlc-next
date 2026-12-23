@@ -489,17 +489,68 @@ fn setup_hint_lines(top: &Path) -> Vec<String> {
     lines
 }
 
+/// One note for each built-in pack that steps aside in the working tree, with the checks
+/// that the repository must declare instead (contract §11.1, "Packs that step aside").
+/// `checks` are the repository checks of the config that the caller reads.
+pub(crate) fn set_aside_lines(
+    top: &Path,
+    checks: &[adlc_packs::config::RepositoryCheck],
+) -> Vec<String> {
+    let Ok(packs) = adlc_packs::manifest::builtin() else {
+        return Vec::new();
+    };
+    let mut missing = Vec::new();
+    if !checks
+        .iter()
+        .any(adlc_packs::config::RepositoryCheck::is_format)
+    {
+        missing.push("a check with \"kind\": \"format\"");
+    }
+    if !checks
+        .iter()
+        .any(adlc_packs::config::RepositoryCheck::is_lint)
+    {
+        missing.push("a check with \"kind\": \"lint\"");
+    }
+    packs
+        .iter()
+        .filter_map(|pack| {
+            let marker = adlc_packs::static_commands::set_aside_with(&pack.set_aside_by, |file| {
+                let path = top.join(file);
+                path.is_file().then(|| std::fs::read(path).unwrap_or_default())
+            })?;
+            let id = &pack.id;
+            let head = format!(
+                "{id}: note: {marker} at the repository root sets the {id} pack aside. Its command checks, tool setup and test runner forms do not run."
+            );
+            Some(if missing.is_empty() {
+                format!(
+                    "{head} repositoryChecks in .adlc/config.json has a format check and a lint check. Add the repository's type check there too, if it has one."
+                )
+            } else {
+                format!(
+                    "{head} Declare the repository's own checks in repositoryChecks of .adlc/config.json: {}, and its type check. Then run adlc-next doctor again.",
+                    missing.join(", ")
+                )
+            })
+        })
+        .collect()
+}
+
 fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_packs::PackError> {
     use adlc_packs::static_commands::{Fallback, Resolver, Source};
+    let checks = adlc_packs::config::repository_checks(top, adlc_packs::config::At::Worktree)
+        .unwrap_or_default();
+    let aside = set_aside_lines(top, &checks);
     let detected = crate::init::detected_pack_ids(top, Path::is_file);
     if detected.is_empty() {
-        return Ok(Vec::new());
+        return Ok(aside);
     }
     let packs = adlc_packs::manifest::builtin()?;
     let overrides =
         adlc_packs::config::static_checks(top, adlc_packs::config::At::Worktree, packs)?;
     let resolver = Resolver::new(top, "HEAD", &overrides);
-    let mut lines = Vec::new();
+    let mut lines = aside;
     let mut runs = Vec::new();
     for pack in packs.iter().filter(|pack| detected.contains(&pack.id)) {
         for check in &pack.static_checks {
@@ -516,8 +567,8 @@ fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_pac
                 },
                 Source::Unconfigured => {
                     lines.push(format!(
-                        "static-check {key}: not run: HEAD has no {}. Fix: configure the tool there, or set staticChecks {key} in .adlc/config.json",
-                        adlc_packs::static_commands::describe_markers(check)
+                        "static-check {key}: not run: HEAD {}. Fix: configure the tool there, or set staticChecks {key} in .adlc/config.json",
+                        adlc_packs::static_commands::not_configured_reason_at(top, "HEAD", check)
                     ));
                     continue;
                 }
