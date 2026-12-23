@@ -20,6 +20,13 @@
       "id": "approval-954e1b546682",
       "kind": "approval",
       "source": "owner"
+    },
+    {
+      "answer": "continue",
+      "answeredAt": 1798027974831,
+      "id": "handover-build",
+      "kind": "handover",
+      "source": "owner"
     }
   ],
   "run": "T-01MAHA4AJ1CEJT725WDNT8C54E",
