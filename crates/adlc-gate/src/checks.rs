@@ -124,6 +124,18 @@ fn no_test_proof_record(bytes: &[u8]) -> Option<(String, String)> {
     Some((kind, reason.to_owned()))
 }
 
+/// The kind of the valid `no-test-proof` evidence entry of `statement`, if it has one.
+pub(crate) fn no_test_proof_kind(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statement: &Statement,
+) -> Option<String> {
+    evidence_blob(reader, top, run, statement, "no-test-proof")
+        .and_then(|bytes| no_test_proof_record(&bytes))
+        .map(|(kind, _)| kind)
+}
+
 fn statement_kind(step: &str) -> bool {
     CHECKED_STEPS.contains(&step)
         || RECORDED_ONLY.contains(&step)

@@ -1777,7 +1777,19 @@ fn ignored_dependency_entry(
 /// Reuse the Cargo module selection rules, and refuse references that can share the module.
 /// A missing file, custom target layout or an unreadable tree is ambiguous.
 fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule> {
-    let (dir, target, module) = crate::test_targets::module_of(top, path)?;
+    let mut found = test_modules(top, path, false)?;
+    (found.len() == 1).then(|| found.remove(0))
+}
+
+/// The modules whose tests have the kind of the test module file `path` at `build`
+/// (contract §6, "A test outside the change fails"): the module of a standalone test
+/// module, and with `shared`, also each module of its target that uses it. Without
+/// `shared`, a module that other modules use gives `None`.
+fn test_modules(top: &Path, path: &str, shared: bool) -> Option<Vec<StandaloneTestModule>> {
+    let (dir, target, module, users) = crate::test_targets::module_users(top, path)?;
+    if !shared && !users.is_empty() {
+        return None;
+    }
     let root = top.join(dir);
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
     let package = crate::test_targets::manifest_package(&manifest)?;
@@ -1906,12 +1918,17 @@ fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule
             }
         }
     }
-    Some(StandaloneTestModule {
-        path: path.to_string(),
-        package,
-        target,
-        module,
-    })
+    Some(
+        std::iter::once(module)
+            .chain(users)
+            .map(|module| StandaloneTestModule {
+                path: path.to_string(),
+                package: package.clone(),
+                target: target.clone(),
+                module,
+            })
+            .collect(),
+    )
 }
 
 fn has_include(text: &str) -> bool {
@@ -2048,8 +2065,9 @@ impl Reruns {
             (changed, &mut changed_modules),
         ] {
             for path in paths.iter().filter(|path| unowned_test_file(path)) {
-                if let Some(module) = standalone_test_module(ctx.top, path) {
-                    modules.push(module);
+                // A module that other modules use gives its kind to their tests too.
+                if let Some(found) = test_modules(ctx.top, path, true) {
+                    modules.extend(found);
                 } else if !unsure.contains(path) {
                     unsure.push(path.clone());
                 }

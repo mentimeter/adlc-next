@@ -45,9 +45,13 @@ pub struct BaseMoveRecord {
     /// passes again on the newer base. Without `test_first`, it is `moved`.
     pub boundary: String,
     /// The tests that `test_first` froze, with their blobs. The replay keeps each blob. It is
-    /// empty without `test_first`.
+    /// empty without `test_first`, and can be empty with `no_test_proof`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frozen: Vec<FrozenFile>,
+    /// Whether `test_first` passed with a person's approved no-test proof (contract §6, "No
+    /// new test"). Such a pass froze no test, so the move keeps none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_test_proof: bool,
     /// Each replayed commit, oldest first.
     pub commits: Vec<ReplayedCommit>,
     /// Whether the person's git signer signed the replayed commits.
@@ -113,6 +117,9 @@ impl BaseMoveRecord {
         }
         let Some(test_first) = &self.test_first else {
             // No test-first passed before the move: the core holds no work back.
+            if self.no_test_proof {
+                return Some("claims a no-test proof without a test-first commit");
+            }
             if self.boundary != self.moved {
                 return Some("holds work back without a test-first commit");
             }
@@ -125,7 +132,9 @@ impl BaseMoveRecord {
         if boundary.is_none_or(|commit| commit.to != self.boundary) {
             return Some("does not replay the test-first commit as its boundary");
         }
-        if self.frozen.is_empty() || self.frozen.len() > BASE_MOVE_FROZEN_LIMIT {
+        if (self.frozen.is_empty() && !self.no_test_proof)
+            || self.frozen.len() > BASE_MOVE_FROZEN_LIMIT
+        {
             return Some("lists no test of test-first, or too many");
         }
         if self
@@ -228,6 +237,7 @@ mod tests {
                 path: "tests/a.rs".into(),
                 blob: oid('a'),
             }],
+            no_test_proof: false,
             commits: vec![
                 ReplayedCommit {
                     from: oid('3'),
@@ -258,6 +268,24 @@ mod tests {
                 false,
             ),
             ("no frozen", Box::new(|r| r.frozen.clear()), false),
+            (
+                "no frozen, with a no-test proof",
+                Box::new(|r| {
+                    r.frozen.clear();
+                    r.no_test_proof = true;
+                }),
+                true,
+            ),
+            (
+                "no-test proof without test-first",
+                Box::new(|r| {
+                    r.test_first = None;
+                    r.boundary = r.moved.clone();
+                    r.frozen.clear();
+                    r.no_test_proof = true;
+                }),
+                false,
+            ),
             (
                 "bad test-first id",
                 Box::new(|r| r.test_first = Some("HEAD".into())),

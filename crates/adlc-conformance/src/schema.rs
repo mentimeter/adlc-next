@@ -2260,6 +2260,8 @@ pub const SPECS: &[Spec] = &[
             req("before", Ty::List),
             // The record's testFirst. Absent: the record names none.
             opt("testFirst", Ty::NonEmptyStr),
+            // The record's noTestProof. Absent: false.
+            opt("noTestProof", Ty::Bool),
             req("expect", Ty::Bool),
         ],
         check: base_move,
@@ -5367,6 +5369,8 @@ fn base_move(v: &Value) -> Result<(), String> {
                 req("step", Ty::NonEmptyStr),
                 req("pass", Ty::Bool),
                 req("commit", Ty::NonEmptyStr),
+                // The kind of the statement's no-test proof. Absent: none.
+                opt("proof", Ty::OneOf(&["approved", "no-production-change"])),
             ],
             "before[]",
         )?;
