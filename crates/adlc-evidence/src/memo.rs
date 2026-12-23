@@ -648,6 +648,13 @@ pub fn linear_ancestry(repo: &Path, head: &str, base: &str, limit: usize) -> Opt
     if !active() {
         return None;
     }
+    // A shallow clone records graft boundaries that only git applies to the parent walk.
+    if !repo.join(".git").is_dir()
+        || repo.join(".git/shallow").exists()
+        || repo.join("shallow").exists()
+    {
+        return None;
+    }
     let width = full_width(repo)?;
     let full = |id: &str| id.len() == width && crate::object_id(id);
     if !full(head) || !full(base) {

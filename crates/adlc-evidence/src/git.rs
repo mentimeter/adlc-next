@@ -669,9 +669,9 @@ mod tests {
             let diff = subcommands(|| {
                 crate::run_data::change_diff(&repo.0, &head, change).unwrap();
             });
-            // The object batch peels the full head and base ids to commits, and lists the
-            // folder of the change's tree with sizes.
-            assert_eq!(diff.len(), 5, "{diff:?}");
+            // The object batch peels the full head and base ids to commits, lists the
+            // folder of the change's tree with sizes and answers its raw tree diff.
+            assert_eq!(diff.len(), 3, "{diff:?}");
             let shared = subcommands(|| {
                 assert_eq!(
                     super::subject(&repo.0, &head, Some(change)).unwrap(),
