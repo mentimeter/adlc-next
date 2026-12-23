@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 struct Run {
+    /// The `serve` process that answers `start` and `done`. The core looks up the repository
+    /// and the run again for each request, so one process serves every call that has the same
+    /// folder and environment. It is the first field, so it stops before its folder goes.
+    serve: std::cell::RefCell<Option<Served>>,
     repo: PathBuf,
     stub: Stub,
     /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
@@ -19,6 +23,13 @@ struct Run {
     table: &'static str,
     // Keep the guard last so its dependents drop first.
     _scratch: adlc_conformance::fixture::Scratch,
+}
+
+/// A running `serve` and the folder and environment that it started with.
+struct Served {
+    folder: PathBuf,
+    env: Vec<(String, String)>,
+    serve: Serve,
 }
 
 #[test]
@@ -94,6 +105,7 @@ impl Run {
             .unwrap();
         assert!(status.status.success());
         Self {
+            serve: std::cell::RefCell::new(None),
             repo,
             stub,
             judge: std::cell::RefCell::new(HarnessJudge::answering([answer])),
@@ -147,6 +159,7 @@ impl Run {
         let note: Value = serde_json::from_str(&template.note.replace(folder, name)).unwrap();
         let judged = note["judged"].as_u64().unwrap() as usize;
         let run = Self {
+            serve: std::cell::RefCell::new(None),
             repo: scratch.path.clone(),
             stub: Stub::start(vec![]),
             judge: std::cell::RefCell::new(HarnessJudge::answering(
@@ -248,7 +261,29 @@ impl Run {
         .unwrap();
         let settings = settings.to_str().unwrap();
         env.push(("ADLC_NEXT_SETTINGS", settings));
-        let mut serve = Serve::start_with_env(Path::new(support::BIN), &self.repo, &env).unwrap();
+        let mut served = self.serve.borrow_mut();
+        let same = served.as_ref().is_some_and(|served| {
+            served.folder == self.repo
+                && served.env.len() == env.len()
+                && served
+                    .env
+                    .iter()
+                    .zip(&env)
+                    .all(|((name, value), (other, text))| name == other && value == text)
+        });
+        if !same {
+            // Stop the earlier process before the next one starts.
+            *served = None;
+            *served = Some(Served {
+                folder: self.repo.clone(),
+                env: env
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect(),
+                serve: Serve::start_with_env(Path::new(support::BIN), &self.repo, &env).unwrap(),
+            });
+        }
+        let serve = &mut served.as_mut().unwrap().serve;
         // A test that clears `key` runs with no judge at all: no provider and no harness judge.
         let mut reply = if self.key.is_empty() {
             serve
@@ -257,8 +292,9 @@ impl Run {
         } else {
             self.judge
                 .borrow_mut()
-                .ask(&mut serve, request, std::time::Duration::from_secs(120))
+                .ask(serve, request, std::time::Duration::from_secs(120))
         };
+        drop(served);
         // The CLI reply has no request id.
         if let Some(reply) = reply.as_object_mut() {
             reply.remove("id");
