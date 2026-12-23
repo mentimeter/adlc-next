@@ -1,0 +1,52 @@
+{
+  "decisions": [
+    {
+      "answer": "PR 0 only",
+      "answeredAt": 1798053576283,
+      "askedAt": 1798053288031,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "PR 0 only",
+        "PR 0 and PR 1",
+        "All eight pull requests"
+      ],
+      "question": "Issue 2643 lists eight pull requests. Which must this run ship?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798053833131,
+      "id": "approval-dfc8e5be1574",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "run": "T-01MAJ4ZVFK4H45Z0F6D2NF5JK8",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "This run adds the guard to the one test in crates/adlc-evidence/src/memo.rs. The other seven pull requests get their own runs.",
+            "label": "PR 0 only"
+          },
+          {
+            "effect": "This run also changes the git config that test commands get in crates/adlc-packs, with a new setting and contract text. The run grows to a full change.",
+            "label": "PR 0 and PR 1"
+          },
+          {
+            "effect": "This run takes on the whole issue in one pull request, against the issue's rule of one change per pull request.",
+            "label": "All eight pull requests"
+          }
+        ],
+        "reason": "The request names PR 0 alone, and the issue keeps one change per pull request.",
+        "recommended": "PR 0 only",
+        "scopeOnly": true,
+        "text": "Issue 2643 lists eight pull requests. Which must this run ship?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
