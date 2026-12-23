@@ -5903,7 +5903,7 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     let saved = r.saved(id);
     let ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for value in [&saved, &ticket] {
-        for signal in ["sensitive-code", "unclear-request"] {
+        for signal in ["sensitive-code", "owner-decision"] {
             assert!(
                 value["signals"]
                     .as_array()
