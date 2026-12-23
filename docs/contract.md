@@ -12816,7 +12816,7 @@ cannot compute the SHA-256 of the agent's build.
 1. `DIGEST` is the re-pin digest from the refusal, `sha256:` and 64 lowercase hex digits. Each `--address` is
    `NAME=scheme://host[:port]` from the refusal: a proxy variable and its new address, without credentials, path or
    query. Any other form is a usage error, and nothing is written. The command does not read the agent's values, so
-   the owner reads the refusal first. It cannot accept an offer that changes `NO_PROXY` or `no_proxy`.
+   the owner reads the refusal first. A changed `NO_PROXY` or `no_proxy` needs no `--address`: the digest binds it.
 2. It shows the run, the repository, the re-pin question id, the new proxy addresses and the digest. It says that
    the old address is held only as a digest and cannot be shown, that the core offers a re-pin only for a new proxy
    scheme, host or port, and that the CA variables and the curl program stay pinned.
@@ -21188,7 +21188,12 @@ itself. So the core pins them.
 | `ADLC_NEXT_NOTIFIER` | The program that shows owner notifications. | SHA-256 |
 
 The core holds a set variable as the SHA-256 of its value, or as `true` for a secret. It never holds a key or a token.
-An unset or empty variable is left out, so a variable that was unset at start must stay unset. The core ignores a
+An unset or empty variable is left out, so a variable that was unset at start must stay unset.
+
+`NO_PROXY` and `no_proxy` only name the hosts that skip a proxy. So when neither the pin nor the call holds
+`HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` or `all_proxy`, a change to them is no route change, and the run goes on. A
+harness restart often changes them. `a_changed_no_proxy_carries_without_a_proxy_and_joins_the_offer_with_one` in
+[`routes.rs`](../crates/adlc-core/src/routes.rs) pins this and the re-pin offer below. The core ignores a
 name outside this table in a run pin from an older core.
 
 A **secret** is a variable held as presence: a key or a token. A secret is a credential. It proves who calls, and the
@@ -21266,9 +21271,10 @@ a new start.
 **The offer.** A `route-changed` refusal of `next`, `done`, `answer` or `approve` offers a re-pin only when all of
 these hold:
 
-- every changed variable is `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` or `all_proxy`;
-- the pin and the call hold that variable in parts, so its scheme, host or port changed. A proxy that was added,
-  removed or held whole gets no offer;
+- every changed variable is `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, `all_proxy`, `NO_PROXY` or `no_proxy`;
+- the pin and the call hold each changed proxy variable in parts, so its scheme, host or port changed. A proxy that
+  was added, removed or held whole gets no offer. A changed `NO_PROXY` or `no_proxy` joins the offer only when the pin
+  and the call hold a proxy variable in parts;
 - the pin holds `curl-program`, so it comes from this core;
 - the run is open and real, not eval.
 
