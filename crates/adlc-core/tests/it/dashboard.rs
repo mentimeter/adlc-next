@@ -1953,7 +1953,7 @@ mod opencode_data {
             cursor_moves: false,
         };
         let screen = view.draw(200, 24, style);
-        let header = screen.lines().find(|l| l.contains("Branch")).unwrap();
+        let header = screen.lines().find(|l| l.contains("Repo")).unwrap();
         assert!(header.trim_end().ends_with("Session"), "{screen:?}");
         assert!(
             !screen.contains("Cost") && !screen.contains("1,200"),

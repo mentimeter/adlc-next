@@ -117,14 +117,16 @@ pub fn terminal_columns(terminal: bool) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct Widths {
-    /// State, number, repo, branch, request, phase, started, in step, run time.
-    pub cells: [usize; 9],
+    /// State, number, repo, request, phase, started, in step, run time.
+    pub cells: [usize; 8],
 }
 
 /// The Started at header, and so the column's least width.
 const STARTED_MIN: usize = "Started at".len();
 /// The Run time header, and so the column's least width.
 const RUN_TIME_MIN: usize = "Run time".len();
+/// The least width of the Request column. It never shrinks below this.
+const REQUEST_MIN: usize = 6;
 /// A long request wraps onto at most this many lines of its row.
 pub const REQUEST_LINES: usize = 3;
 
@@ -135,8 +137,7 @@ pub fn layout(cols: usize) -> Widths {
             2,
             if cols >= 60 { 3 } else { 2 },
             0,
-            6,
-            0,
+            REQUEST_MIN,
             9,
             STARTED_MIN,
             12,
@@ -149,37 +150,40 @@ fn occupied(cells: &[usize]) -> usize {
     cells.iter().sum::<usize>() + cells.iter().filter(|w| **w > 0).count().saturating_sub(1)
 }
 
-fn layout_with(cols: usize, mut base: [usize; 9]) -> Widths {
+fn layout_with(cols: usize, mut base: [usize; 8]) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
     base[1] = base[1].max(3);
-    base[3] = base[3].max(6);
-    base[5] = base[5].max(5);
-    base[6] = base[6].max(STARTED_MIN);
-    base[7] = base[7].max(7);
-    base[8] = base[8].max(RUN_TIME_MIN);
+    base[3] = base[3].max(REQUEST_MIN);
+    base[4] = base[4].max(5);
+    base[5] = base[5].max(STARTED_MIN);
+    base[6] = base[6].max(7);
+    base[7] = base[7].max(RUN_TIME_MIN);
     Widths {
         cells: fit(base, cols),
     }
 }
 
-/// Keep the Repo header when it fits alongside state and Branch. State and
-/// Branch are never shortened or dropped.
-fn fit(mut cells: [usize; 9], cols: usize) -> [usize; 9] {
+/// Keep the Repo header when it fits alongside the state symbol and the least
+/// Request. The state symbol is never shortened or dropped.
+fn fit(mut cells: [usize; 8], cols: usize) -> [usize; 8] {
     let repo_min = "Repo".len();
-    let reserve_repo = if occupied(&[cells[0], repo_min, cells[3]]) <= cols {
+    let request_min = cells[3];
+    let reserve_repo = if occupied(&[cells[0], repo_min, request_min]) <= cols {
         repo_min + 1
     } else {
         0
     };
     // Run time goes first, then Started at, In step, Phase and `#`.
-    for index in [8, 6, 7, 5, 1] {
+    for index in [7, 5, 6, 4, 1] {
         if occupied(&cells) + reserve_repo > cols {
             cells[index] = 0;
         }
     }
     // Each of Repo and Request needs one separator when it has width.
     cells[2] = cols.saturating_sub(occupied(&cells) + 1).min(12);
-    cells[4] = cols.saturating_sub(occupied(&cells) + 1);
+    // Request takes the rest, after Repo has its share.
+    cells[3] = 0;
+    cells[3] = cols.saturating_sub(occupied(&cells) + 1).max(request_min);
     cells
 }
 
@@ -597,7 +601,7 @@ pub fn started_in(started: u64, now: u64, zone: &jiff::tz::TimeZone) -> String {
 // ANSI is added after cutting/padding, never included in width calculations.
 /// The live view shows Session after the time columns, as its last column. Every other index
 /// keeps its place.
-const LIVE_ORDER: [usize; 9] = [0, 1, 2, 3, 5, 6, 7, 8, 4];
+const LIVE_ORDER: [usize; 8] = [0, 1, 2, 4, 5, 6, 7, 3];
 
 /// `items` in display order: the live order in the live view, else as given.
 fn ordered<T: Clone>(items: &[T], live: bool) -> Vec<T> {
@@ -787,14 +791,6 @@ fn table_inner(
         .chain([view.runs.len().to_string().len()])
         .max()
         .unwrap_or(1);
-    let branch = view
-        .runs
-        .iter()
-        .map(|row| {
-            width::display_width(&width::clean(row.branch.as_deref().unwrap_or("(detached)")))
-        })
-        .max()
-        .unwrap_or(6);
     // Rows of nonempty groups, the rows that the table shows.
     let selected_rows = || {
         view.runs.iter().filter(|row| {
@@ -815,7 +811,16 @@ fn table_inner(
     let state = if style.emoji { 2 } else { 1 } + if live { 2 } else { 0 };
     let widths = layout_with(
         cols,
-        [state, number, 0, branch, 0, phase, started, clock, run_time],
+        [
+            state,
+            number,
+            0,
+            REQUEST_MIN,
+            phase,
+            started,
+            clock,
+            run_time,
+        ],
     )
     .cells;
     let mut output = String::new();
@@ -851,7 +856,6 @@ fn table_inner(
         } else {
             "Repo"
         },
-        "Branch",
         if live { "Session" } else { "Request" },
         "Phase",
         "Started at",
@@ -861,16 +865,6 @@ fn table_inner(
     .iter()
     .map(|s| (*s).into())
     .collect();
-    let mut header_widths = widths;
-    if occupied(&header_widths) > cols {
-        let state_and_gap = header_widths[0] + 1;
-        if cols >= state_and_gap + width::display_width("Branch") {
-            header_widths[3] = header_widths[3].min(cols - state_and_gap);
-        } else {
-            header_widths[0] = 0;
-            header_widths[3] = header_widths[3].min(cols);
-        }
-    }
     let header_code = if live {
         (style.bold || style.color).then_some("2")
     } else {
@@ -878,7 +872,7 @@ fn table_inner(
     };
     let header = fields(
         &ordered(&titles, live),
-        &ordered(&header_widths, live),
+        &ordered(&widths, live),
         &vec![header_code; titles.len()],
         &[],
         style,
@@ -932,8 +926,8 @@ fn table_inner(
             // The live view shows the session name on one line in place of the
             // wrapped request. The request shows in full when the row expands.
             let mut request = if row.status == crate::state::RunStatus::Stopped
-                && widths[5] == 0
-                && widths[4] >= "stopped".len()
+                && widths[4] == 0
+                && widths[3] >= "stopped".len()
             {
                 vec![vec![width::Piece {
                     text: "stopped".into(),
@@ -957,7 +951,7 @@ fn table_inner(
             } else {
                 width::wrap_pieces(
                     &width::clean(&row.request),
-                    widths[4],
+                    widths[3],
                     REQUEST_LINES,
                     style.ellipsis(),
                 )
@@ -996,16 +990,15 @@ fn table_inner(
                 },
                 row.n.to_string(),
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
-                width::clean(row.branch.as_deref().unwrap_or("(detached)")),
                 request_plain.clone(),
                 phase_cell(row, style, display_digits),
                 started_cell(row.times.started, view.now),
                 clock,
                 run_time_cell(row, view.now),
             ];
-            let mut codes = [None; 9];
+            let mut codes = [None; 8];
             if style.color && !done {
-                codes[7] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
+                codes[6] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
                     Some("31")
                 } else if row.times.step_since != 0 && age >= TIME_YELLOW_AFTER {
                     Some("33")
@@ -1014,13 +1007,11 @@ fn table_inner(
                 };
             }
             let dim = row.state == State::Abandoned && (style.bold || style.color);
-            let mut links = [None; 9];
-            links[3] = row.branch_url.as_deref();
             let line = fields(
                 &ordered(&values, live),
                 &ordered(&widths, live),
                 &ordered(&codes, live),
-                &ordered(&links, live),
+                &[],
                 style,
                 cols,
             );
@@ -1049,15 +1040,16 @@ fn table_inner(
                 _ => line,
             };
             // Further request lines sit in the Request column, under the first.
-            let column = 1 + widths[..4]
+            let column = 1 + widths[..3]
                 .iter()
                 .map(|w| w + usize::from(*w > 0))
                 .sum::<usize>();
             let mut more = request
-                .filter(|pieces| widths[4] > 0 && !pieces.is_empty())
+                .filter(|pieces| widths[3] > 0 && !pieces.is_empty())
                 .map(|pieces| {
                     let text = request_text(&pieces, style);
-                    if style.cursor_moves {
+                    // No move goes beyond the terminal edge.
+                    if style.cursor_moves && column <= cols {
                         format!("\x1b[{column}G{text}")
                     } else {
                         format!("{}{text}", " ".repeat(column - 1))

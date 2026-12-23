@@ -135,6 +135,20 @@ fn visible(line: &str) -> (String, Vec<usize>) {
     (out, moves)
 }
 
+/// The first line of the row with number `n`. A row ends in its Session cell, which the
+/// fixture sets to `Request {n}`.
+fn row_line(screen: &str, n: usize) -> Option<&str> {
+    let end = format!("Request {n}");
+    screen
+        .lines()
+        .find(|line| visible(line).0.trim_end().ends_with(&end))
+}
+
+/// Whether `screen` shows the row with number `n`.
+fn shows(screen: &str, n: usize) -> bool {
+    row_line(screen, n).is_some()
+}
+
 #[test]
 fn decoder_handles_split_arrows_utf8_and_escape() {
     let mut d = Decoder::default();
@@ -301,12 +315,12 @@ fn realigned_percentages_keep_each_wrapped_request_line() {
         .collect();
     assert_eq!(selected.len(), 4, "{drawn}");
     assert!(
-        selected[0].contains("topic/12") && selected[0].contains("10%"),
+        selected[0].contains("Request 12") && selected[0].contains("10%"),
         "{drawn}"
     );
     assert_eq!(selected[1], "    Request", "{drawn}");
     for line in &selected[2..] {
-        assert!(!line.contains("topic/12") && !line.contains('%'), "{drawn}");
+        assert!(!line.contains("example") && !line.contains('%'), "{drawn}");
         assert!(
             line.starts_with("      ")
                 && line.trim_start().starts_with(|c: char| c.is_alphanumeric()),
@@ -320,13 +334,13 @@ fn realigned_percentages_keep_each_wrapped_request_line() {
     // Every visible row is whole: its first line, then its Request section, and
     // no expanded line without its row above it.
     for (i, line) in shown.iter().enumerate() {
-        if line.contains("topic/") {
+        if line.contains("example") {
             assert_eq!(shown[i + 1], "    Request", "{drawn}");
             assert!(shown[i + 2].starts_with("      Request"), "{drawn}");
         } else if line.starts_with("    ") && !line.contains("Repo") {
             let row = shown[..i]
                 .iter()
-                .rposition(|l| l.contains("topic/"))
+                .rposition(|l| l.contains("example"))
                 .expect("row line");
             assert!(
                 shown[row + 1..i].iter().all(|l| l.starts_with("    ")),
@@ -338,11 +352,8 @@ fn realigned_percentages_keep_each_wrapped_request_line() {
 
 #[test]
 fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen() {
-    let mut waiting = row(1, State::Waiting);
-    waiting.branch = Some("feature/waiting".into());
-    let mut rows = vec![waiting];
+    let mut rows = vec![row(1, State::Waiting)];
     rows.extend((2..=9).map(|n| row(n, State::Working)));
-    rows.last_mut().unwrap().branch = Some("feature/selected".into());
     let mut view = View::new(snapshot(rows), false);
     for _ in 0..8 {
         view.handle(Key::Down);
@@ -354,24 +365,23 @@ fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen()
         emoji: false,
         cursor_moves: false,
     };
-    // The expand mark and its space take two cells.
-    let (cols, height) = (12, 14);
+    // The expand mark and its space take two cells. A row needs 10 cells for them, the ASCII
+    // state symbol, a space and the least Session, so it wraps at 9.
+    let (cols, height) = (9, 10);
     let screen = view.draw(cols, height, style);
     assert!(!screen.contains("ADLC"), "{screen:?}");
     let waiting = screen.lines().find(|line| line.starts_with("> ?")).unwrap();
-    assert!(waiting.contains("feature/waiting"), "{screen:?}");
     let selected = screen
         .lines()
         .find(|line| line.starts_with("\x1b[7m"))
         .unwrap();
     assert!(selected.starts_with("\x1b[7m>\x1b[27m *"), "{screen:?}");
-    assert!(selected.contains("feature/selected"), "{screen:?}");
     let footer: Vec<_> = screen.rsplit("\r\n").take(2).collect();
     assert!(footer[0].starts_with("9 runs"), "{screen:?}");
     assert_eq!(footer[1], "", "{screen:?}");
     assert!(matches!(view.handle(Key::Char('o')), Action::Open(r) if r.n == 9));
 
-    // Count terminal rows, not just newlines: both branches wrap at 12 cells.
+    // Count terminal rows, not just newlines: both rows wrap at 9 cells.
     let occupied: usize = screen
         .split("\r\n")
         .map(|line| {
@@ -412,7 +422,7 @@ fn selected_row_is_drawn_on_small_screens_across_groups() {
             let screen = view.draw(100, height, style);
             let highlighted = screen.lines().find(|line| line.contains("\x1b[7m"));
             assert!(
-                highlighted.is_some_and(|line| line.contains(&format!("topic/{selected}"))),
+                highlighted.is_some_and(|line| row_line(line, selected).is_some()),
                 "height {height}, row {selected}: {screen:?}"
             );
             assert!(screen.lines().count() <= height);
@@ -442,7 +452,7 @@ fn selected_caret_does_not_highlight_a_coloured_cell() {
 #[test]
 fn tiny_oversized_row_keeps_the_caret_and_number_when_they_fit() {
     let mut selected = row(12, State::Working);
-    selected.branch = Some("topic/".to_owned() + &"long-".repeat(20));
+    selected.request = "long-".repeat(20);
     let mut view = View::new(snapshot(vec![selected]), false);
     let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
     for cols in 3..=5 {
@@ -460,7 +470,10 @@ fn percentage_padding_ignores_rows_clipped_off_screen() {
         let header = lines.iter().find(|line| line.contains("Phase")).unwrap();
         let phase_col =
             adlc_core::dashboard::width::display_width(&header[..header.find("Phase").unwrap()]);
-        let selected = lines.iter().find(|line| line.contains("topic/1")).unwrap();
+        let selected = lines
+            .iter()
+            .find(|line| line.trim_end().ends_with("Request 1"))
+            .unwrap();
         let start = selected
             .char_indices()
             .find(|(byte, _)| {
@@ -495,12 +508,12 @@ fn percentage_padding_ignores_rows_clipped_off_screen() {
                 phase_text(&lines).starts_with(&format!("{expected} {separator} P1")),
                 "{screen:?}"
             );
-            assert_eq!(screen.contains("topic/2"), height == 12, "{screen:?}");
+            assert_eq!(shows(&screen, 2), height == 12, "{screen:?}");
         }
         view.handle(Key::Down);
         let screen = view.draw(120, 9, style);
-        assert!(screen.contains("topic/2"), "{screen:?}");
-        assert!(screen.contains("topic/1"), "{screen:?}");
+        assert!(shows(&screen, 2), "{screen:?}");
+        assert!(shows(&screen, 1), "{screen:?}");
         let lines: Vec<_> = screen.lines().map(|line| visible(line).0).collect();
         assert!(phase_text(&lines).starts_with("  5%"), "{screen:?}");
         view.handle(Key::Up);
@@ -543,10 +556,10 @@ fn heading_is_bold_and_followed_by_a_blank_line() {
         let lines: Vec<_> = screen.split("\r\n").collect();
         assert_eq!(visible(lines[0]).0, title, "{screen:?}");
         assert_eq!(lines[1], "", "{screen:?}");
-        assert!(screen.contains("topic/1 "), "{screen:?}");
-        assert!(screen.contains("topic/2 "), "{screen:?}");
-        assert!(screen.contains("topic/11"), "{screen:?}");
-        assert!(!screen.contains("topic/3 "), "{screen:?}");
+        assert!(shows(&screen, 1), "{screen:?}");
+        assert!(shows(&screen, 2), "{screen:?}");
+        assert!(shows(&screen, 11), "{screen:?}");
+        assert!(!shows(&screen, 3), "{screen:?}");
         assert!(lines.len() <= 12, "{screen:?}");
     }
 }
@@ -557,7 +570,7 @@ fn heading_does_not_displace_the_run_or_controls_on_tiny_screens() {
     for height in 1..=6 {
         let screen = view.draw(120, height, plain_style());
         assert!(!screen.contains("ADLC"), "{height}: {screen:?}");
-        assert!(screen.contains("topic/1"), "{height}: {screen:?}");
+        assert!(shows(&screen, 1), "{height}: {screen:?}");
         assert!(
             screen.split("\r\n").count() <= height,
             "{height}: {screen:?}"
@@ -589,9 +602,9 @@ fn heading_yields_when_waiting_rows_need_their_group_header() {
     let screen = view.draw(120, 10, plain_style());
     assert!(!screen.contains("ADLC"), "{screen:?}");
     assert!(screen.contains("Waiting for you (5)"), "{screen:?}");
-    assert!(screen.contains("Branch"), "{screen:?}");
+    assert!(screen.contains("Session"), "{screen:?}");
     for n in 1..=5 {
-        assert!(screen.contains(&format!("topic/{n}")), "{screen:?}");
+        assert!(shows(&screen, n), "{screen:?}");
     }
     assert!(screen.contains("5 runs |"), "{screen:?}");
 }
@@ -823,10 +836,10 @@ fn marked_runs_stop_together_with_one_question() {
             ..plain_style()
         };
         let screen = view.draw(140, 30, style);
-        let line = screen.lines().find(|l| l.contains("topic/1 ")).unwrap();
+        let line = row_line(&screen, 1).unwrap();
         let (plain, _) = visible(line);
         assert!(plain.starts_with(wanted), "{plain:?}");
-        let other = screen.lines().find(|l| l.contains("topic/3 ")).unwrap();
+        let other = row_line(&screen, 3).unwrap();
         assert!(!visible(other).0.starts_with(wanted), "{other:?}");
     }
 
@@ -1026,7 +1039,10 @@ fn scrolled_groups_keep_their_title_and_header_and_never_end_on_one() {
         let screen = view.draw(100, height, plain_style());
         let lines: Vec<_> = screen.split("\r\n").collect();
         assert!(lines.len() <= height, "{height}: {screen:?}");
-        let selected = lines.iter().position(|l| l.contains("topic/12")).unwrap();
+        let selected = lines
+            .iter()
+            .position(|l| visible(l).0.trim_end().ends_with("Request 12"))
+            .unwrap();
         let above = &lines[..selected];
         let title = above
             .iter()
@@ -1088,6 +1104,50 @@ fn search_filters_as_you_type_and_escape_clears_every_filter() {
     assert_eq!(view.visible().len(), 1);
     view.handle(Key::Escape);
     assert_eq!(view.visible().len(), 12);
+
+    // While typing a filter, the arrow keys still select and expand or collapse. Letters stay
+    // text, so `j`, `k` and `e` do not act as keys. The filter matches the branch, which the
+    // table does not show.
+    let mut view = sample();
+    view.handle(Key::Char('/'));
+    type_text(&mut view, "topic/1");
+    let numbers = |view: &View| view.visible().iter().map(|r| r.n).collect::<Vec<_>>();
+    assert_eq!(numbers(&view), [1, 10, 11, 12]);
+    assert_eq!(view.selected().map(|r| r.n), Some(1));
+    for (key, selected) in [
+        (Key::Down, 10),
+        (Key::Down, 11),
+        (Key::Up, 10),
+        (Key::Up, 1),
+        (Key::Up, 1),
+    ] {
+        view.handle(key);
+        assert_eq!(view.selected().map(|r| r.n), Some(selected));
+    }
+    view.handle(Key::Down);
+    view.handle(Key::Right);
+    assert!(view.is_expanded(view.selected().unwrap()));
+    view.handle(Key::Left);
+    assert!(!view.is_expanded(view.selected().unwrap()));
+    // The search is still open: the prompt shows it, and typing still edits it.
+    let screen = view.draw(120, 30, plain_style());
+    assert!(screen.contains("Search: topic/1"), "{screen:?}");
+    for letter in ['j', 'k', 'e'] {
+        view.handle(Key::Char(letter));
+    }
+    assert_eq!(view.visible().len(), 0);
+    for _ in 0..3 {
+        view.handle(Key::Backspace);
+    }
+    assert_eq!(numbers(&view), [1, 10, 11, 12]);
+    assert!(!view.is_expanded(view.selected().unwrap()));
+    // Enter keeps the filter and ends typing, and the same keys then act as keys.
+    view.handle(Key::Enter);
+    assert_eq!(view.selected().map(|r| r.n), Some(1));
+    view.handle(Key::Char('j'));
+    assert_eq!(view.selected().map(|r| r.n), Some(10));
+    view.handle(Key::Char('e'));
+    assert!(view.is_expanded(view.selected().unwrap()));
 }
 
 #[test]
@@ -1283,9 +1343,9 @@ fn row_marks_show_whether_a_row_is_expanded() {
     let mut view = View::new(snapshot(vec![row(1, State::Working)]), false);
     let screen = view.draw(120, 20, plain_style());
     assert!(screen.contains("\x1b[7m>\x1b[27m *"), "{screen:?}");
-    let header = screen.lines().find(|l| l.contains("Branch")).unwrap();
+    let header = screen.lines().find(|l| l.contains("Session")).unwrap();
     assert!(
-        header.contains("Session") && !header.contains("Request"),
+        !header.contains("Request") && !header.contains("Branch"),
         "{screen:?}"
     );
     view.handle(Key::Right);
@@ -1325,7 +1385,7 @@ fn selection_highlights_only_the_caret_for_collapsed_and_expanded_rows() {
             let lines: Vec<_> = screen.split("\r\n").collect();
             let selected = lines
                 .iter()
-                .position(|line| line.contains("topic/1"))
+                .position(|line| visible(line).0.trim_end().ends_with("Request 1"))
                 .unwrap();
             assert!(
                 lines[selected].starts_with(&format!("\x1b[7m{mark}\x1b[27m ")),
@@ -1333,11 +1393,7 @@ fn selection_highlights_only_the_caret_for_collapsed_and_expanded_rows() {
             );
             assert_eq!(screen.matches("\x1b[7m").count(), 1, "{screen:?}");
             assert!(
-                !lines
-                    .iter()
-                    .find(|line| line.contains("topic/2"))
-                    .unwrap()
-                    .contains("\x1b[7m"),
+                !row_line(&screen, 2).unwrap().contains("\x1b[7m"),
                 "{screen:?}"
             );
             if expanded {
@@ -1441,11 +1497,11 @@ fn expanded_content_shows_sections_with_the_request_progress_and_linked_places()
     // Collapsed, the Session column shows the start of the request, cut.
     let screen = view.draw(80, 30, plain_style());
     assert!(!screen.contains("https://"), "{screen:?}");
-    assert!(screen.contains("Fix the~"), "{screen:?}");
+    assert!(screen.contains("Fix the thing i~"), "{screen:?}");
     view.handle(Key::Enter);
     let screen = view.draw(80, 30, plain_style());
     let lines: Vec<_> = screen.split("\r\n").collect();
-    let start = lines.iter().position(|l| l.contains("topic/1")).unwrap();
+    let start = lines.iter().position(|l| l.contains("Fix the")).unwrap();
     assert_eq!(lines[start + 1], "    Request", "{screen:?}");
     assert!(
         lines[start + 2].starts_with("      Fix the thing in /tmp/a b/file.md"),
@@ -1487,11 +1543,15 @@ fn expanded_content_shows_sections_with_the_request_progress_and_linked_places()
         format!("\x1b]8;;{url}\x1b\\{folder}"),
         "\x1b]8;;https://example.test/a/very".into(),
         format!("\x1b]8;;{branch}\x1b\\{branch}\x1b]8;;\x1b\\"),
-        // The row's own Branch cell links the same page.
-        format!("\x1b]8;;{branch}\x1b\\topic/1\x1b]8;;\x1b\\"),
     ] {
         assert!(screen.contains(&expected), "{expected:?}: {screen:?}");
     }
+    // The row has no Branch cell, so the page has a single link.
+    assert_eq!(
+        screen.matches(&format!("\x1b]8;;{branch}")).count(),
+        1,
+        "{screen:?}"
+    );
     let emoji = Style {
         emoji: true,
         ..style
@@ -1506,7 +1566,7 @@ fn expanded_content_shows_sections_with_the_request_progress_and_linked_places()
         "{screen:?}"
     );
     assert!(!screen.contains("\n• "), "{screen:?}");
-    // Without a GitHub origin, neither the cell nor the section has a branch link.
+    // Without a GitHub origin, the section has no branch link.
     let mut view = View::new(
         snapshot(vec![Row {
             branch_url: None,
@@ -1568,12 +1628,15 @@ fn session_column_shows_the_session_name_and_search_matches_it() {
             .collect(),
     );
     let screen = view.draw(120, 30, plain_style());
-    let line = screen.lines().find(|l| l.contains("topic/3")).unwrap();
-    assert!(line.contains("Dashboard rows"), "{screen:?}");
+    let line = screen
+        .lines()
+        .find(|l| l.contains("Dashboard rows"))
+        .unwrap();
     assert!(!line.contains("Request 3"), "{screen:?}");
     // Session comes after Phase, Started at, In step and Run time, and is the last column, in
     // header and row.
-    let header = screen.lines().find(|l| l.contains("Branch")).unwrap();
+    let header = screen.lines().find(|l| l.contains("Session")).unwrap();
+    assert!(!header.contains("Branch"), "{header:?}");
     let at = |text: &str, part: &str| {
         text.find(part)
             .unwrap_or_else(|| panic!("{part}: {text:?}"))
@@ -1589,8 +1652,7 @@ fn session_column_shows_the_session_name_and_search_matches_it() {
         "{screen:?}"
     );
     // Without a name, the row shows the start of its request.
-    let line = screen.lines().find(|l| l.contains("topic/4 ")).unwrap();
-    assert!(line.contains("Request 4"), "{screen:?}");
+    assert!(shows(&screen, 4), "{screen:?}");
     view.handle(Key::Char('/'));
     for ch in "dashboard".chars() {
         view.handle(Key::Char(ch));

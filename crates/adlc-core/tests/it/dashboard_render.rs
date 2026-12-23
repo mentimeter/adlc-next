@@ -258,8 +258,8 @@ fn progress_and_phase_start_at_same_columns() {
                 if line.ends_with("1m") || line.ends_with("--") {
                     let clock =
                         width::display_width(line.trim_end_matches("1m").trim_end_matches("--"));
-                    // From 80 columns the Started at column fits: its ten-cell header and a column gap.
-                    let id = if cols >= 80 { 11 } else { 0 };
+                    // When the Started at column fits, it takes its ten-cell header and a column gap.
+                    let id = if header.contains("Started at") { 11 } else { 0 };
                     let step = clock - id - 12; // Four percentage cells, separator, P100 and a column gap.
                     let at = |col| {
                         line.char_indices()
@@ -805,7 +805,6 @@ fn headers_bold_capitalised() {
         for title in [
             "#",
             "Repo",
-            "Branch",
             "Request",
             "Phase",
             "Started at",
@@ -814,6 +813,7 @@ fn headers_bold_capitalised() {
         ] {
             assert!(plain.contains(title), "{plain}");
         }
+        assert!(!plain.contains("Branch"), "{plain}");
         assert_eq!(header.contains("\x1b[1m"), style.bold);
     }
 }
@@ -826,22 +826,10 @@ fn narrow_width_never_overflows() {
         for style in [PLAIN, STYLED] {
             for line in render::table(&view, cols, style).lines() {
                 let (plain, moves) = visible(line);
-                // A row wraps only when its state symbol and full branch cannot fit.
+                // A row is wider than the terminal only when the state symbol and the least
+                // Request cannot fit.
                 if width::display_width(&plain) > cols {
-                    assert!(
-                        view.runs.iter().any(|row| {
-                            let symbol = render::state_symbol(row.state, style.emoji);
-                            row.branch.as_deref().is_some_and(|branch| {
-                                plain.starts_with(symbol)
-                                    && plain.contains(branch)
-                                    && width::display_width(symbol)
-                                        + 1
-                                        + width::display_width(branch)
-                                        > cols
-                            })
-                        }),
-                        "{cols}: {line:?}"
-                    );
+                    assert!(cols < 2 + 1 + 6, "{cols}: {line:?}");
                 }
                 assert!(moves.iter().all(|c| *c <= cols));
             }
@@ -948,12 +936,9 @@ fn ascii_truncation_adds_only_ascii() {
             );
         }
         for line in text.lines() {
+            // Only the state symbol and the least Request can exceed a very narrow terminal.
             if width::display_width(line) > cols {
-                assert!(
-                    line.contains("feat/long-synthetic-branch-name")
-                        && 2 + width::display_width("feat/long-synthetic-branch-name") > cols,
-                    "{cols}: {line}"
-                );
+                assert!(cols < 1 + 1 + 6, "{cols}: {line}");
             }
         }
     }
@@ -994,7 +979,7 @@ fn unknown_schedule_has_blank_step_cell() {
             assert!(!line.contains("N/A"), "{line}");
             if style.cursor_moves {
                 // One move for each column after the state symbol, Run time included.
-                assert_eq!(moves.len(), 8);
+                assert_eq!(moves.len(), 7);
             } else {
                 assert!(moves.is_empty());
             }
@@ -1130,49 +1115,6 @@ fn adversarial_requests_never_overflow_independent_counter() {
 }
 
 #[test]
-fn wrapping_branch_header_aligns_with_rows_when_header_fits() {
-    let mut view = snapshot();
-    for (index, row) in view.runs.iter_mut().enumerate() {
-        row.branch = Some(format!("feature/synthetic-wrapping-branch-{index}"));
-    }
-    for style in [
-        PLAIN,
-        STYLED,
-        Style {
-            emoji: false,
-            ..PLAIN
-        },
-        Style {
-            emoji: false,
-            ..STYLED
-        },
-    ] {
-        for cols in [9, 10, 12, 20] {
-            let text = render::table(&view, cols, style);
-            let header = visible(text.lines().next().unwrap()).0;
-            let header_byte = header.find("Branch").expect("full Branch header fits");
-            let header_col = width::display_width(&header[..header_byte]);
-            for row in &view.runs {
-                let symbol = render::state_symbol(row.state, style.emoji);
-                let branch = row.branch.as_deref().unwrap();
-                let line = text
-                    .lines()
-                    .find(|line| visible(line).0.starts_with(symbol))
-                    .unwrap();
-                let plain = visible(line).0;
-                let branch_byte = plain.find(branch).expect("full branch is visible");
-                assert!(width::display_width(&plain) > cols, "{cols}: {line:?}");
-                assert_eq!(
-                    width::display_width(&plain[..branch_byte]),
-                    header_col,
-                    "{cols} {style:?}: {text:?}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn narrow_header_clock_and_status_stay_aligned() {
     let view = snapshot();
     for cols in 8..60 {
@@ -1223,7 +1165,7 @@ fn row_numbers_and_long_labels_are_never_cut() {
     view.runs[0].step.as_mut().unwrap().label = "P100".into();
     for cols in [20, 40, 60, 80, 120] {
         let text = render::table(&view, cols, PLAIN);
-        let row = text.lines().find(|line| line.contains("fix/a")).unwrap();
+        let row = text.lines().find(|line| line.contains("12345")).unwrap();
         for part in row.split_whitespace() {
             if part.starts_with('1') && part != "1m" {
                 assert_eq!(part, "12345", "{cols}: {row}");
@@ -1237,37 +1179,25 @@ fn row_numbers_and_long_labels_are_never_cut() {
             assert!(text.contains("P100"), "{cols}: {text}");
         }
         for line in text.lines() {
-            assert!(
-                width::display_width(line) <= cols
-                    || (line.contains("feat/324-support-existing")
-                        && 3 + width::display_width("feat/324-support-existing") > cols),
-                "{cols}: {line}"
-            );
+            assert!(width::display_width(line) <= cols, "{cols}: {line}");
         }
     }
 }
 
 #[test]
-fn full_branch_and_request_space() {
+fn the_table_has_no_branch_column_and_request_takes_the_space() {
     let mut view = snapshot();
     view.runs[0].branch = Some("feature/a-very-long-synthetic-branch-name".into());
     for cols in [8, 20, 40, 80, 120] {
         for style in [PLAIN, STYLED] {
             let text = render::table(&view, cols, style);
-            assert!(
-                text.lines().any(|line| {
-                    let plain = visible(line).0;
-                    plain.starts_with(render::state_symbol(view.runs[0].state, style.emoji))
-                        && plain.contains("feature/a-very-long-synthetic-branch-name")
-                }),
-                "{cols}: {text}"
-            );
+            assert!(!text.contains("feature/a-very-long"), "{cols}: {text}");
+            assert!(!text.contains("Branch"), "{cols}: {text}");
         }
     }
     // A request longer than its lines wraps, then is cut at the end.
     let mut view = snapshot();
     view.runs[0].request = "x".repeat(400);
-    // Run time takes nine of the 139 cells.
     let text = render::table(&view, 139, PLAIN);
     let lines: Vec<_> = text.lines().collect();
     let first = lines
@@ -1444,20 +1374,20 @@ fn request_urls_show_in_full_and_link_on_a_capable_terminal() {
 }
 
 #[test]
-fn narrow_layout_shortens_request_before_repo_and_keeps_branch() {
+fn narrow_layout_shortens_request_before_repo_and_keeps_the_least_request() {
     let mut view = snapshot();
     view.runs.truncate(1);
     view.runs[0].repo = "repository12".into();
-    view.runs[0].branch = Some("feature/long-branch".into());
     view.runs[0].request = "x".repeat(100);
-    for (cols, repo_full, request_visible) in [(80, true, true), (50, false, false)] {
+    for (cols, repo_full) in [(80, true), (30, false)] {
         let text = render::table(&view, cols, PLAIN);
         let row = text
             .lines()
-            .find(|line| line.contains("feature/long-branch"))
+            .find(|line| line.starts_with(render::state_symbol(view.runs[0].state, true)))
             .unwrap();
         assert_eq!(row.contains("repository12"), repo_full, "{cols}: {row}");
-        assert_eq!(row.contains('x'), request_visible, "{cols}: {row}");
+        // The least Request is five letters and the shortening mark.
+        assert!(row.contains("xxxxx"), "{cols}: {row}");
     }
 }
 
@@ -1468,7 +1398,6 @@ fn an_added_run_does_not_hide_repo_when_other_columns_can_give_way() {
     view.groups[1].count = 1;
     view.groups[2].count = 0;
     view.groups[3].count = 0;
-    view.runs[0].branch = Some(format!("feature/{}", "x".repeat(24)));
     for row in &mut view.runs {
         row.repo = "repo-one".into();
         row.step.as_mut().unwrap().label = "P5 Review".into();
@@ -1476,7 +1405,6 @@ fn an_added_run_does_not_hide_repo_when_other_columns_can_give_way() {
     let mut failed = view.runs[1].clone();
     failed.n = 3;
     failed.state = State::Failed;
-    failed.branch = Some("main".into());
     failed.step.as_mut().unwrap().label = "P3 Test".into();
 
     for style in [
@@ -1502,7 +1430,7 @@ fn an_added_run_does_not_hide_repo_when_other_columns_can_give_way() {
             let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
             let header = &lines[0];
             assert!(
-                header.contains("#") && header.contains("Repo") && header.contains("Branch"),
+                header.contains("#") && header.contains("Repo") && header.contains("Request"),
                 "{text}"
             );
             let repo_col = width::display_width(&header[..header.find("Repo").unwrap()]);
@@ -1549,7 +1477,7 @@ fn blank_line_before_nonempty_groups_but_not_footer() {
         for view in [&snapshot(), &view] {
             let text = render::table(view, 120, style);
             let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
-            assert!(lines[0].contains("Branch"));
+            assert!(lines[0].contains("Request"));
             for (i, line) in lines.iter().enumerate() {
                 if [
                     "Waiting for you (",
@@ -1849,7 +1777,7 @@ fn in_step_and_run_time_widths_match_the_displayed_clocks() {
             let line = &rows[0].0;
             assert_eq!(cell(line, clock_col, run_col), expected, "{text}");
             assert_eq!(cell(line, run_col, usize::MAX), run_time, "{text}");
-            assert!(line.contains("feature/full-branch"), "{text}");
+            assert!(!line.contains("feature/full-branch"), "{text}");
             assert!(lines.iter().all(|(line, moves)| {
                 width::display_width(line) <= 160 && moves.iter().all(|col| *col <= 160)
             }));
@@ -1886,22 +1814,16 @@ const ASCII: Style = Style {
 };
 
 #[test]
-fn narrow_header_starts_with_branch_until_the_state_cell_and_branch_fit() {
+fn narrow_header_keeps_the_state_cell_and_cuts_request_last() {
     let mut view = short_runs();
     view.runs.truncate(1);
     view.groups.truncate(1);
-    // The state cell, a space and `Branch` need 9 cells with emoji and 8 in ASCII.
+    // The state cell, a space and the least Request need 9 cells with emoji and 8 in ASCII.
     for (style, cols, header, row) in [
-        (PLAIN, 5, "Bran…", "🙋 feature/x"),
-        (PLAIN, 6, "Branch", "🙋 feature/x"),
-        (PLAIN, 8, "Branch", "🙋 feature/x"),
-        (PLAIN, 9, "   Branch", "🙋 feature/x"),
-        (PLAIN, 13, "   Branch", "🙋 feature/x"),
-        (ASCII, 5, "Bran~", "? feature/x"),
-        (ASCII, 6, "Branch", "? feature/x"),
-        (ASCII, 7, "Branch", "? feature/x"),
-        (ASCII, 8, "  Branch", "? feature/x"),
-        (ASCII, 12, "  Branch", "? feature/x"),
+        (PLAIN, 5, "   Reque…", "🙋 Add"),
+        (PLAIN, 9, "   Reque…", "🙋 Add"),
+        (ASCII, 5, "  Reque~", "? Add"),
+        (ASCII, 8, "  Reque~", "? Add"),
     ] {
         let text = render::table(&view, cols, style);
         let lines: Vec<_> = text.lines().collect();
@@ -1924,129 +1846,248 @@ fn run_time_then_started_at_drop_first_until_their_headers_fit() {
         view
     };
     let both = short_runs();
-    for (view, style, cols, expected) in [
+    // Run time goes before Started at, and each returns when its header and a gap fit. `14%`
+    // widens Phase for both rows, so Started at needs one more cell there.
+    let cases: [(&_, Style, usize, &[&str]); 16] = [
         (
             &one,
             PLAIN,
-            47,
-            "   #   Repository   Branch    … Phase   In step\n\n\
-             Waiting for you (1)\n\
-             🙋 1   repo         feature/x A 0% · P0 1m\n                              d\n                              …\n\
-             Hidden: 12 done, 3 abandoned | 1 runs\n",
+            44,
+            &[
+                "   #   Repository   Request  Phase   In step",
+                "",
+                "Waiting for you (1)",
+                "🙋 1   repo         Add note 0% · P0 1m",
+                "Hidden: 12 done, 3 abandoned | 1 runs",
+            ],
         ),
         (
             &one,
             PLAIN,
-            48,
-            "   #   Repo Branch    Phase   Started at In step\n\n\
-             Waiting for you (1)\n\
-             🙋 1   repo feature/x 0% · P0 --         1m\n\
-             Hidden: 12 done, 3 abandoned | 1 runs\n",
+            45,
+            &[
+                "   #   Repo Reque… Phase   Started at In step",
+                "",
+                "Waiting for you (1)",
+                "🙋 1   repo Add    0% · P0 --         1m",
+                "            note",
+                "Hidden: 12 done, 3 abandoned | 1 runs",
+            ],
+        ),
+        (
+            &one,
+            PLAIN,
+            53,
+            &[
+                "   #   Repository   Reque… Phase   Started at In step",
+                "",
+                "Waiting for you (1)",
+                "🙋 1   repo         Add    0% · P0 --         1m",
+                "                    note",
+                "Hidden: 12 done, 3 abandoned | 1 runs",
+            ],
+        ),
+        (
+            &one,
+            PLAIN,
+            54,
+            &[
+                "   #   Repo Reque… Phase   Started at In step Run time",
+                "",
+                "Waiting for you (1)",
+                "🙋 1   repo Add    0% · P0 --         1m      --",
+                "            note",
+                "Hidden: 12 done, 3 abandoned | 1 runs",
+            ],
         ),
         (
             &one,
             ASCII,
+            43,
+            &[
+                "  #   Repository   Request  Phase   In step",
+                "",
+                "Waiting for you (1)",
+                "? 1   repo         Add note 0% | P0 1m",
+                "Hidden: 12 done, 3 abandoned | 1 runs",
+            ],
+        ),
+        (
+            &one,
+            ASCII,
+            44,
+            &[
+                "  #   Repo Reque~ Phase   Started at In step",
+                "",
+                "Waiting for you (1)",
+                "? 1   repo Add    0% | P0 --         1m",
+                "           note",
+                "Hidden: 12 done, 3 abandoned | 1 runs",
+            ],
+        ),
+        (
+            &one,
+            ASCII,
+            52,
+            &[
+                "  #   Repository   Reque~ Phase   Started at In step",
+                "",
+                "Waiting for you (1)",
+                "? 1   repo         Add    0% | P0 --         1m",
+                "                   note",
+                "Hidden: 12 done, 3 abandoned | 1 runs",
+            ],
+        ),
+        (
+            &one,
+            ASCII,
+            53,
+            &[
+                "  #   Repo Reque~ Phase   Started at In step Run time",
+                "",
+                "Waiting for you (1)",
+                "? 1   repo Add    0% | P0 --         1m      --",
+                "           note",
+                "Hidden: 12 done, 3 abandoned | 1 runs",
+            ],
+        ),
+        (
+            &both,
+            PLAIN,
+            45,
+            &[
+                "   #   Repository   Request  Phase    In step",
+                "",
+                "Waiting for you (1)",
+                "🙋 1   repo         Add note  0% · P0 1m",
+                "",
+                "Stalled and failed (1)",
+                "🧊 2   repo         Add note 14% · P1 1m",
+                "Hidden: 12 done, 3 abandoned | 2 runs",
+            ],
+        ),
+        (
+            &both,
+            PLAIN,
             46,
-            "  #   Repository   Branch    ~ Phase   In step\n\n\
-             Waiting for you (1)\n\
-             ? 1   repo         feature/x A 0% | P0 1m\n                             d\n                             ~\n\
-             Hidden: 12 done, 3 abandoned | 1 runs\n",
-        ),
-        (
-            &one,
-            ASCII,
-            47,
-            "  #   Repo Branch    Phase   Started at In step\n\n\
-             Waiting for you (1)\n\
-             ? 1   repo feature/x 0% | P0 --         1m\n\
-             Hidden: 12 done, 3 abandoned | 1 runs\n",
-        ),
-        // `14%` widens Phase for both rows, so Started at needs one more cell.
-        (
-            &both,
-            PLAIN,
-            48,
-            "   #   Repository   Branch    … Phase    In step\n\n\
-             Waiting for you (1)\n\
-             🙋 1   repo         feature/x A  0% · P0 1m\n                              d\n                              …\n\n\
-             Stalled and failed (1)\n\
-             🧊 2   repo         feature/x A 14% · P1 1m\n                              d\n                              …\n\
-             Hidden: 12 done, 3 abandoned | 2 runs\n",
+            &[
+                "   #   Repo Reque… Phase    Started at In step",
+                "",
+                "Waiting for you (1)",
+                "🙋 1   repo Add     0% · P0 --         1m",
+                "            note",
+                "",
+                "Stalled and failed (1)",
+                "🧊 2   repo Add    14% · P1 --         1m",
+                "            note",
+                "Hidden: 12 done, 3 abandoned | 2 runs",
+            ],
         ),
         (
             &both,
             PLAIN,
-            49,
-            "   #   Repo Branch    Phase    Started at In step\n\n\
-             Waiting for you (1)\n\
-             🙋 1   repo feature/x  0% · P0 --         1m\n\n\
-             Stalled and failed (1)\n\
-             🧊 2   repo feature/x 14% · P1 --         1m\n\
-             Hidden: 12 done, 3 abandoned | 2 runs\n",
+            54,
+            &[
+                "   #   Repository   Reque… Phase    Started at In step",
+                "",
+                "Waiting for you (1)",
+                "🙋 1   repo         Add     0% · P0 --         1m",
+                "                    note",
+                "",
+                "Stalled and failed (1)",
+                "🧊 2   repo         Add    14% · P1 --         1m",
+                "                    note",
+                "Hidden: 12 done, 3 abandoned | 2 runs",
+            ],
         ),
         (
             &both,
-            ASCII,
-            47,
-            "  #   Repository   Branch    ~ Phase    In step\n\n\
-             Waiting for you (1)\n\
-             ? 1   repo         feature/x A  0% | P0 1m\n                             d\n                             ~\n\n\
-             Stalled and failed (1)\n\
-             ~ 2   repo         feature/x A 14% | P1 1m\n                             d\n                             ~\n\
-             Hidden: 12 done, 3 abandoned | 2 runs\n",
-        ),
-        (
-            &both,
-            ASCII,
-            48,
-            "  #   Repo Branch    Phase    Started at In step\n\n\
-             Waiting for you (1)\n\
-             ? 1   repo feature/x  0% | P0 --         1m\n\n\
-             Stalled and failed (1)\n\
-             ~ 2   repo feature/x 14% | P1 --         1m\n\
-             Hidden: 12 done, 3 abandoned | 2 runs\n",
-        ),
-        // Run time goes before Started at, and returns when its eight-cell header and a gap fit.
-        (
-            &one,
             PLAIN,
-            56,
-            "   #   Repository   Branch    Phase   Started at In step\n\n\
-             Waiting for you (1)\n\
-             🙋 1   repo         feature/x 0% · P0 --         1m\n\
-             Hidden: 12 done, 3 abandoned | 1 runs\n",
-        ),
-        (
-            &one,
-            PLAIN,
-            57,
-            "   #   Repo Branch    Phase   Started at In step Run time\n\n\
-             Waiting for you (1)\n\
-             🙋 1   repo feature/x 0% · P0 --         1m      --\n\
-             Hidden: 12 done, 3 abandoned | 1 runs\n",
-        ),
-        (
-            &one,
-            ASCII,
             55,
-            "  #   Repository   Branch    Phase   Started at In step\n\n\
-             Waiting for you (1)\n\
-             ? 1   repo         feature/x 0% | P0 --         1m\n\
-             Hidden: 12 done, 3 abandoned | 1 runs\n",
+            &[
+                "   #   Repo Reque… Phase    Started at In step Run time",
+                "",
+                "Waiting for you (1)",
+                "🙋 1   repo Add     0% · P0 --         1m      --",
+                "            note",
+                "",
+                "Stalled and failed (1)",
+                "🧊 2   repo Add    14% · P1 --         1m      --",
+                "            note",
+                "Hidden: 12 done, 3 abandoned | 2 runs",
+            ],
         ),
         (
-            &one,
+            &both,
             ASCII,
-            56,
-            "  #   Repo Branch    Phase   Started at In step Run time\n\n\
-             Waiting for you (1)\n\
-             ? 1   repo feature/x 0% | P0 --         1m      --\n\
-             Hidden: 12 done, 3 abandoned | 1 runs\n",
+            44,
+            &[
+                "  #   Repository   Request  Phase    In step",
+                "",
+                "Waiting for you (1)",
+                "? 1   repo         Add note  0% | P0 1m",
+                "",
+                "Stalled and failed (1)",
+                "~ 2   repo         Add note 14% | P1 1m",
+                "Hidden: 12 done, 3 abandoned | 2 runs",
+            ],
         ),
-    ] {
+        (
+            &both,
+            ASCII,
+            45,
+            &[
+                "  #   Repo Reque~ Phase    Started at In step",
+                "",
+                "Waiting for you (1)",
+                "? 1   repo Add     0% | P0 --         1m",
+                "           note",
+                "",
+                "Stalled and failed (1)",
+                "~ 2   repo Add    14% | P1 --         1m",
+                "           note",
+                "Hidden: 12 done, 3 abandoned | 2 runs",
+            ],
+        ),
+        (
+            &both,
+            ASCII,
+            53,
+            &[
+                "  #   Repository   Reque~ Phase    Started at In step",
+                "",
+                "Waiting for you (1)",
+                "? 1   repo         Add     0% | P0 --         1m",
+                "                   note",
+                "",
+                "Stalled and failed (1)",
+                "~ 2   repo         Add    14% | P1 --         1m",
+                "                   note",
+                "Hidden: 12 done, 3 abandoned | 2 runs",
+            ],
+        ),
+        (
+            &both,
+            ASCII,
+            54,
+            &[
+                "  #   Repo Reque~ Phase    Started at In step Run time",
+                "",
+                "Waiting for you (1)",
+                "? 1   repo Add     0% | P0 --         1m      --",
+                "           note",
+                "",
+                "Stalled and failed (1)",
+                "~ 2   repo Add    14% | P1 --         1m      --",
+                "           note",
+                "Hidden: 12 done, 3 abandoned | 2 runs",
+            ],
+        ),
+    ];
+    for (view, style, cols, expected) in cases {
         assert_eq!(
             render::table(view, cols, style),
-            expected,
+            format!("{}\n", expected.join("\n")),
             "{cols} {style:?}"
         );
     }
