@@ -1995,9 +1995,9 @@ fn start_and_next_take_the_model_of_the_recorded_transcript() {
             request["harness"],
             harness_report(Some("claude-synthetic-1"))
         );
-        // Only start gets the chat size: the growth of the last main-thread message over the
-        // first under the same model. Both main-thread messages of the fixture hold 10 tokens.
-        let size = (action == "start").then_some(json!(0));
+        // Only start gets the chat size: the usage of the last main-thread message minus the
+        // usage of the first one under the same model.
+        let size = (action == "start").then_some(json!(15));
         assert_eq!(request.get("contextTokens"), size.as_ref(), "{request}");
     }
     let mut status =
