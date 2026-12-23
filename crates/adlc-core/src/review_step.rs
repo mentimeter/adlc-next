@@ -183,6 +183,7 @@ fn with_context<T>(
             frozen,
             changed_checks: crate::build_steps::checks_changed_after_approval(ctx),
             plan_warnings: crate::planning::plan_warnings(ctx),
+            deferred_checks: crate::build_steps::deferred_checks(ctx),
             signals: signal_ids,
             config: &config,
             provider,
@@ -383,8 +384,8 @@ pub(crate) fn advance(
         // never a scope or whole command (contract §11.1, "One selection per tree"). Without a
         // kept selection, the rerun keeps its own rules and the log says why.
         let mut unavailable = None;
+        let mut pack = crate::build_steps::pack_context(ctx);
         if run_config.is_some() {
-            let pack = crate::build_steps::pack_context(ctx);
             match adlc_packs::steps::review_selection(&pack).map_err(|e| e.to_string())? {
                 Some(Ok(selection)) => {
                     crate::state::append_log(
@@ -407,35 +408,33 @@ pub(crate) fn advance(
                 None => {}
             }
         }
-        let Some(selected) = adlc_packs::config::select_review_tests(
-            ctx.top,
+        let _ = crate::build_steps::statement_state(ctx, &mut pack);
+        let Some(selected) = adlc_packs::steps::review_selected(
+            &pack,
+            paths,
             run_config.map_or(
                 adlc_packs::config::At::Worktree,
                 adlc_packs::config::At::Run,
             ),
-            paths,
         )
         .map_err(|e| e.to_string())?
         else {
             return Ok(());
         };
+        let commands: Vec<String> = selected.commands().into_iter().map(str::to_owned).collect();
         crate::state::append_log(
             ctx.state_dir,
             &serde_json::json!({
                 "event":"review-test-scope", "ts":crate::engine::now_millis(),
-                "step":kind.id(), "round":round, "full":selected.full,
+                "step":kind.id(), "round":round, "full":selected.paths.is_none(),
                 "selectionUnavailable": unavailable,
-                "commands":selected.commands.iter().map(|c| adlc_review::scrub::evidence_text(c)).collect::<Vec<_>>(),
+                "commands":commands.iter().map(|c| adlc_review::scrub::evidence_text(c)).collect::<Vec<_>>(),
             }),
         )
         .map_err(|e| format!("Cannot log the review test commands: {e}. Make the run folder writable, then call done."))?;
         rerun_result(
             round,
-            adlc_packs::steps::review_tests(
-                &crate::build_steps::pack_context(ctx),
-                kind.id(),
-                &selected.commands,
-            ),
+            adlc_packs::steps::review_tests(&pack, kind.id(), &commands),
         )
     };
     step::advance_with_dispatch_proof(

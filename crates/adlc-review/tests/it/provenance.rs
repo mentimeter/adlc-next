@@ -27,6 +27,7 @@ fn context<'a>(
         frozen: vec![],
         changed_checks: vec![],
         plan_warnings: vec![],
+        deferred_checks: vec![],
         signals: vec!["behavior-change".into()],
         config,
         provider,

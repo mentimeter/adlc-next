@@ -1011,25 +1011,40 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
             Err(outcome) => return outcome,
         };
         let scheduled = match crate::signals::load(ctx.state_dir) {
-            Ok(signals) => signals.map(|signals| {
-                if signals
-                    .derived
-                    .steps
-                    .iter()
-                    .any(|step| step == "base-proof")
+            Ok(signals) => {
+                if step == "build"
+                    && let Some(signals) = &signals
+                    && let Ok(st) = crate::state::load_from_dir(ctx.state_dir, ctx.run)
                 {
-                    Some("base-proof")
-                } else if signals
-                    .derived
-                    .steps
-                    .iter()
-                    .any(|step| step == "test-first")
-                {
-                    Some("test-first")
-                } else {
-                    None
+                    pack.later_review =
+                        !crate::signals::build_after_review(&signals.derived.steps, st.open)
+                            && signals
+                                .derived
+                                .steps
+                                .iter()
+                                .skip(st.open + 1)
+                                .any(|id| crate::second_opinion_step::review_like(id));
                 }
-            }),
+                signals.map(|signals| {
+                    if signals
+                        .derived
+                        .steps
+                        .iter()
+                        .any(|step| step == "base-proof")
+                    {
+                        Some("base-proof")
+                    } else if signals
+                        .derived
+                        .steps
+                        .iter()
+                        .any(|step| step == "test-first")
+                    {
+                        Some("test-first")
+                    } else {
+                        None
+                    }
+                })
+            }
             Err(refusal) => {
                 return Outcome::NotReady {
                     message: refusal.message,
@@ -1168,6 +1183,24 @@ pub(crate) struct HeldCheck {
 /// The key of the line that says the core could not compare the checks.
 pub(crate) const COMPARE_FAILED_KEY: &str = "compare-failed";
 
+/// The Appendix checks that the latest passing build put off to the final tree, one line
+/// each, for the review packet (contract §6, "`build`: slow checks at the end").
+pub(crate) fn deferred_checks(ctx: &CheckCtx) -> Vec<String> {
+    let Some(results) = adlc_packs::steps::load_check_results(ctx.state_dir) else {
+        return Vec::new();
+    };
+    results
+        .deferred
+        .iter()
+        .map(|check| {
+            format!(
+                "Check {} (`{}`): not run yet; runs on the final tree before pull-request.",
+                check.number, check.command
+            )
+        })
+        .collect()
+}
+
 /// The Appendix checks that hold the pull request a draft: each check that changed, was added
 /// or was removed after the plan approval, and each check whose run file did. A check whose
 /// files the core cannot compare goes to the review only. A run log with no `planCommit` holds
@@ -1242,6 +1275,9 @@ pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         built_tree: None,
         retroactive: None,
         verification: crate::signals::proof_globs(ctx.top, ctx.state_dir),
+        reuse: None,
+        later_review: false,
+        // (reuse is filled from the last passing build statement by `statement_state`)
     }
 }
 /// Static checks rerun build's tests only when the build tree has moved.
@@ -1537,7 +1573,7 @@ fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome>
     }
 }
 
-fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<String>, Outcome> {
+pub(crate) fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<String>, Outcome> {
     let failure = |error: adlc_evidence::Error| Outcome::NotReady {
         message: error.message,
         next: error.next,
@@ -1586,6 +1622,8 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<String>, Out
             _ => {}
         }
     }
+    pack.reuse = adlc_packs::steps::load_check_results(ctx.state_dir)
+        .filter(|reuse| adlc_packs::steps::reuse_valid(pack, reuse));
     if pack.frozen_at.is_some() {
         pack.frozen_base =
             crate::signals::frozen_base(ctx.top, ctx.run, ctx.state_dir).map_err(|refusal| {

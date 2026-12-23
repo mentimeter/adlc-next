@@ -251,6 +251,7 @@ fn a_control_lowers_a_correctness_finding_to_a_follow_up_and_records_it() {
         frozen: vec![],
         changed_checks: vec![],
         plan_warnings: vec![],
+        deferred_checks: vec![],
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),

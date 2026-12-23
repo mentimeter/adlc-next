@@ -250,6 +250,8 @@ impl Scenario {
             built_tree: None,
             retroactive: None,
             verification: Vec::new(),
+            reuse: None,
+            later_review: false,
         }
     }
     /// A spec with two outcomes. A check that starts with `pull-request:` is an evidence
