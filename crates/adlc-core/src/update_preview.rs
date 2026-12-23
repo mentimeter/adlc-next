@@ -74,7 +74,15 @@ pub fn warning_lines(runs: &Value) -> Vec<String> {
 /// Asks the new build at `binary` about the open runs of the repository in the working folder,
 /// and prints a warning line for each run that goes back a step or that it refuses. A build
 /// that does not know the question, or that fails, prints nothing.
+///
+/// `binary` is the build that update fetched or built into its own folder, and that already
+/// answered `--version`. Its only argument is a fixed verb, so no text from a person or a
+/// repository reaches the command. A path that is not absolute could make the system search
+/// `PATH` for another program, so such a path asks nothing.
 pub(crate) fn warn(binary: &Path) {
+    if !binary.is_absolute() {
+        return;
+    }
     let output = Command::new(binary)
         .arg(crate::verbs::OPEN_RUNS_VERB)
         .stdin(Stdio::null())
