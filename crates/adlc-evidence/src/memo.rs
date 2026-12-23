@@ -41,6 +41,8 @@ struct Memo {
     writes: HashMap<(PathBuf, crate::write_batch::Kind), crate::write_batch::WriteBatch>,
     objects: HashMap<PathBuf, crate::batch::Objects>,
     publishers: HashMap<PathBuf, std::rc::Rc<crate::program::Publisher>>,
+    /// The config scan that publication and local writes share for one read phase.
+    config_scans: HashMap<PathBuf, std::rc::Rc<crate::program::ConfigScan>>,
     /// Ancestry answers between two commit ids that git resolved in this scope.
     ancestry: HashMap<(PathBuf, String, String), bool>,
     /// Merge bases of two full commit ids in this read phase.
@@ -80,6 +82,7 @@ impl Drop for Scope {
                 memo.writes.clear();
                 memo.objects.clear();
                 memo.publishers.clear();
+                memo.config_scans.clear();
                 memo.ancestry.clear();
                 memo.merge_bases.clear();
                 memo.done.clear();
@@ -119,6 +122,7 @@ pub fn reset_request_reads() {
         memo.commits.clear();
         memo.diffs.clear();
         memo.publishers.clear();
+        memo.config_scans.clear();
         memo.writers.clear();
         memo.ancestry.clear();
         memo.merge_bases.clear();
@@ -209,15 +213,38 @@ pub(crate) fn publisher(
     if !active() {
         return build().map(std::rc::Rc::new);
     }
+    if let Some(publisher) = MEMO.with_borrow(|memo| memo.publishers.get(repo).cloned()) {
+        return Ok(publisher);
+    }
+    let publisher = std::rc::Rc::new(build()?);
     MEMO.with_borrow_mut(|memo| {
-        if let Some(publisher) = memo.publishers.get(repo) {
-            return Ok(publisher.clone());
-        }
-        let publisher = std::rc::Rc::new(build()?);
         memo.publishers
             .insert(repo.to_path_buf(), publisher.clone());
-        Ok(publisher)
-    })
+    });
+    Ok(publisher)
+}
+
+/// The config scan of `repo`: one `git config --list` read shared by publication and local
+/// evidence writes for one read phase. Like [`publisher`], a check boundary discards it.
+pub(crate) fn config_scan(
+    repo: &Path,
+    build: impl FnOnce() -> Result<crate::program::ConfigScan, crate::Error>,
+) -> Result<std::rc::Rc<crate::program::ConfigScan>, crate::Error> {
+    if !active() {
+        return build().map(std::rc::Rc::new);
+    }
+    if let Some(scan) = MEMO.with_borrow(|memo| memo.config_scans.get(repo).cloned()) {
+        return Ok(scan);
+    }
+    let scan = std::rc::Rc::new(build()?);
+    if scan.publication_error.is_some() {
+        // A refused publication config is not kept: a fixed config shows on the next read.
+        return Ok(scan);
+    }
+    MEMO.with_borrow_mut(|memo| {
+        memo.config_scans.insert(repo.to_path_buf(), scan.clone());
+    });
+    Ok(scan)
 }
 
 /// The names of the remotes of `repo`, as `git remote` lists them. Inside a request, the
@@ -610,6 +637,58 @@ pub fn reuse_merge_base<E>(
     Ok(merge)
 }
 
+/// Whether `base` is an ancestor of `head` along a linear history, read through the request's
+/// object batch. `head` and `base` must be full commit ids. `Some(true)` when walking first
+/// parents from `head` reaches `base` and every commit on the way has one parent. `Some(false)`
+/// when a commit has more than one parent. `None` outside a request, for an id that is not a
+/// full object id, for an object that the batch cannot read, when the walk reaches a root or a
+/// commit without parents, or when the walk passes `limit` commits. The caller then runs its
+/// own git command.
+pub fn linear_ancestry(repo: &Path, head: &str, base: &str, limit: usize) -> Option<bool> {
+    if !active() {
+        return None;
+    }
+    let width = full_width(repo)?;
+    let full = |id: &str| id.len() == width && crate::object_id(id);
+    if !full(head) || !full(base) {
+        return None;
+    }
+    if head == base {
+        return Some(true);
+    }
+    let mut current = head.to_string();
+    for _ in 0..limit {
+        let (kind, bytes) = any_object(repo, &current)?.ok()?;
+        if kind != "commit" {
+            return None;
+        }
+        let parents = commit_parents(&bytes)?;
+        if parents.len() > 1 {
+            return Some(false);
+        }
+        let parent = parents.into_iter().next()?;
+        if parent == base {
+            return Some(true);
+        }
+        current = parent;
+    }
+    None
+}
+
+/// The parent ids in the header of a commit object, in order.
+fn commit_parents(bytes: &[u8]) -> Option<Vec<String>> {
+    let mut parents = Vec::new();
+    for line in bytes.split(|b| *b == b'\n') {
+        if line.is_empty() {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix(b"parent ") {
+            parents.push(std::str::from_utf8(rest).ok()?.to_string());
+        }
+    }
+    Some(parents)
+}
+
 /// Runs `step` once per request for `key`, for a step whose success holds for the rest of
 /// the request, such as copying a ref into a request's own view. Outside a request, or
 /// after a failure, `step` runs on every call.
@@ -985,6 +1064,41 @@ pub(crate) fn insert(key: Key, bytes: Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linear_ancestry_walks_linear_history_and_runs_git_otherwise() {
+        let repo = crate::git::fixtures::Repo::new();
+        let base = repo.head();
+        let middle = repo.commit("middle.txt", "middle\n");
+        let head = repo.commit("head.txt", "head\n");
+        let fixtures = |args: &[&str]| crate::git::fixtures::git(&repo.0, args);
+        crate::reuse_object_reads(|| {
+            assert_eq!(linear_ancestry(&repo.0, &head, &base, 10), Some(true));
+            assert_eq!(linear_ancestry(&repo.0, &head, &middle, 10), Some(true));
+            assert_eq!(linear_ancestry(&repo.0, &head, &head, 10), Some(true));
+            assert_eq!(linear_ancestry(&repo.0, &head, &base, 1), None, "limit");
+            assert_eq!(
+                linear_ancestry(&repo.0, &base, &head, 10),
+                None,
+                "not an ancestor"
+            );
+            assert_eq!(
+                linear_ancestry(&repo.0, &head, &"0".repeat(head.len()), 10),
+                None
+            );
+        });
+        assert_eq!(linear_ancestry(&repo.0, &head, &base, 10), None);
+        fixtures(&["checkout", "-q", "-b", "side", base.as_str()]);
+        let side = repo.commit("side.txt", "side\n");
+        fixtures(&["checkout", "-q", "main"]);
+        fixtures(&["merge", "--no-ff", "--no-gpg-sign", "-q", "side"]);
+        let merge = repo.head();
+        fixtures(&["branch", "-D", "side"]);
+        crate::reuse_object_reads(|| {
+            assert_eq!(linear_ancestry(&repo.0, &merge, &base, 10), Some(false));
+            assert_eq!(linear_ancestry(&repo.0, &merge, &side, 10), Some(false));
+        });
+    }
 
     #[test]
     fn a_request_step_runs_once_after_its_first_success() {

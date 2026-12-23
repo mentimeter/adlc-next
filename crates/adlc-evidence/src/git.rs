@@ -455,9 +455,16 @@ fn batched_update(repo: &Path, reference: &str, new: &str, old: Option<&str>) ->
     // `git update-ref`.
     let zero = "0".repeat(width);
     let line = format!("update {reference} {new} {}", old.unwrap_or(&zero));
-    // The read phase ends when the update starts and again when it ends. The ref batch
-    // stays open: git reads each ref again for each name.
-    crate::refs::forget();
+    // The ref batch stays open: git reads each ref again for each name. A confirmed update
+    // sets the kept answer for this ref, so a listing that a push reads stays kept. An
+    // unwind clears the kept answers, as a failed update does.
+    struct DropUnlessKept;
+    impl Drop for DropUnlessKept {
+        fn drop(&mut self) {
+            crate::refs::forget();
+        }
+    }
+    let guard = DropUnlessKept;
     let mut prepared = false;
     let done = crate::memo::write_batch(repo, crate::write_batch::Kind::Refs, |writer| {
         let answer = writer.update(&line)?;
@@ -465,8 +472,13 @@ fn batched_update(repo: &Path, reference: &str, new: &str, old: Option<&str>) ->
         (answer.len() == 3).then_some(())
     })
     .is_some();
-    crate::refs::forget();
-    done || prepared && matches!(resolve_live(repo, reference), Ok(Some(oid)) if oid == new)
+    let written =
+        done || prepared && matches!(resolve_live(repo, reference), Ok(Some(oid)) if oid == new);
+    if written {
+        crate::refs::updated(repo, reference, new);
+        std::mem::forget(guard);
+    }
+    written
 }
 
 pub(crate) fn blob(repo: &Path, bytes: &[u8]) -> Result<String, Error> {

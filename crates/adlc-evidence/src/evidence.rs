@@ -706,14 +706,19 @@ pub fn remove_created_refs(
 
 /// Publishes the run's differing refs once. Local-only repositories need no push.
 pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
-    publish_to(repo, ticket, Namespace::Adlc)
+    publish_to(repo, ticket, Namespace::Adlc).map(|_| ())
 }
 
-/// Publishes the run's differing refs once, under `namespace` on origin.
-pub fn publish_to(repo: &Path, ticket: &str, namespace: Namespace) -> Result<(), Error> {
+/// Publishes the run's differing refs once, under `namespace` on origin. Returns the local
+/// evidence refs and their object ids that the publication read.
+pub fn publish_to(
+    repo: &Path,
+    ticket: &str,
+    namespace: Namespace,
+) -> Result<Vec<(String, String)>, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
     publish_with(repo, ticket, None, namespace, &publisher)
-        .map(|_| ())
+        .map(|(_, local)| local)
         .map_err(PublishError::into_error)
 }
 
@@ -753,20 +758,21 @@ pub(crate) enum ClosingBranch {
     Merged(String),
 }
 
-/// Returns what the closing publication did with the run's branch.
+/// Returns what the closing publication did with the run's branch, and the local evidence
+/// refs and their object ids that it read.
 pub(crate) fn publish_with(
     repo: &Path,
     ticket: &str,
     branch: Option<(&str, &str)>,
     namespace: Namespace,
     publisher: &crate::program::Publisher,
-) -> Result<ClosingBranch, PublishError> {
+) -> Result<(ClosingBranch, Vec<(String, String)>), PublishError> {
     if !publisher.has_origin()? {
-        return Ok(ClosingBranch::Left);
+        return Ok((ClosingBranch::Left, Vec::new()));
     }
     let local = local_refs(repo, ticket)?;
     if local.is_empty() {
-        return Ok(ClosingBranch::Left);
+        return Ok((ClosingBranch::Left, local));
     }
     // ls-remote origin reads the fetch URL, which may not be the push target.
     let (destinations, _) = push_destinations(publisher, "origin")?;
@@ -788,8 +794,8 @@ pub(crate) fn publish_with(
         if let Some((_, _, reference)) = &branch {
             refs.push(reference);
         }
-        let remote = ls_remote(publisher, destination, "--refs", &refs)?;
-        let remote: BTreeMap<_, _> = remote
+        let listing = ls_remote(publisher, destination, "--refs", &refs)?;
+        let listing: BTreeMap<_, _> = listing
             .lines()
             .filter_map(|line| line.split_once('\t'))
             .map(|(oid, reference)| (reference, oid))
@@ -801,7 +807,7 @@ pub(crate) fn publish_with(
                 destination,
                 name,
                 certified,
-                remote.get(reference.as_str()).copied(),
+                listing.get(reference.as_str()).copied(),
                 "certified",
             )? {
                 OriginBranch::Behind => branch_differs = true,
@@ -812,7 +818,7 @@ pub(crate) fn publish_with(
             }
         }
         for ((reference, oid), name) in local.iter().zip(&names) {
-            let found = remote.get(name.as_str()).copied();
+            let found = listing.get(name.as_str()).copied();
             if found != Some(oid.as_str()) {
                 if namespace == Namespace::Branches {
                     mirror_fast_forward(repo, reference, name, oid, found)?;
@@ -870,7 +876,7 @@ pub(crate) fn publish_with(
         push_specs(publisher, "origin", &specs)
             .map_err(|error| PublishError::Push { error, specs })?;
     }
-    Ok(outcome)
+    Ok((outcome, local))
 }
 
 /// The core only fast-forwards a branch mirror. A mirror that the local ref

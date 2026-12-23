@@ -1073,13 +1073,40 @@ fn collect(
             ));
         }
     }
-    // One git process reads the index: `ls-files -s -v` prints each entry as the tag of
-    // `ls-files -v` and a space, then the line of `ls-files -s`.
-    let index = read_bytes(&["ls-files", "-s", "-v", "-z"])?;
-    let entries: Vec<(u8, &[u8])> = index
+    // One git process reads the index and the untracked paths: `ls-files -s -v` prints
+    // each tracked entry as the tag of `ls-files -v` and a space, then the line of
+    // `ls-files -s`. An untracked entry starts with `? ` and then the path.
+    let ls_files = [
+        "-c",
+        if cfg!(windows) {
+            "core.excludesFile=NUL"
+        } else {
+            "core.excludesFile=/dev/null"
+        },
+        "-c",
+        "core.ignoreCase=false",
+        "ls-files",
+        "-s",
+        "-v",
+        "-z",
+        "--others",
+        "--exclude-per-directory=.gitignore",
+        adlc_evidence::KEEP_IGNORE_FILES,
+    ];
+    let index = read_bytes(&ls_files)?;
+    let mut entries: Vec<(u8, &[u8])> = Vec::new();
+    let mut untracked_raw: Vec<u8> = Vec::new();
+    for entry in index
         .split(|byte| *byte == 0)
-        .filter_map(|entry| Some((*entry.first()?, entry.get(2..)?)))
-        .collect();
+        .filter(|entry| !entry.is_empty())
+    {
+        if let Some(path) = entry.strip_prefix(b"? ") {
+            untracked_raw.extend_from_slice(path);
+            untracked_raw.push(0);
+        } else if let (Some(tag), Some(rest)) = (entry.first(), entry.get(2..)) {
+            entries.push((*tag, rest));
+        }
+    }
     let flagged: Vec<_> = entries
         .iter()
         .filter(|(tag, _)| *tag == b'S' || tag.is_ascii_lowercase())
@@ -1148,7 +1175,10 @@ fn collect(
         "--untracked-files=no",
         "--ignore-submodules=dirty",
     ])?;
-    let mut untracked = reader.untracked().map_err(failure)?;
+    let mut untracked = adlc_evidence::untracked_paths(&untracked_raw, false).map_err(failure)?;
+    untracked.sort();
+    untracked.dedup();
+    let mut untracked = reader.untracked_after_one(untracked).map_err(failure)?;
     // Only the top level has a baseline and tool-owned folders; submodules keep the
     // strict rule.
     let owned = if depth == 0 {
@@ -1945,6 +1975,9 @@ fn record_inner(
     // The subject's diff reads the same merge base, so it reuses this answer.
     let merge_base = |base: &str| {
         adlc_evidence::reuse_merge_base(&repo.top, base, &head, || {
+            if adlc_evidence::linear_ancestry(&repo.top, &head, base, 256) == Some(true) {
+                return Ok(base.to_owned());
+            }
             let output = adlc_evidence::git_read_command(&repo.top)
                 .map_err(|error| Err(failure(error)))?
                 .env("GIT_NO_REPLACE_OBJECTS", "1")

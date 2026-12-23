@@ -2500,7 +2500,7 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         .filter(|event| event["event"] == "start")
         .filter(|event| !event["sid"].as_str().unwrap_or_default().contains('/'))
         .count();
-    assert!(own <= 42, "build: one done starts git {own} times");
+    assert!(own <= 24, "build: one done starts git {own} times");
     assert_eq!(
         starts(&events, |args| args.iter().any(|arg| arg
             .as_str()

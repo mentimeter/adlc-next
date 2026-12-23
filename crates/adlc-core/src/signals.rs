@@ -2619,6 +2619,38 @@ fn scope_facts(top: &Path, request: &str, existing: Option<&Diff>) -> adlc_signa
     }
 }
 
+/// The target of the symbolic ref `reference` when its file in the checkout's `.git` folder
+/// is a plain file that names a branch of origin. `None` when git must read it: another
+/// checkout layout, a file that is not a plain file, or a target that is not a branch of
+/// origin.
+fn plain_remote_head(top: &Path, reference: &str) -> Option<String> {
+    if !top.join(".git").is_dir() {
+        return None;
+    }
+    let path = top.join(".git").join(reference);
+    if !path.symlink_metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    let target = text.strip_suffix('\n')?.strip_prefix("ref: ")?;
+    let branch = target.strip_prefix("refs/remotes/origin/")?;
+    if branch.is_empty()
+        || branch == "HEAD"
+        || branch.contains("..")
+        || branch.contains("@{")
+        || branch.bytes().any(|b| {
+            b.is_ascii_control()
+                || matches!(b, b' ' | b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+        })
+        || branch
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
+    {
+        return None;
+    }
+    Some(target.to_owned())
+}
+
 /// Names the local tracking ref of origin's default branch that `base_ref`
 /// reads, and origin's own name for that branch. `None` when the run base
 /// does not come from such a ref.
@@ -2627,18 +2659,22 @@ pub(crate) fn default_branch(
     base_ref: &str,
 ) -> Result<Option<(String, String)>, Refusal> {
     let tracking = if base_ref == "refs/remotes/origin/HEAD" {
-        let out = adlc_evidence::git_output(
-            reader(top)?.args(["symbolic-ref", "--quiet", base_ref]),
-            &[],
-        )
-        .map_err(start_read_failure)?;
-        if !out.status.success() {
-            return Ok(None);
+        if let Some(target) = plain_remote_head(top, base_ref) {
+            target
+        } else {
+            let out = adlc_evidence::git_output(
+                reader(top)?.args(["symbolic-ref", "--quiet", base_ref]),
+                &[],
+            )
+            .map_err(start_read_failure)?;
+            if !out.status.success() {
+                return Ok(None);
+            }
+            String::from_utf8(out.stdout)
+                .map_err(start_read_failure)?
+                .trim()
+                .to_owned()
         }
-        String::from_utf8(out.stdout)
-            .map_err(start_read_failure)?
-            .trim()
-            .to_owned()
     } else if let Some(branch) = base_ref.strip_prefix("origin/") {
         format!("refs/remotes/origin/{branch}")
     } else {
