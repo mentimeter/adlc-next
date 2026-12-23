@@ -225,7 +225,13 @@ pub(crate) fn nearest_package(
     None
 }
 
-fn manifest_value(text: &str, package: &manifest::PackageKey) -> Option<String> {
+pub(crate) fn manifest_value(text: &str, package: &manifest::PackageKey) -> Option<String> {
+    manifest_text(text, package).filter(|value| plain_name(value))
+}
+
+/// The value of `key = "value"` in the `[table]` section of the manifest `text`, as written.
+/// A key that appears twice, or a value that is not one text in double quotes, gives none.
+pub(crate) fn manifest_text(text: &str, package: &manifest::PackageKey) -> Option<String> {
     let header = format!("[{}]", package.table);
     let mut inside = false;
     let mut found = None;
@@ -247,9 +253,6 @@ fn manifest_value(text: &str, package: &manifest::PackageKey) -> Option<String> 
             return None;
         }
         let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
-        if !plain_name(value) {
-            return None;
-        }
         found = Some(value.to_owned());
     }
     found
@@ -419,6 +422,13 @@ fn plan_subject(
         };
         ("{file}", file_arg(relative))
     };
+    // A form with leaveOut runs the selected tests without the packages that cannot reach the
+    // file. Its words come after the form's args.
+    let leave = match (&rule.leave_out, subject) {
+        (Some(leave_out), Subject::File(file)) => super::leave_out::words(top, leave_out, file)?,
+        (Some(_), Subject::Package(_)) => return Err(NO_FORM),
+        (None, _) => Vec::new(),
+    };
     // Keep the matched executable and replace only its trailing arguments. The selected
     // command's own trailing words follow: all of them for a command that stands for the
     // selected command, and the kept ones for a related command.
@@ -461,7 +471,8 @@ fn plan_subject(
         .map_or(Some(None), |plan| plan.map(Some))
         .ok_or(UNSAFE_WORD)?;
     Ok(Planned {
-        command: render(&rule.args, &keep).ok_or(UNSAFE_WORD)?,
+        command: render(&rule.args, &[leave.as_slice(), keep.as_slice()].concat())
+            .ok_or(UNSAFE_WORD)?,
         require_test: rule.require_test,
         same_build,
         recheck: rule.recheck.clone().map(|form| (prefix.clone(), form)),

@@ -13,7 +13,31 @@
   "mutation": {
     "addedTestNames": ["test_*.py", "*_test.py"],
     "addedTestForbiddenDirs": ["fixtures", "helpers"],
-    "env": [{ "name": "PYTHONDONTWRITEBYTECODE", "value": "1" }]
+    "env": [{ "name": "PYTHONDONTWRITEBYTECODE", "value": "1" }],
+    "stopAt": { "prefix": "", "suffix": " FAILED", "passed": " PASSED", "alone": ["{test}"] },
+    "relatedPrefixes": [
+      ["python", "-m"], ["python3", "-m"],
+      ["uv", "run"], ["uv", "run", "--locked"], ["uv", "run", "--frozen"],
+      ["uv", "run", "--all-packages"], ["uv", "run", "--locked", "--all-packages"], ["uv", "run", "--frozen", "--all-packages"],
+      ["poetry", "run"], ["pdm", "run"]
+    ],
+    "related": [
+      {
+        "endsWith": ["pytest"],
+        "args": ["-v", "--color=no", "--override-ini=console_output_style=classic", "-p", "no:cacheprovider"],
+        "requireTest": false,
+        "options": { "keep": ["-q", "--quiet", "-x", "--exitfirst", "--strict-markers", "--strict-config"] },
+        "leaveOut": {
+          "package": { "manifest": "pyproject.toml", "table": "project", "key": "name" },
+          "dependencies": [
+            { "table": "project", "key": "dependencies" },
+            { "table": "project.optional-dependencies" },
+            { "table": "dependency-groups" }
+          ],
+          "each": ["--ignore={dir}"]
+        }
+      }
+    ]
   },
   "test": {
     "command": null,

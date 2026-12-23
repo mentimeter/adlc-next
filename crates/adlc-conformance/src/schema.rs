@@ -4907,6 +4907,26 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "mutator/related-python.jsonl",
+        id_prefix: "related-python.",
+        fields: &[
+            // The text of each file of the repository's run base, by path.
+            req("files", Ty::Obj),
+            req("selected", Ty::NonEmptyStr),
+            req("file", Ty::NonEmptyStr),
+            // The related command of the file, or `null` when its mutants run the selected command.
+            req("command", Ty::NonEmptyStrOrNull),
+            // The reason that the summary prints, or `null` when the file has a related command.
+            req("reason", Ty::NonEmptyStrOrNull),
+        ],
+        check: |v| {
+            if v["command"].is_null() == v["reason"].is_null() {
+                return Err("a related-python vector has exactly one of command and reason".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "mutator/kill-evidence.jsonl",
         id_prefix: "kill-evidence.",
         fields: &[

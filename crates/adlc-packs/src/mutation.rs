@@ -189,6 +189,7 @@ pub(crate) mod coverage;
 pub use coverage::{Tools as CoverageTools, tools as coverage_tools};
 pub(crate) mod incremental;
 pub(crate) mod kept_switch;
+pub(crate) mod leave_out;
 pub mod lint_worker;
 pub(crate) mod parallel;
 pub mod preview;

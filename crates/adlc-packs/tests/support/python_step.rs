@@ -421,3 +421,51 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
         }
     }
 }
+
+#[test]
+fn mutation_runs_the_member_tests_and_stops_at_the_first_failed_test() {
+    if skip_without_pytest(
+        "python_step::mutation_runs_the_member_tests_and_stops_at_the_first_failed_test",
+    ) {
+        return;
+    }
+    let s = scenario("pytest-related-mutation", "python3 -m pytest");
+    let result = adlc_packs::mutation::mutate_reply(&serde_json::json!({
+        "repo": s.top,
+        "pack": "python",
+        "testCommand": "python3 -m pytest",
+        "changed": [{"file": "packages/billing/src/billing/invoice.py", "lines": null}],
+    }));
+    // The root package lists billing, so its tests stay. Shipping does not, so its tests are
+    // left out.
+    let related = "python3 -m pytest -v --color=no --override-ini=console_output_style=classic -p no:cacheprovider --ignore=packages/shipping";
+    let mutants = result["mutants"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{result}"));
+    let ran: Vec<_> = mutants
+        .iter()
+        .filter(|m| m["outcome"] == "killed" || m["outcome"] == "survived")
+        .collect();
+    assert!(!ran.is_empty(), "{result}");
+    for m in &ran {
+        assert_eq!(m["command"], related, "{result}");
+        assert_eq!(m["tests"], "related", "{result}");
+    }
+    // A killed mutant stops at the failed line of a billing test that passed in the baseline.
+    let stopped: Vec<&str> = ran.iter().filter_map(|m| m["stoppedAt"].as_str()).collect();
+    assert!(!stopped.is_empty(), "{result}");
+    for line in &stopped {
+        assert!(
+            line.starts_with("packages/billing/tests/test_invoice.py::")
+                || line.starts_with("tests/test_checkout.py::"),
+            "{line}"
+        );
+        assert!(line.ends_with(" FAILED"), "{line}");
+    }
+    assert!(
+        ran.iter()
+            .filter(|m| m["outcome"] == "survived")
+            .all(|m| m.get("stoppedAt").is_none()),
+        "{result}"
+    );
+}
