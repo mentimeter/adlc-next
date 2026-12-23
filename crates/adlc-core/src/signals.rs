@@ -2946,6 +2946,32 @@ pub(crate) fn reopen_for_schema_2_approval(
     Ok(true)
 }
 
+/// Whether `bytes` are the `signals.json` that `st` saved, before or after its last change.
+pub(crate) fn digest_saved(bytes: &[u8], st: &RunState) -> bool {
+    let digest = adlc_evidence::lower_hex(&Sha256::digest(bytes));
+    st.signals_sha256.as_deref() == Some(&digest)
+        || st.previous_signals_sha256.as_deref() == Some(&digest)
+}
+
+/// Replaces the run's schedule with `steps` when a newer step table takes the run back to a
+/// changed step (contract §13, "Going back to a changed step"). `signals.json` must hold the
+/// bytes of a digest that `st` saved.
+pub(crate) fn replace_schedule(
+    dir: &Path,
+    st: &mut RunState,
+    steps: Vec<String>,
+) -> Result<(), Refusal> {
+    let bytes = std::fs::read(dir.join("signals.json")).map_err(failure)?;
+    if !digest_saved(&bytes, st) {
+        return Err(failure(
+            "signals.json differs from the core's saved digest in state.json",
+        ));
+    }
+    let mut run: RunSignals = serde_json::from_slice(&bytes).map_err(failure)?;
+    run.derived.steps = steps;
+    save(dir, &run, st)
+}
+
 /// The owner answered a failed measurement with `revise implementation` or `revise plan`
 /// (contract §11.2, "The `measure` step"). The failed `measure` step leaves the schedule. In its
 /// place the run queues `build` and each later check that the schedule held, in the fixed order,

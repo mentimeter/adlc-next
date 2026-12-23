@@ -1222,7 +1222,19 @@ impl Engine {
             self.add_session_title(&mut reply, &st, &repo, &session, None);
             return Ok(log_refused_reply(&dir, req, reply));
         }
-        self.table.check_binding(&dir).map_err(logged)?;
+        // This call lends its run lock, so a newer step table can take the run back to a
+        // changed step (contract §13, "Going back to a changed step").
+        let bound = state::with_borrowed_run_lock(state::borrow_run_lock(&dir, &_lock), || {
+            self.table.check_binding(&dir)
+        });
+        match bound {
+            Err(refusal)
+                if refusal.code == crate::steps::WENT_BACK && matches!(op, "next" | "status") =>
+            {
+                st = state::load(&repo.common_dir, &st.run).map_err(logged)?;
+            }
+            other => other.map_err(logged)?,
+        }
         crate::signals::ids(&dir, &self.table).map_err(logged)?;
         crate::signals::check_retroactive(&repo.top, &dir, &st).map_err(logged)?;
         // A moved run continues only in its new worktree, and a rebase by hand refuses with

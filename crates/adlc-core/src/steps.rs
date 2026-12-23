@@ -356,7 +356,14 @@ impl StepTable {
         }
         let changed = match self.carry_forward(run_dir, &saved) {
             Carry::Carried => return self.rebind(run_dir, &saved),
-            Carry::Changed(steps) => steps,
+            Carry::Changed { steps, back } => {
+                if let Some(back) = back
+                    && let Some(result) = self.go_back(run_dir, &saved, back)
+                {
+                    return result;
+                }
+                steps
+            }
             Carry::Unproven => Vec::new(),
         };
         let name = saved["name"].as_str();
@@ -491,10 +498,171 @@ impl StepTable {
             }
         }
         if changed.is_empty() {
-            Carry::Carried
-        } else {
-            Carry::Changed(changed)
+            return Carry::Carried;
         }
+        // The run can go back only when every step that it used is in this table. It goes back
+        // to the first changed step in run order. For other tables the steps before it are the
+        // first steps of this table, so the step at its place opens.
+        let used = &run_ids[..run_ids.len().min(open + 1)];
+        let back = used
+            .iter()
+            .all(|id| self.index_of(id).is_some())
+            .then(|| used.iter().position(|id| changed.contains(id)))
+            .flatten()
+            .filter(|&back| self.signal_driven() || back < new.len());
+        Carry::Changed {
+            steps: changed,
+            back,
+        }
+    }
+
+    /// Takes an open run back to the step at `back` in run order, then binds it to this table
+    /// (contract 13, "Going back to a changed step"). `None` when the run cannot go back: the
+    /// caller refuses as before. Otherwise the result is the reply for the request: the
+    /// `step-table-went-back` refusal after the move, or the reason the move did not happen.
+    ///
+    /// The move changes `state.json`, so it holds the run lock. It never waits for the lock: a
+    /// caller that holds it without lending it gets `run-busy`, and nothing changes.
+    fn go_back(&self, run_dir: &Path, saved: &Value, back: usize) -> Option<Result<(), Refusal>> {
+        let run = run_dir.file_name()?.to_str()?;
+        let status = crate::state::load_from_dir(run_dir, run).ok()?.status;
+        if status != crate::state::RunStatus::Open {
+            return None;
+        }
+        let run_lock = match crate::state::try_lock_unless_held(run_dir) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                return Some(Err(Refusal::new(
+                    "run-busy",
+                    format!(
+                        "This binary changed a step that run {run} uses. Another operation holds the run, so the core did not take the run back to that step."
+                    ),
+                    "Repeat the request when the other operation finishes.",
+                )));
+            }
+            Err(refusal) => return Some(Err(refusal)),
+        };
+        let lock = run_dir.join("step-table.lock");
+        let guard = match crate::file_lock::exclusive(&lock) {
+            Ok(guard) => guard,
+            Err(error) => return Some(Err(lock_refusal(&lock, &error))),
+        };
+        // Under both locks, check the binding and the run again.
+        let current = std::fs::read(run_dir.join("step-table.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let mut st = crate::state::load_from_dir(run_dir, run).ok();
+        let again = match self.carry_forward(run_dir, saved) {
+            Carry::Changed {
+                back: Some(again), ..
+            } => Some(again),
+            _ => None,
+        };
+        if current.as_ref() != Some(saved)
+            || again != Some(back)
+            || st
+                .as_ref()
+                .is_none_or(|st| st.status != crate::state::RunStatus::Open)
+        {
+            drop(guard);
+            drop(run_lock);
+            return Some(self.check_binding(run_dir));
+        }
+        let st = st.as_mut()?;
+        let open = st.open;
+        // Without `signals.json`, the run's steps are its step table: the saved one now, and
+        // this table after the move.
+        let (run_ids, signals) = match crate::signals::load(run_dir) {
+            Ok(Some(signals)) => (signals.derived.steps, true),
+            _ => (
+                saved["steps"]
+                    .as_array()?
+                    .iter()
+                    .map(|id| id.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<String>>>()?,
+                false,
+            ),
+        };
+        let used = &run_ids[back..run_ids.len().min(open + 1)];
+        // A signed plan approval is the owner's authority: the core never opens it again here.
+        if used.iter().any(|id| id == "plan-approval") {
+            return None;
+        }
+        let (reopened, schedule) = if self.signal_driven() {
+            // Only a schedule that the core saved moves; the digest in state.json proves it.
+            let bytes = std::fs::read(run_dir.join("signals.json")).ok()?;
+            if !crate::signals::digest_saved(&bytes, st) {
+                return None;
+            }
+            // The run's schedule keeps its history. The changed step and each later step that
+            // the run holds are queued again at the open place, in table order.
+            let mut queued: Vec<String> = Vec::new();
+            for id in &run_ids[back..] {
+                if !queued.contains(id) {
+                    queued.push(id.clone());
+                }
+            }
+            queued.sort_by_key(|id| self.index_of(id));
+            let mut schedule = run_ids[..open].to_vec();
+            schedule.extend(queued);
+            let valid = schedule.iter().enumerate().all(|(i, id)| {
+                self.index_of(id).is_some()
+                    && (!schedule[..i].contains(id) || adlc_signals::steps::may_recur(id))
+            });
+            if !valid {
+                return None;
+            }
+            (open, Some(schedule))
+        } else {
+            (back, None)
+        };
+        let after: Vec<String> = match &schedule {
+            Some(schedule) => schedule.clone(),
+            None if signals => run_ids.clone(),
+            None => self.ids().iter().map(|id| (*id).to_owned()).collect(),
+        };
+        let step = after.get(reopened)?.clone();
+        if step == "plan-approval" {
+            return None;
+        }
+        let event = json!({
+            "ts": crate::engine::now_millis(),
+            "event": "step-table-went-back",
+            "from": saved,
+            "to": self.binding(),
+            "step": step,
+        });
+        let saved_move = (|| -> Result<(), String> {
+            crate::state::append_log(run_dir, &event).map_err(|e| e.to_string())?;
+            let mut again: Vec<String> = run_ids[back..].to_vec();
+            again.extend_from_slice(&after[reopened..]);
+            if let Some(schedule) = schedule {
+                crate::signals::replace_schedule(run_dir, st, schedule)
+                    .map_err(|refusal| refusal.message)?;
+            }
+            crate::dispatch_state::clear_at_open(run_dir, open).map_err(|e| e.to_string())?;
+            reopen_at(st, reopened, &again);
+            crate::state::save_atomic(run_dir, st).map_err(|e| e.to_string())?;
+            crate::state::save_json_atomic(run_dir, "step-table.json", &self.binding())
+                .map_err(|e| e.to_string())
+        })();
+        drop(guard);
+        drop(run_lock);
+        Some(match saved_move {
+            // The record only names a binary in refusals, so a failed write does not fail the move.
+            Ok(()) => {
+                let _ = record_binary(run_dir);
+                Err(went_back(run, &step))
+            }
+            Err(error) => Err(Refusal::new(
+                "table-mismatch",
+                format!(
+                    "This run can go back to step `{step}` of the `{}` step table of this binary, but the core could not save the move: {error}.",
+                    self.name
+                ),
+                "Make the run folder and its log.jsonl writable, then repeat the request.",
+            )),
+        })
     }
 
     /// Log the move, then bind the run to this table.
@@ -505,13 +673,8 @@ impl StepTable {
     /// second move.
     fn rebind(&self, run_dir: &Path, saved: &Value) -> Result<(), Refusal> {
         let lock = run_dir.join("step-table.lock");
-        let guard = crate::file_lock::exclusive(&lock).map_err(|error| {
-            Refusal::new(
-                "state-io",
-                format!("Cannot lock {}: {error}.", lock.display()),
-                "Make the run folder writable and remove anything at that path that is not a regular file, then repeat the request.",
-            )
-        })?;
+        let guard =
+            crate::file_lock::exclusive(&lock).map_err(|error| lock_refusal(&lock, &error))?;
         let current = std::fs::read(run_dir.join("step-table.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
@@ -561,12 +724,62 @@ impl StepTable {
     }
 }
 
+/// The code of the reply after the core took a run back to a changed step. Callers that
+/// hold the run's state load it again.
+pub(crate) const WENT_BACK: &str = "step-table-went-back";
+
+fn went_back(run: &str, step: &str) -> Refusal {
+    Refusal::new(
+        WENT_BACK,
+        format!(
+            "This binary changed a step that run {run} uses. The run went back to step `{step}`. Its commits stay, and the checks of `{step}` and of each later step run again."
+        ),
+        "Call adlc_next with action next for the open step.",
+    )
+}
+
+fn lock_refusal(lock: &Path, error: &std::io::Error) -> Refusal {
+    Refusal::new(
+        "state-io",
+        format!("Cannot lock {}: {error}.", lock.display()),
+        "Make the run folder writable and remove anything at that path that is not a regular file, then repeat the request.",
+    )
+}
+
+/// Opens the step at `open` again, and clears the records of the steps in `again`, which run
+/// again: their tries, waits, nudges, rounds and plan problems. Open questions and the last
+/// counted refusal belong to the step that was open, so they go too. Answers stay.
+fn reopen_at(st: &mut crate::state::RunState, open: usize, again: &[String]) {
+    st.open = open;
+    st.waiting_for = crate::state::WaitingFor::Agent;
+    st.questions.clear();
+    st.shown_questions.clear();
+    st.counted_refusal = None;
+    st.retried = None;
+    st.pending_mutation_skip = None;
+    for id in again {
+        st.flail.remove(id);
+        st.setup_refusals.remove(id);
+        st.waits.remove(id);
+        st.nudges.remove(id);
+        st.plan_problems.remove(id);
+        st.auto_retried.remove(id);
+        let prefix = format!("{id}:");
+        st.rounds.retain(|key, _| !key.starts_with(&prefix));
+    }
+    st.related_tests.retain(|&at, _| at < open);
+}
+
 /// The result of comparing a run's saved step table with this binary's.
 enum Carry {
     /// Every step up to the open step is the same, with the same meaning.
     Carried,
-    /// These steps up to the open step changed.
-    Changed(Vec<String>),
+    /// These steps up to the open step changed. `back` is the place in run order of the first
+    /// of them, when the run can go back to it.
+    Changed {
+        steps: Vec<String>,
+        back: Option<usize>,
+    },
     /// The core cannot prove that the passed steps keep their meaning.
     Unproven,
 }
