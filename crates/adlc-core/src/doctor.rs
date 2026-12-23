@@ -491,10 +491,13 @@ fn setup_hint_lines(top: &Path) -> Vec<String> {
 
 /// One note for each built-in pack that steps aside in the working tree, with the checks
 /// that the repository must declare instead (contract §11.1, "Packs that step aside").
-/// `checks` are the repository checks of the config that the caller reads.
+/// `checks` are the repository checks of the config that the caller reads, and `test_files`
+/// says whether that config names the repository's own test file globs in `test.files`
+/// (contract §6, "Repository test files").
 pub(crate) fn set_aside_lines(
     top: &Path,
     checks: &[adlc_packs::config::RepositoryCheck],
+    test_files: bool,
 ) -> Vec<String> {
     let Ok(packs) = adlc_packs::manifest::builtin() else {
         return Vec::new();
@@ -523,7 +526,7 @@ pub(crate) fn set_aside_lines(
             let head = format!(
                 "{id}: note: {marker} at the repository root sets the {id} pack aside. Its command checks, tool setup and test runner forms do not run."
             );
-            Some(if missing.is_empty() {
+            let checks = if missing.is_empty() {
                 format!(
                     "{head} repositoryChecks in .adlc/config.json has a format check and a lint check. Add the repository's type check there too, if it has one."
                 )
@@ -531,6 +534,13 @@ pub(crate) fn set_aside_lines(
                 format!(
                     "{head} Declare the repository's own checks in repositoryChecks of .adlc/config.json: {}, and its type check. Then run adlc-next doctor again.",
                     missing.join(", ")
+                )
+            };
+            Some(if test_files {
+                checks
+            } else {
+                format!(
+                    "{checks} If the repository names its test files in another way than the pack, list their globs in test.files of .adlc/config.json."
                 )
             })
         })
@@ -541,7 +551,10 @@ fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_pac
     use adlc_packs::static_commands::{Fallback, Resolver, Source};
     let checks = adlc_packs::config::repository_checks(top, adlc_packs::config::At::Worktree)
         .unwrap_or_default();
-    let aside = set_aside_lines(top, &checks);
+    let text = std::fs::read_to_string(top.join(".adlc/config.json")).ok();
+    let test_files = adlc_packs::test_data::TestData::from_config(text.as_deref())
+        .is_ok_and(|data| !data.test_globs().is_empty());
+    let aside = set_aside_lines(top, &checks, test_files);
     let detected = crate::init::detected_pack_ids(top, Path::is_file);
     if detected.is_empty() {
         return Ok(aside);

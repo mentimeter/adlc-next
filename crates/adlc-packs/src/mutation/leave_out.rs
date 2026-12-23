@@ -34,27 +34,62 @@ struct Package {
 pub(crate) fn words(top: &Path, rule: &LeaveOut, file: &str) -> Result<Vec<String>, Why> {
     let (own, _) = nearest_package(top, file, &rule.package).ok_or(NO_NAME)?;
     let packages = packages(top, rule).ok_or(NO_SMALLER)?;
-    let folders = left_out(&own, &packages);
+    let folders = left_out(&[own.as_str()], &packages);
     if folders.is_empty() {
         return Err(NO_SMALLER);
     }
+    each_words(rule, &folders)
+}
+
+/// Why `build` runs the whole selected command of a form with `leaveOut` (contract §11.1,
+/// "Left-out packages").
+pub(crate) const EVERY_PACKAGE: Why =
+    "every workspace package can reach a changed file, so the whole command runs";
+pub(crate) const NO_PACKAGES: Why =
+    "the core cannot read the workspace packages of the changed files, so the whole command runs";
+
+/// The words that leave out the tests of each package folder that no file of `files` can
+/// reach, for `build`. `Err` gives why no package is left out: the whole command then runs.
+pub(crate) fn build_words(
+    top: &Path,
+    rule: &LeaveOut,
+    files: &[String],
+) -> Result<Vec<String>, Why> {
+    let owns = files
+        .iter()
+        .map(|file| nearest_package(top, file, &rule.package).map(|(own, _)| own))
+        .collect::<Option<BTreeSet<String>>>()
+        .ok_or(NO_PACKAGES)?;
+    let packages = packages(top, rule).ok_or(NO_PACKAGES)?;
+    let folders = left_out(
+        &owns.iter().map(String::as_str).collect::<Vec<_>>(),
+        &packages,
+    );
+    if folders.is_empty() {
+        return Err(EVERY_PACKAGE);
+    }
+    each_words(rule, &folders)
+}
+
+/// The words of `each` for each folder of `folders`, each a literal shell word.
+fn each_words(rule: &LeaveOut, folders: &[String]) -> Result<Vec<String>, Why> {
     let mut words = Vec::new();
     for folder in folders {
         for word in &rule.each {
-            words.push(literal(&word.replace("{dir}", &folder)).ok_or(UNSAFE_WORD)?);
+            words.push(literal(&word.replace("{dir}", folder)).ok_or(UNSAFE_WORD)?);
         }
     }
     Ok(words)
 }
 
-/// The folders of the packages that cannot reach a file of the package in `own`. A folder that
-/// holds a package that can reach it, and the top folder, are never left out. A folder inside
+/// The folders of the packages that cannot reach a file of a package in `owns`. A folder that
+/// holds a package that can reach one, and the top folder, are never left out. A folder inside
 /// another left-out folder is not named again.
-fn left_out(own: &str, packages: &[Package]) -> Vec<String> {
-    let mut related: BTreeSet<&str> = BTreeSet::from([own]);
+fn left_out(owns: &[&str], packages: &[Package]) -> Vec<String> {
+    let mut related: BTreeSet<&str> = owns.iter().copied().collect();
     let mut names: BTreeSet<&str> = packages
         .iter()
-        .filter(|package| package.folder == own)
+        .filter(|package| owns.contains(&package.folder.as_str()))
         .filter_map(|package| package.name.as_deref())
         .collect();
     // A package that lists a related package, or whose list the core cannot read, is related.
@@ -383,18 +418,23 @@ mod tests {
             package("apps/web", Some("web"), Some(&["zones"])),
             package("apps/web/plugin", Some("plugin"), Some(&[])),
         ];
-        // Each row: the folder of the mutated file's package, then the left-out folders.
-        let rows: &[(&str, &[&str])] = &[
+        // Each row: the folders of the changed files' packages, then the left-out folders.
+        let rows: &[(&[&str], &[&str])] = &[
             (
-                "packages/billing",
+                &["packages/billing"],
                 &["apps/web", "packages/shipping", "packages/zones"],
             ),
             (
-                "packages/shipping",
+                &["packages/shipping"],
                 &["apps/web/plugin", "packages/billing", "packages/docs"],
             ),
+            // Two changed packages keep every package that reaches either one.
             (
-                "apps/web/plugin",
+                &["packages/billing", "packages/shipping"],
+                &["apps/web/plugin"],
+            ),
+            (
+                &["apps/web/plugin"],
                 &[
                     "packages/billing",
                     "packages/docs",
@@ -403,7 +443,7 @@ mod tests {
                 ],
             ),
             (
-                "",
+                &[""],
                 &[
                     "apps/web",
                     "packages/billing",
@@ -413,8 +453,8 @@ mod tests {
                 ],
             ),
         ];
-        for (own, expected) in rows {
-            assert_eq!(left_out(own, &workspace), *expected, "{own}");
+        for (owns, expected) in rows {
+            assert_eq!(left_out(owns, &workspace), *expected, "{owns:?}");
         }
     }
 }

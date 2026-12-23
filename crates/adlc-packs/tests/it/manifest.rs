@@ -166,7 +166,8 @@ fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
             {"endsWith":["suite"],"args":["--each"],"requireTest":false,"options":{"keep":["-q"]},
              "leaveOut":{"package":{"manifest":"unit.toml","table":"unit","key":"name"},
                          "dependencies":[{"table":"unit","key":"needs"},{"table":"groups.extra"}],
-                         "each":["--skip={dir}"]}}
+                         "each":["--skip={dir}"]},
+             "build":{"leaveOut":true}}
         ],
         "addedTestNames":["*.case.*"],
         "addedTestForbiddenDirs":["__fakes__"],
@@ -203,6 +204,16 @@ fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
             json!({"package":{"manifest":"unit.toml","table":"unit","key":"name"},"dependencies":[{"table":"a b"}],"each":["{dir}"]}),
         ),
         ("/mutation/related/2/leaveOut/dependencies", json!([])),
+        (
+            "/mutation/related/2/build",
+            json!({"leaveOut":true,"args":["{files}"]}),
+        ),
+        ("/mutation/related/2/build", json!({"leaveOut":false})),
+        (
+            "/mutation/related/0",
+            json!({"endsWith":["runner","check"],"args":["related","{file}"],"requireTest":true,
+                   "build":{"leaveOut":true}}),
+        ),
         (
             "/mutation/related/2",
             json!({"endsWith":["suite"],"args":["--each"],"requireTest":false,

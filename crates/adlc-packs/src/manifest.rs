@@ -158,10 +158,14 @@ pub(crate) struct RelatedForm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelatedBuild {
     /// The words after the runner. `{files}` stands for the changed files, one word each.
+    /// Empty for a form that leaves out packages.
     pub args: Vec<String>,
     /// Globs of files that a related run cannot trace, such as the runner's config. A change
     /// to one needs an agent's plan.
     pub build_files: Vec<String>,
+    /// Whether `build` runs the selected command without the packages that no changed file
+    /// reaches, by the form's `leaveOut` (contract §11.1, "Left-out packages").
+    pub leave_out: bool,
 }
 /// How a related form leaves out the tests of the packages that cannot reach the mutated file
 /// (contract, "Mutation: related tests"). The related command is the selected command with
@@ -418,6 +422,22 @@ pub struct Pack {
     /// Root files that show that another toolchain runs the pack's files. When one is at the
     /// run base, the pack's tools step aside (contract §11.1, "Packs that step aside").
     pub set_aside_by: Vec<ConfigMarker>,
+}
+/// The packs with the repository's own test file globs of `test.files` (contract §6,
+/// "Repository test files"). Each glob joins the `testFiles` of each pack that owns a file
+/// that it names.
+pub fn with_test_files(packs: &[Pack], globs: &[String]) -> Vec<Pack> {
+    let mut packs = packs.to_vec();
+    for glob in globs {
+        // A file that the glob names: each wildcard stands for one plain letter.
+        let sample = glob.replace("**/", "").replace(['*', '?'], "x");
+        for pack in packs.iter_mut().filter(|pack| pack.owns(&sample)) {
+            if !pack.test_files.contains(glob) {
+                pack.test_files.push(glob.clone());
+            }
+        }
+    }
+    packs
 }
 impl Pack {
     pub fn owns(&self, path: &str) -> bool {
@@ -948,25 +968,46 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     "build",
                 ]
                 .into_iter()
-                .find(|key| form.get(*key).is_some())
+                .find(|key| {
+                    // Its build form has only the leaveOut shape (contract §11.1, "Left-out
+                    // packages").
+                    form.get(*key).is_some()
+                        && (*key != "build" || form["build"].get("args").is_some())
+                })
             }) {
                 return Err(error(format!(
-                    "/mutation/related/{index}/{key}: a form with leaveOut has no dependents, sameBuild, recheck, scriptOptions, coverage, switch or build."
+                    "/mutation/related/{index}/{key}: a form with leaveOut has no dependents, sameBuild, recheck, scriptOptions, coverage or switch, and its build has no args."
                 )));
             }
             let build = form
                 .get("build")
                 .map(|build| {
                     let field = format!("related/{index}/build");
-                    let args = word_list(&format!("{field}/args"), &build["args"])?;
+                    let leave = match build.get("leaveOut") {
+                        None => false,
+                        Some(Value::Bool(true)) if leave_out.is_some() => true,
+                        Some(_) => {
+                            return Err(error(format!(
+                                "/mutation/{field}/leaveOut: only a form with leaveOut has it, and its value is true."
+                            )));
+                        }
+                    };
+                    let args = if leave {
+                        Vec::new()
+                    } else {
+                        word_list(&format!("{field}/args"), &build["args"])?
+                    };
                     let build_files = build
                         .get("buildFiles")
                         .map(|globs| word_list(&format!("{field}/buildFiles"), globs))
                         .transpose()?
                         .unwrap_or_default();
                     if package.is_some()
-                        || args.iter().filter(|word| *word == "{files}").count() != 1
-                        || args.iter().any(|word| word.contains('{') && word != "{files}")
+                        || (!leave
+                            && (args.iter().filter(|word| *word == "{files}").count() != 1
+                                || args
+                                    .iter()
+                                    .any(|word| word.contains('{') && word != "{files}")))
                         || build_files
                             .iter()
                             .any(|glob| glob.starts_with('/') || glob.contains('\\'))
@@ -975,7 +1016,11 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                             "/mutation/{field}: only a form without package has build. args contains {{files}} once, as its own word, and no other placeholder. Each glob of buildFiles is relative to the repository root, with /."
                         )));
                     }
-                    Ok(RelatedBuild { args, build_files })
+                    Ok(RelatedBuild {
+                        args,
+                        build_files,
+                        leave_out: leave,
+                    })
                 })
                 .transpose()?;
             related.push(RelatedForm {

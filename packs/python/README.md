@@ -278,10 +278,11 @@ To update the grammar:
   run at `test-first` on the changed test files ([contract](../../docs/contract.md#test-first-static-checks)).
 - **No switched build or parallel workers.** Mutation runs one mutant at a time, with the related command or the
   selected command.
-- **No related form at `build`.** pytest cannot list the tests that a changed source file reaches. With
+- **Whole members at `build`.** pytest cannot list the tests that a changed source file reaches. With
   `test.selection: "related"`, `build` narrows a pytest command to the changed test files only, such as
   `python3 -m pytest ./tests/test_refund.py` ([contract](../../docs/contract.md#related-test-selection)). A change to
-  code runs the whole command.
+  code runs the command with one `--ignore=<member>` for each workspace member that the change cannot reach. When
+  the change reaches every member, the whole command runs.
 - **pytest only.** Another runner, such as `python -m unittest`, keeps the exit code at `build`, and `test-first` does
   not read its output.
 - **Bytecode caches.** pytest writes `__pycache__/` folders when it runs the tests. Ignore them in `.gitignore`, or set

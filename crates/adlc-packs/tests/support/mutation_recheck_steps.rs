@@ -814,3 +814,132 @@ fn a_kept_chain_saves_the_killing_test_with_its_own_command() {
         "{calls:?}"
     );
 }
+
+/// With `test.selection: "related"`, a kept command that the build form of the related form
+/// made gives each file that it names the related command of that form, which stops at the
+/// first failed test. Another kept command runs as it is (contract, "Mutation: related
+/// tests", "A kept command of a build form").
+#[test]
+fn a_kept_command_of_a_build_form_runs_the_related_command_of_each_file_it_names() {
+    // Each row: the words of the kept command after the runner, and whether the mutants of
+    // `src/lib.rs` run its related command.
+    let rows = [
+        ("related src/lib.rs src/other.rs --all", true),
+        ("related src/other.rs --all", false),
+    ];
+    for (words, mapped) in rows {
+        let helper = format!("./.git/helper{}", std::env::consts::EXE_SUFFIX);
+        let configured = format!("{helper} run");
+        let scenario =
+            Scenario::with_helper(true, Some(json!({"command": configured})), Some(RUNNER));
+        let top = scenario.scratch.path.clone();
+        fs::copy(top.join("src/lib.rs"), top.join(".git/source")).unwrap();
+        fs::write(top.join(".git/related"), format!("{KILLER}\n")).unwrap();
+        fs::write(top.join(".git/related-kills"), KILLER).unwrap();
+        fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":configured,"selection":"related"}}).to_string(),
+        )
+        .unwrap();
+        for args in [
+            vec!["add", ".adlc/config.json"],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "Related selection",
+            ],
+        ] {
+            assert!(
+                adlc_conformance::test_env::git()
+                    .args(args)
+                    .current_dir(&top)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        changes::record_base(&top, &scenario.state).unwrap();
+        let kept = format!("{helper} {words}");
+        let plan = crate::related_plan::Plan {
+            tree: adlc_evidence::subject(&top, "HEAD", None).unwrap().git_tree,
+            commands: vec![crate::related_plan::PlannedCommand {
+                command: kept.clone(),
+                reason: "changed files and the tests that the runner relates to them".into(),
+                tests: vec![crate::related_plan::PlannedTest {
+                    path: "tests/new.rs".into(),
+                    name: None,
+                }],
+            }],
+            uncertainty: None,
+        };
+        assert_eq!(
+            crate::steps::build_selected(&scenario.ctx(), &plan),
+            Verdict::Pass,
+            "{words}"
+        );
+        let _ = fs::remove_file(top.join(".git/calls"));
+        let mut pack = manifest::builtin()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == "rust")
+            .unwrap()
+            .clone();
+        pack.syntax_check = Some("git diff --no-index --quiet -- .git/green .git/green".into());
+        pack.mutation.related = vec![RelatedForm {
+            leave_out: None,
+            build: Some(manifest::RelatedBuild {
+                args: vec!["related".into(), "{files}".into(), "--all".into()],
+                build_files: vec![],
+                leave_out: false,
+            }),
+            switch: None,
+            ends_with: vec!["helper".into(), "run".into()],
+            args: vec!["related".into(), "{file}".into(), "--bail".into()],
+            require_test: true,
+            package: None,
+            same_build: vec![],
+            options: None,
+            script_options: vec![],
+            dependents: None,
+            coverage: None,
+            recheck: None,
+        }];
+        let verdict = check_totals_with_packs(
+            &scenario.ctx(),
+            std::slice::from_ref(&pack),
+            |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+        )
+        .err()
+        .unwrap_or(Verdict::Pass);
+        assert_eq!(verdict, Verdict::Pass, "{words}");
+        let calls = fs::read_to_string(top.join(".git/calls")).unwrap_or_default();
+        let mutant_calls: Vec<&str> = calls
+            .lines()
+            .filter_map(|line| line.strip_prefix("mutant "))
+            .collect();
+        assert!(!mutant_calls.is_empty(), "{words}: {calls}");
+        let expected = if mapped {
+            "related src/lib.rs --bail"
+        } else {
+            words
+        };
+        assert!(
+            mutant_calls.iter().all(|call| *call == expected),
+            "{words}: {calls}"
+        );
+        let report = scenario.report();
+        let killed = report["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["outcome"] == "killed");
+        assert!(killed, "{words}: {report}");
+    }
+}

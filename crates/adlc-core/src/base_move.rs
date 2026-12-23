@@ -337,7 +337,9 @@ fn frozen_at(top: &Path, from: &str, commit: &str) -> Result<Vec<FrozenFile>, Re
         .iter()
         .filter(|f| f.status != adlc_signals::Status::Deleted)
         .filter(|f| {
-            globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)) || data.covers(&f.path)
+            globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path))
+                || data.covers(&f.path)
+                || data.is_test(&f.path)
         })
         .map(|f| f.path.clone())
         .collect();

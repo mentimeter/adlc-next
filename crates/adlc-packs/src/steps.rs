@@ -378,8 +378,9 @@ fn test_first_check(
     // `minimal` or `build`, the recorded commit is the base, so its code changes do not count.
     // The proof still runs against the run's starting tree.
     let module_tests = module_tests(ctx, boundary.or(base.map(|(base, _)| base)), &files)?;
-    let packs = manifest::builtin()?;
     let data = test_data_at_run_base(ctx)?;
+    let packs = data.with_tests(manifest::builtin()?);
+    let packs = packs.as_ref();
     refuse_unsafe_test_data(packs, &data, &files, true)?;
     if !ctx.tests_required && ticket["tests"]["required"] == false {
         without_tests(ctx, &ticket)?;
@@ -5016,8 +5017,9 @@ fn deterministic_related_plan(
     changed: &[String],
     frozen: &Record,
 ) -> Result<crate::related_plan::Plan, PackError> {
-    let packs = manifest::builtin()?;
     let data = test_data_at_run_base(ctx)?;
+    let packs = data.with_tests(manifest::builtin()?);
+    let packs = packs.as_ref();
     let mut files: Vec<String> = changed
         .iter()
         .filter(|path| !path.starts_with(".adlc/changes/"))
@@ -5070,8 +5072,6 @@ pub(crate) fn select_related_again(ctx: &Ctx) -> Result<crate::related_plan::Pla
 
 /// The reason of a command that the core selects for changed Rust source files.
 const PACKAGE_REASON: &str = "changed Rust packages and the tested packages that depend on them";
-/// The reason of a command that the core selects with the build form of a pack's related form.
-const RELATED_REASON: &str = "changed files and the tests that the runner relates to them";
 
 /// For each selected configured command, the one command that runs every test of it that can
 /// reach the changed Rust files `files`: their packages and the tested packages that depend on
@@ -5133,8 +5133,8 @@ fn package_test_commands(
                 };
                 // The core derives a scope from `test.command`, so a derived scope relates its
                 // files through that command (contract §11, "Scoped test commands").
-                let command = match related(base) {
-                    Ok(command) => command,
+                let (command, reason) = match related(base) {
+                    Ok(found) => found,
                     Err(_) if derived.contains(&base) => {
                         let configured =
                             config::test_command(ctx.top, config::At::Run(ctx.run_dir))?
@@ -5143,7 +5143,7 @@ fn package_test_commands(
                     }
                     Err(_) => return Err(related_tests_needed()),
                 };
-                (Some(command), RELATED_REASON)
+                (Some(command), reason)
             }
         };
         let tests: Vec<_> = covered
@@ -5403,8 +5403,11 @@ fn build_checked<'a>(
     crate::static_overlap::clear(ctx.run_dir);
     crate::mutation::build_baseline::clear(ctx.run_dir);
     crate::related_selection::clear(ctx.run_dir);
-    // Frozen tests whose pack names a result format need per-test proof.
-    let packs = manifest::builtin()?;
+    // Frozen tests whose pack names a result format need per-test proof. The repository's
+    // own test file globs make more files tests (contract §6, "Repository test files").
+    let data = test_data_at_run_base(ctx)?;
+    let packs = data.with_tests(manifest::builtin()?);
+    let packs = packs.as_ref();
     let chosen = crate::config::test_results(ctx.top, crate::config::At::Run(ctx.run_dir), packs)?;
     let needed = crate::test_results::needed(packs, &chosen, frozen.files());
     // A frozen test of a pack with runner forms needs the results of the runner itself.
@@ -6165,13 +6168,16 @@ pub fn packs_in_use(top: &Path) -> Vec<&'static manifest::Pack> {
 pub fn may_write_test_first_in_use(top: &Path) -> Vec<String> {
     sorted_test_files(packs_in_use(top))
 }
-/// The `test.dataFiles` globs of the run base's config, which `test-first` and `mutation`
-/// may also write (contract §6, "Test data files"). Without a readable base config, or with
-/// one that the checks refuse, the list is empty.
+/// The `test.dataFiles` and `test.files` globs of the run base's config, which `test-first`
+/// and `mutation` may also write (contract §6, "Test data files" and "Repository test files").
+/// Without a readable base config, or with one that the checks refuse, the list is empty.
 pub fn test_data_globs(top: &Path, run_dir: &Path) -> Vec<String> {
-    crate::test_data::TestData::of_run(top, run_dir)
-        .globs()
-        .to_vec()
+    let data = crate::test_data::TestData::of_run(top, run_dir);
+    data.globs()
+        .iter()
+        .chain(data.test_globs())
+        .cloned()
+        .collect()
 }
 /// The files that `test-first` may write besides `testFiles`: each file that a `testModules`
 /// rule covers and that holds a test module on disk now (contract 11.1). A file without a module

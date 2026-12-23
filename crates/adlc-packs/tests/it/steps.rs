@@ -5408,6 +5408,62 @@ fn a_protected_data_file_that_a_test_needs_is_sent_to_build() {
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
 }
 
+/// With `test.files`, `test-first` takes a new file that a repository glob names as its test,
+/// and `build` treats it as a frozen test. Without the key, the file is no test (contract §6,
+/// "Repository test files").
+#[test]
+fn repository_test_globs_make_a_new_file_a_test() {
+    for files in [Some(json!(["**/*_test.ts"])), None] {
+        let label = format!("repository-test-files-{}", files.is_some());
+        let s = Scenario::new(&label, true, &support::file_check("missing-test"));
+        let mut test = json!({"command":support::file_check("missing-test")});
+        if let Some(files) = &files {
+            test["files"] = files.clone();
+        }
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":test}).to_string(),
+        )
+        .unwrap();
+        // A Deno repository: the TypeScript pack steps aside.
+        std::fs::write(s.top.join("deno.json"), "{}\n").unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        assert_eq!(
+            steps::test_data_globs(&s.top, &s.state).contains(&"**/*_test.ts".to_owned()),
+            files.is_some(),
+            "{label}"
+        );
+        std::fs::write(
+            s.top.join("src/math_test.ts"),
+            "Deno.test(\"adds\", () => {\n  throw new Error(\"missing\");\n});\n",
+        )
+        .unwrap();
+        let verdict = steps::test_first(&s.ctx());
+        if files.is_none() {
+            refusal(verdict, "No test file changed");
+            continue;
+        }
+        assert_eq!(verdict, Verdict::Pass, "{label}");
+        support::commit(&s.top);
+        let mut ctx = s.ctx();
+        ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+        std::fs::write(s.top.join("missing-test"), "").unwrap();
+        support::commit(&s.top);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{label}");
+        // The core cannot read the results of the repository's runner, so build records the
+        // frozen test as unproven.
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let unproven: Value = serde_json::from_slice(
+            &steps::statement_unproven(&s.state, "build", &tree)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{label}: no unproven tests")),
+        )
+        .unwrap();
+        assert_eq!(unproven["files"], json!(["src/math_test.ts"]), "{unproven}");
+    }
+}
+
 #[test]
 fn an_invalid_test_data_glob_leaves_nothing_writable() {
     let s = test_data_scenario("test-data-invalid", &["testdata/**"], json!({}));
