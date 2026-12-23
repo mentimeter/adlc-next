@@ -256,7 +256,7 @@ pub(crate) fn builder_packet(
         "static-checks" => STATIC_FIX_BRIEF,
         "mutation" => {
             let Some(mut dispatch) = mutation_builder(ctx) else {
-                return HAND_BACK.into();
+                return "Continue as the builder in this session; do not dispatch. Mutation is off: call done to run the step and record its preview.".into();
             };
             // Include the prefix in the template so the survivor excerpt's cut
             // still leaves the whole instruction within the packet word limit.
