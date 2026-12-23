@@ -108,6 +108,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     if verb == "__complete" {
         return Ok(crate::completion::run(rest));
     }
+    // An older core's `adlc-next update` asks the new build what it does with each open run.
+    // It reads and writes nothing else.
+    if verb == "__open-runs" {
+        let table = step_table().map_err(|refusal| Usage(refusal.message))?;
+        let cwd = std::env::current_dir().map_err(|e| Usage(e.to_string()))?;
+        println!("{}", crate::update_preview::open_runs(&cwd, &table));
+        return Ok(0);
+    }
     if rest.as_slice() == ["--help"] {
         if verb == "confirm" {
             println!("confirm is an adlc_next tool action, not a command-line verb.\n");

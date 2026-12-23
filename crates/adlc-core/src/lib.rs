@@ -155,6 +155,7 @@ mod uninstall_binary;
 mod unplanned_media;
 mod unresolved;
 pub mod update;
+pub mod update_preview;
 pub mod verbs;
 pub mod verify_release;
 mod visual_step;

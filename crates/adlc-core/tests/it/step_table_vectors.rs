@@ -80,6 +80,23 @@ fn step_table_vectors_pass() {
         }
         let files_before = files(&dir);
         let before = std::fs::read(dir.join("step-table.json")).ok();
+        // The preview that `adlc-next update` reads changes nothing and says what the check does.
+        let preview = table(case.str("table")).preview(&dir);
+        if files(&dir) != files_before {
+            failures.push(format!("{}: the preview changed the run", case.at()));
+        }
+        let expected = match case.str("expect") {
+            "accept" => None,
+            "step-table-went-back" => Some(steps::Preview::Back(case.str("stepAfter").into())),
+            _ => Some(steps::Preview::Refuse),
+        };
+        let matches = match &expected {
+            None => matches!(preview, steps::Preview::Same | steps::Preview::Carry),
+            Some(expected) => preview == *expected,
+        };
+        if !matches {
+            failures.push(format!("{}: preview {preview:?}", case.at()));
+        }
         let result = table(case.str("table")).check_binding(&dir);
         let after = std::fs::read(dir.join("step-table.json")).ok();
         if case.str("expect") == "step-table-went-back" {

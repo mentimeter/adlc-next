@@ -10025,6 +10025,21 @@ machine, the owner can sign the install of a release for the machine that holds 
 on their own clone (§7.2, "Remote decisions from chat") or with `adlc-next update --remote` (§7.1, "Act on a run from
 another machine").
 
+**Open runs.** A newer build can take an open run back to a changed step, or refuse it (§13, "Moving a run to a
+newer step table" and "Going back to a changed step"). So before it replaces the binary, update asks the new build what
+it does with each open run of the repository in the working folder, and warns about it
+([`update_preview.rs`](../crates/adlc-core/src/update_preview.rs)).
+
+- Update runs the new build with the hidden verb `__open-runs`. The new build prints one entry for each open run:
+  `same`, `carry`, `back` with the step that opens again, or `refuse`. It reads the runs and changes nothing.
+- Update prints one line for each run that goes back a step or that the new build refuses. A `back` line says that the
+  checks of that step and of each later step run again, that the commits stay and that the owner is asked nothing. A
+  `refuse` line says to finish the run before the update, or to stop it and start a new run after it.
+- Update asks nothing more and goes on. A new build that does not know the verb, or that fails, gives no line.
+- `the_new_build_names_what_it_does_with_each_open_run` in [`cli.rs`](../crates/adlc-core/tests/it/cli.rs) and the
+  preview check of `step_table_vectors_pass` in
+  [`step_table_vectors.rs`](../crates/adlc-core/tests/it/step_table_vectors.rs) pin the answer and the lines.
+
 **Idle worktrees.** After a successful install, and before doctor, `adlc-next update` removes the idle managed
 worktrees (§7.1, "New work in a worktree") of the repository that holds its working folder.
 

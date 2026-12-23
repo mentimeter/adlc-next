@@ -401,6 +401,38 @@ impl StepTable {
         Err(Refusal::new("table-mismatch", message, next))
     }
 
+    /// What this table would do with the open run in `run_dir`, without a change to it
+    /// (contract §7.1, "Update the core: `adlc-next update`"). `adlc-next update` asks the new
+    /// build for this before it replaces the old one, so it can warn about each open run.
+    pub fn preview(&self, run_dir: &Path) -> Preview {
+        let saved: Option<Value> = std::fs::read(run_dir.join("step-table.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let Some(saved) = saved else {
+            return Preview::Refuse;
+        };
+        if saved == self.binding() || saved == self.legacy_binding() {
+            return Preview::Same;
+        }
+        match self.carry_forward(run_dir, &saved) {
+            Carry::Carried => Preview::Carry,
+            Carry::Changed {
+                back: Some(back), ..
+            } => {
+                let run = run_dir.file_name().and_then(|name| name.to_str());
+                let st = run.and_then(|run| crate::state::load_from_dir(run_dir, run).ok());
+                match st
+                    .filter(|st| st.status == crate::state::RunStatus::Open)
+                    .and_then(|st| self.plan_back(run_dir, &saved, back, &st))
+                {
+                    Some(plan) => Preview::Back(plan.step),
+                    None => Preview::Refuse,
+                }
+            }
+            Carry::Changed { back: None, .. } | Carry::Unproven => Preview::Refuse,
+        }
+    }
+
     /// Decides whether a run bound to `saved` may move to this table (contract 13).
     /// Anything the core cannot read or prove is `Unproven`.
     fn carry_forward(&self, run_dir: &Path, saved: &Value) -> Carry {
@@ -570,6 +602,63 @@ impl StepTable {
         }
         let st = st.as_mut()?;
         let open = st.open;
+        let Back {
+            run_ids,
+            reopened,
+            schedule,
+            after,
+            step,
+        } = self.plan_back(run_dir, saved, back, st)?;
+        let event = json!({
+            "ts": crate::engine::now_millis(),
+            "event": "step-table-went-back",
+            "from": saved,
+            "to": self.binding(),
+            "step": step,
+        });
+        let saved_move = (|| -> Result<(), String> {
+            crate::state::append_log(run_dir, &event).map_err(|e| e.to_string())?;
+            let mut again: Vec<String> = run_ids[back..].to_vec();
+            again.extend_from_slice(&after[reopened..]);
+            if let Some(schedule) = schedule {
+                crate::signals::replace_schedule(run_dir, st, schedule)
+                    .map_err(|refusal| refusal.message)?;
+            }
+            crate::dispatch_state::clear_at_open(run_dir, open).map_err(|e| e.to_string())?;
+            reopen_at(st, reopened, &again);
+            crate::state::save_atomic(run_dir, st).map_err(|e| e.to_string())?;
+            crate::state::save_json_atomic(run_dir, "step-table.json", &self.binding())
+                .map_err(|e| e.to_string())
+        })();
+        drop(guard);
+        drop(run_lock);
+        Some(match saved_move {
+            // The record only names a binary in refusals, so a failed write does not fail the move.
+            Ok(()) => {
+                let _ = record_binary(run_dir);
+                Err(went_back(run, &step))
+            }
+            Err(error) => Err(Refusal::new(
+                "table-mismatch",
+                format!(
+                    "This run can go back to step `{step}` of the `{}` step table of this binary, but the core could not save the move: {error}.",
+                    self.name
+                ),
+                "Make the run folder and its log.jsonl writable, then repeat the request.",
+            )),
+        })
+    }
+
+    /// How the open run `st` goes back to the step at `back` in run order, or `None` when it
+    /// cannot (contract 13, "Going back to a changed step"). It reads and writes nothing else.
+    fn plan_back(
+        &self,
+        run_dir: &Path,
+        saved: &Value,
+        back: usize,
+        st: &crate::state::RunState,
+    ) -> Option<Back> {
+        let open = st.open;
         // Without `signals.json`, the run's steps are its step table: the saved one now, and
         // this table after the move.
         let (run_ids, signals) = match crate::signals::load(run_dir) {
@@ -625,43 +714,12 @@ impl StepTable {
         if step == "plan-approval" {
             return None;
         }
-        let event = json!({
-            "ts": crate::engine::now_millis(),
-            "event": "step-table-went-back",
-            "from": saved,
-            "to": self.binding(),
-            "step": step,
-        });
-        let saved_move = (|| -> Result<(), String> {
-            crate::state::append_log(run_dir, &event).map_err(|e| e.to_string())?;
-            let mut again: Vec<String> = run_ids[back..].to_vec();
-            again.extend_from_slice(&after[reopened..]);
-            if let Some(schedule) = schedule {
-                crate::signals::replace_schedule(run_dir, st, schedule)
-                    .map_err(|refusal| refusal.message)?;
-            }
-            crate::dispatch_state::clear_at_open(run_dir, open).map_err(|e| e.to_string())?;
-            reopen_at(st, reopened, &again);
-            crate::state::save_atomic(run_dir, st).map_err(|e| e.to_string())?;
-            crate::state::save_json_atomic(run_dir, "step-table.json", &self.binding())
-                .map_err(|e| e.to_string())
-        })();
-        drop(guard);
-        drop(run_lock);
-        Some(match saved_move {
-            // The record only names a binary in refusals, so a failed write does not fail the move.
-            Ok(()) => {
-                let _ = record_binary(run_dir);
-                Err(went_back(run, &step))
-            }
-            Err(error) => Err(Refusal::new(
-                "table-mismatch",
-                format!(
-                    "This run can go back to step `{step}` of the `{}` step table of this binary, but the core could not save the move: {error}.",
-                    self.name
-                ),
-                "Make the run folder and its log.jsonl writable, then repeat the request.",
-            )),
+        Some(Back {
+            run_ids,
+            reopened,
+            schedule,
+            after,
+            step,
         })
     }
 
@@ -768,6 +826,33 @@ fn reopen_at(st: &mut crate::state::RunState, open: usize, again: &[String]) {
         st.rounds.retain(|key, _| !key.starts_with(&prefix));
     }
     st.related_tests.retain(|&at, _| at < open);
+}
+
+/// What a binary's step table would do with an open run, as [`StepTable::preview`] says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Preview {
+    /// The run has this table already.
+    Same,
+    /// The run moves to this table and keeps every passed step.
+    Carry,
+    /// The run goes back to this step, and its checks run again.
+    Back(String),
+    /// This table refuses the run with `table-mismatch` or another refusal.
+    Refuse,
+}
+
+/// How a run goes back to a changed step, as [`StepTable::plan_back`] works it out.
+struct Back {
+    /// The run's step ids before the move.
+    run_ids: Vec<String>,
+    /// The open place after the move.
+    reopened: usize,
+    /// The new schedule of a signal-driven run.
+    schedule: Option<Vec<String>>,
+    /// The run's step ids after the move.
+    after: Vec<String>,
+    /// The step that opens again.
+    step: String,
 }
 
 /// The result of comparing a run's saved step table with this binary's.

@@ -110,6 +110,10 @@ const HARNESSES: Values = Values::Fixed(&["claude-code", "opencode"]);
 
 pub const COMPLETE_VERB: &str = "__complete";
 
+/// The hidden verb that an older core's `adlc-next update` runs on the new build: it prints
+/// what the new build does with each open run of the repository.
+pub const OPEN_RUNS_VERB: &str = "__open-runs";
+
 /// The shells that `completion` prints a script for.
 pub const SHELLS: &[&str] = &["zsh", "bash", "fish"];
 
@@ -623,6 +627,13 @@ pub const VERBS: &[Verb] = &[
         flags: &[],
         args: &[Values::Fixed(SHELLS)],
         help: "  completion zsh|bash|fish  print the shell completion script",
+    },
+    Verb {
+        name: OPEN_RUNS_VERB,
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "",
     },
     Verb {
         name: COMPLETE_VERB,
