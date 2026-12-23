@@ -68,8 +68,12 @@ nextest runs each test in its own process. A test costs its setup every time, so
 - Tests that need the same slow fixture copy one template.
   [`template::prepared`](crates/adlc-evidence/tests/support/template.rs) builds it once for each test binary.
   - Each CI shard has its own disk, so it builds the template again. To build it once, add the tests to `TOGETHER`
-    in [shard-plan.ts](.github/scripts/shard-plan.ts) and to a test group with one thread in
-    [nextest.toml](.config/nextest.toml).
+    in [shard-plan.ts](.github/scripts/shard-plan.ts).
+  - Tests that start at the same time wait for the same build. A test group with one thread in
+    [nextest.toml](.config/nextest.toml) runs its tests one at a time, so only the first one waits. Keep such a group
+    short: its tests run one after another in one shard.
+  - [`template::relocate`](crates/adlc-evidence/tests/support/template.rs) rewrites the old folder name in the text
+    files of a copied run, such as its git config.
 - Check the wording of a message in one test. Other tests check its code.
 
 ### Pull request titles
