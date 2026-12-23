@@ -1,4 +1,4 @@
-//! Repository checks at static checks and, for a format check, at test-first, and static
+//! Repository checks at static checks and, for a format or lint check, at test-first, and static
 //! checks that fail the same way on the run base (contract §11.1, "Repository checks", and §6,
 //! "Static checks that failed on the base").
 //!
@@ -110,8 +110,8 @@ fn repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner() 
     }
 }
 
-/// One row: the name, the `kind` and `paths` of the repository check `format`, the text of
-/// the new test file, whether the check runs at test-first, and whether test-first refuses.
+/// One row: the name, the `kind` and `paths` of the repository check, the text of the new
+/// test file, whether the check runs at test-first, and whether test-first refuses.
 type TestFirstRow = (
     &'static str,
     Option<&'static str>,
@@ -123,15 +123,15 @@ type TestFirstRow = (
 
 #[cfg(unix)]
 #[test]
-fn a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches() {
-    let formatted = "#[test]\nfn missing() {}\n";
-    let unformatted = "#[test]\nfn missing() {}\n// UNFORMATTED\n";
-    let rows: [TestFirstRow; 6] = [
+fn a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_matches() {
+    let clean = "#[test]\nfn missing() {}\n";
+    let flagged = "#[test]\nfn missing() {}\n// FLAGGED\n";
+    let rows: [TestFirstRow; 10] = [
         (
             "a formatted test passes",
             Some("format"),
             None,
-            formatted,
+            clean,
             true,
             false,
         ),
@@ -139,7 +139,7 @@ fn a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches() {
             "an unformatted test refuses",
             Some("format"),
             None,
-            unformatted,
+            flagged,
             true,
             true,
         ),
@@ -147,7 +147,7 @@ fn a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches() {
             "matching paths run the check",
             Some("format"),
             Some(json!(["tests/**"])),
-            unformatted,
+            flagged,
             true,
             true,
         ),
@@ -155,7 +155,39 @@ fn a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches() {
             "other paths skip the check",
             Some("format"),
             Some(json!(["src/**"])),
-            unformatted,
+            flagged,
+            false,
+            false,
+        ),
+        (
+            "a clean test passes the lint check",
+            Some("lint"),
+            None,
+            clean,
+            true,
+            false,
+        ),
+        (
+            "a lint check that names a test file refuses",
+            Some("lint"),
+            None,
+            flagged,
+            true,
+            true,
+        ),
+        (
+            "a lint check with matching paths refuses",
+            Some("lint"),
+            Some(json!(["tests/**"])),
+            flagged,
+            true,
+            true,
+        ),
+        (
+            "a lint check with other paths does not run",
+            Some("lint"),
+            Some(json!(["src/**"])),
+            flagged,
             false,
             false,
         ),
@@ -163,7 +195,7 @@ fn a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches() {
             "a check without kind does not run",
             None,
             None,
-            unformatted,
+            flagged,
             false,
             false,
         ),
@@ -171,20 +203,21 @@ fn a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches() {
             "a check without kind skips matching paths too",
             None,
             Some(json!(["tests/**"])),
-            unformatted,
+            flagged,
             false,
             false,
         ),
     ];
     for (name, kind, paths, test, runs, refuses) in rows {
         let s = Scenario::new(
-            &format!("repository-format-{}", name.replace(' ', "-")),
+            &format!("repository-test-first-{}", name.replace(' ', "-")),
             true,
             "test -f missing",
         );
-        // The stand-in formatter names each file argument that holds `UNFORMATTED`.
-        s.script("status=0\nfor file in \"$@\"; do\n  if grep -q UNFORMATTED \"$file\"; then\n    echo \"$file\"\n    status=1\n  fi\ndone\nexit $status");
-        let mut check = json!({"name":"format","command":"./check {files}"});
+        // The stand-in tool names each file argument that holds `FLAGGED`.
+        s.script("status=0\nfor file in \"$@\"; do\n  if grep -q FLAGGED \"$file\"; then\n    echo \"$file\"\n    status=1\n  fi\ndone\nexit $status");
+        let check_name = kind.unwrap_or("plain");
+        let mut check = json!({"name":check_name,"command":"./check {files}"});
         if let Some(kind) = kind {
             check["kind"] = json!(kind);
         }
@@ -200,17 +233,23 @@ fn a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches() {
         crate::support::commit_config(&s.top);
         write(&s, "tests/new.rs", test);
         let (verdict, trace) = adlc_packs::trace::recording(|| steps::test_first(&s.ctx()));
-        let ran = trace
-            .commands
-            .iter()
-            .any(|command| command["id"] == "repository-format");
+        let id = format!("repository-{check_name}");
+        let ran = trace.commands.iter().any(|command| command["id"] == id);
         assert_eq!(ran, runs, "{name}: {:?}", trace.commands);
+        let key = format!("Static check `repository/{check_name}`");
+        let names_file = if kind == Some("format") {
+            "Unformatted test files: `tests/new.rs`."
+        } else {
+            "failed on changed test files.\ntests/new.rs"
+        };
         match verdict {
-            Verdict::NotReady { message, .. } if refuses => assert!(
-                message.contains("Static check `repository/format`")
-                    && message.contains("Unformatted test files: `tests/new.rs`."),
-                "{name}: {message}"
-            ),
+            Verdict::NotReady { message, next } if refuses => {
+                assert!(
+                    message.contains(&key) && message.contains(names_file),
+                    "{name}: {message}"
+                );
+                assert!(next.contains("./check {files}"), "{name}: {next}");
+            }
             Verdict::Pass if !refuses => {}
             verdict => panic!("{name}: expected refuses={refuses}, got {verdict:?}"),
         }

@@ -3568,6 +3568,16 @@ usually broken, for example a `tsc` override that prints its usage text. The che
   `doctor_run_static_checks_dry_runs_overrides_and_names_a_broken_one_contract` in
   [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs).
 
+After the pack static checks, `test-first` runs each repository check with `"kind": "lint"` (§11.1, "Repository
+checks") from the run's config. `{files}` expands to the changed test files that its `paths` match and that still
+exist. Without `paths`, it expands to all of them. A check that matches no such file does not run.
+
+- The core refuses the step when the check fails and its output names a changed test file, as for a pack check with
+  `testFirst: {}`: no error is allowed. The refusal names the check, the command and the lines. The next action
+  names the command.
+- A check that fails with no line that names a changed test file passes `test-first`. `static-checks` runs it again.
+- A check whose program is missing does not refuse `test-first`; `static-checks` reports it.
+
 #### `test-first`: lint
 
 The Rust and TypeScript packs run `security-lint` on changed tests at `test-first`. The Ruby pack has no lint rules of
@@ -9104,13 +9114,16 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 
 #### Set up a repository: `adlc-next init`
 
-`adlc-next init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals]` adds missing repository settings (§12).
-It reads the root manifests and git identity. It also proposes signal settings and the `storybook` practice.
+`adlc-next init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals] [--agent-checks <file>]` adds missing
+repository settings (§12). It reads the root manifests and git identity. It also proposes signal settings, repository
+checks (§11.1, "Repository check proposals") and the `storybook` practice.
 
 - It reports the packs it detects.
 - Without `--apply-proposals`, it shows the proposals without applying them. After review, the owner can run
   `init --apply-proposals` to apply the available proposals. Init detects them again on that run, so review any changes
   to the source files and tracked paths before applying.
+- With `--agent-checks <file>`, it checks the agent's repository check proposals in the file (§11.1, "Repository check
+  proposals"). A file that it cannot read refuses `init-config`.
 - Outside a git working tree, it refuses `no-repo` and names the next action.
 - Any other argument is a usage error.
 - With `--learn-ci`, it also adds the learn job workflow. With `--unsigned` as well, the workflow has no signing job.
@@ -9170,18 +9183,20 @@ line with the `start` notice. Any other probe result adds no line.
 A repository formatter can rewrite the run's `spec.md` after the owner approved it. A change of whitespace only still
 voids the approval. So `.adlc/changes/` must stay out of each formatter.
 
-[`formatter_ignore.rs`](../crates/adlc-core/src/formatter_ignore.rs) finds these formatters at the repository root:
+The core finds a formatter by its repository format check, a repository check with `"kind": "format"` (§11.1,
+"Repository checks"). It never finds a formatter by its name or its config files.
+[`formatter_ignore.rs`](../crates/adlc-core/src/formatter_ignore.rs) tests each format check in the working tree's
+`.adlc/config.json`:
 
-| Formatter | Turned on by | Ignores run documents when |
-|---|---|---|
-| Prettier | a `.prettierrc` or `prettier.config` file, or a `prettier` key in `package.json` | a line of `.prettierignore` is `.adlc` or `.adlc/changes`, with an optional leading `/` or `**/` and an optional trailing `/` or `/**` |
-| Biome | `biome.json` or `biome.jsonc` | the config holds `.adlc` |
+1. It writes a sample `spec.md` with extra spaces and blank lines in a new folder under `.adlc/changes/`.
+2. It runs each format check whose `paths` match the sample, or that has no `paths`. `{files}` expands to the sample.
+3. It removes the sample and its folder in every case.
 
-- `doctor` prints one `formatter: note: <formatter> (<config>) does not ignore .adlc/changes/, … Fix: …` line for each
-  such formatter. The line does not fail doctor.
-- `init` appends `.adlc/changes/` to `.prettierignore` once, and creates the file when it is missing. It prints
-  `.prettierignore: added .adlc/changes/ (…)`. A second `init` writes nothing.
-- `init` does not edit a Biome config. It prints the `doctor` line instead.
+- When a check fails and its output names the sample, `doctor` and `init` print one line that starts with
+  `formatter: note: format check repository/<name>`. The line names the command. The fix asks the owner to keep `.adlc/changes/` out of the check, by its `paths` or by the formatter's own
+  ignore list. The line does not fail `doctor` or `init`.
+- A check that passes, that fails without naming the sample, or that cannot run gives no line.
+- A repository without a format check gets no line. `init` writes no formatter file.
 
 [`formatter-ignore.jsonl`](../conformance/vectors/planning/formatter-ignore.jsonl) holds the cases.
 
@@ -27649,7 +27664,7 @@ cannot add, remove or change its own checks.
 | `name` | Required. 1 to 64 ASCII letters, digits, `-` or `_`, unique in the list. The check's key is `repository/<name>`. |
 | `command` | Required. A nonempty command. It runs without a shell, as the static commands do. |
 | `paths` | Optional. A nonempty list of relative path globs, as in `test.scopes`. |
-| `kind` | Optional. The only value is `"format"`. It makes the entry a format check. |
+| `kind` | Optional. `"format"` makes the entry a format check. `"lint"` makes it a lint check. Any other value is refused. |
 
 - The core refuses an unknown field, a wrong type, a repeated name, a bad glob and a command that the runner refuses.
   The plan step and `init` check the file in the working tree in the same way.
@@ -27661,14 +27676,83 @@ cannot add, remove or change its own checks.
 - A check that fails refuses `static-checks` as a pack check does, with the check's key, its command and its output
   tail. A check that also fails on the run base goes to the owner (§6, "Static checks that failed on the base").
 - A missing program is a setup error. The core does not preflight the tools of a repository check.
-- A format check also runs at `test-first` (§6, "`test-first`: format checks"). Other repository checks do not run
+- A format check also runs at `test-first` (§6, "`test-first`: format checks"). A lint check also runs at
+  `test-first`, after the pack static checks (§6, "`test-first`: static checks"). Other repository checks do not run
   at `test-first`. No repository check runs beside build's tests or in mutation.
 
 The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` and
-`a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches` in
+`a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_matches` in
 [`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs) and
 `check_refuses_static_check_overrides_the_runner_refuses` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs).
+
+#### Repository check proposals
+
+`init` proposes `repositoryChecks` entries from what the repository already runs.
+[`repository_check_proposals.rs`](../crates/adlc-core/src/repository_check_proposals.rs) holds the rules. The kind of an
+entry comes from the names that the repository uses, never from the name of a tool.
+
+**Sources.** `init` reads these sources in this order:
+
+| Source | Entries | Command |
+| --- | --- | --- |
+| The `run:` steps of the jobs in `.github/workflows` that run on `pull_request` or `merge_group` | A step whose script holds a check name, or whose `name:` holds one of the words `format`, `formatting`, `formatter`, `fmt` (format) or `lint`, `linting`, `linter`, `lints` (lint), but not words of both kinds | The script, when it is one line that the runner accepts |
+| The `scripts` of the root `package.json` | A script with a check name whose text has no `--write` or `--fix` word | `<package manager> run <script>` |
+| The targets of the root `Makefile`, the recipes of the root `justfile` and the tasks of the root `Rakefile` | A target with a check name | `make <target>`, `just <recipe>`, `rake <task>` |
+
+- A **check name** is split at `:`, `-`, `_` and `.`. It has exactly one part `format` or `fmt` (format) or `lint`
+  (lint). Each other part is `check`, `ci`, `all` or `verify`. So `format:check` and `fmt` are format names, and
+  `lint:fix` and `lint-staged` are not check names.
+- When a source has a name of one kind with a part `check`, `ci`, `all` or `verify`, `init` leaves out the names of
+  the same kind without one. A plain `format` script often rewrites files.
+- `init` skips a CI step that runs the tests by the rules of "Detect broad tests in CI". It skips an entry that a check
+  already covers: the leading words of the command of a static check of a pack in use, of a `staticChecks` entry or
+  of a present repository check appear in its command, with `run` ignored. It skips an entry whose command repeats an
+  earlier one.
+- The entry's name is the script, target or recipe name, with each character other than ASCII letters, digits, `-` and
+  `_` changed to `-`. A CI step gives the name of its kind. A name that the config or an earlier proposal has gets
+  `-2`, `-3` and so on.
+
+**The format check test.** `init` tests each format entry by running it. It picks the tracked files outside hidden
+folders and run data that the entry's `paths` match, or all of them without `paths`. For each of the three most
+common file extensions among them, it takes the first such file and does these steps:
+
+1. It copies the file to a new file `adlc-probe-<pid>-<n>-<name>` in the same folder.
+2. It runs the command with `{files}` set to the copy. The command must pass.
+3. It adds three newlines to the end of the copy and runs the command again. The command must fail, and its output
+   must name the copy.
+4. It removes the copy in every case.
+
+- The entry keeps `"kind": "format"` when one file passes the test.
+- Otherwise `init` proposes it without `kind` and says why. A program that is missing, or a command that runs longer
+  than 120 seconds, skips the test and says so.
+- A command that changes tracked files during the test gets no `kind`. The line names the files, because `init` cannot
+  undo the change.
+- A lint entry keeps `"kind": "lint"` without a test.
+
+**Output.** Each entry gives one line
+`proposal: repositoryChecks += <entry> (from <source>; review and apply; not written)`. `init --apply-proposals`
+appends the entries to `repositoryChecks`. A second `init` finds the entries covered and proposes nothing.
+
+**Agent proposals.** A CI step that the rules cannot sort gives one line that starts with `agent: `. The line names the
+workflow file, the job and the step, and asks the agent for `repositoryChecks` entries.
+
+- These steps get no line: a step that runs the tests, a step that a check covers, a step whose words hold `install`,
+  whose second word is `ci` or whose first word is `echo`, and a step whose script an earlier line already names.
+- The agent writes `{"repositoryChecks": [...]}` to a file and runs `adlc-next init --agent-checks <file>`. The
+  harness adapters only forward the line and the answer.
+- The core checks each entry as an entry of `.adlc/config.json` (§11.1, "Repository checks"). It refuses an entry with
+  an unknown `kind`, a bad glob or a command that the runner refuses, an entry whose name the config or an earlier
+  proposal has, and a format entry that fails the format check test. Each refusal is one line
+  `agent proposal <index>: refused: <why> Fix: <next action>`.
+- A file that is not an object with only a `repositoryChecks` list gives one `agent proposals: refused:` line.
+- An entry that passes gives a proposal line `(from the agent; …)`. `--apply-proposals` writes it.
+
+**doctor.** For each CI step of a pull-request job that the rules sort as a format or lint check and that no check
+covers, `doctor` prints one `repository-checks: note:` line. The fix asks the owner to run `init` and apply its
+proposal. `doctor` does not run the format check test.
+
+[`repository-check-proposals.jsonl`](../conformance/vectors/planning/repository-check-proposals.jsonl) holds the cases.
 
 #### Nearest package
 
@@ -29682,9 +29766,11 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 
 - It keeps present test, signing and model settings. It keeps present pack and signal settings unless the owner applies
   a proposal with `--apply-proposals`.
-- It never writes gate, policy, static checks or review settings.
+- It never writes gate, policy, static checks or review settings. It writes `repositoryChecks` only when the owner
+  applies a proposal with `--apply-proposals`. It appends to the list and keeps the present entries.
 - It edits the root `.gitignore` only for the run-document lines of §7.1.
-- It edits `.prettierignore` only to add `.adlc/changes/` (§7.1, "Formatters and run documents").
+- It edits no formatter file. It runs the repository format checks on a sample run document and reports a check that
+  names it (§7.1, "Formatters and run documents").
 - With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). With `--unsigned`
   as well, the file has no signing job and holds the unsigned mark. It never changes a present file, and it refuses
   a `.github` or `workflows` folder that is a symlink.
@@ -29776,6 +29862,8 @@ refuses these without changing them:
   backslash, a glob character, `~`, `#`, `!` or a newline, when a quote never closes, when it names no program, or
   when its program is an absolute path or leaves the repository. A refused move writes nothing and changes no config:
   the owner writes the command as one program and its arguments, then runs `init` again.
+- It proposes `repositoryChecks` entries for the repository's own format and lint checks (§11.1, "Repository check
+  proposals").
 - Init does not propose `signals.behavior-change.nonProduction` paths.
 
 #### Repository `test` settings

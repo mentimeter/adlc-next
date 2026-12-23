@@ -139,18 +139,31 @@ the pack checks:
 - A run reads the list from the base branch. An open run picks up a change to the list at its next check
   ([the run's config](contract.md#the-runs-config)).
 
-A format check is a repository check with `"kind": "format"`. Use it to run the repository's formatter, whatever
-the tool is:
+`kind` is optional. It tells the core that the check runs the repository's formatter or linter, whatever the tool is:
 
 ```json
 { "repositoryChecks": [
-    { "name": "format", "kind": "format", "command": "npx prettier --check {files}", "paths": ["**/*.ts"] } ] }
+    { "name": "format", "kind": "format", "command": "npx prettier --check {files}", "paths": ["**/*.ts"] },
+    { "name": "lint", "kind": "lint", "command": "npx eslint {files}", "paths": ["**/*.ts"] } ] }
 ```
 
-- `kind` is optional. `"format"` is the only value.
-- A format check also runs at `test-first`, on the changed test files that `paths` matches. A test file that its
-  output names is refused as unformatted.
-- With a format check, the `test-first` brief asks the agent to format the test files before it commits them.
+| `kind` | What it adds |
+| --- | --- |
+| `"format"` | The check also runs at `test-first`, before the test command, on the changed test files that `paths` matches. A test file that its output names is refused as unformatted. The `test-first` brief asks the agent to format the test files before it commits them. |
+| `"lint"` | The check also runs at `test-first`, after the pack checks, on the changed test files that `paths` matches. A test file that its output names is refused. |
+
+- A check without `kind` runs only at `static-checks`. Any other value of `kind` is refused.
+- `adlc-next init` proposes format and lint checks from your CI workflows, `package.json` scripts, `Makefile`,
+  `justfile` and `Rakefile`. It tests each format check by running it on a copy of a tracked file. Run
+  `adlc-next init --apply-proposals` to write the proposals. See
+  [the contract](contract.md#repository-check-proposals).
+- For a CI step that `init` cannot sort, `init` asks the agent to propose entries. The agent passes its answer with
+  `adlc-next init --agent-checks <file>`, and `init` checks each entry before it proposes it.
+- At `test-first`, a check whose program is missing does not refuse the step. `static-checks` reports it.
+- `doctor` and `init` run each format check on a sample run document in `.adlc/changes/`. When the output names it,
+  they print a `formatter: note:` line: the formatter can rewrite an approved `spec.md`. Keep `.adlc/changes/` out
+  of the check with `paths` or with the formatter's own ignore list. See
+  [the contract](contract.md#formatters-and-run-documents).
 
 When a static check fails, the core runs it on the base branch too. When it fails there in the same way, the run
 asks you instead of the agent. The agent cannot fix a failure that the change did not cause. See

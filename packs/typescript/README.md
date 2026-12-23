@@ -42,8 +42,9 @@ The security lint needs no Node and no lint tool. It runs inside the core.
 - The core starts commands without a shell. The package manager can still use a shell to run a script.
 - `{files}` expands to one argument per changed file. The rules are in
   [contract 11.1](../../docs/contract.md#static-checks).
-- The pack has no format check. Add your formatter, such as Prettier, Biome or oxfmt, as a
-  [repository format check](../../docs/configuration.md#repository-checks).
+- The pack has no format check and no linter check. Add your formatter, such as Prettier, Biome or oxfmt, as a
+  repository check with `"kind": "format"`. Add your linter, such as ESLint or oxlint, with `"kind": "lint"`. Both
+  also run at `test-first`. See [repository checks](../../docs/configuration.md#repository-checks).
 
 ## Repository settings
 
