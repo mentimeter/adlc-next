@@ -6,7 +6,10 @@
 //! prove safe keeps the configured command: a missing target would make Cargo exit
 //! with an error, which must never count as the failing test.
 use crate::config::{SelectedScope, SelectedTest};
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 /// `selected` with each Cargo, Vitest, or Jest test command limited to the test targets
 /// or test files of the changed test files it covers. A command it cannot limit stays as it is.
@@ -453,6 +456,22 @@ fn with_packages(command: &str, owners: &[String]) -> Option<String> {
 ///   `super::<module>`, or in a group such as `crate::{<module>}`, in its code. Comments
 ///   and the text of literals do not count. Such a module is a shared support module.
 pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, String, String)> {
+    let (dir, target, module, users) = module_users(top, file)?;
+    users.is_empty().then_some((dir, target, module))
+}
+
+/// The crate folder, the test target, the module name and the users of a test module file
+/// `<crate>/tests/<name>/<module>.rs`, or `None` (contract §6, "A test outside the change
+/// fails"). The conditions of [`module_of`] hold, except that other modules of the target
+/// may name the module. The users are the other top-level modules of the target that name
+/// the module, or name a user, in their code. A module that the core cannot read in full
+/// counts as a user: a module that `main.rs` declares with `#[path]` when its file declares
+/// a module of its own, and a module with a file that holds `include!` or a `path`
+/// attribute.
+pub(crate) fn module_users<'a>(
+    top: &Path,
+    file: &'a str,
+) -> Option<(&'a str, String, String, Vec<String>)> {
     let (dir, rest) = match file.split_once("/tests/") {
         Some((dir, rest)) if !dir.contains("/tests/") => (dir, rest),
         _ => ("", file.strip_prefix("tests/")?),
@@ -490,11 +509,46 @@ pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, Strin
     if !declared || names_module_in_group(&main, module) {
         return None;
     }
-    // Read every other Rust file of the target, at most `FILES` of them.
+    // Read every other Rust file of the target, at most `FILES` of them, by the top-level
+    // module that holds it.
     const FILES: usize = 512;
     let (own, main_file) = (folder.join(module_file), folder.join("main.rs"));
-    let mut folders = vec![folder];
+    let declared_at = path_modules(
+        &folder,
+        &std::fs::read_to_string(folder.join("main.rs")).ok()?,
+    );
+    let mut modules: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // The modules that the core cannot read in full.
+    let mut opaque: BTreeSet<String> = BTreeSet::new();
     let mut read = 0;
+    // The code of a file, and whether it holds a `path` attribute or an `include!`.
+    let mut code_of = |path: &Path| -> Option<(String, bool)> {
+        read += 1;
+        let text = (read <= FILES)
+            .then(|| std::fs::read_to_string(path).ok())
+            .flatten()?;
+        let root = path.ancestors().last().unwrap_or(path);
+        let reaches = crate::module_paths::rust_reaches_dir(path, &text, root);
+        Some((crate::test_imports::code_only(&text), reaches))
+    };
+    for (name, path) in &declared_at {
+        let Some((code, reaches)) = code_of(path) else {
+            opaque.insert(name.clone());
+            continue;
+        };
+        if reaches {
+            opaque.insert(name.clone());
+        }
+        if code.lines().any(|line| {
+            let line = line.trim_start();
+            let line = line.strip_prefix("pub ").unwrap_or(line);
+            line.starts_with("mod ") && line.trim_end().ends_with(';')
+        }) {
+            opaque.insert(name.clone());
+        }
+        modules.entry(name.clone()).or_default().push(code);
+    }
+    let mut folders = vec![folder.clone()];
     while let Some(next) = folders.pop() {
         for entry in std::fs::read_dir(&next).ok()? {
             let entry = entry.ok()?;
@@ -505,19 +559,72 @@ pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, Strin
             } else if path != own
                 && path != main_file
                 && path.extension().is_some_and(|ext| ext == "rs")
+                && !declared_at.iter().any(|(_, at)| *at == path)
             {
-                read += 1;
-                let text = crate::test_imports::code_only(&std::fs::read_to_string(&path).ok()?);
-                if read > FILES
-                    || text.lines().any(|line| names_module(line, module))
-                    || names_module_in_group(&text, module)
-                {
-                    return None;
+                let (text, reaches) = code_of(&path)?;
+                let first = path.strip_prefix(&folder).ok()?.components().next()?;
+                let first = first.as_os_str().to_str()?;
+                let name = first.strip_suffix(".rs").unwrap_or(first).to_owned();
+                if reaches {
+                    opaque.insert(name.clone());
                 }
+                modules.entry(name).or_default().push(text);
             }
         }
     }
-    Some((dir, target.to_string(), module.to_string()))
+    let mut users: BTreeSet<String> = BTreeSet::new();
+    let mut named = vec![module.to_owned()];
+    while let Some(used) = named.pop() {
+        for (name, texts) in &modules {
+            if name == module || users.contains(name) {
+                continue;
+            }
+            if opaque.contains(name)
+                || texts.iter().any(|text| {
+                    text.lines().any(|line| names_module(line, &used))
+                        || names_module_in_group(text, &used)
+                })
+            {
+                users.insert(name.clone());
+                named.push(name.clone());
+            }
+        }
+    }
+    Some((
+        dir,
+        target.to_string(),
+        module.to_string(),
+        users.into_iter().collect(),
+    ))
+}
+
+/// The modules that the code `main` of `<folder>/main.rs` declares with a `#[path = "…"]`
+/// line right above a `mod <name>;` line, and the files that the paths name.
+fn path_modules(folder: &Path, main: &str) -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
+    let mut path: Option<&str> = None;
+    for line in main.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("mod ").and_then(|l| l.strip_suffix(';'))
+            && let Some(value) = path.take()
+        {
+            found.push((
+                name.trim().to_owned(),
+                crate::module_paths::normalize(&folder.join(value)),
+            ));
+            continue;
+        }
+        path = line
+            .strip_prefix("#[path")
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+            .and_then(|rest| rest.trim().strip_suffix(']'))
+            .map(str::trim)
+            .and_then(|value| value.strip_prefix('"')?.strip_suffix('"'));
+    }
+    found
 }
 
 /// The test module files that a Cargo test harness `<crate>/tests/<name>/main.rs` added since

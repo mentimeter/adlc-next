@@ -4128,6 +4128,7 @@ fn standalone_module_failure_cases() {
             shared: false,
             expected: "unknown",
         },
+        // A module that another module uses gives its kind to the tests of that module.
         Row {
             label: "shared module",
             target: "-p shipping --test it",
@@ -4135,7 +4136,27 @@ fn standalone_module_failure_cases() {
             failed_count: 1,
             frozen: false,
             shared: true,
-            expected: "unknown",
+            expected: "changed",
+        },
+        // A module that uses neither keeps the kind of its target.
+        Row {
+            label: "shared module, other module fails",
+            target: "-p shipping --test it",
+            names: &["other::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: true,
+            expected: "untouched",
+        },
+        // A module that uses a user of the module is a user too.
+        Row {
+            label: "shared module, used through another module",
+            target: "-p shipping --test it",
+            names: &["other::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: true,
+            expected: "changed",
         },
         Row {
             label: "same-named source module",
@@ -4230,9 +4251,22 @@ fn standalone_module_failure_cases() {
         std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
         let main = if row.label == "nested declaration" {
             "mod inner {\nmod foo;\n}\nmod sibling;\n"
+        } else if row.shared {
+            "mod foo;\nmod other;\nmod sibling;\n"
         } else {
             "mod foo;\nmod sibling;\n"
         };
+        if row.shared {
+            std::fs::write(
+                s.top.join("tests/it/other.rs"),
+                if row.label.contains("through another module") {
+                    "use crate::sibling;\n#[test]\nfn broken() {}\n"
+                } else {
+                    "#[test]\nfn broken() {}\n"
+                },
+            )
+            .unwrap();
+        }
         std::fs::write(s.top.join("tests/it/main.rs"), main).unwrap();
         if row.label == "explicit target" {
             let path = s.top.join("Cargo.toml");

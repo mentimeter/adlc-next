@@ -47,40 +47,64 @@ pub(crate) fn check(
         problem("names a newer base outside this pull request's history");
         return Ok(());
     }
-    let before: Vec<(&str, bool, &str)> = statements[..moved - 1]
+    let proofs: Vec<Option<String>> = statements[..moved - 1]
         .iter()
         .map(|s| {
-            (
-                s.predicate.step.as_str(),
-                s.predicate.result == StepResult::Pass,
-                s.subject
-                    .first()
-                    .map_or("", |subject| subject.digest.git_commit.as_str()),
-            )
+            (s.predicate.step == "test-first" && s.predicate.result == StepResult::Pass)
+                .then(|| checks::no_test_proof_kind(reader, top, change.run, s))
+                .flatten()
         })
         .collect();
-    if let Some(why) = test_first_problem(&before, record.test_first.as_deref()) {
+    let before: Vec<Before<'_>> = statements[..moved - 1]
+        .iter()
+        .zip(&proofs)
+        .map(|(s, proof)| Before {
+            step: s.predicate.step.as_str(),
+            passed: s.predicate.result == StepResult::Pass,
+            commit: s
+                .subject
+                .first()
+                .map_or("", |subject| subject.digest.git_commit.as_str()),
+            proof: proof.as_deref(),
+        })
+        .collect();
+    if let Some(why) =
+        test_first_problem(&before, record.test_first.as_deref(), record.no_test_proof)
+    {
         problem(why);
         return Ok(());
     }
     Ok(())
 }
 
-/// What is wrong with the `testFirst` that a move record names, given the statements before the
-/// move as (step, passed, subject commit). The record names the last passing `test-first` after
-/// the move before it, and names none exactly when no `test-first` passed there.
+/// One statement before a move, as [`test_first_problem`] reads it.
+#[derive(Debug, Clone, Copy)]
+pub struct Before<'a> {
+    pub step: &'a str,
+    pub passed: bool,
+    /// The subject commit.
+    pub commit: &'a str,
+    /// The kind of its valid `no-test-proof` evidence entry, if it has one.
+    pub proof: Option<&'a str>,
+}
+
+/// What is wrong with the `testFirst` and `noTestProof` that a move record names, given the
+/// statements before the move. The record names the last passing `test-first` after the move
+/// before it, and names none exactly when no `test-first` passed there. It claims a no-test
+/// proof only when that `test-first` holds a person's approved one (contract §6, "No new test").
 pub fn test_first_problem(
-    before: &[(&str, bool, &str)],
+    before: &[Before<'_>],
     named: Option<&str>,
+    no_test_proof: bool,
 ) -> Option<&'static str> {
-    let segment = &before[adlc_evidence::after_base_move(before.iter().map(|(step, ..)| *step))..];
-    let earlier = segment
-        .iter()
-        .rfind(|(step, passed, _)| *step == "test-first" && *passed)
-        .map(|(.., commit)| *commit);
-    match (earlier, named) {
+    let segment = &before[adlc_evidence::after_base_move(before.iter().map(|b| b.step))..];
+    let earlier = segment.iter().rfind(|b| b.step == "test-first" && b.passed);
+    let proof = earlier.and_then(|b| b.proof);
+    match (earlier.map(|b| b.commit), named) {
         (None, None) => None,
-        (Some(earlier), Some(named)) if earlier == named => None,
+        (Some(earlier), Some(named)) if earlier == named => (no_test_proof
+            && proof != Some("approved"))
+        .then_some("claims a no-test proof that the run's test-first does not hold"),
         (None, Some(_)) => {
             Some("names a test-first commit, but no test-first passed before the move")
         }
