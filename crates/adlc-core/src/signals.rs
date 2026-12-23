@@ -5022,8 +5022,7 @@ pub fn minimal(ctx: &CheckCtx) -> Outcome {
 }
 
 #[cfg(all(test, unix))]
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod planted_fixture;
+use adlc_conformance::repo as planted_fixture;
 
 #[cfg(test)]
 mod existing_test_change_tests {

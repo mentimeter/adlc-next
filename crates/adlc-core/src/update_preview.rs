@@ -71,6 +71,9 @@ pub fn warning_lines(runs: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The hidden verb that asks a build what it does with each open run.
+pub const OPEN_RUNS_VERB: &str = "__open-runs";
+
 /// Asks the new build at `binary` about the open runs of the repository in the working folder,
 /// and prints a warning line for each run that goes back a step or that it refuses. A build
 /// that does not know the question, or that fails, prints nothing.
@@ -84,7 +87,7 @@ pub(crate) fn warn(binary: &Path) {
         return;
     }
     let output = Command::new(binary)
-        .arg(crate::verbs::OPEN_RUNS_VERB)
+        .arg(OPEN_RUNS_VERB)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();

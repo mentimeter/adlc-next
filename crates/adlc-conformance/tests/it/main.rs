@@ -2,8 +2,7 @@
 //! Each module holds the tests of one test file. A test's full name is `<module>::<test>`.
 
 // The shared git fixture, loaded once. A test module uses it as `crate::fixture`.
-#[path = "../../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
+pub use adlc_conformance::repo as fixture;
 
 mod affected_tests_contract;
 mod agent_relayed_approval;

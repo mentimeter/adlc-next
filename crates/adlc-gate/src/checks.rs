@@ -750,7 +750,7 @@ pub(crate) fn check(
         .find(|statement| adlc_evidence::closing(&statement.predicate.step))
         .and_then(|statement| evidence_blob(reader, top, id, statement, size_name))
         .and_then(|bytes| parse_run_size(&bytes));
-    let packs = adlc_packs::manifest::builtin().map_err(|e| error(e.message, e.next))?;
+    let packs = adlc_pack_model::manifest::builtin().map_err(|e| error(e.message, e.next))?;
     let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
     let mut signals = diff_signals_for(view, diff, policy, &is_test, !size_present);
     let merge = git::merge_base(top, &view.base, &view.head).ok();
@@ -3604,7 +3604,7 @@ fn mutation_tool_error(
     top: &Path,
     run: &str,
     statement: &Statement,
-    packs: &[adlc_packs::manifest::Pack],
+    packs: &[adlc_pack_model::manifest::Pack],
 ) -> bool {
     let Some(bytes) = evidence_blob(
         reader,

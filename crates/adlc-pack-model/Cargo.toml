@@ -1,0 +1,27 @@
+[package]
+name = "adlc-pack-model"
+description = "Pack manifest and repository config models of adlc-next."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# The crate has no documentation tests, so cargo test skips compiling them.
+doctest = false
+
+[dependencies]
+adlc-paths = { path = "../adlc-paths" }
+# Repository checks match changed paths and skip run data.
+adlc-signals = { path = "../adlc-signals" }
+# Pack manifests are checked against the shared JSON schema reader.
+adlc-ticket = { path = "../adlc-ticket" }
+serde_json = "1"
+
+[build-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

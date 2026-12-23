@@ -1680,7 +1680,7 @@ pub(crate) fn has_approval_for_digest(
     ))
 }
 
-pub(crate) enum ApprovalCoverage {
+pub enum ApprovalCoverage {
     Covered,
     PolicyNotApprove,
     Missing,
@@ -1692,7 +1692,7 @@ pub(crate) enum ApprovalCoverage {
 }
 
 /// With no supplied digest, read the current plan only if there is an approval to compare.
-pub(crate) fn approval_coverage(
+pub fn approval_coverage(
     top: &std::path::Path,
     run: &str,
     mode: Option<&crate::eval::EvalMode>,

@@ -19,6 +19,8 @@
         "paths": [
           "crates/adlc-conformance/**",
           "crates/adlc-core/**",
+          "crates/adlc-next/**",
+          "crates/adlc-schema/**",
           "adapters/claude-code/**",
           "conformance/vectors/*.jsonl",
           "conformance/vectors/adapter/**",
@@ -26,11 +28,23 @@
           "conformance/vectors/learn/**",
           "docs/**"
         ],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-core"
+        "command": "cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema"
       },
       {
         "paths": ["adapters/opencode/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-core --test it -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration first_answer_contract:: adapter_binary_missing adapter_opencode_"
+        "command": "cargo test --offline -p adlc-conformance -p adlc-next -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration first_answer_contract:: adapter_binary_missing adapter_opencode_"
+      },
+      {
+        "paths": ["crates/adlc-base/**", "docs/decisions/**"],
+        "command": "cargo test --offline -p adlc-base"
+      },
+      {
+        "paths": ["crates/adlc-pack-model/**", "docs/decisions/**"],
+        "command": "cargo test --offline -p adlc-pack-model"
+      },
+      {
+        "paths": ["crates/adlc-evidence-fixtures/**", "docs/decisions/**"],
+        "command": "cargo test --offline -p adlc-evidence-fixtures"
       },
       {
         "paths": ["crates/adlc-evidence/**", "docs/decisions/**"],
@@ -61,6 +75,10 @@
         "command": "cargo test --offline -p adlc-paths"
       },
       {
+        "paths": ["crates/adlc-review-fixtures/**", "docs/decisions/**"],
+        "command": "cargo test --offline -p adlc-review-fixtures"
+      },
+      {
         "paths": ["crates/adlc-review/**", "docs/decisions/**"],
         "command": "cargo test --offline -p adlc-review"
       },
@@ -77,8 +95,8 @@
   "repositoryChecks": [
     {
       "name": "verb-table",
-      "command": "cargo test --offline -p adlc-core --lib every_parser_flag_is_in_the_table_and_back",
-      "paths": ["crates/adlc-gate/src/cli.rs", "crates/adlc-models/src/call.rs"]
+      "command": "cargo test --offline -p adlc-next --bin adlc-next every_parser_flag_is_in_the_table_and_back",
+      "paths": ["crates/adlc-next/src/cli.rs", "crates/adlc-next/src/verbs.rs", "crates/adlc-gate/src/cli.rs", "crates/adlc-models/src/call.rs"]
     },
     {
       "name": "format",
@@ -150,6 +168,36 @@
       "name": "clippy-ticket",
       "command": "cargo clippy --offline --all-targets -p adlc-ticket -- -D warnings",
       "paths": ["crates/adlc-ticket/**"]
+    },
+    {
+      "name": "clippy-base",
+      "command": "cargo clippy --offline --all-targets -p adlc-base -- -D warnings",
+      "paths": ["crates/adlc-base/**"]
+    },
+    {
+      "name": "clippy-pack-model",
+      "command": "cargo clippy --offline --all-targets -p adlc-pack-model -- -D warnings",
+      "paths": ["crates/adlc-pack-model/**"]
+    },
+    {
+      "name": "clippy-schema",
+      "command": "cargo clippy --offline --all-targets -p adlc-schema -- -D warnings",
+      "paths": ["crates/adlc-schema/**"]
+    },
+    {
+      "name": "clippy-next",
+      "command": "cargo clippy --offline --all-targets -p adlc-next -- -D warnings",
+      "paths": ["crates/adlc-next/**"]
+    },
+    {
+      "name": "clippy-evidence-fixtures",
+      "command": "cargo clippy --offline --all-targets -p adlc-evidence-fixtures -- -D warnings",
+      "paths": ["crates/adlc-evidence-fixtures/**"]
+    },
+    {
+      "name": "clippy-review-fixtures",
+      "command": "cargo clippy --offline --all-targets -p adlc-review-fixtures -- -D warnings",
+      "paths": ["crates/adlc-review-fixtures/**"]
     }
   ],
   "gate": {

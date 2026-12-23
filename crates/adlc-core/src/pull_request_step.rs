@@ -12,7 +12,7 @@ use adlc_evidence::Secret;
 use adlc_paths::config::normalize_skip_text;
 use serde_json::{Value, json};
 use std::path::Path;
-pub(crate) mod artifacts;
+pub mod artifacts;
 pub(crate) mod body;
 pub(crate) mod early_draft;
 mod feedback_host;
@@ -342,8 +342,7 @@ pub struct PullRequest {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/pull_server.rs"]
-pub(crate) mod host_fixture;
+pub(crate) use adlc_conformance::pull_server as host_fixture;
 pub trait PullRequests {
     fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal>;
     fn planning_for_commit(&self, _sha: &str) -> Result<Vec<Value>, Refusal> {
@@ -713,7 +712,7 @@ fn destination_from_urls(
     })
 }
 
-pub(crate) fn verification_destination(
+pub fn verification_destination(
     top: &Path,
     repository: &str,
 ) -> Result<(String, String), &'static str> {

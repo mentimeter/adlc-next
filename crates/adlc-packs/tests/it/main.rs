@@ -2,12 +2,10 @@
 //! Each module holds the tests of one test file. A test's full name is `<module>::<test>`.
 
 // Shared fixtures, each loaded once. A test module uses one as `crate::<name>`.
-#[path = "../../../adlc-evidence/tests/support/repo.rs"]
-mod evidence_repo;
+pub use adlc_conformance::repo as evidence_repo;
 #[path = "../support/mod.rs"]
 mod support;
-#[path = "../../../adlc-evidence/tests/support/template.rs"]
-mod template;
+pub use adlc_conformance::template;
 
 mod autocrlf_config;
 mod base_proof;

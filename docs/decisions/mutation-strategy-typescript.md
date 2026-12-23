@@ -24,7 +24,7 @@ Terms are as in the [mutation strategy study](mutation-strategy.md#context):
 ## Method
 
 - **Checkout and tools.** Core binary built once from `81642d0` with
-  `cargo build --release --locked -p adlc-core --bin adlc-next`. Node 24.24.0, pnpm 10.28.0, Linux x86_64, 4 CPUs.
+  `cargo build --release --locked -p adlc-next --bin adlc-next`. Node 24.24.0, pnpm 10.28.0, Linux x86_64, 4 CPUs.
   The pack is the built-in `typescript` pack of that checkout.
 - **Clones.** One disposable full clone outside the checkout, with dependencies from `pnpm install --frozen-lockfile`.
   Both trees of a commit ran in that clone, one live request at a time.

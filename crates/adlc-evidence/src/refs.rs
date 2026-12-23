@@ -86,15 +86,6 @@ fn from_subcommand<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> Vec<Option<
     args.collect()
 }
 
-/// Whether `command` runs a git subcommand that talks to a remote: `ls-remote`, `fetch` or
-/// `push`. Such a git starts helpers, such as `git-remote-https`, that a stop must also end.
-pub(crate) fn network(command: &Command) -> bool {
-    matches!(
-        from_subcommand(command.get_args()).first(),
-        Some(Some("ls-remote" | "fetch" | "push"))
-    )
-}
-
 /// Whether git with `args` can change a ref. Only a known read form cannot.
 fn changes_refs<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> bool {
     let args = from_subcommand(args);

@@ -654,7 +654,7 @@ pub(crate) fn publish_all(
 }
 
 /// Whether `adlc-next artifacts --publish` may write the pull request description.
-pub(crate) enum Consent<'a> {
+pub enum Consent<'a> {
     /// `--yes`: write it.
     Given,
     /// Ask the person at the terminal. The function shows the question and returns the answer.
@@ -675,7 +675,7 @@ fn description_question(number: u64) -> String {
 /// `pull-request.json` records, and keep their records there. With `consent`, it then writes
 /// the ADLC block of the description again, so it links the run report (contract §6,
 /// "`pull-request`: artifacts").
-pub(crate) fn rebuild(
+pub fn rebuild(
     cwd: &Path,
     run_id: Option<&str>,
     publish: bool,

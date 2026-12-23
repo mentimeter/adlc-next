@@ -1,0 +1,513 @@
+use super::pack_tools;
+
+#[test]
+fn doctor_static_checks_explain_script_override_and_default_without_running() {
+    for script in ["typecheck:affected", "typecheck"] {
+        let top = crate::testutil::temp_dir("doctor-static-checks");
+        let write = |path: &str, text: &str| std::fs::write(top.join(path), text).unwrap();
+        let git = |args: &[&str]| {
+            crate::testutil::git(&top, args).unwrap();
+        };
+        let lines = || super::static_check_lines(&top, false).unwrap();
+        assert!(lines().is_empty());
+        git(&["init", "-q"]);
+        write(
+            "package.json",
+            &format!(r#"{{"scripts":{{"{script}":"node does-not-exist.mjs"}}}}"#),
+        );
+        write("pnpm-lock.yaml", "");
+        assert!(lines()[0].ends_with("(pack default)"));
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Add script",
+        ]);
+        assert_eq!(
+            lines(),
+            [
+                format!(
+                    "static-check typescript/typecheck: pnpm run {script} (package.json script {script})"
+                ),
+                "static-check typescript/security-lint: adlc-lint lint.json (pack default)"
+                    .to_owned()
+            ],
+            "{script}"
+        );
+        write(".npmrc", "fund=false\n");
+        assert!(
+            lines()[0].contains("pack default; package manager settings changed"),
+            "{script}: {:?}",
+            lines()
+        );
+        std::fs::remove_file(top.join(".npmrc")).unwrap();
+        write(
+            "package.json",
+            &format!(r#"{{"scripts":{{"{script}":"node other.mjs"}}}}"#),
+        );
+        assert!(lines()[0].ends_with("(pack default)"), "{script}");
+        std::fs::create_dir(top.join(".adlc")).unwrap();
+        write(
+            ".adlc/config.json",
+            r#"{"staticChecks":{"typescript/typecheck":"node --version"}}"#,
+        );
+        assert_eq!(
+            lines()[0],
+            "static-check typescript/typecheck: node --version (.adlc/config.json staticChecks)",
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn doctor_run_static_checks_dry_runs_overrides_and_names_a_broken_one_contract() {
+    let top = crate::testutil::temp_dir("doctor-static-dry-run");
+    let write = |path: &str, text: &str| std::fs::write(top.join(path), text).unwrap();
+    let init = adlc_conformance::test_env::git()
+        .args(["init", "-q"])
+        .current_dir(&top)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    write("package.json", "{}");
+    std::fs::create_dir(top.join(".adlc")).unwrap();
+    // Plain `git` prints its usage text and exits 1, like `tsc` without its project flags.
+    write(
+        ".adlc/config.json",
+        r#"{"staticChecks":{"typescript/typecheck":"git","typescript/security-lint":"git --version"}}"#,
+    );
+    let lines = super::static_check_lines(&top, false).unwrap();
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.starts_with("static-check-run")),
+        "{lines:?}"
+    );
+    let lines = super::static_check_lines(&top, true).unwrap();
+    let broken = lines
+        .iter()
+        .find(|line| line.starts_with("static-check-run typescript/typecheck: broken:"))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    for text in [
+        "exit code 1",
+        "test-first refuses it",
+        "`git`",
+        "`.adlc/config.json` `staticChecks` entry `typescript/typecheck`",
+    ] {
+        assert!(broken.contains(text), "{broken}");
+    }
+    assert!(
+        lines.contains(&"static-check-run typescript/security-lint: ok".to_owned()),
+        "{lines:?}"
+    );
+    write(
+        ".adlc/config.json",
+        r#"{"staticChecks":{"typescript/typecheck":"git --version"}}"#,
+    );
+    let lines = super::static_check_lines(&top, true).unwrap();
+    let runs: Vec<_> = lines
+        .iter()
+        .filter(|line| line.starts_with("static-check-run"))
+        .collect();
+    assert_eq!(
+        runs,
+        ["static-check-run typescript/typecheck: ok"],
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn doctor_pack_tools_checks_only_detected_packs_and_never_runs_commands() {
+    let top = crate::testutil::temp_dir("doctor-pack-tools");
+    let tool = "node_modules/typescript/bin/tsc";
+    let has_file = |path: &std::path::Path| path == top.join("package.json");
+    assert!(pack_tools(&top, |_| false, |_| false).unwrap().is_empty());
+    let lines = pack_tools(&top, has_file, |command| {
+        assert!(command.starts_with("node "), "{command}");
+        false
+    })
+    .unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("pack-tools typescript: missing: "));
+    for text in [tool, "node", "on PATH", "Fix:", "npm ci"] {
+        assert!(lines[0].contains(text), "{lines:?}");
+    }
+    assert_eq!(
+        pack_tools(
+            &top,
+            |path| has_file(path) || path == top.join(tool),
+            |_| true
+        )
+        .unwrap(),
+        ["pack-tools typescript: ok"]
+    );
+    let lines = pack_tools(&top, |path| path == top.join("Cargo.toml"), |_| false).unwrap();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].starts_with("pack-tools rust: missing: cargo on PATH. Fix: "));
+}
+
+#[test]
+fn doctor_pack_tools_accepts_a_nested_package_and_names_it_when_missing() {
+    let top = crate::testutil::temp_dir("doctor-nested-tools");
+    let write = |path: &str, text: &str| {
+        let path = top.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let dependency = r#"{"devDependencies":{"typescript":"*"}}"#;
+    write("package.json", r#"{"private":true}"#);
+    write("pkg/package.json", dependency);
+    let lines = pack_tools(&top, std::path::Path::is_file, |_| true).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("pack-tools typescript: missing: "),
+        "{lines:?}"
+    );
+    assert!(lines[0].contains("`pkg`"), "{lines:?}");
+    assert!(lines[0].contains("not at the root"), "{lines:?}");
+    // (case, the `bin` field of the installed package, its files, ok)
+    let installs: [(&str, &str, &[&str], bool); 5] = [
+        ("tsc", r#"{"tsc":"bin/tsc"}"#, &["bin/tsc"], true),
+        (
+            "a single tsc6",
+            r#"{"tsc6":"bin/tsc6"}"#,
+            &["bin/tsc6"],
+            true,
+        ),
+        (
+            "two tsc entries",
+            r#"{"tsc6":"bin/tsc6","tsc7":"bin/tsc7"}"#,
+            &["bin/tsc6", "bin/tsc7"],
+            false,
+        ),
+        (
+            "a path out of the package",
+            r#"{"tsc6":"../tsc6"}"#,
+            &[],
+            false,
+        ),
+        ("no package file", "", &["bin/tsc6"], false),
+    ];
+    for (case, bin, files, ok) in installs {
+        let package = top.join("pkg/node_modules/typescript");
+        let _ = std::fs::remove_dir_all(&package);
+        if !bin.is_empty() {
+            write(
+                "pkg/node_modules/typescript/package.json",
+                &format!(r#"{{"name":"@example/typescript6","bin":{bin}}}"#),
+            );
+        }
+        for file in files {
+            write(&format!("pkg/node_modules/typescript/{file}"), "");
+        }
+        let lines = pack_tools(&top, std::path::Path::is_file, |_| true).unwrap();
+        assert_eq!(
+            lines == ["pack-tools typescript: ok"],
+            ok,
+            "{case}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn doctor_run_static_checks_dry_runs_a_files_command_with_tracked_files() {
+    let top = crate::testutil::temp_dir("doctor-static-files");
+    let write = |path: &str, text: &str| {
+        let path = top.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let git = |args: &[&str]| {
+        crate::testutil::git(&top, args).unwrap();
+    };
+    git(&["init", "-q"]);
+    write("package.json", "{}");
+    std::fs::create_dir(top.join(".adlc")).unwrap();
+    write(
+        ".adlc/config.json",
+        r#"{"staticChecks":{"typescript/typecheck":"git ls-files --error-unmatch {files}"}}"#,
+    );
+    let run = |lines: Vec<String>| {
+        lines
+            .into_iter()
+            .find(|line| line.starts_with("static-check-run typescript/typecheck:"))
+            .unwrap()
+    };
+    let line = run(super::static_check_lines(&top, true).unwrap());
+    assert!(line.contains("not run: it uses {files}"), "{line}");
+    assert!(line.contains("tracks no file"), "{line}");
+    write("src/a.ts", "export const a = 1;\n");
+    git(&["add", "src/a.ts"]);
+    // The dry run passes tracked files, so `git ls-files --error-unmatch` finds them.
+    assert_eq!(
+        run(super::static_check_lines(&top, true).unwrap()),
+        "static-check-run typescript/typecheck: ok"
+    );
+}
+
+#[test]
+fn doctor_warns_when_mutation_cannot_find_the_coverage_tools() {
+    use adlc_packs::mutation::CoverageTools;
+    let top = crate::testutil::temp_dir("doctor-mutation-coverage");
+    let rust = |path: &std::path::Path| path == top.join("Cargo.toml");
+    let node = |path: &std::path::Path| path == top.join("package.json");
+    let missing = || CoverageTools::Missing {
+        programs: vec!["llvm-profdata".into(), "llvm-cov".into()],
+        fix: "Run `rustup component add llvm-tools`.".into(),
+    };
+    for (name, is_file, tools, expected) in [
+        (
+            "a Rust repository without the tools",
+            &rust as &dyn Fn(&std::path::Path) -> bool,
+            missing(),
+            vec![
+                "mutation-coverage rust: warning: llvm-profdata and llvm-cov not found, so mutation cannot measure which tests reach a mutant. A mutant that the switched build cannot decide then runs every test of its command, which can take hours. Fix: Run `rustup component add llvm-tools`.",
+            ],
+        ),
+        (
+            "a Rust repository with the tools",
+            &rust,
+            CoverageTools::Found,
+            vec!["mutation-coverage rust: ok"],
+        ),
+        // A pack without a coverage form has no line.
+        (
+            "a pack without a coverage form",
+            &node,
+            CoverageTools::NoForm,
+            vec![],
+        ),
+        (
+            "no detected pack",
+            &|_: &std::path::Path| false,
+            missing(),
+            vec![],
+        ),
+    ] {
+        let lines = super::mutation_coverage_lines(&top, is_file, |_| tools.clone()).unwrap();
+        assert_eq!(lines, expected, "{name}");
+    }
+}
+
+#[test]
+fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
+    let warning = |files: &str| {
+        format!(
+            "mutation-scopes: warning: no test.scopes entry covers {files}. A change to them runs every mutant with test.command (`cargo test --offline`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: add a test.scopes entry that covers them."
+        )
+    };
+    let scope =
+        |path: &str| serde_json::json!({"paths":[path],"command":"cargo test --offline -p a"});
+    let config = |scopes: Vec<serde_json::Value>| {
+        Some(serde_json::json!({"test":{"command":"cargo test --offline","scopes":scopes}}))
+    };
+    for (name, config, expected) in [
+        ("no config", None, None),
+        (
+            "a test command without scopes",
+            Some(serde_json::json!({"test":{"command":"cargo test --offline"}})),
+            None,
+        ),
+        (
+            "scopes that cover every code file",
+            config(vec![scope("a/**"), scope("b/**"), scope("c/src/**")]),
+            Some("mutation-scopes: ok (3 test.scopes entries cover every code file)".to_owned()),
+        ),
+        // A test file and a file that no pack owns need no scope.
+        (
+            "one scope that leaves code files out",
+            config(vec![scope("a/**")]),
+            Some(warning(
+                "2 code files, such as `b/src/lib.rs`, `c/src/lib.rs`",
+            )),
+        ),
+        (
+            "scopes that leave one code file out",
+            config(vec![scope("a/**"), scope("b/**")]),
+            Some(warning("1 code file, such as `c/src/lib.rs`")),
+        ),
+    ] {
+        let top = crate::testutil::temp_repo("doctor-mutation-scopes");
+        for (path, text) in [
+            ("a/src/lib.rs", "pub fn a() {}\n"),
+            ("b/src/lib.rs", "pub fn b() {}\n"),
+            ("c/src/lib.rs", "pub fn c() {}\n"),
+            ("c/tests/it.rs", "#[test]\nfn it() {}\n"),
+            ("notes.txt", "notes\n"),
+        ] {
+            std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
+            std::fs::write(top.join(path), text).unwrap();
+        }
+        if let Some(config) = config {
+            std::fs::create_dir_all(top.join(".adlc")).unwrap();
+            std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
+        }
+        crate::testutil::git(&top, &["add", "."]).unwrap();
+        assert_eq!(super::mutation_scope_line(&top), expected, "{name}");
+    }
+}
+
+#[test]
+fn doctor_names_the_python_checks_that_head_configures_and_their_missing_tools() {
+    let none = "not run: HEAD has no";
+    // The `pyproject.toml` at HEAD, the line of each check, and what pack-tools finds
+    // missing when no program is on PATH.
+    let rows: [(&str, [&str; 1], &str); 3] = [
+        (
+            "[project]\nname = \"shop\"\n",
+            [none],
+            "pack-tools python: ok",
+        ),
+        (
+            "[tool.ruff.lint]\nselect = [\"E\"]\n\n[tool.mypy]\nstrict = true\n",
+            [none],
+            "pack-tools python: ok",
+        ),
+        (
+            "[tool.ruff]\n[tool.ruff.format]\n[tool.mypy]\nfiles = [\"src\"]\n",
+            ["mypy (pack default)"],
+            "mypy on PATH",
+        ),
+    ];
+    for (pyproject, checks, tools) in rows {
+        let top = crate::testutil::temp_dir("doctor-python-checks");
+        let git = |args: &[&str]| {
+            crate::testutil::git(&top, args).unwrap();
+        };
+        git(&["init", "-q"]);
+        std::fs::write(top.join("pyproject.toml"), pyproject).unwrap();
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Add pyproject",
+        ]);
+        let lines = super::static_check_lines(&top, true).unwrap();
+        for (check, want) in ["mypy"].iter().zip(checks) {
+            let line = lines
+                .iter()
+                .find(|line| line.starts_with(&format!("static-check python/{check}: ")))
+                .unwrap_or_else(|| panic!("{pyproject}: {lines:?}"));
+            assert!(line.contains(want), "{pyproject}: {line}");
+            if want == none {
+                assert!(
+                    line.contains(&format!("set staticChecks python/{check}")),
+                    "{line}"
+                );
+            }
+        }
+        // The dry run runs no pack default.
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.starts_with("static-check-run")),
+            "{lines:?}"
+        );
+        let tools_lines = pack_tools(
+            &top,
+            |path| path == top.join("pyproject.toml"),
+            |command| !command.starts_with("ruff") && !command.starts_with("mypy"),
+        )
+        .unwrap();
+        let line = tools_lines
+            .iter()
+            .find(|line| line.starts_with("pack-tools python:"))
+            .unwrap_or_else(|| panic!("{tools_lines:?}"));
+        assert!(line.contains(tools), "{pyproject}: {line}");
+    }
+}
+
+#[test]
+fn doctor_names_the_checks_that_a_repository_declares_when_a_pack_steps_aside() {
+    let check = |name: &str, kind: &str| serde_json::json!({"name": name, "kind": kind, "command": "synthetic-check {files}"});
+    // The name, the root marker, the repository checks, whether the config names its own test
+    // files, and the kinds that the note names as missing, or `None` for no note.
+    type Row = (
+        &'static str,
+        Option<&'static str>,
+        Vec<serde_json::Value>,
+        bool,
+        Option<&'static [&'static str]>,
+    );
+    let rows: [Row; 6] = [
+        ("no marker", None, Vec::new(), false, None),
+        (
+            "deno.json and no checks",
+            Some("deno.json"),
+            Vec::new(),
+            false,
+            Some(&["format", "lint"]),
+        ),
+        (
+            "deno.jsonc and a format check",
+            Some("deno.jsonc"),
+            vec![check("fmt", "format")],
+            false,
+            Some(&["lint"]),
+        ),
+        (
+            "deno.json and both checks",
+            Some("deno.json"),
+            vec![check("fmt", "format"), check("lint", "lint")],
+            false,
+            Some(&[]),
+        ),
+        (
+            "deno.json, both checks and test files",
+            Some("deno.json"),
+            vec![check("fmt", "format"), check("lint", "lint")],
+            true,
+            Some(&[]),
+        ),
+        (
+            "no marker and both checks",
+            None,
+            vec![check("fmt", "format"), check("lint", "lint")],
+            false,
+            None,
+        ),
+    ];
+    for (name, marker, checks, files, missing) in rows {
+        let top = crate::testutil::temp_repo("doctor-set-aside");
+        std::fs::create_dir_all(top.join("src")).unwrap();
+        std::fs::write(top.join("src/main.ts"), "export const a = 1;\n").unwrap();
+        if let Some(marker) = marker {
+            std::fs::write(top.join(marker), "{}\n").unwrap();
+        }
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        let mut config = serde_json::json!({"repositoryChecks": checks});
+        if files {
+            config["test"] =
+                serde_json::json!({"command": "synthetic-test", "files": ["**/*_test.ts"]});
+        }
+        std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
+        let lines = super::static_check_lines(&top, false).unwrap();
+        let note = lines
+            .iter()
+            .find(|line| line.starts_with("typescript: note:"));
+        match (note, missing) {
+            (None, None) => {}
+            (Some(note), Some(missing)) => {
+                assert!(note.contains(marker.unwrap()), "{name}: {note}");
+                for kind in ["format", "lint"] {
+                    let named = note.contains(&format!("\"kind\": \"{kind}\""));
+                    assert_eq!(named, missing.contains(&kind), "{name}: {note}");
+                }
+                assert_eq!(note.contains("test.files"), !files, "{name}: {note}");
+            }
+            (note, _) => panic!("{name}: expected {missing:?}, got {note:?}"),
+        }
+    }
+}

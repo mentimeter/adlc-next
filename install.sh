@@ -260,7 +260,7 @@ build_and_install() {
     if [ -n "$branch" ]; then export ADLC_BUILD_BRANCH="$branch"; else unset ADLC_BUILD_BRANCH; fi
     # cargo warns when the install root is not on PATH. The binary moves into place later.
     PATH="$PATH:$work/root/bin"
-    exec cargo install --locked --git "$repository" --rev "$commit" --root "$work/root" adlc-core </dev/null
+    exec cargo install --locked --git "$repository" --rev "$commit" --root "$work/root" adlc-next </dev/null
   ); then
     fail 7 "the build of $ref at $short failed. The installed binary did not change." \
       "read the cargo output above, fix the cause, then run this install again."

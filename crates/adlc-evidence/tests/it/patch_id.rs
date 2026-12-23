@@ -6,8 +6,7 @@ fn subject(repo: &std::path::Path, head: &str, base: Option<&str>) -> Result<Dig
     adlc_evidence::subject(repo, head, base.map(|base| Change { base, run: "T-1" }))
 }
 
-#[path = "../support/run_data.rs"]
-mod run_data_vectors;
+use adlc_evidence_fixtures::run_data as run_data_vectors;
 
 #[test]
 fn run_data_patch_id_vectors() {

@@ -557,11 +557,11 @@ fn approval_evidence_vectors_contract() {
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let case: serde_json::Value = serde_json::from_str(line).unwrap();
         let id = case["id"].as_str().unwrap();
-        let evidence: Vec<adlc_evidence::EvidenceRef> = case["evidence"]
+        let evidence: Vec<adlc_base::EvidenceRef> = case["evidence"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|entry| adlc_evidence::EvidenceRef {
+            .map(|entry| adlc_base::EvidenceRef {
                 name: entry["name"].as_str().unwrap().into(),
                 digest: match entry["digest"].as_str().unwrap() {
                     "$v3" => covered.hash(),
@@ -572,7 +572,7 @@ fn approval_evidence_vectors_contract() {
             })
             .collect();
         let legacy = case["beforeCutoff"].as_bool().unwrap();
-        let got = match adlc_evidence::approval_evidence(&evidence) {
+        let got = match adlc_base::approval_evidence(&evidence) {
             None => "not-an-approval",
             Some(evidence) => match approval::plan_verdict(&evidence, legacy, &covered) {
                 PlanVerdict::Covers => "covers",

@@ -7,8 +7,7 @@ use serde_json::json;
 use std::cell::RefCell;
 use support::{Host, ID, repo, subject, template};
 
-#[path = "../../../adlc-evidence/tests/support/run_data.rs"]
-mod run_data_vectors;
+use adlc_evidence_fixtures::run_data as run_data_vectors;
 
 #[path = "gate_practices.rs"]
 mod gate_practices;

@@ -18,6 +18,8 @@ doctest = false
 adlc-evidence = { path = "../adlc-evidence" }
 adlc-lint = { path = "../adlc-lint" }
 adlc-mutator = { path = "../adlc-mutator" }
+# Manifest and config types shared with the gate and review crates.
+adlc-pack-model = { path = "../adlc-pack-model" }
 # Reuse the path matcher and ticket/schema/check-command readers.
 adlc-paths = { path = "../adlc-paths" }
 adlc-signals = { path = "../adlc-signals" }
@@ -37,8 +39,6 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Securi
 [dev-dependencies]
 adlc-conformance = { path = "../adlc-conformance" }
 
-[build-dependencies]
-serde_json = "1"
 
 [lints]
 workspace = true

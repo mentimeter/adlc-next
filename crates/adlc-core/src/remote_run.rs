@@ -279,7 +279,7 @@ fn known_question(repo: &Repo, st: &RunState, id: &str) -> Result<bool, Refusal>
         return Ok(true);
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let engine = crate::cli::engine_for(repo.top.clone())?;
+    let engine = crate::cli_support::engine_for(repo.top.clone())?;
     engine.table.check_binding(&dir)?;
     let steps = crate::signals::ids(&dir, &engine.table)?;
     let at = crate::owner_waits::at(&steps, st.open).unwrap_or(crate::owner_waits::At {
@@ -1163,7 +1163,7 @@ fn confirmed_as(
                 Action::Answer => parsed.answer.ok_or_else(stale)?,
                 _ => "retry",
             };
-            let engine = crate::cli::engine_for(target.top.clone())?;
+            let engine = crate::cli_support::engine_for(target.top.clone())?;
             let mut check =
                 |st: &RunState| recheck(repo, pending, answerer, st, Some(&target), leader);
             let mut reply = engine.remote_answer_by(

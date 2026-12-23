@@ -4143,7 +4143,7 @@ pub(crate) fn state_io(path: &Path, error: &io::Error) -> Refusal {
     )
 }
 
-pub(crate) fn now_millis() -> u64 {
+pub fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)

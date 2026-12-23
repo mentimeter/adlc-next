@@ -800,7 +800,7 @@ pub(crate) fn prepare(
     let config = config_changed(&repo.top, &from, &to)?;
     // The run goes back to plan-approval, so its signals and steps follow the newer base's
     // rules, as `rebase` derives them. The steps up to the open step must stay the same.
-    let table = crate::cli::step_table()?;
+    let table = crate::cli_support::step_table()?;
     let (signals, steps_changed) =
         crate::signals::rederive_at(&repo.top, dir, st, &table, None, &from, &to)?;
     let verifier = verifier(&repo.top, &to)?;
@@ -1570,7 +1570,7 @@ fn finish(
             branch: Some(journal.branch.clone()),
         };
         // The signals and steps follow the newer base's rules, as `prepare` checked them.
-        let table = crate::cli::step_table()?;
+        let table = crate::cli_support::step_table()?;
         let (signals, steps_changed) = crate::signals::rederive_at(
             &tree.top,
             dir,
@@ -1779,13 +1779,13 @@ mod tests {
             ),
             (
                 "source build with the gate source",
-                "cargo build --locked -p adlc-core --bin adlc-next\n\"$T/adlc-next\" verify --base",
+                "cargo build --locked -p adlc-next --bin adlc-next\n\"$T/adlc-next\" verify --base",
                 true,
                 true,
             ),
             (
                 "source build without it",
-                "cargo build --locked -p adlc-core --bin adlc-next\nadlc-next verify --base",
+                "cargo build --locked -p adlc-next --bin adlc-next\nadlc-next verify --base",
                 false,
                 false,
             ),

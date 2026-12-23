@@ -15,8 +15,8 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
-# Digests are written as lowercase hex with the shared evidence helper.
-adlc-evidence = { path = "../adlc-evidence" }
+# Digests and atomic writes.
+adlc-base = { path = "../adlc-base" }
 adlc-paths = { path = "../adlc-paths" }
 tree-sitter = { version = "=0.27.3", features = ["wasm"] }
 regex = "1"

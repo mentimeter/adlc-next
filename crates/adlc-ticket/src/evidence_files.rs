@@ -123,12 +123,12 @@ fn evidence_kind(path: &str) -> bool {
 /// Whether git tracks a file in `folder` of the repository at `top` that is not an image, a
 /// recording or a document. A git that cannot answer counts as no such file, so the rule refuses.
 fn tracks(top: &Path, folder: &str) -> bool {
-    let Ok(reader) = adlc_evidence::GitReader::open(top) else {
+    let Ok(reader) = adlc_base::GitReader::open(top) else {
         return false;
     };
     let mut command = reader.command();
     command.args(["ls-files", "-z", "--", folder]);
-    adlc_evidence::git_output(&mut command, &[]).is_ok_and(|output| {
+    adlc_base::git_output(&mut command, &[]).is_ok_and(|output| {
         output.status.success()
             && output
                 .stdout
@@ -237,7 +237,7 @@ mod tests {
             (".omo/Evidence/run/a.png", true),
             ("evidence/a.md", true),
             ("src/evidence.rs", false),
-            ("crates/adlc-evidence/src/lib.rs", false),
+            ("crates/adlc-sample/src/lib.rs", false),
             ("docs/evidence", true),
         ] {
             assert_eq!(evidence_path(path), evidence, "{path}");

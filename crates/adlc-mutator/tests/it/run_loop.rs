@@ -42,7 +42,7 @@ impl Runner for Fake {
         .unwrap();
         assert_eq!(
             journal["mutantSha256"],
-            adlc_evidence::lower_hex(&Sha256::digest(&self.expected[self.seen]))
+            adlc_base::lower_hex(&Sha256::digest(&self.expected[self.seen]))
         );
         let modified = std::fs::metadata(&self.file).unwrap().modified().unwrap();
         assert!(modified > self.last);
@@ -144,7 +144,7 @@ fn panic_restores_and_crash_journal_recovers() {
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("restore.bin"), &source).unwrap();
     use sha2::{Digest, Sha256};
-    std::fs::write(state.join("restore.json"), serde_json::json!({"file":"src/lib.rs","originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&source)),"mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(b"interrupted mutant"))}).to_string()).unwrap();
+    std::fs::write(state.join("restore.json"), serde_json::json!({"file":"src/lib.rs","originalSha256":adlc_base::lower_hex(&Sha256::digest(&source)),"mutantSha256":adlc_base::lower_hex(&Sha256::digest(b"interrupted mutant"))}).to_string()).unwrap();
     std::fs::write(&runner.file, "interrupted mutant").unwrap();
     adlc_mutator::recover(&s.path, &state).unwrap();
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
@@ -412,7 +412,7 @@ fn recover_preserves_edits_and_clears_an_already_restored_journal() {
     let state = s.path.join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("restore.bin"), &source).unwrap();
-    std::fs::write(state.join("restore.json"), serde_json::json!({"file":"src/lib.rs","originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&source)),"mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(b"mutant"))}).to_string()).unwrap();
+    std::fs::write(state.join("restore.json"), serde_json::json!({"file":"src/lib.rs","originalSha256":adlc_base::lower_hex(&Sha256::digest(&source)),"mutantSha256":adlc_base::lower_hex(&Sha256::digest(b"mutant"))}).to_string()).unwrap();
     std::fs::write(&runner.file, "a later edit").unwrap();
     let error = adlc_mutator::recover(&s.path, &state).unwrap_err();
     assert!(!error.next.is_empty());
@@ -513,8 +513,8 @@ fn recovery_refuses_a_truncated_original_without_touching_the_mutant() {
         state.join("restore.json"),
         serde_json::json!({
             "file":"src/lib.rs",
-            "originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&source)),
-            "mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(b"mutant"))
+            "originalSha256":adlc_base::lower_hex(&Sha256::digest(&source)),
+            "mutantSha256":adlc_base::lower_hex(&Sha256::digest(b"mutant"))
         })
         .to_string(),
     )
@@ -644,8 +644,8 @@ fn recovery_and_run_remove_the_recorded_source_temporary() {
             state.join("restore.json"),
             serde_json::json!({
                 "file":"src/lib.rs", "temporary":name,
-                "originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&source)),
-                "mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(b"mutant"))
+                "originalSha256":adlc_base::lower_hex(&Sha256::digest(&source)),
+                "mutantSha256":adlc_base::lower_hex(&Sha256::digest(b"mutant"))
             })
             .to_string(),
         )
@@ -683,8 +683,8 @@ fn recovery_normalizes_a_future_timestamp_after_an_interrupted_restore() {
         state.join("restore.json"),
         serde_json::json!({
             "file":"src/lib.rs",
-            "originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&source)),
-            "mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(b"mutant"))
+            "originalSha256":adlc_base::lower_hex(&Sha256::digest(&source)),
+            "mutantSha256":adlc_base::lower_hex(&Sha256::digest(b"mutant"))
         })
         .to_string(),
     )
@@ -761,8 +761,8 @@ fn pending_classifies_a_journal_without_changing_any_file() {
     std::fs::write(state.join("restore.bin"), &source).unwrap();
     let journal = serde_json::json!({
         "file":"src/lib.rs",
-        "originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&source)),
-        "mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(b"mutant"))
+        "originalSha256":adlc_base::lower_hex(&Sha256::digest(&source)),
+        "mutantSha256":adlc_base::lower_hex(&Sha256::digest(b"mutant"))
     })
     .to_string();
     std::fs::write(state.join("restore.json"), &journal).unwrap();

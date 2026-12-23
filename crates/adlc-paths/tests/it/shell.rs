@@ -1108,7 +1108,7 @@ fn the_reserved_signing_scan_finds_reserved_commands() {
             "npx -c 'adlc-next VERB'",
             "bunx adlc-next VERB",
             "cargo +stable run --release -- VERB",
-            "cargo r -p adlc-core -- VERB",
+            "cargo r -p adlc-next -- VERB",
             "cargo run --bin=adlc-next -- VERB",
             "function f() { adlc-next VERB; }",
             "f() ( adlc-next VERB )",

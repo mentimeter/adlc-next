@@ -68,7 +68,7 @@ jobs:
 
       # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
       - name: cargo clippy (no fixture tables)
-        run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
+        run: cargo clippy --locked -p adlc-next --bin adlc-next -- -D warnings
 
       # A test must not read the runner's personal settings file. Every version of adlc-next
       # refuses this file, so any test that reads ~/.config/adlc/settings.json fails.
@@ -180,7 +180,7 @@ jobs:
 
       # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
       - name: cargo clippy (no fixture tables)
-        run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
+        run: cargo clippy --locked -p adlc-next --bin adlc-next -- -D warnings
 
   windows-tests:
     name: on request / rust (windows-latest, tests ${{ matrix.slice }}/12)

@@ -149,7 +149,7 @@ const rows: Row[] = [
     code: 0,
     check: ({ out, home, calls }) => {
       assert.ok(calls("git")?.startsWith(`ls-remote ${url} refs/heads/main `));
-      assert.match(calls("cargo") ?? "", new RegExp(`^install --locked --git ${url} --rev ${main} --root \\S+ adlc-core\\n$`));
+      assert.match(calls("cargo") ?? "", new RegExp(`^install --locked --git ${url} --rev ${main} --root \\S+ adlc-next\\n$`));
       assert.equal(calls("cargo-env"), `main ${main}\n`);
       const binary = join(home, ".cargo/bin/adlc-next");
       assert.equal(calls("doctor"), `${binary}\n`);

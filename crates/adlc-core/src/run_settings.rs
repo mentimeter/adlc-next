@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 pub(crate) const FIELD: &str = "overrides";
 
 /// The command-line field: an object from key to value, that a person typed with `--set`.
-pub(crate) const SET_FIELD: &str = "set";
+pub const SET_FIELD: &str = "set";
 
 /// The packet field with one line for each setting that changed.
 pub(crate) const NOTICES: &str = "settingsChanged";

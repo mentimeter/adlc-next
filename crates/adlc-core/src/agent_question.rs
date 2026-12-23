@@ -655,7 +655,7 @@ fn record(
     let id = pending["params"]["question"].as_str().ok_or_else(stale)?;
     let initial = state::load(&repo.common_dir, run)?;
     let answer = read(question(repo, &initial, id)?)?;
-    let engine = crate::cli::engine_for(repo.top.clone())?;
+    let engine = crate::cli_support::engine_for(repo.top.clone())?;
     let mut check = |st: &RunState| {
         if !confirm::allowed_session(repo, pending, answerer)
             || pending["snapshot"].as_str() != Some(confirm::state_digest(st).as_str())

@@ -300,7 +300,7 @@ fn fixture_hollow_and_strong_mutation_vectors() {
     if !support::needs_node("fixture_hollow_and_strong_mutation_vectors", true) {
         return;
     }
-    // The binary conformance runner also checks these in adlc-core/tests.
+    // The binary conformance runner also checks these in adlc-next/tests.
     for (test, survivors) in [("hollow", true), ("strong", false)] {
         let scratch = adlc_conformance::target_scratch!(test);
         support::typescript_tools(&scratch.path);
