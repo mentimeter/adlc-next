@@ -1462,7 +1462,7 @@ for each of them.
 - The check is soft. It never refuses a plan and never adds a round. When a plan refusal happens for another reason,
   its next action ends with a hint. The hint names each internal word in the spec above `---` and in
   `questions.json`, outside code, with its plain phrase.
-- A blocker report after planning is the exception: the core refuses one that uses an internal word outside code
+- A blocker report is the exception: the core refuses one that uses an internal word outside code
   (§7.2, "Refusals").
 
 #### The spec of a retroactive run
@@ -13168,7 +13168,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `next` | Return the open step again. Safe to call at any time. |
 | `next --set <key>=<value>` | Change a personal setting for this run, then return the open step (§12, "Settings for one run"). The flag can repeat, once for each key. Over the adapter, the `overrides` field of `next` names the changes. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
-| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. After planning, a blocker report in `reason` is sorted first, and only a report that needs the owner asks the owner (§7.2, "Refusals"). At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. `done --judge-reply <id>=<file>` reads one reply of `judgeReplies` from a file, such as a related-test plan (§11.1, "Related test selection"). The flag can repeat for at most 16 different ids. The id is hexadecimal, and the file is UTF-8 text of at most 256 KiB. |
+| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `plan` and after planning, a blocker report in `reason` is sorted first, and only a report that needs the owner asks the owner (§7.2, "Refusals"). At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. `done --judge-reply <id>=<file>` reads one reply of `judgeReplies` from a file, such as a related-test plan (§11.1, "Related test selection"). The flag can repeat for at most 16 different ids. The id is hexadecimal, and the file is UTF-8 text of at most 256 KiB. |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. Over the adapter, `answers` submits several in one call (see "Several answers in one call"). An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
@@ -17441,6 +17441,14 @@ A **refusal** always names the next action and its audience:
 - When the agent cannot finish a step after planning without an owner decision or action, it calls `done` with a short
   blocker report in `reason`, instead of asking the owner itself. The builder briefs say this too. When the work is
   done, the agent calls `done` without `reason`, and the core runs the checks.
+- At `plan`, the planner reports a blocker the same way when the core refuses the plan for a cause that no change to
+  the plan files can fix, such as a file that only the core writes. From the second try that a refusal at `plan`
+  spends, the planner's edits have not fixed it, so its next action ends with this choice. A free plan refusal and
+  the first spent try, such as missing plan files after a planner that ended early, do not.
+  Without it, a defect of the core at `plan` spends every try before the owner hears of it. At `questions` and `plan-approval`, the owner
+  answers directly, so the core refuses a blocker report there. At `plan`, the judge packet adds that a question
+  about what to build belongs in the planner's questions (`agent-fix`), and that a refusal that no plan-file change
+  fixes needs the owner (`owner-needed`).
 - Before the agent reports a blocker, it tries each fix that the step allows. A fix to local, untracked tool setup,
   such as installed packages, links or caches, is allowed. A change to a tracked file outside the step's write list is
   not. The builder briefs and the setup refusals say this.

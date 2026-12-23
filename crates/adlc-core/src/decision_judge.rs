@@ -65,6 +65,12 @@ pub(crate) fn blocker_packet(
     } else {
         ""
     };
+    let plan = if step == "plan" {
+        "At `plan`, a question about what to build belongs in the planner's own questions, so it is `agent-fix`. \
+         A refusal of a file that the core writes and the planner may not change, which no plan-file change fixes, is `owner-needed`.\n\n"
+    } else {
+        ""
+    };
     format!(
         "You sort a blocker report for adlc-next. The agent at step `{step}` stopped and wrote the report below.{fallback} \
          Decide who acts next. Do not run commands and do not change files.\n\n\
@@ -74,7 +80,7 @@ pub(crate) fn blocker_packet(
          - `agent-fix`: the agent can remove the blocker itself, for example by changing code, a test, a check command or a file in the repository. The core then gives the work back to the agent with your reason.\n\
          - `owner-needed`: only the owner can act. The report needs a decision that changes the approved plan, or the owner's authority: signing, credentials, network routes, accounts or tracked configuration outside the change. The core then asks the owner.\n\n\
          Choose `owner-needed` only when the report names such a decision or authority. A `Decide:` line that asks for nothing is not a decision.\n\n\
-         The last refusal at the step:\n\n<<<refusal\n{refusal}\nrefusal>>>\n\n\
+         {plan}The last refusal at the step:\n\n<<<refusal\n{refusal}\nrefusal>>>\n\n\
          The report:\n\n<<<report\n{report}\nreport>>>\n"
     )
 }

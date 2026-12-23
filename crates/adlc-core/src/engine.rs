@@ -88,6 +88,8 @@ const NO_AUTO_RETRY: [&str; 4] = [
 const WAIT_LIMIT: u32 = 10;
 /// How many plan-rules refusals with only new problems may add no try at one step.
 const FREE_PLAN_REFUSALS: u32 = 3;
+/// The end of the next action of a counted refusal at `plan`.
+const PLAN_BLOCKER_NEXT: &str = "If no change to the plan files can fix this, call done with a blocker report in `reason` instead.";
 
 /// The ops the engine answers.
 pub const OPS: [&str; 11] = [
@@ -1445,6 +1447,14 @@ impl Engine {
             adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))
         });
         let next = match counted {
+            // From the second counted try at `plan`, the planner's edits have not fixed the
+            // refusal. It may come from the core, so the planner can report a blocker (contract
+            // §7.2, "Refusals").
+            Counted::Saved
+                if step == "plan" && !free && st.flail.get(step).copied().unwrap_or(0) >= 2 =>
+            {
+                format!("{next} {PLAN_BLOCKER_NEXT}")
+            }
             Counted::Saved => next,
             Counted::AutoRetried => {
                 if let Err(error) = Self::log_auto_retry(&run_dir, step, code, cause.as_deref()) {
