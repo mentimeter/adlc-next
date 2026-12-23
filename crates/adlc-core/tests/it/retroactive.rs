@@ -1258,6 +1258,79 @@ fn a_practice_signal_with_a_measure_keeps_its_pack_fields_out_of_the_retroactive
 }
 
 #[test]
+fn a_planner_reports_a_blocker_at_plan_after_a_refusal() {
+    // A refusal that no plan-file change fixes, such as a defect of the core, reaches the owner
+    // through a blocker report at `plan` instead of spending every try (contract §7.2,
+    // "Refusals").
+    let mut f = Fixture::new("existing-plan-blocker", "Add CSV export for invoices");
+    let run = f.start();
+    let reply = f.ask("done", json!({}));
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    // A ticket that the schema refuses, as the core's own rewrite did in mm-js#43060.
+    f.write_plan(&run);
+    let folder = adlc_evidence::run_folder::name(&run, None);
+    let path = f.repo.join(format!(".adlc/changes/{folder}/ticket.json"));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ticket["unknownField"] = json!(true);
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    support::planning::commit(&f.repo, &format!(".adlc/changes/{folder}"));
+    // The first refusal with a new problem is free. The same refusal again spends a try, and
+    // from the second spent try the next action offers a blocker report.
+    let free = f.done_plan();
+    assert!(
+        !free["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("blocker report"),
+        "{free}"
+    );
+    let first = f.done_plan();
+    assert!(
+        !first["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("blocker report"),
+        "{first}"
+    );
+    let counted = f.done_plan();
+    assert!(
+        counted["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .ends_with("call done with a blocker report in `reason` instead."),
+        "{counted}"
+    );
+    let unclear = f.ask(
+        "done",
+        json!({"reason": "The plan cannot be saved, and I tried every edit."}),
+    );
+    assert_eq!(unclear["refusal"]["code"], "bad-request", "{unclear}");
+    assert!(
+        unclear["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no command and no decision"),
+        "{unclear}"
+    );
+    let report = "The tool refuses a file that it wrote itself, and no edit to the plan files fixes it.\n\nI rewrote the plan files twice.\n\nDecide: update adlc-next and reply `retry`, or reply `stop`.";
+    let asked = f.ask("done", json!({"reason": report}));
+    let question = &asked["questions"][0];
+    assert!(
+        question["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("handover-plan")),
+        "{asked}"
+    );
+    assert!(
+        question["text"]
+            .as_str()
+            .unwrap()
+            .contains("no edit to the plan files fixes it"),
+        "{asked}"
+    );
+}
+
+#[test]
 fn retroactive_always_needs_plan_approval() {
     let mut f = Fixture::new("existing-always-approval", "Add CSV export for invoices");
     let (_, reply) = f.approval();

@@ -878,14 +878,16 @@ impl Engine {
         // Whether the cheap fallback judge answered a blocker report, when it was asked.
         let mut blocker_fallback: Option<bool> = None;
         if let Some(value) = obj.get("reason") {
-            if matches!(open.id, "plan" | "questions" | "plan-approval")
+            // At `plan`, a planner may report a blocker too, such as a refusal that no plan-file
+            // change can fix. The owner answers `questions` and `plan-approval` directly.
+            if matches!(open.id, "questions" | "plan-approval")
                 || marker.is_some()
                 || obj.get("question").is_some_and(|value| !value.is_null())
                 || obj.get("text").is_some_and(|value| !value.is_null())
             {
                 return Err(bad_request(
                     "A blocker report cannot be combined with this done request.",
-                    "At a step after planning, call done with only `reason` and the blocker report; resolve an interrupted check first.",
+                    "At `plan` or a step after planning, call done with only `reason` and the blocker report; resolve an interrupted check first.",
                 ));
             }
             let report = value
