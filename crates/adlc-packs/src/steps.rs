@@ -5042,6 +5042,8 @@ pub(crate) fn select_related_again(ctx: &Ctx) -> Result<crate::related_plan::Pla
 
 /// The reason of a command that the core selects for changed Rust source files.
 const PACKAGE_REASON: &str = "changed Rust packages and the tested packages that depend on them";
+/// The reason of a command that the core selects with the build form of a pack's related form.
+const RELATED_REASON: &str = "changed files and the tests that the runner relates to them";
 
 /// For each selected configured command, the one command that runs every test of it that can
 /// reach the changed Rust files `files`: their packages and the tested packages that depend on
@@ -5057,6 +5059,18 @@ fn package_test_commands(
     required: &[String],
 ) -> Result<Vec<crate::related_plan::PlannedCommand>, PackError> {
     let selected = selected_test(ctx.top, ctx.run_dir, files)?;
+    let derived: Vec<&str> = selected
+        .derived
+        .then_some(selected.command.as_str())
+        .into_iter()
+        .chain(
+            selected
+                .more
+                .iter()
+                .filter(|scope| scope.derived)
+                .map(|scope| scope.command.as_str()),
+        )
+        .collect();
     let mut commands: Vec<crate::related_plan::PlannedCommand> = Vec::new();
     for (base, scope) in selected.runs() {
         let covered: Vec<String> = files
@@ -5073,15 +5087,37 @@ fn package_test_commands(
         if covered.is_empty() {
             return Err(related_tests_needed());
         }
-        let command = crate::mutation::related::package_command(
+        // A command whose pack has no package form can still run the tests that its runner
+        // relates to the changed files ("TypeScript changes").
+        let (command, reason) = match crate::mutation::related::package_command(
             ctx.top,
             packs,
             base,
             &covered,
             ctx.deadline,
             &crate::module_paths::package_reaches_outside,
-        )
-        .map_err(|_| related_tests_needed())?;
+        ) {
+            Ok(command) => (command, PACKAGE_REASON),
+            Err(_) => {
+                let run_base = changes::base(ctx.run_dir)?;
+                let related = |from: &str| {
+                    crate::related_build::build_command(ctx.top, &run_base, packs, from, &covered)
+                };
+                // The core derives a scope from `test.command`, so a derived scope relates its
+                // files through that command (contract §11, "Scoped test commands").
+                let command = match related(base) {
+                    Ok(command) => command,
+                    Err(_) if derived.contains(&base) => {
+                        let configured =
+                            config::test_command(ctx.top, config::At::Run(ctx.run_dir))?
+                                .ok_or_else(related_tests_needed)?;
+                        related(&configured).map_err(|_| related_tests_needed())?
+                    }
+                    Err(_) => return Err(related_tests_needed()),
+                };
+                (Some(command), RELATED_REASON)
+            }
+        };
         let tests: Vec<_> = covered
             .into_iter()
             .filter(|path| {
@@ -5109,7 +5145,7 @@ fn package_test_commands(
             }
             None => commands.push(crate::related_plan::PlannedCommand {
                 command,
-                reason: PACKAGE_REASON.into(),
+                reason: reason.into(),
                 tests,
             }),
         }

@@ -1219,3 +1219,107 @@ fn a_yarn_berry_workspace_runs_related_tests_in_the_named_package() {
         )
     );
 }
+
+/// Each row: the configured command, the changed files, and the command that `build` runs for
+/// them, or a part of why there is none (contract §11.1, "TypeScript changes").
+#[test]
+fn build_relates_typescript_changes_through_the_pack_or_says_why() {
+    let root = package(json!({
+        "test":"vitest run",
+        "quiet":"vitest run --passWithNoTests --silent",
+        "jest":"jest",
+        "jestok":"jest --passWithNoTests",
+    }));
+    let (scratch, base) = workspace_repo(
+        "build-related-typescript",
+        &root,
+        &[
+            ("pnpm-workspace.yaml", PNPM_WORKSPACE),
+            ("src/a.ts", SOURCE),
+            ("src/b.ts", SOURCE),
+            ("src/a.test.ts", SOURCE),
+        ],
+    );
+    let top = &scratch.path;
+    let both = ["src/a.ts", "src/b.ts"];
+    let rows: &[(&str, &[&str], Result<&str, &str>)] = &[
+        (
+            "npx vitest run",
+            &both,
+            Ok("npx vitest related src/a.ts src/b.ts --run --passWithNoTests"),
+        ),
+        (
+            "vitest run",
+            &["src/a.ts", "src/a.test.ts"],
+            Ok("vitest related src/a.ts src/a.test.ts --run --passWithNoTests"),
+        ),
+        (
+            "npx jest",
+            &both,
+            Ok("npx jest --findRelatedTests src/a.ts src/b.ts --passWithNoTests"),
+        ),
+        (
+            "pnpm test",
+            &["src/a.ts"],
+            Ok("pnpm exec vitest related src/a.ts --run --passWithNoTests"),
+        ),
+        // A word that the script already has stays once.
+        (
+            "pnpm quiet",
+            &["src/a.ts"],
+            Ok("pnpm exec vitest related src/a.ts --run --passWithNoTests --silent"),
+        ),
+        (
+            "npm run jest",
+            &["src/a.ts"],
+            Ok("npm run jest -- --findRelatedTests src/a.ts --passWithNoTests"),
+        ),
+        (
+            "npm run jestok",
+            &["src/a.ts"],
+            Ok("npm run jestok -- --findRelatedTests src/a.ts"),
+        ),
+        (
+            "pnpm --filter web test",
+            &[WEB],
+            Ok("pnpm --dir packages/web exec vitest related src/a.ts --run --passWithNoTests"),
+        ),
+        ("npx vitest run", &["vitest.config.ts"], Err("build file")),
+        (
+            "npx vitest run",
+            &["src/__mocks__/a.ts"],
+            Err("test support"),
+        ),
+        (
+            "npx vitest run",
+            &["src/a.ts", "docs/guide.md"],
+            Err("no pack owns"),
+        ),
+        (
+            "pnpm --filter web --filter api test",
+            &[WEB],
+            Err("more than one workspace filter"),
+        ),
+        (
+            "pnpm --filter web test",
+            &[API],
+            Err("not inside the folder"),
+        ),
+        ("cargo test", &["src/a.ts"], Err("runner form")),
+    ];
+    for (selected, files, expected) in rows {
+        let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+        let found = crate::related_build::build_command(
+            top,
+            &base,
+            manifest::builtin().unwrap(),
+            selected,
+            &files,
+        );
+        match (expected, found) {
+            (Ok(expected), Ok(found)) => assert_eq!(&found, expected, "{selected} {files:?}"),
+            (Err(part), Err(why)) => assert!(why.contains(part), "{selected} {files:?}: {why}"),
+            (expected, found) => panic!("{selected} {files:?}: {found:?}, not {expected:?}"),
+        }
+    }
+}

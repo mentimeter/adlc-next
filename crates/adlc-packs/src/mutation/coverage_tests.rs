@@ -62,6 +62,8 @@ fn prepared(form: manifest::Coverage) -> related::Prepared {
             related::Planned {
                 switch: None,
                 prefix: vec![],
+                build: None,
+                file_word: None,
                 command: RELATED.into(),
                 require_test: false,
                 same_build: vec![],

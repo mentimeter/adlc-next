@@ -199,6 +199,87 @@ fn quiet_option(arg: &str) -> bool {
     matches!(arg, "--silent" | "-s" | "--if-present")
 }
 
+/// `selected` with only the one pnpm filter whose package holds every file of `files`, as a
+/// `--dir` of that package's folder. The
+/// files are test files, and a test file runs only in its own package, so the other filters
+/// run none of them (contract §11.1, "Supported narrowing"). Each filter must be a plain
+/// name or a `./` folder of one package, and each filter word must come before the script
+/// name. Each file must belong to that package: no deeper package holds it.
+pub(crate) fn one_filter(top: &Path, selected: &str, files: &[&str]) -> Result<String, Why> {
+    let parsed = parse(selected).ok_or(NOT_ONE)?;
+    if parsed.manager != "pnpm" || parsed.wide {
+        return Err(WIDE);
+    }
+    if parsed.unknown {
+        return Err(UNKNOWN);
+    }
+    if parsed.rest.iter().any(|arg| folder_option(arg)) {
+        return Err(FOLDER_AND_WORKSPACE);
+    }
+    if cfg!(windows) {
+        return Err(WINDOWS);
+    }
+    // A filter after the script name could be a word for the script.
+    let words = crate::command::words(selected);
+    let mut positional = false;
+    let mut args = words.iter().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--filter" || arg == "-F" {
+            if positional {
+                return Err(MANY);
+            }
+            args.next();
+        } else if arg.starts_with("--filter=") {
+            if positional {
+                return Err(MANY);
+            }
+        } else if !arg.starts_with('-') {
+            positional = true;
+        }
+    }
+    // One filter is no narrowing, so the command keeps the reason that it already has.
+    if parsed
+        .values
+        .iter()
+        .filter(|value| *value != "!{.}")
+        .count()
+        < 2
+    {
+        return Err(NOT_ONE);
+    }
+    let packages = pnpm_packages(top)?;
+    let mut chosen: Option<String> = None;
+    for value in parsed.values.iter().filter(|value| *value != "!{.}") {
+        let folder = pnpm_folder(top, value)?;
+        let owns = |file: &&str| {
+            packages
+                .iter()
+                .filter(|package| package.folder.is_empty() || inside(file, &package.folder))
+                .max_by_key(|package| package.folder.len())
+                .is_some_and(|package| package.folder == folder)
+        };
+        if files.iter().all(owns) {
+            if chosen.is_some() {
+                return Err(MANY);
+            }
+            chosen = Some(folder);
+        }
+    }
+    // The root package is no filter that the narrowed command needs.
+    let folder = chosen.filter(|folder| !folder.is_empty()).ok_or(NOT_ONE)?;
+    // `--dir` runs the script of the package's folder, as the filter does.
+    let mut command = vec![literal(&parsed.program).ok_or(UNKNOWN)?];
+    command.push("--dir".into());
+    command.push(literal(&folder).ok_or(UNKNOWN)?);
+    for word in &parsed.rest {
+        command.push(literal(word).ok_or(UNKNOWN)?);
+    }
+    Ok(command.join(" "))
+}
+
 fn manager(program: &str) -> Option<&'static str> {
     let name = program.split(['/', '\\']).next_back()?;
     let name = name

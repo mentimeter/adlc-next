@@ -237,11 +237,15 @@ fn script_js_test_targets(
 ) -> Option<String> {
     let script = match crate::test_proof::script_of(command) {
         Some(script) => script,
-        None => {
-            crate::mutation::workspace::script(top, command)?
-                .ok()?
-                .script
-        }
+        None => match crate::mutation::workspace::script(top, command)? {
+            Ok(selected) => selected.script,
+            // A command with several workspace filters narrows to the one filter whose
+            // package holds the test files.
+            Err(_) => {
+                let one = crate::mutation::workspace::one_filter(top, command, files).ok()?;
+                return script_js_test_targets(top, pack, &one, files);
+            }
+        },
     };
     let separator = script.pass_through()?;
     let bytes = match std::fs::symlink_metadata(top.join(&script.file)) {
@@ -2080,6 +2084,13 @@ mod tests {
             r#"{"name":"@repo/web","scripts":{"test":"vitest run"}}"#,
         )
         .unwrap();
+        std::fs::create_dir_all(top.join("apps/api/src")).unwrap();
+        std::fs::write(
+            top.join("apps/api/package.json"),
+            r#"{"name":"@repo/api","scripts":{"test":"vitest run"}}"#,
+        )
+        .unwrap();
+        std::fs::write(top.join("pnpm-workspace.yaml"), "packages:\n  - apps/*\n").unwrap();
         adlc_conformance::test_env::init_repo(top);
         adlc_conformance::test_env::git_in(top, &["add", "-A"]).unwrap();
         adlc_conformance::test_env::git_in(
@@ -2164,6 +2175,36 @@ mod tests {
                 "pnpm run jest",
                 &files[..1],
                 Some("pnpm run jest --runTestsByPath src/a.test.ts"),
+            ),
+            (
+                "pnpm script with several workspace filters",
+                "pnpm --filter web --filter api test",
+                &["apps/web/src/page.test.ts"][..],
+                Some("pnpm --dir apps/web test src/page.test.ts"),
+            ),
+            (
+                "pnpm script with several filters and the root left out",
+                "pnpm --filter=!{.} --filter ./apps/api --filter web test",
+                &["apps/api/src/list.test.ts"][..],
+                Some("pnpm --dir apps/api test src/list.test.ts"),
+            ),
+            (
+                "pnpm filters whose packages each hold a test file",
+                "pnpm --filter web --filter api test",
+                &["apps/web/src/page.test.ts", "apps/api/src/list.test.ts"][..],
+                None,
+            ),
+            (
+                "pnpm filter after the script name",
+                "pnpm test --filter web --filter api",
+                &["apps/web/src/page.test.ts"][..],
+                None,
+            ),
+            (
+                "pnpm filter that is a selector",
+                "pnpm --filter web... --filter api test",
+                &["apps/web/src/page.test.ts"][..],
+                None,
             ),
             // Unproven / already filtered / non-JS test data stay un-narrowed.
             (

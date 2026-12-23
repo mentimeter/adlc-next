@@ -92,6 +92,8 @@ fn a_shifted_line_matches_and_plans_a_recheck_of_its_killing_file() {
                     coverage: None,
                     switch: None,
                     prefix: vec![],
+                    build: None,
+                    file_word: None,
                 },
             )]
             .into(),

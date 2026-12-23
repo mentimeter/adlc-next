@@ -510,6 +510,8 @@ fn prepared() -> related::Prepared {
                 coverage: None,
                 switch: Some(form()),
                 prefix: vec![],
+                build: None,
+                file_word: None,
             },
         )]
         .into(),

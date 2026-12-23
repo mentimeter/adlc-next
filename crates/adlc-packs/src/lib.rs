@@ -24,6 +24,7 @@ pub mod practice_plan;
 pub mod practice_rules;
 mod pytest_outcome;
 pub mod reconcile;
+mod related_build;
 pub mod related_cargo;
 mod related_data;
 pub mod related_plan;
