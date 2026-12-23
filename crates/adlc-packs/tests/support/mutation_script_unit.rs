@@ -1396,9 +1396,62 @@ fn build_relates_typescript_changes_through_the_pack_or_says_why() {
             &files,
         );
         match (expected, found) {
-            (Ok(expected), Ok((found, _))) => assert_eq!(&found, expected, "{selected} {files:?}"),
+            (Ok(expected), Ok((found, _))) => {
+                assert_eq!(&found, expected, "{selected} {files:?}");
+                // Mutation maps the kept command back to the configured command, so each file
+                // gets its related plan with the switched build (contract, "Mutation: related
+                // tests", "A kept command of a build form").
+                let candidates = [(*selected).to_owned()];
+                for file in &files {
+                    let source = crate::mutation::kept_related::source(
+                        top,
+                        &base,
+                        manifest::builtin().unwrap(),
+                        &found,
+                        &candidates,
+                        file,
+                    );
+                    assert_eq!(source, Some(*selected), "{selected} {file}");
+                    let (plans, _) = plans(
+                        top,
+                        Some(&base),
+                        manifest::builtin().unwrap(),
+                        selected,
+                        &mutants(&[file]),
+                    );
+                    assert!(plans[file].switch.is_some(), "{selected} {file}");
+                }
+                // A file that the kept command does not name keeps the kept command.
+                let other = crate::mutation::kept_related::source(
+                    top,
+                    &base,
+                    manifest::builtin().unwrap(),
+                    &found,
+                    &candidates,
+                    "src/other.ts",
+                );
+                assert_eq!(other, None, "{selected}");
+            }
             (Err(part), Err(why)) => assert!(why.contains(part), "{selected} {files:?}: {why}"),
             (expected, found) => panic!("{selected} {files:?}: {found:?}, not {expected:?}"),
         }
+    }
+    // A kept command that no build form made, such as a narrowed run of the changed tests,
+    // keeps the kept command.
+    let candidates = ["npx vitest run".to_owned()];
+    for kept in [
+        "npx vitest run src/a.test.ts",
+        "npx vitest related src/a.ts --run --passWithNoTests --silent",
+        "npx jest --findRelatedTests src/a.ts --passWithNoTests",
+    ] {
+        let source = crate::mutation::kept_related::source(
+            top,
+            &base,
+            manifest::builtin().unwrap(),
+            kept,
+            &candidates,
+            "src/a.ts",
+        );
+        assert_eq!(source, None, "{kept}");
     }
 }
