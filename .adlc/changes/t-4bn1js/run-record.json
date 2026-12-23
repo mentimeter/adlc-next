@@ -1,0 +1,67 @@
+{
+  "decisions": [
+    {
+      "answer": "\"🎉 The run is finished.\" on the first line, a blank line, then \"🔗 Pull request: <url>\" (with emoji on both lines), and no mutation-testing warning line.",
+      "answeredAt": 1798054979969,
+      "id": "D1",
+      "kind": "planning",
+      "question": "Finish message format",
+      "source": "context"
+    },
+    {
+      "answer": "keep it about the end-of-run message only.",
+      "answeredAt": 1798054979969,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Scope",
+      "source": "context"
+    },
+    {
+      "answer": "Drop the artifact line",
+      "answeredAt": 1798055584027,
+      "askedAt": 1798055539852,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Keep the other lines",
+        "Drop the artifact line",
+        "Only the two lines"
+      ],
+      "question": "After the two-line message, the finished reply still adds other lines when they apply, such as unfixed review findings and a line about the pull request artifacts. Your example shows only the two lines. Should those other lines stay?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798055750940,
+      "id": "approval-fb4965cb2ab6",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "run": "T-01MAJ6VA7MSGV0NS58FA4BN1JS",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "The two-line message comes first. Review findings, artifact links and similar lines still follow it when they apply.",
+            "label": "Keep the other lines"
+          },
+          {
+            "effect": "The artifact line goes away from the finished reply. Review findings and other lines still follow.",
+            "label": "Drop the artifact line"
+          },
+          {
+            "effect": "The finished reply shows only the two lines. Review findings, artifacts and similar lines no longer appear at the end of the run.",
+            "label": "Only the two lines"
+          }
+        ],
+        "reason": "You asked to keep the change to the end message only; those lines carry information that the owner may need.",
+        "recommended": "Keep the other lines",
+        "text": "After the two-line message, the finished reply still adds other lines when they apply, such as unfixed review findings and a line about the pull request artifacts. Your example shows only the two lines. Should those other lines stay?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
