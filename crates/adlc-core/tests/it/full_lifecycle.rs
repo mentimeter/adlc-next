@@ -672,6 +672,10 @@ fn scenario_with_usage(
             )),
             "{passed}"
         );
+        assert!(
+            !instruction.contains("pull request artifacts") && !instruction.contains("Artifact `"),
+            "{passed}"
+        );
     }
     assert_eq!(ask(&mut serve, &mut judge, "status")["finished"], true);
     if eval {
