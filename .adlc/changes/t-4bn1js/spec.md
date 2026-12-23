@@ -6,7 +6,7 @@ When a run finishes, the owner wants a short, clear message with the pull reques
 
 ## Done when
 
-1. When a finished run has an open pull request, the agent is told to send exactly this message: "🎉 The run is finished.", a blank line, then "🔗 Pull request: " and the pull request URL.
+1. A finished run with an open pull request tells the agent to send an exact message. It is "🎉 The run is finished.", a blank line, then "🔗 Pull request: " and the URL.
 2. When mutation testing was off for the run, the finished message has no "Mutation testing did not run" line.
 3. When a finished run has no pull request because the pull request is on hold, the message and its next action stay as they are today. (added by the planning agent)
 
@@ -21,10 +21,6 @@ When a run finishes, the owner wants a short, clear message with the pull reques
 
 - The mutation line in the gate comment and the pull request description.
 - Other run-end text, such as review findings, artifacts and local servers.
-
-## Known gaps
-
-- The change was written and committed before this plan. The plan describes that committed change.
 
 ## Changed tests
 
@@ -52,6 +48,15 @@ Test: `crates/adlc-core/tests/it/run_passes_gate.rs`
 
 - Unchanged: the held scenario already asserts the plain finished text and its next action.
   - `crates/adlc-core/tests/it/full_lifecycle.rs`
+- Unchanged: these tests check other packets or review rounds, not the finished message.
+  - `crates/adlc-core/tests/it/review.rs`
+  - `crates/adlc-review/tests/it/binary_files.rs`
+  - `crates/adlc-review/tests/it/external_packs.rs`
+  - `crates/adlc-review/tests/it/harness.rs`
+  - `crates/adlc-review/tests/it/round.rs`
+  - `crates/adlc-review/tests/it/scrub.rs`
+  - `crates/adlc-review/tests/it/team_rules.rs`
+  - `crates/adlc-review/tests/support/lint_packet.rs`
 
 ### Checks
 
