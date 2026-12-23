@@ -407,7 +407,7 @@ fn team_review_comments_on_existing_pull_request() {
     )
     .unwrap();
     support::planning::commit(&model.repo, ".adlc/config.json");
-    const ARTIFACT: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-run-report";
+    const ARTIFACT: &str = "PUT /repos/example/project/pulls/7/artifacts/ADLC%20run%20report";
     host.respond_path(ARTIFACT, 201, json!({"number": 1}));
     host.respond(json!([pull()]));
     let packet = open_approval(&mut model, true);

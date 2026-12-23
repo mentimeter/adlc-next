@@ -114,7 +114,10 @@ pub use git_deadline::{
     git_deadline, git_deadline_expired, git_output, git_output_limited, git_output_untimed,
     set_git_deadline, with_git_deadline,
 };
-pub use github::{GitHub, RATE_LIMIT_MESSAGE, Secret, valid_artifact_name};
+pub use github::{
+    GitHub, RATE_LIMIT_MESSAGE, Secret, artifact_file_stem, artifact_path_segment,
+    valid_artifact_name,
+};
 pub use grant::{
     GRANT_NAMESPACE, REMOTE_NAMESPACE, STANDING_GRANT_REF, StoredGrant, grant_commit, grant_ref,
     read_grant, sign_remote_decision, verify_grant_signature, verify_remote_signature, write_grant,

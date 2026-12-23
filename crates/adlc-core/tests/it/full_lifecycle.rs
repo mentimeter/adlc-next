@@ -867,7 +867,9 @@ fn scenario_with_usage(
     // (contract §6, "`pull-request`: artifacts"). Every other request reads.
     let (early, checks): (Vec<_>, Vec<_>) = requests
         .iter()
-        .filter(|r| !r.starts_with("PUT /repos/example/project/pulls/7/artifacts/adlc-run-report "))
+        .filter(|r| {
+            !r.starts_with("PUT /repos/example/project/pulls/7/artifacts/ADLC%20run%20report ")
+        })
         .partition(|r| r.contains("/pulls?state=open&head=") || r.starts_with("POST "));
     assert!(
         checks
