@@ -361,17 +361,6 @@ pub(crate) fn search(
     Ok(hints)
 }
 
-/// Whether the committed test file `path` holds `term`. A file that cannot be read counts as
-/// holding it, so the hint errs toward naming the file.
-fn file_holds(top: &Path, path: &str, term: &Term) -> Result<bool, Refusal> {
-    let object = format!("HEAD:{path}");
-    let output = crate::git::git_input(top, &["show", &object], &[])?;
-    if !output.status.success() {
-        return Ok(true);
-    }
-    Ok(holds(path, &String::from_utf8_lossy(&output.stdout), term))
-}
-
 /// Whether the text of the test file `path` holds `term`:
 /// - A flag is held by any text.
 /// - A symbol is held by code outside string literals and comments.
