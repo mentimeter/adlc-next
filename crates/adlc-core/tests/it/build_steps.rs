@@ -1294,34 +1294,100 @@ fn a_report_with_no_refusal_at_the_step_runs_the_checks() {
 /// With a judge route, the judge sorts a blocker report after a refused check before any owner
 /// question (contract §7.2, "Refusals"). `agent-fix` gives the work back to the agent,
 /// `owner-needed` asks the owner, and `complete` or no usable answer runs the step's checks.
+/// Where the harness names the model of a dispatch, a judge with no usable answer gets one
+/// cheap fallback judge.
 #[test]
 fn the_judge_sorts_a_blocker_report_before_the_owner_sees_it() {
     let report = "The test command cannot reach the package registry.\n\nDecide: give the run a registry token, or stop.";
     let verdict =
         |verdict: &str| json!({"verdict":verdict,"reason":"Synthetic reason."}).to_string();
-    for (row, reply, outcome) in [
-        ("agent-fix", verdict("agent-fix"), Some("agent-fix")),
-        ("owner-needed", verdict("owner-needed"), None),
-        ("complete", verdict("complete"), Some("complete")),
-        ("no answer", String::new(), Some("no-verdict")),
-        ("bad answer", "retry".to_owned(), Some("no-verdict")),
-    ] {
-        let mut s = Scenario::judged("blocker-judge", true, "Synthetic behaviour change");
+    // The row, the first reply, the cheap fallback's reply when there is a fallback judge, the
+    // logged outcome and the logged `fallback`.
+    type Row<'a> = (
+        &'a str,
+        String,
+        Option<String>,
+        Option<&'a str>,
+        Option<bool>,
+    );
+    let rows: [Row; 8] = [
+        (
+            "agent-fix",
+            verdict("agent-fix"),
+            None,
+            Some("agent-fix"),
+            None,
+        ),
+        ("owner-needed", verdict("owner-needed"), None, None, None),
+        (
+            "complete",
+            verdict("complete"),
+            None,
+            Some("complete"),
+            None,
+        ),
+        ("no answer", String::new(), None, Some("no-verdict"), None),
+        (
+            "bad answer",
+            "retry".to_owned(),
+            None,
+            Some("no-verdict"),
+            None,
+        ),
+        (
+            "cheap agent-fix",
+            String::new(),
+            Some(verdict("agent-fix")),
+            Some("agent-fix"),
+            Some(true),
+        ),
+        (
+            "cheap owner-needed",
+            "retry".to_owned(),
+            Some(verdict("owner-needed")),
+            None,
+            None,
+        ),
+        (
+            "cheap no answer",
+            "retry".to_owned(),
+            Some("still not a verdict".to_owned()),
+            Some("no-verdict"),
+            Some(false),
+        ),
+    ];
+    for (row, reply, cheap, outcome, fallback) in rows {
+        let mut s = if cheap.is_some() {
+            Scenario::judged_cheap("blocker-judge", true, "Synthetic behaviour change")
+        } else {
+            Scenario::judged("blocker-judge", true, "Synthetic behaviour change")
+        };
         let refused = s.done();
         assert_eq!(refused["ok"], false, "{row}: {refused}");
+        let packet = |dispatch: &Value| {
+            assert_eq!(
+                dispatch["refusal"]["code"], "judge-dispatch",
+                "{row}: {dispatch}"
+            );
+            let brief = dispatch["refusal"]["dispatch"]["brief"].as_str().unwrap();
+            let path = brief
+                .split_once("Read the file ")
+                .and_then(|(_, rest)| rest.split_once(" and follow it."))
+                .map(|(path, _)| std::path::PathBuf::from(path))
+                .unwrap();
+            path.file_stem().unwrap().to_string_lossy().into_owned()
+        };
         let dispatch = s.ask("done", json!({"reason":report}));
-        assert_eq!(
-            dispatch["refusal"]["code"], "judge-dispatch",
-            "{row}: {dispatch}"
-        );
-        let brief = dispatch["refusal"]["dispatch"]["brief"].as_str().unwrap();
-        let path = brief
-            .split_once("Read the file ")
-            .and_then(|(_, rest)| rest.split_once(" and follow it."))
-            .map(|(path, _)| std::path::PathBuf::from(path))
-            .unwrap();
-        let id = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let sorted = s.ask("done", json!({"reason":report,"judgeReplies":{id:reply}}));
+        let mut replies = json!({packet(&dispatch): reply});
+        let mut sorted = s.ask("done", json!({"reason":report,"judgeReplies":replies}));
+        if let Some(cheap) = &cheap {
+            assert_eq!(
+                sorted["refusal"]["dispatch"]["model"], "synthetic/cheap",
+                "{row}: {sorted}"
+            );
+            replies[packet(&sorted)] = json!(cheap);
+            sorted = s.ask("done", json!({"reason":report,"judgeReplies":replies}));
+        }
         let asked = sorted["questions"]
             .as_array()
             .is_some_and(|questions| !questions.is_empty());
@@ -1345,6 +1411,7 @@ fn the_judge_sorts_a_blocker_report_before_the_owner_sees_it() {
             let event: Value = serde_json::from_str(line).unwrap();
             event["event"] == "blocker-report"
                 && Some(event["outcome"].as_str().unwrap()) == outcome
+                && event.get("fallback").and_then(Value::as_bool) == fallback
         });
         assert_eq!(logged, outcome.is_some(), "{row}: {log}");
     }
