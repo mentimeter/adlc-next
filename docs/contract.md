@@ -125,7 +125,9 @@ published JSON Schema.
   its sealed planning value; later requirements live in run signals and statements. Readers accept older values
   `small`, `bounded` and `standard` as aliases for `quick`, `light` and `full`.
 - `decisions` holds each owner question with the recorded answer, word for word.
-  - Each decision links its answer in one of three ways. Planning cannot finish while an answer has no link.
+  - Each decision links its answer in one of three ways. Linking is best effort. A decision with no link has
+    `specSection: null` and no `noChange`. The core accepts it when a section above the `---` line changed after the
+    answer. Otherwise planning cannot finish, because the plan does not act on the answer yet.
 
     | Link | Fields | Core check |
     |---|---|---|
@@ -150,6 +152,9 @@ published JSON Schema.
   - An answer without a letter or a digit reflects nothing. The core refuses a confirmed link to a section that does
     not reflect the answer, or that changed after the answer.
   - `confirms` without `specSection`, or with `noChange`, is refused.
+  - The approval request names each accepted decision with no link under `Answers without a spec link`, with the
+    sections above the `---` line that changed after the answer. The owner checks that the plan reflects the answer.
+  - [`decision-links.jsonl`](../conformance/vectors/planning/decision-links.jsonl) holds the cases of each link.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
   - `by` is `owner`, `away`, `eval`, `policy`, `proxy`, `leader`, `agent`, `context` or `recommended`.
@@ -424,8 +429,9 @@ The plan rules and the check runner find the program of a check with one lookup:
 
 #### Changed files and their checks
 
-At the same steps, the core refuses a file under `### Changes` that no check covers. An entry of `### Changes` is a line
-that starts at the left edge, with the indented lines below it, as in `## Done when`.
+Each file under `### Changes` should have a check that covers it. This rule is best effort: the core does not refuse a
+file that no check covers. The planner brief states the rule. An entry of `### Changes` is a line that starts at the
+left edge, with the indented lines below it, as in `## Done when`.
 
 A file in an entry is a code span, also inside a link, that holds no space and no code characters, such as `(`, `<` or
 `::`. It must also hold a `/`, or end in a common file extension, such as `Cargo.toml`. So `self.rows` and `--export`
@@ -437,7 +443,7 @@ A file is covered when one of these is true:
 - Its entry holds `No check:` and a reason after it, such as `No check: docs only`.
 - A word of a check command is the file, with or without a leading `./`, or ends in `=` and the file.
 
-The refusal names the file and asks for `Check N` or `No check: <reason>` on its entry. The planner brief says the same.
+The planner brief asks for `Check N` or `No check: <reason>` on each entry.
 [`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases of both rules.
 
 #### Changed files that git ignores
@@ -3238,11 +3244,20 @@ global Git config, Git environment config or object-store redirections. The comm
 change its own environment or Git folder.
 
 When proof requires tests, the selected test command comes from the current config and the scope of the whole diff
-(§11.1). It runs without a shell in the temporary tree.
+(§11.1). It runs without a shell in the temporary tree. Each run narrows the command to its test files, as `test-first`
+does ("Supported narrowing"). A command that the pack cannot narrow runs as selected.
 
-- **Run A** uses the base alone.
+- **Run A** uses the base alone. It runs the changed test files that the base has. When the base has none of them, it
+  runs the selected command.
 - **Run B** uses a fresh base export. It overlays the committed regular test files from HEAD, including deletions. Only
-  the cargo target folder may carry over from Run A.
+  the cargo target folder may carry over from Run A. It runs the changed test files. On a red base, it runs the files of
+  Run A and the changed test files.
+
+A passing Run A or C1 is kept for the next try of the step, in `output/base-proof/passed-runs.json`:
+
+- The key is the run, the git tree of its commit and its commands.
+- A later try with the same key does not run it again. The next run uses its export, which no command changed.
+- A failed run is never kept, so it always runs again.
 
 The core refuses test symlinks and symlinked parents. On non-Unix hosts, it refuses a base that contains any symlink.
 Both runs share the step budget.
@@ -3286,7 +3301,8 @@ Run C runs after A and B only when all of these hold:
 
 Run C compares two isolated exports:
 
-- **C1** runs the same selected command on the recorded head `H` alone. C1 must pass.
+- **C1** runs on the recorded head `H` alone. It runs the changed test files that `H` has, or the selected command when
+  `H` has none of them. C1 must pass. A passing C1 is kept for the next try, as Run A is.
 - **C2** uses a fresh export of `H` with only the `H..HEAD` test-file changes overlaid, including deletions. The same
   regular-file and symlink rules apply as for Run B. C2 must exit nonzero. A reported test failure and a build failure
   both count.
@@ -6870,6 +6886,8 @@ With `off`, the step runs every check that comes before the mutants: the recover
 changed tests and the static checks on changed files. Then it runs no mutant and no test:
 
 - It writes the preview ("Mutation: preview") and passes on, with no question to the owner.
+- The step's packet has no dispatch: no mutant can survive, so no builder has work. The orchestrator calls `done`. A
+  builder that holds the run in its own session calls `done` too.
 - The core records a `mutation` statement with result `notRun` and the reason
   `Mutation testing was off for this run.` The statement has no `mutation` evidence entry.
 - The statement has one `mutation-off` evidence entry. Its JSON is `{schema, source, tree, mutants, files}`: the schema
@@ -26992,7 +27010,8 @@ narrowed command passes. When only test data changed, or at `build` with `broadT
 configured.
 
 Otherwise the command runs as configured. A missing target would make Cargo exit with an error, and that error must
-never count as the failing test. The base proof, `build` and mutation always run the selected command as configured.
+never count as the failing test. `build` and mutation always run the selected command as configured. The base proof
+narrows its runs as "`base-proof`" says.
 The scope evidence of the statement stays the same.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).

@@ -140,6 +140,12 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
         s.refused("The tests pass on the base, so they prove nothing."),
         "Add or strengthen a test that fails without the change, commit it, then call done."
     );
+    // A retry on the same base tree with the same command reuses the passing Run A.
+    let run_a = s.state.join("output/base-proof/run-a.log");
+    std::fs::remove_file(&run_a).unwrap();
+    s.refused("The tests pass on the base, so they prove nothing.");
+    assert!(!run_a.exists(), "the cached Run A ran again");
+    assert!(s.state.join("output/base-proof/run-b.log").exists());
 }
 #[test]
 fn red_base_is_refused_not_counted_as_proof() {
@@ -155,6 +161,11 @@ fn red_base_is_refused_not_counted_as_proof() {
     s.change();
     s.refused("The base commit's own tests fail, so failures cannot be told from the change's.");
     assert!(!s.state.join("output/base-proof/run-b.log").exists());
+    // A failed Run A is never reused: a retry runs it again.
+    let run_a = s.state.join("output/base-proof/run-a.log");
+    std::fs::remove_file(&run_a).unwrap();
+    s.refused("The base commit's own tests fail, so failures cannot be told from the change's.");
+    assert!(run_a.exists(), "a failed Run A was reused");
 }
 #[test]
 fn load_failure_is_recorded_as_no_test_report() {

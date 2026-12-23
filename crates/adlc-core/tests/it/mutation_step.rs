@@ -682,6 +682,11 @@ fn mutation_off_writes_the_preview_in_place_of_mutants() {
         if older {
             state.as_object_mut().unwrap().remove("mutationMode");
             std::fs::write(&state_path, state.to_string()).unwrap();
+        } else {
+            // With off, nothing can survive, so the step dispatches no builder.
+            let packet = s.ask("next", json!({}));
+            assert_eq!(packet["step"], "mutation", "{name}: {packet}");
+            assert_eq!(packet["dispatch"].is_object(), runs, "{name}: {packet}");
         }
         let reply = s.done();
         assert_eq!(read_state()["mutationMode"], chosen, "{name}");

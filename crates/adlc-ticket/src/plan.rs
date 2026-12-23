@@ -511,7 +511,9 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                     format!("Write {id}'s answer into Intent, Done when, Behavior choices, Out of scope, Changed tests, Outside states, or Known gaps for a retroactive run. Name that section in specSection, then call done again."),
                 ));
             }
-        } else if !decision.no_change {
+        } else if !decision.no_change && changed_since(&saved, id, &plan.spec).is_empty() {
+            // Linking is best effort: a decision without a link passes once a section above
+            // the `---` line changed since the answer (contract §3, `decisions`).
             problems.push(decision_problem(
                 id,
                 "needs a changed specSection, a specSection with confirms: true, or noChange: true.",
@@ -530,6 +532,37 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
         }
     }
     problems
+}
+
+/// The sections above the `---` line that changed since the answer `id`, in section order.
+/// Without a saved baseline, no section counts as changed.
+fn changed_since(saved: &Value, id: &str, spec: &Spec) -> Vec<&'static str> {
+    Section::ALL
+        .into_iter()
+        .filter(|s| s.is_human())
+        .filter(|s| {
+            saved[id][s.name()]
+                .as_str()
+                .is_some_and(|hash| hash != section_hash(spec, *s))
+        })
+        .map(Section::name)
+        .collect()
+}
+
+/// Each decision that has no link but passes, because sections above the `---` line changed
+/// since its answer, with those sections. The core shows them to the owner at the approval, so
+/// the owner can check that the plan reflects the answer (contract §3, `decisions`).
+pub fn unlinked_answers(plan: &Plan, state_dir: &Path) -> Vec<(String, Vec<&'static str>)> {
+    let saved = baselines(state_dir).unwrap_or_else(|_| json!({}));
+    ticket::decisions(&plan.ticket)
+        .into_iter()
+        .filter(|d| d.outcome() == ticket::Outcome::Unlinked && !d.confirms)
+        .map(|d| {
+            let changed = changed_since(&saved, &d.id, &plan.spec);
+            (d.id, changed)
+        })
+        .filter(|(_, changed)| !changed.is_empty())
+        .collect()
 }
 
 /// The text that "reflects" compares: lowercase, without `` ` `` and `*`, with each run of

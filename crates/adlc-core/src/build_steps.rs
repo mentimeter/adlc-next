@@ -941,7 +941,15 @@ fn mutation_mode(ctx: &CheckCtx) -> Result<adlc_packs::mutation::Mode, crate::re
         _ => adlc_packs::mutation::Mode::On,
     })
 }
+/// The builder that kills survivors. With mutation off, no mutant runs and nothing survives, so
+/// the step dispatches no builder: the orchestrator calls done to record the preview.
 fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
+    if matches!(
+        mutation_mode(ctx),
+        Ok(adlc_packs::mutation::Mode::Off { .. })
+    ) {
+        return None;
+    }
     let input = adlc_packs::mutation::survivors(ctx.top, ctx.run, ctx.folder, ctx.state_dir).map(
         |(text, file)| DispatchInput {
             label: "survivors",
