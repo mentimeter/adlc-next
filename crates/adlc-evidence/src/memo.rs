@@ -1,3 +1,4 @@
+use adlc_base::program::{Kept, config_stamp};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -49,143 +50,10 @@ struct Memo {
     /// Open [`reuse_writes`] scopes.
     write_depth: usize,
     writers: HashMap<PathBuf, std::rc::Rc<crate::program::Writer>>,
-    /// Filter and hook scans for each repository and scan form, with the stamp of the config
-    /// files when the scan began. A scan with a stamp lasts while the stamp holds; one without
-    /// lasts for its read phase.
-    readers: HashMap<(PathBuf, bool), Kept<ReaderScan>>,
     /// `git remote` lists for each repository, kept as `readers` are.
     remotes: HashMap<PathBuf, Kept<Vec<String>>>,
     /// Whether git prints commit messages as UTF-8, for each repository in this read phase.
     encodings: HashMap<PathBuf, bool>,
-}
-
-type ReaderScan = (crate::program::GitReader, crate::program::CheckoutSettings);
-
-/// A config answer, the stamp of the config files when it was read, and whether it crossed a
-/// check boundary since. Inside its read phase the answer holds as it is. After a boundary it
-/// holds only while the stamp is the same.
-struct Kept<T> {
-    value: T,
-    stamp: Option<ConfigStamp>,
-    crossed: bool,
-}
-
-impl<T: Clone> Kept<T> {
-    fn new(value: T, stamp: Option<ConfigStamp>) -> Self {
-        Kept {
-            value,
-            stamp,
-            crossed: false,
-        }
-    }
-
-    /// Whether the answer can outlive a check boundary: it has a stamp.
-    fn cross(&mut self) -> bool {
-        self.crossed = true;
-        self.stamp.is_some()
-    }
-
-    /// The answer, when it still holds for `repo`.
-    fn take(&mut self, repo: &Path) -> Option<T> {
-        if self.crossed {
-            if config_stamp(repo) != self.stamp {
-                return None;
-            }
-            self.crossed = false;
-        }
-        Some(self.value.clone())
-    }
-}
-
-/// The state of each config file that git reads for a repository: its path, and its size,
-/// change time and file id, or none when it is missing.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ConfigStamp(Vec<(PathBuf, Option<FileNote>)>);
-
-/// The size, the change time in nanoseconds and the file id of one config file.
-type FileNote = (u64, i128, u64);
-
-/// The change time in nanoseconds and the file id of a file.
-#[cfg(unix)]
-fn file_id(meta: &std::fs::Metadata) -> Option<(i128, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    Some((
-        i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec()),
-        meta.ino(),
-    ))
-}
-
-#[cfg(not(unix))]
-fn file_id(_: &std::fs::Metadata) -> Option<(i128, u64)> {
-    None
-}
-
-/// The stamp of the config files of the repository at `repo`, a checkout top or a git folder
-/// (contract §9.2, "Config reads within a request"). `None` when the core cannot name each
-/// file, or when a file includes another file: then a config answer lasts one read phase.
-pub(crate) fn config_stamp(repo: &Path) -> Option<ConfigStamp> {
-    if cfg!(windows) || std::env::var_os("GIT_CONFIG").is_some() {
-        return None;
-    }
-    let dot = repo.join(".git");
-    let git_dir = match std::fs::symlink_metadata(&dot) {
-        Ok(meta) if meta.is_dir() => dot,
-        Ok(meta) if meta.is_file() => {
-            let text = std::fs::read_to_string(&dot).ok()?;
-            let target = text.trim_end().strip_prefix("gitdir: ")?;
-            repo.join(target)
-        }
-        Ok(_) => return None,
-        Err(_) if repo.join("HEAD").is_file() && repo.join("config").is_file() => {
-            repo.to_path_buf()
-        }
-        Err(_) => return None,
-    };
-    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
-        Ok(text) => git_dir.join(text.trim_end()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
-        Err(_) => return None,
-    };
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let xdg = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|home| home.join(".config")));
-    let mut files = vec![common.join("config"), git_dir.join("config.worktree")];
-    match std::env::var_os("GIT_CONFIG_GLOBAL") {
-        Some(global) => files.push(PathBuf::from(global)),
-        None => {
-            files.extend(home.map(|home| home.join(".gitconfig")));
-            files.extend(xdg.map(|xdg| xdg.join("git/config")));
-        }
-    }
-    if std::env::var_os("GIT_CONFIG_NOSYSTEM").is_none() {
-        files.push(
-            std::env::var_os("GIT_CONFIG_SYSTEM")
-                .map_or_else(|| PathBuf::from("/etc/gitconfig"), PathBuf::from),
-        );
-    }
-    let mut stamp = Vec::with_capacity(files.len());
-    for file in files {
-        let state = match std::fs::metadata(&file) {
-            Ok(meta) => {
-                // An included file can change on its own, so it ends the kept answer.
-                let text = std::fs::read(&file).ok()?;
-                if text
-                    .to_ascii_lowercase()
-                    .windows(8)
-                    .any(|w| w == b"[include")
-                {
-                    return None;
-                }
-                let (changed, id) = file_id(&meta)?;
-                Some((meta.len(), changed, id))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return None,
-        };
-        stamp.push((file, state));
-    }
-    Some(ConfigStamp(stamp))
 }
 
 thread_local! {
@@ -199,6 +67,7 @@ impl Drop for Scope {
         MEMO.with_borrow_mut(|memo| {
             memo.depth -= 1;
             if memo.depth == 0 {
+                adlc_base::request_reads_end();
                 memo.reads.clear();
                 memo.outputs.clear();
                 memo.widths.clear();
@@ -214,7 +83,6 @@ impl Drop for Scope {
                 memo.ancestry.clear();
                 memo.merge_bases.clear();
                 memo.done.clear();
-                memo.readers.clear();
                 memo.remotes.clear();
                 memo.encodings.clear();
                 crate::refs::clear();
@@ -227,7 +95,13 @@ impl Drop for Scope {
 }
 
 pub fn reuse_object_reads<T>(f: impl FnOnce() -> T) -> T {
-    MEMO.with_borrow_mut(|memo| memo.depth += 1);
+    let first = MEMO.with_borrow_mut(|memo| {
+        memo.depth += 1;
+        memo.depth == 1
+    });
+    if first {
+        adlc_base::request_reads_begin();
+    }
     let _scope = Scope;
     f()
 }
@@ -250,7 +124,7 @@ pub fn reset_request_reads() {
         memo.merge_bases.clear();
         memo.done.clear();
         // A config answer outlives the boundary only while no config file changed.
-        memo.readers.retain(|_, kept| kept.cross());
+        adlc_base::request_reads_boundary();
         memo.remotes.retain(|_, kept| kept.cross());
         memo.encodings.clear();
         crate::refs::clear();
@@ -344,30 +218,6 @@ pub(crate) fn publisher(
             .insert(repo.to_path_buf(), publisher.clone());
         Ok(publisher)
     })
-}
-
-/// The filter and hook scan of `repo` in one form: `checkout` adds the checkout settings.
-/// Like [`publisher`], it is a snapshot for one read phase of a request, because the
-/// person's check can change config: check boundaries discard it. Outside a request each
-/// call scans again. A failed scan is never kept.
-pub(crate) fn reader_scan(
-    repo: &Path,
-    checkout: bool,
-    scan: impl FnOnce() -> Result<ReaderScan, crate::Error>,
-) -> Result<ReaderScan, crate::Error> {
-    if !active() {
-        return scan();
-    }
-    let key = (repo.to_path_buf(), checkout);
-    if let Some(kept) =
-        MEMO.with_borrow_mut(|memo| memo.readers.get_mut(&key).and_then(|kept| kept.take(repo)))
-    {
-        return Ok(kept);
-    }
-    let stamp = config_stamp(repo);
-    let fresh = scan()?;
-    MEMO.with_borrow_mut(|memo| memo.readers.insert(key, Kept::new(fresh.clone(), stamp)));
-    Ok(fresh)
 }
 
 /// The names of the remotes of `repo`, as `git remote` lists them. Inside a request, the

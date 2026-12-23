@@ -101,7 +101,7 @@ jobs:
 
       # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
       - name: cargo clippy (no fixture tables)
-        run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
+        run: cargo clippy --locked -p adlc-next --bin adlc-next -- -D warnings
 
   rust-conformance:
     name: rust (ubuntu-latest, conformance)

@@ -494,7 +494,7 @@ fn unreadable_sides(diff: &[u8]) -> (bool, bool) {
 }
 /// A code file: a built-in pack's `files` globs match the path, or the path has a code file
 /// type of the signals rules.
-fn code_file(packs: &[adlc_packs::manifest::Pack], path: &str) -> bool {
+fn code_file(packs: &[adlc_pack_model::manifest::Pack], path: &str) -> bool {
     adlc_signals::code_file(path) || packs.iter().any(|pack| pack.owns(path))
 }
 /// The changed lines of a diff, without their `+` or `-` mark. The file header also has `+++`
@@ -512,7 +512,11 @@ fn changed_bytes(diff: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// - Any other file whose changed lines are mostly unreadable gets a stub that names it.
 /// - Any other file with some unreadable changed lines shows its diff. Each byte that is not
 ///   UTF-8 and each NUL byte shows as the Unicode replacement character.
-fn reviewed_diff(packs: &[adlc_packs::manifest::Pack], path: &str, raw: Vec<u8>) -> Result<String> {
+fn reviewed_diff(
+    packs: &[adlc_pack_model::manifest::Pack],
+    path: &str,
+    raw: Vec<u8>,
+) -> Result<String> {
     let (added, removed) = unreadable_sides(&raw);
     if !added && !removed {
         return String::from_utf8(raw).map_err(|_| {
@@ -803,7 +807,7 @@ impl Packet {
             .into_iter()
             .chain(snapshot::added_paths(top, base, &self.to)?)
             .collect();
-        let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+        let packs = adlc_pack_model::manifest::builtin().map_err(|e| e.to_string())?;
         for file in &self.files {
             if added.contains(&file.path) && packs.iter().any(|pack| pack.is_test(&file.path)) {
                 self.test_move_candidates
@@ -814,7 +818,7 @@ impl Packet {
     }
 
     pub(crate) fn add_test_neighbors(&mut self, top: &Path, base: &str) -> Result<()> {
-        let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+        let packs = adlc_pack_model::manifest::builtin().map_err(|e| e.to_string())?;
         let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
         let added: Vec<_> = snapshot::added_paths(top, base, &self.to)?
             .into_iter()
@@ -984,7 +988,7 @@ impl Packet {
         let paths = snapshot::paths(top, from, to)?;
         let generated = adlc_signals::generated_paths(top, base, &paths);
         let plain = snapshot::Plain::open(top)?;
-        let builtin = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+        let builtin = adlc_pack_model::manifest::builtin().map_err(|e| e.to_string())?;
         for path in &paths {
             check_path(path)?;
         }

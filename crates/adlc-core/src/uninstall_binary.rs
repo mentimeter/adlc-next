@@ -168,7 +168,7 @@ fn instructions(out: &mut impl Write, path: &Path) -> io::Result<()> {
     } else if let Some(root) = cargo_root(path) {
         writeln!(
             out,
-            "If Cargo installed it, run cargo uninstall adlc-core with --root set to {}. Otherwise check how it was installed before removing {}.",
+            "If Cargo installed it, run cargo uninstall adlc-next with --root set to {}. Otherwise check how it was installed before removing {}.",
             root.display(),
             path.display()
         )
@@ -311,7 +311,7 @@ fn remove(out: &mut impl Write, path: &Path, original: &std::fs::Metadata) -> io
                 let mut bins = Vec::new();
                 for line in text.lines() {
                     if !line.starts_with(char::is_whitespace) {
-                        matching = line.starts_with("adlc-core ") && line.ends_with(':');
+                        matching = line.starts_with("adlc-next ") && line.ends_with(':');
                         if matching {
                             packages += 1;
                         }
@@ -324,13 +324,13 @@ fn remove(out: &mut impl Write, path: &Path, original: &std::fs::Metadata) -> io
         if !confirmed {
             writeln!(
                 out,
-                "Cargo did not confirm that adlc-core owns only this binary. The binary was kept."
+                "Cargo did not confirm that adlc-next owns only this binary. The binary was kept."
             )?;
             return instructions(out, path);
         }
         writeln!(
             out,
-            "Removing the Cargo package adlc-core from {}.",
+            "Removing the Cargo package adlc-next from {}.",
             root.display()
         )?;
         out.flush()?;
@@ -338,14 +338,14 @@ fn remove(out: &mut impl Write, path: &Path, original: &std::fs::Metadata) -> io
             .arg("uninstall")
             .arg("--root")
             .arg(&root)
-            .arg("adlc-core")
+            .arg("adlc-next")
             .stdin(Stdio::null())
             .output();
         return command_result(
             out,
             result,
             &format!(
-                "cargo uninstall adlc-core with --root set to {}",
+                "cargo uninstall adlc-next with --root set to {}",
                 root.display()
             ),
             path,

@@ -18,6 +18,7 @@ doctest = false
 adlc-models = { path = "../adlc-models" }
 adlc-signals = { path = "../adlc-signals" }
 adlc-evidence = { path = "../adlc-evidence" }
+adlc-pack-model = { path = "../adlc-pack-model" }
 adlc-packs = { path = "../adlc-packs" }
 adlc-paths = { path = "../adlc-paths" }
 adlc-ticket = { path = "../adlc-ticket" }
@@ -28,6 +29,7 @@ sha2 = "0.11"
 [dev-dependencies]
 # Test folders that remove themselves.
 adlc-conformance = { path = "../adlc-conformance" }
+adlc-review-fixtures = { path = "../adlc-review-fixtures" }
 
 [lints]
 workspace = true

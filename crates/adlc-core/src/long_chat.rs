@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// The `start` field: the tokens of the main chat when the run starts.
-pub(crate) const FIELD: &str = "contextTokens";
+pub const FIELD: &str = "contextTokens";
 
 /// The chat size from which `start` chooses where the run starts.
 pub(crate) const LONG_CHAT_TOKENS: u64 = 200_000;

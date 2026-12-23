@@ -280,7 +280,7 @@ fn term(span: &str, is_test: &dyn Fn(&str) -> bool) -> Option<(String, Kind)> {
         .iter()
         .chain(&STD_NAMES)
         .any(|word| name.eq_ignore_ascii_case(word))
-        || crate::verbs::find(&name.to_ascii_lowercase()).is_some()
+        || crate::cli_support::is_cli_verb(&name.to_ascii_lowercase())
     {
         return None;
     }

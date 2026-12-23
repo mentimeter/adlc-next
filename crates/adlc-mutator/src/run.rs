@@ -121,7 +121,7 @@ pub fn pending(top: &Path, state: &Path) -> Result<Option<Pending>, MutatorError
         .ok_or_else(|| error("journal needs file"))?
         .to_owned();
     let original = fs::read(state.join("restore.bin")).map_err(error)?;
-    let digest = |bytes: &[u8]| adlc_evidence::lower_hex(&Sha256::digest(bytes));
+    let digest = |bytes: &[u8]| adlc_base::lower_hex(&Sha256::digest(bytes));
     let leftover = if journal["originalSha256"].as_str() != Some(digest(&original).as_str()) {
         Leftover::BadBackup
     } else {
@@ -148,7 +148,7 @@ pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
         .ok_or_else(|| error("journal needs file"))?;
     let target = path(top, file)?;
     let original = fs::read(state.join("restore.bin")).map_err(error)?;
-    let digest = adlc_evidence::lower_hex(&Sha256::digest(&original));
+    let digest = adlc_base::lower_hex(&Sha256::digest(&original));
     if journal["originalSha256"].as_str() != Some(digest.as_str()) {
         return Err(MutatorError {
             message: format!("Cannot recover `{file}`: restore.bin does not match originalSha256."),
@@ -187,7 +187,7 @@ pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
     }
     let current = fs::read(&target).map_err(error)?;
     if current != original {
-        let digest = adlc_evidence::lower_hex(&Sha256::digest(&current));
+        let digest = adlc_base::lower_hex(&Sha256::digest(&current));
         if journal["mutantSha256"].as_str() != Some(digest.as_str()) {
             return Err(MutatorError {
                 message: format!("Cannot recover `{file}`: its bytes are neither the original nor the recorded mutant."),
@@ -259,7 +259,7 @@ impl Drop for Restore {
 }
 pub fn save(state: &Path, value: &Value) -> Result<(), MutatorError> {
     fs::create_dir_all(state).map_err(error)?;
-    adlc_evidence::write_atomic(&state.join("result.json"), format!("{value}\n").as_bytes())
+    adlc_base::write_atomic(&state.join("result.json"), format!("{value}\n").as_bytes())
         .map_err(error)
 }
 pub fn run(
@@ -421,7 +421,7 @@ fn run_inner(
                 let temporary = temporary(&file.canonicalize().map_err(error)?);
                 save_synced(
                     &state.join("restore.json.tmp"),
-                    json!({"file":mutant.file,"temporary":temporary.file_name().and_then(|s| s.to_str()),"originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&original)),"mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(&mutated))})
+                    json!({"file":mutant.file,"temporary":temporary.file_name().and_then(|s| s.to_str()),"originalSha256":adlc_base::lower_hex(&Sha256::digest(&original)),"mutantSha256":adlc_base::lower_hex(&Sha256::digest(&mutated))})
                         .to_string().as_bytes(),
                 )?;
                 fs::rename(state.join("restore.json.tmp"), state.join("restore.json"))

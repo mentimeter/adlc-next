@@ -15,6 +15,10 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+# Pure run-folder names for the shared fixture helpers.
+adlc-base = { path = "../adlc-base" }
+# The schema checks and vector file helpers live in their own crate.
+adlc-schema = { path = "../adlc-schema" }
 # JSON parsing for the vector files and the binary's replies. Only `Value` is
 # used; no derive macros.
 serde_json = "1"

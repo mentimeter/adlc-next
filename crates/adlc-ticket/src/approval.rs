@@ -110,7 +110,7 @@ pub enum PlanVerdict {
 /// - `adlc.approval/N` with N above 3: [`PlanVerdict::NewerSchema`].
 /// - Anything else: not covered.
 pub fn plan_verdict(
-    evidence: &adlc_evidence::ApprovalEvidence<'_>,
+    evidence: &adlc_base::ApprovalEvidence<'_>,
     legacy: bool,
     covered: &Covered,
 ) -> PlanVerdict {
@@ -460,7 +460,7 @@ pub fn checks_hash(spec: &Spec) -> String {
             }
         }
     }
-    format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
+    format!("sha256:{}", adlc_base::lower_hex(&hash.finalize()))
 }
 
 /// The measurement checks of `spec`, as (outcome number, `<pack>/<practice>`), in number order.
@@ -999,7 +999,7 @@ impl Covered {
                 field(body);
             }
         }
-        format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
+        format!("sha256:{}", adlc_base::lower_hex(&hash.finalize()))
     }
     fn json(&self) -> Value {
         let mut value = json!({"intent":self.intent,"doneWhen":self.done_when,"behaviorChoices":self.behavior_choices,"outOfScope":self.out_of_scope,"decisions":self.decisions});

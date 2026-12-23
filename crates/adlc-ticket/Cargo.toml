@@ -15,8 +15,8 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
-# Digests are written as lowercase hex with the shared evidence helper.
-adlc-evidence = { path = "../adlc-evidence" }
+# Digests, atomic writes, Git reads and approval evidence points.
+adlc-base = { path = "../adlc-base" }
 # Tickets, schemas and approval requests are JSON.
 serde = "1"
 serde_json = "1"

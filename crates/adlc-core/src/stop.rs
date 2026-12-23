@@ -40,7 +40,7 @@ pub fn stop(repo: &Repo, run: Option<&str>, confirm: &mut dyn Confirm) -> Result
     stop_with_eval(repo, run, confirm, None)
 }
 
-pub(crate) fn stop_with_eval(
+pub fn stop_with_eval(
     repo: &Repo,
     run: Option<&str>,
     confirm: &mut dyn Confirm,

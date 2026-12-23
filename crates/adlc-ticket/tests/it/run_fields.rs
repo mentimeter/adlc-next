@@ -189,7 +189,7 @@ fn core_rewrite_refuses_bytes_that_differ_from_the_expected_digest() {
     use sha2::{Digest, Sha256};
     let (_dir, path) = ticket();
     let before = std::fs::read(&path).unwrap();
-    let expected = adlc_evidence::lower_hex(&Sha256::digest(&before));
+    let expected = adlc_base::lower_hex(&Sha256::digest(&before));
     // A malformed edit must be refused before even trying to parse it.
     let edit = b"unsealed edit";
     std::fs::write(&path, edit).unwrap();
@@ -209,10 +209,7 @@ fn core_rewrite_refuses_bytes_that_differ_from_the_expected_digest() {
         .downcast_ref::<adlc_ticket::Changed>()
         .unwrap();
     assert_eq!(changed.expected, expected);
-    assert_eq!(
-        changed.actual,
-        adlc_evidence::lower_hex(&Sha256::digest(edit))
-    );
+    assert_eq!(changed.actual, adlc_base::lower_hex(&Sha256::digest(edit)));
     assert_eq!(std::fs::read(path).unwrap(), edit);
 }
 
@@ -220,7 +217,7 @@ fn core_rewrite_refuses_bytes_that_differ_from_the_expected_digest() {
 fn record_answer_refuses_an_edit_after_the_check() {
     use sha2::{Digest, Sha256};
     let (_dir, path) = ticket();
-    let expected = adlc_evidence::lower_hex(&Sha256::digest(std::fs::read(&path).unwrap()));
+    let expected = adlc_base::lower_hex(&Sha256::digest(std::fs::read(&path).unwrap()));
     let edit = b"unsealed answer edit";
     std::fs::write(&path, edit).unwrap();
     let error = adlc_ticket::ticket::record_answer(
@@ -237,10 +234,7 @@ fn record_answer_refuses_an_edit_after_the_check() {
         .downcast_ref::<adlc_ticket::Changed>()
         .unwrap();
     assert_eq!(changed.expected, expected);
-    assert_eq!(
-        changed.actual,
-        adlc_evidence::lower_hex(&Sha256::digest(edit))
-    );
+    assert_eq!(changed.actual, adlc_base::lower_hex(&Sha256::digest(edit)));
     assert_eq!(std::fs::read(path).unwrap(), edit);
 }
 
@@ -270,7 +264,7 @@ fn answer_sync_uses_the_before_hooks_digest_and_keeps_the_typed_refusal() {
         json!([{"id":"D1","text":"Keep the plan?","options":[],"recommended":"yes","reason":"Meets the request."}]).to_string(),
     )
     .unwrap();
-    let expected = adlc_evidence::lower_hex(&Sha256::digest(std::fs::read(&path).unwrap()));
+    let expected = adlc_base::lower_hex(&Sha256::digest(std::fs::read(&path).unwrap()));
     let edit = b"unsealed edit after the before hook";
     let error = adlc_ticket::plan::check_step(
         top,
