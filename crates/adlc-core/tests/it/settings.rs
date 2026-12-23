@@ -1523,6 +1523,20 @@ fn settings_shows_the_effective_human_gate_table() {
             .all(|row| row["value"] == "person" && row["decider"] == "person"),
         "{gates}"
     );
+    for gate in [
+        "planApproval.owner-decision",
+        "planApproval.changed-tests",
+        "planApproval.outside-states",
+    ] {
+        assert!(
+            gates["gates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["gate"] == gate),
+            "{gate}: {gates}"
+        );
+    }
 
     config(
         &repo,
@@ -1537,6 +1551,16 @@ fn settings_shows_the_effective_human_gate_table() {
         row("planApproval.unclear-request"),
         json!({"gate":"planApproval.unclear-request","value":"policy","decider":"rules","source":"repository"})
     );
+    for gate in [
+        "planApproval.owner-decision",
+        "planApproval.changed-tests",
+        "planApproval.outside-states",
+    ] {
+        assert_eq!(
+            row(gate),
+            json!({"gate":gate,"value":"policy","decider":"rules","source":"repository"})
+        );
+    }
     assert_eq!(row("waiver")["value"], "grant");
     assert!(rows.iter().all(|row| row["gate"] != "refreeze"), "{reply}");
     assert_eq!(row("policyChange")["source"], "fixed");
