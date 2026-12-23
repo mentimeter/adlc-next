@@ -13671,7 +13671,8 @@ used.
 
 Other rules for the Git deadline:
 
-- The core disables the long-lived `cat-file --batch` reader while a Git deadline is active.
+- The core does not read objects through the long-lived `cat-file --batch-command` reader while a Git deadline is
+  active. Ref reads still use it, because git answers them at once.
 - After publication or during cleanup, that reader has no such deadline.
 - The core kills only the direct Git child. Processes that Git starts may continue. These include fsmonitor and
   credential helpers.
@@ -18637,17 +18638,26 @@ Rules for kept answers:
 
 One process for the ref reads between check boundaries:
 
-- The ref reads of the hardened reader share one `git cat-file --batch-check` process for each repository
-  ([`batched_rev`](../crates/adlc-evidence/src/refs.rs)). The process starts at the first such read. It ends at the
-  next check boundary or at the end of the request, so a person's check never inherits it.
+- The ref reads of the hardened reader use the request's object batch, one `git cat-file --batch-command` process for
+  each repository and read phase (see "Object reads within a request"). The batch asks `info <name>` for a ref
+  ([`batched_rev`](../crates/adlc-evidence/src/refs.rs)). The process starts at the first object or ref read. It ends
+  at the next check boundary or at the end of the request, so a person's check never inherits it.
+- The shared git runner gives the batch's answer to each `rev-parse --verify` of one name that the hardened reader
+  starts, with or without `--quiet`, `-q` and `--end-of-options`
+  ([`verify_answer`](../crates/adlc-evidence/src/refs.rs)). No git process starts for it. The runner does not do this
+  for a command that names another repository, sets other repository environment, or does not turn off replace
+  objects, and not when the core itself runs with repository environment such as `GIT_DIR`.
 - Git reads the ref again for each name. So a read through the process sees a ref that another process moved, and a
-  ref that the request itself changed.
+  ref that the request itself changed. The answer is as live as a new `rev-parse`, so the live reads below take it
+  too.
 - A ref change by the request's thread ends the read phase for the kept answers, but the process stays open. This
   holds for a git command that can change refs and for an update through the request's ref writer (see "Trusted git
   for evidence writes"). The next read through the process sees the change.
-- The process answers a name only with an object id. For any other answer, the reader runs `rev-parse --verify` as
-  before. This keeps the answer for a missing ref, an unborn `HEAD` and a ref that names a missing object, because the
-  process says `missing` for all three.
+- The process answers a name with an object id. It answers a peeled name, such as `HEAD^{commit}` or `<ref>^{tree}`,
+  also when the name names nothing: git must read the object to peel it, so `rev-parse --verify` fails too. With
+  `--quiet` or `-q` that is exit code 1 and no output; without them, git runs and gives its own error. For any other
+  answer, the reader runs `rev-parse --verify` as before. This keeps the answer for a missing ref, an unborn `HEAD`
+  and a ref that names a missing object, because the process says `missing` for all three.
 - A snapshot of a run's evidence refs reads all of its refs with one `git for-each-ref`. Each name takes the first
   ref in git's lookup order, as `rev-parse --verify` does.
 - The other snapshots of a run's evidence refs decide publication: whether a step changed the refs, and whether origin
@@ -18674,12 +18684,17 @@ phases. The helpers are in [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
   reads again each time.
 - The shared object readers of the core, the run record, the change pack, the lint of the reviewed tree, the review
   config and the evidence store all take this path. A failed read is not kept.
-- The request's object batch, one `git cat-file --batch` for each repository and read phase, answers most of these
-  reads without a new git process. It builds the bytes that git prints in
+- The request's object batch, one `git cat-file --batch-command` for each repository and read phase, answers most of
+  these reads without a new git process. The same process answers the ref reads of the read phase (see "Ref reads
+  within a request"). It builds the bytes that git prints in
   [`object_answer.rs`](../crates/adlc-evidence/src/object_answer.rs):
   - a blob, a commit or the type of an object, also at a path in a tree;
-  - an entry at a plain path, and a tree listing with `-z`, as `git ls-tree` prints them;
+  - an entry at a plain path, and a tree listing with `-z`, as `git ls-tree` prints them, also with
+    `--end-of-options` before the id;
   - the tree or commit id of a full id, as `git rev-parse` prints it;
+  - the object format, as `git rev-parse --show-object-format` prints it;
+  - the raw diff of two trees or commits, as `git diff --raw --no-abbrev -z --no-renames` prints it for changes of
+    content and mode. Git prints a change of type, such as a file that becomes a link;
   - the blobs that `reuse_blob_bytes` reads by full id.
 - The batch answers in the top folder of a checkout and in a bare git folder, such as the gate's view. A bare folder
   reads the objects of its alternates too. Git prints the same full paths in both. In a folder below the top of a
