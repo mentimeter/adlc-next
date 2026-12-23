@@ -1,0 +1,1 @@
+{"head":"de45007e97377252bcdcdc7755e09f5fd027b17e","kind":"approved","reason":"The owner approved no new test: the change only moves one existing test into a child process with a hidden global git config. Product code does not change.","schema":"adlc.no-test-proof/1"}
