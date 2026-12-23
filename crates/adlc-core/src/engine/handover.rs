@@ -96,6 +96,14 @@ pub(crate) const REPEAT_CAUSES: [&str; 4] = [
     "check-failed",
 ];
 
+/// Whether a repeat of `cause` at `step` runs the checks again, although the cause is one of
+/// [`REPEAT_CAUSES`]. A failed test at `build` can be a flake or a failure that the run base
+/// has too, so only the rerun rules can tell (contract §7.2, "Rules for `done`: an unchanged
+/// repeat").
+pub(crate) fn reruns_on_repeat(step: &str, cause: &str) -> bool {
+    step == "build" && cause == "test-failed"
+}
+
 /// The most failed tests that a handover names.
 const TESTS_SHOWN: usize = 10;
 /// The most output lines that a handover shows.

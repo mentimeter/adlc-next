@@ -17678,6 +17678,10 @@ the Git-visible working tree and the [local ignored files](#local-ignored-files)
   `handover-<step>` at once. Its text starts with "Nothing changed since the last try". It names the cause and the
   time of the last try, then the default-branch commit and the move sentence of "a repeat after a retry" below.
 - A `done` on a changed checkout runs the checks as usual.
+- A `test-failed` refusal at `build` never repeats: its `done` runs the checks again. A failed test can be a flake or
+  fail on the run base too, so only the rerun rules of §6, "`build`: a failed test command", can tell. A failure after
+  that counts a try, and the stop decision of "the automatic retry" applies. The same holds for "a repeat after a
+  retry" below.
 - An owner's answer clears the saved refusal, so `done` after `retry` runs the checks as usual.
 - `mutation` keeps its progress between calls, so this rule does not apply there.
 - A review fix keeps all its tries, because its last try reverts the fix (§6, "Review: a fix that fails its checks").

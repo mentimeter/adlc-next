@@ -5716,9 +5716,14 @@ fn build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe
     // First build done fails in `keeps_zero` (untouched test broken by the change).
     let first = run.call(&["done"]);
     assert_eq!(first["refusal"]["code"], "not-ready", "{first}");
-    // Second done on unchanged checkout triggers `unchanged-repeat` -> `handover-build`.
-    let repeat = run.call(&["done"]);
-    assert_eq!(repeat["refusal"]["code"], "not-ready", "{repeat}");
+    // A failed test at `build` runs again on a repeat on the same checkout, so no unchanged
+    // repeat asks the owner. The builder reports the failed test instead, and the core asks.
+    let repeat = run.call(&[
+        "done",
+        "--test-report",
+        "`keeps_zero` fails. It is outside the change, and I cannot tell why it fails.",
+    ]);
+    assert_eq!(repeat["waitingFor"], "owner", "{repeat}");
     let packet = run.call(&["next"]);
     let question = &packet["questions"][0];
     assert_eq!(question["id"], "handover-build", "{packet}");
@@ -5760,11 +5765,16 @@ fn build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe
         run.state()
     );
 
-    // Build fails again, opens handover again; now owner chooses `continue`.
+    // Build fails again, and the builder's report opens the handover again; now owner chooses
+    // `continue`.
     let again1 = run.call(&["done"]);
     assert_eq!(again1["refusal"]["code"], "not-ready", "{again1}");
-    let again2 = run.call(&["done"]);
-    assert_eq!(again2["refusal"]["code"], "not-ready", "{again2}");
+    let again2 = run.call(&[
+        "done",
+        "--test-report",
+        "`keeps_zero` still fails. It is outside the change.",
+    ]);
+    assert_eq!(again2["waitingFor"], "owner", "{again2}");
     let continued = run.serve(json!({
         "op": "answer",
         "question": "handover-build",

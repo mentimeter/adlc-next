@@ -1972,6 +1972,12 @@ impl Engine {
             .cause
             .as_deref()
             .filter(|cause| handover::REPEAT_CAUSES.contains(cause))?;
+        // A failed test at `build` can be a flake or fail on the run base too. The checks run
+        // again, so the rerun rules and the stop decision apply (contract §6, "`build`: a
+        // failed test command").
+        if handover::reruns_on_repeat(step, cause) {
+            return None;
+        }
         let run_dir = state::run_dir(&repo.common_dir, &st.run);
         let current = adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))?;
         if facts.tree.as_deref() != Some(current.as_str()) {
@@ -2052,6 +2058,13 @@ impl Engine {
         }
         let run_dir = state::run_dir(&repo.common_dir, &st.run);
         let facts = failure.facts.as_ref()?;
+        if facts
+            .cause
+            .as_deref()
+            .is_some_and(|cause| handover::reruns_on_repeat(step, cause))
+        {
+            return None;
+        }
         let retried = st.retried.as_ref()?;
         if !crate::repeat_failure::repeats(retried, &run_dir, step, facts) {
             return None;
@@ -4985,6 +4998,12 @@ mod tests {
         }
     }
 
+    /// [`fails`], for a failed test command.
+    fn tests_fail(ctx: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause("test-failed");
+        fails(ctx)
+    }
+
     fn needs_setup(_: &CheckCtx) -> Outcome {
         Outcome::Setup {
             message: "Tool `compiler` is missing.".into(),
@@ -5035,7 +5054,7 @@ mod tests {
             u32,
         );
         // (name, step, plan-approval, check, replies, rounds that the core gave)
-        let rows: [Row; 10] = [
+        let rows: [Row; 11] = [
             ("tries-twice", "custom", true, fails, "ddddddddU", 2),
             ("no-approval", "custom", false, fails, "ddddddddU", 2),
             ("design-decision", "custom", true, fails, "dddddBrdddddU", 2),
@@ -5047,6 +5066,16 @@ mod tests {
                 build_fails_and_counts,
                 "dHrH",
                 0,
+            ),
+            // A failed test at `build` runs again on each repeat, so its tries count and the
+            // stop decision gives the rounds.
+            (
+                "test-failed-repeat",
+                "build",
+                true,
+                tests_fail,
+                "ddddddddU",
+                2,
             ),
             ("setup", "custom", true, needs_setup, "ddHrddH", 0),
             ("owner-fix", "custom", true, push_fails, "ddHrddH", 0),
@@ -5298,8 +5327,8 @@ mod tests {
         }
     }
 
-    /// A build whose test command fails at `done`, and that counts those runs in `checks-run`
-    /// of the run folder, outside the checkout.
+    /// A build whose check, which depends only on the checkout, fails at `done`, and that
+    /// counts those runs in `checks-run` of the run folder, outside the checkout.
     fn build_fails_and_counts(ctx: &CheckCtx) -> Outcome {
         let count = ctx.state_dir.join("checks-run");
         if !ctx.on_done {
@@ -5307,7 +5336,7 @@ mod tests {
         }
         let runs = std::fs::read_to_string(&count).map_or(0, |text| text.len());
         std::fs::write(&count, "x".repeat(runs + 1)).unwrap();
-        adlc_packs::trace::cause("test-failed");
+        adlc_packs::trace::cause("check-failed");
         Outcome::NotReady {
             message: "Test command (`./cargo test`) failed with exit code 101.".into(),
             next: "Dispatch the builder to fix every failed check, then call done.".into(),
