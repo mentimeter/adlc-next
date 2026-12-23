@@ -1,0 +1,1 @@
+{"schema":"adlc.unproven-tests/1","step":"build","tree":"ef5e9416684057e1d4300ff1fb22f2ca1e804ef8","files":["crates/adlc-evidence/src/memo.rs"],"commands":["cargo test -p adlc-evidence --offline"]}
