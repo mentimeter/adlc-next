@@ -5433,7 +5433,7 @@ The core records no owner answer for this recovery.
   changing the evidence.
 - An older `not-run-mutation` question with saved evidence stays open. A separate owner question stays open too.
 - On success, the core records a `not-run` mutation statement with the blocker reason, without a mutation pass. The
-  gate stays red until a waiver covers that result (§10). The run report and pull request say mutation did not complete.
+  gate stays red until a waiver covers that result (§10). The run report says mutation did not complete. The pull request says nothing about mutation.
 
 The behavior rows are in [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) and the mutation pack
 tests in [`mutation_tool_error_steps.rs`](../crates/adlc-packs/tests/support/mutation_tool_error_steps.rs).
@@ -5462,7 +5462,7 @@ Then:
   `base-test-failures` evidence entry (§9.2). The record names the run base of the build record and keeps the end of
   the baseline log.
 - It never records a mutation pass. No try is spent, and the run goes on.
-- The ADLC block of the pull request says that mutation did not complete, and why ("`pull-request`: the ADLC block").
+- The run report says that mutation did not complete, and why. The pull request says nothing about mutation.
 
 Any other baseline failure refuses as before ("The failed tests of a step").
 
@@ -8259,12 +8259,10 @@ The guide holds these parts, in this order:
 | Caveat | Source |
 |---|---|
 | A step passed on the exit code of the test command | A statement with `unproven-tests` evidence (§11.1) |
-| A step did not run, with its reason | A `not-run` statement. A mutation tool error is listed only when it is the latest mutation after the base boundary. |
-| An incomplete mutation after a review fix | A latest `not-run` mutation keeps the `fix-review` caveat from saying mutation checked the fix |
+| A step did not run, with its reason | A `not-run` statement. A `mutation` statement is left out: the pull request says nothing about mutation. |
 | A missing capability, as a plain line; an unknown value by its name, with secrets redacted | Each `missingCapabilities` value of the chain |
-| The mutation step ran no mutants | `mutation/totals.json` with no mutant run or carried over; its `nothingToMutate` notice when present |
 | The advisory check checked no package | A passing `advisories.json` with no checked package |
-| The review findings that the run did not fix, by group and id; the explained mutants; the decisions without the owner | The run's records of each |
+| The review findings that the run did not fix, by group and id; the decisions without the owner | The run's records of each |
 | A screenshot is asked for, and no tool takes it | "`pull-request`: screenshots" |
 
 The core reads the template from the run base only, never from the working tree:
@@ -8483,13 +8481,12 @@ report for the rest (see "`pull-request`: artifacts"):
 - The core reads the run record at `HEAD` for the `stats` section (§7.2, "Run stats").
 - Each line shows only when it has a source. A block with no line is left out.
 
-When the latest `build` or `mutation` statement after the base boundary has valid `base-test-failures` evidence (§9.2),
-the block starts with one line for each such step, `build` first (§6, "Tests that fail the same way on the run base"):
+When the latest `build` statement after the base boundary has valid `base-test-failures` evidence (§9.2),
+the block starts with one line for it (§6, "Tests that fail the same way on the run base"):
 
 | Step | The line |
 |---|---|
 | `build` | `` ⚠️ Build failed, only in tests that fail the same way on the run base `<base>`: <tests>. `` Then it says that the core ran the same command there and compared the failures, and that the gate stays red until a fix on the base branch reaches this change. |
-| `mutation` | `` ⚠️ Mutation did not complete: its test command fails without mutants, only in tests that fail the same way on the run base `<base>`: <tests>. `` |
 
 `<base>` is the first 7 characters of the run base commit. `<tests>` names the first 10 failed tests as
 `` `<name>` in `<target>` ``, joined with `, `, then `and N more, listed below` for the others. A folded `<details>`
@@ -8498,20 +8495,18 @@ list under the line names each of the others, up to 200 tests in all. Past that,
 compacts the footer. A later result of the step or a base move removes the line.
 
 These lines are not follow-ups: a follow-up is a review finding below the autofix level, and the follow-ups list holds
-only those. A failed check stays with the other check lines of the block, as the mutation tool-error line does.
+only those. A failed check stays with the other check lines of the block.
 `base_failure_rows` in [`statements.rs`](../crates/adlc-core/src/statements.rs) pins the lines.
 
-When the latest `build` or `mutation` statement after the base boundary has valid `build-failure-continued` evidence
-(§9.2), the block also adds one line for each such step (§6, "Build failure: fix or continue"):
+When the latest `build` statement after the base boundary has valid `build-failure-continued` evidence
+(§9.2), the block also adds one line for it (§6, "Build failure: fix or continue"):
 
 | Step | The line |
 |---|---|
 | `build` | `` ⚠️ Build failed …; the owner chose `continue` to run the remaining safe phases. `` Says that build did not pass and that the gate stays red until the failure is fixed. |
-| `mutation` | `` ⚠️ Mutation did not complete: step `build` failed on this tree and continued with its failure recorded (`build-failure-continued`). Mutation is incomplete, not passed. `` |
 
-When the latest mutation has valid tool-error evidence (§9.2) or an ordinary `not-run` result, a line after them, or
-else the first line, says `⚠️ Mutation did not complete:` and its reason. The core keeps this line visible when it
-compacts the footer. A later mutation result or a base move removes the line. The author's text stays unchanged.
+The block and the description say nothing about mutation: no line for a mutation that did not complete, a mutation
+that was off, or a mutation with nothing to test. The run report and the gate still do (§10).
 
 The next line is the follow-ups part: the follow-ups list of "`pull-request`: the follow-up sections". Its form
 depends on whether the run report is published for the certified commit:

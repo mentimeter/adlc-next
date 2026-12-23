@@ -486,7 +486,7 @@ impl Report {
             report.steps.push((statement.predicate.step, result.into()));
         }
         report.heavy_load = crate::run_stats::heavy_load(dir);
-        report.mutation_notice = super::guide::check_caveats(top, dir, run)
+        report.mutation_notice = super::guide::check_caveats(top, dir, run, true)
             .into_iter()
             .find(|line| line.starts_with(NOTHING_TO_TEST));
         report.findings = crate::review_findings::groups(dir);
