@@ -217,7 +217,7 @@ pub(crate) fn title_pattern(config: Option<&Value>) -> Result<Option<String>, Re
 }
 
 /// A plain line for each `missingCapabilities` value that the core knows.
-fn capability_line(value: &str, mutation_incomplete: bool) -> String {
+fn capability_line(value: &str, mutation_incomplete: bool, mention_mutation: bool) -> String {
     let text = match value {
         "reviewer-other-family" => {
             "A reviewer used the builder's model family, or its model is unknown."
@@ -233,6 +233,9 @@ fn capability_line(value: &str, mutation_incomplete: bool) -> String {
         }
         "reviewer-model-proof" => {
             "A reviewer answer came through the harness route. The core cannot prove which model wrote it."
+        }
+        "fix-review" if !mention_mutation => {
+            "A fixer changed code after the last reviewer round. No reviewer read the fix."
         }
         "fix-review" if mutation_incomplete => {
             "A fixer changed code after the last reviewer round. No reviewer read the fix. Build and static checks ran; mutation did not complete."
@@ -252,19 +255,14 @@ fn capability_line(value: &str, mutation_incomplete: bool) -> String {
 
 /// The caveats that the run recorded, one plain line each.
 pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&str>) -> Vec<String> {
-    let mut lines = check_caveats(top, dir, run);
+    // The description says nothing about mutation, so its caveats leave that out.
+    let mut lines = check_caveats(top, dir, run, false);
     let ids = crate::review_findings::ids(dir);
     if !ids.is_empty() {
         lines.push(format!(
             "Review did not fix these findings: {}. The core lists them in the description, in its own sections. Do not list them yourself.",
             ids.join(", ")
         ));
-    }
-    if let Some(explained) = crate::mutation_explanations::sentence(
-        dir,
-        "These mutants survived; the run explained them and did not kill them with a test:",
-    ) {
-        lines.push(explained);
     }
     if let Some(caveat) = screenshot(top, dir, run)
         .ok()
@@ -297,8 +295,15 @@ fn plain_reason(reason: &str) -> String {
 }
 
 /// The caveats of the run's checks: steps that passed without proof or did not run, missing
-/// capabilities, and a mutation step or advisory check that checked nothing.
-pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
+/// capabilities, and a mutation step or advisory check that checked nothing. With
+/// `mention_mutation` false, no line says anything about mutation: the pull request description
+/// never does. The run report asks with `mention_mutation` true.
+pub(crate) fn check_caveats(
+    top: &Path,
+    dir: &Path,
+    run: &str,
+    mention_mutation: bool,
+) -> Vec<String> {
     let mut lines = Vec::new();
     let mut capabilities: Vec<String> = Vec::new();
     let statements: Vec<adlc_evidence::Statement> = adlc_evidence::read_chain(top, run)
@@ -340,6 +345,7 @@ pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
                 adlc_evidence::StepResult::NotRun { reason } if reason == adlc_evidence::MUTATION_OFF_REASON);
         if let adlc_evidence::StepResult::NotRun { reason } = &statement.predicate.result
             && !off
+            && (mention_mutation || step != "mutation")
             && (step != "mutation" || latest_mutation.is_some_and(|(latest, _)| latest == index))
         {
             let result = if step == "mutation" {
@@ -358,11 +364,14 @@ pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
     lines.extend(
         capabilities
             .iter()
-            .map(|value| capability_line(value, mutation_incomplete)),
+            .map(|value| capability_line(value, mutation_incomplete, mention_mutation)),
     );
     // The one line of a run with mutation off (contract §6, "Mutation: preview").
-    lines.extend(crate::statements::mutation_off_line(top, dir, run));
-    if !mutation_incomplete
+    if mention_mutation {
+        lines.extend(crate::statements::mutation_off_line(top, dir, run));
+    }
+    if mention_mutation
+        && !mutation_incomplete
         && let Some(totals) = adlc_packs::mutation::totals(dir)
         && totals["run"] == 0
         && totals["carriedOver"] == 0
@@ -598,22 +607,11 @@ pub(crate) fn body_with_footer(
 
     let groups = crate::review_findings::grouped(dir);
     let stats = crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run));
-    // A step that failed only in tests that fail the same way on the run base, and a mutation
-    // that did not complete (contract §6, "Tests that fail the same way on the run base", and
-    // "Mutation: confirmed tool errors"). The lines stay when the footer compacts.
+    // A build that failed only in tests that fail the same way on the run base, and a build
+    // failure that the owner continued (contract §6). The lines stay when the footer compacts.
+    // The pull request says nothing about mutation, so no mutation line goes here.
     let mut incomplete = crate::statements::base_failure_lines(top, run);
     incomplete.extend(crate::statements::continued_failure_lines(top, run));
-    if crate::statements::current_mutation_tool_error(top, run).is_some() {
-        incomplete.push(format!(
-            "⚠️ Mutation did not complete: {}",
-            adlc_evidence::MUTATION_TOOL_ERROR_REASON
-        ));
-    } else if let Some(reason) = crate::statements::current_mutation_incomplete(top, run) {
-        incomplete.push(format!(
-            "⚠️ Mutation did not complete: {}",
-            plain_reason(&reason)
-        ));
-    }
     // Each leader answer, in the core's own block, so no author text can drop it (contract
     // §12, "Leader answers"). The line stays when the footer compacts.
     if let Some(line) = leader_decisions_line(dir) {
@@ -1144,6 +1142,7 @@ mod tests {
                     test_first: None,
                     boundary: moved.clone(),
                     frozen: vec![],
+                    no_test_proof: false,
                     commits: vec![ReplayedCommit {
                         from: old_head.clone(),
                         to: moved,
@@ -1200,7 +1199,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            let caveats = check_caveats(&repo, &dir, run);
+            let caveats = check_caveats(&repo, &dir, run, true);
             let report = super::super::run_report::Report::read(
                 &repo,
                 &dir,
@@ -1313,10 +1312,30 @@ mod tests {
                 Err(refusal) => problems.push(format!("{name}: unexpected refusal {refusal:?}")),
                 Ok(_) => {
                     let body = std::fs::read_to_string(&path).unwrap();
+                    // The core's footer never says anything about mutation, and neither do
+                    // the caveats that the author reads.
+                    let footer = body
+                        .find(super::super::follow_ups::FOOTER_START)
+                        .map_or("", |at| &body[at..]);
+                    let lower_footer = footer.to_lowercase();
+                    if lower_footer.contains("mutation") || lower_footer.contains("mutant") {
+                        problems.push(format!("{name}: the footer mentions mutation: {footer}"));
+                    }
+                    let author_caveats = super::caveats(&repo, &dir, run, None);
+                    if author_caveats.iter().any(|line| {
+                        let lower = line.to_lowercase();
+                        lower.contains("mutation") || lower.contains("mutant")
+                    }) {
+                        problems.push(format!(
+                            "{name}: a caveat mentions mutation: {author_caveats:?}"
+                        ));
+                    }
                     if name == "current tool error" {
-                        let status = body.find("⚠️ Mutation did not complete:").unwrap();
                         let finding = body.find("- **R1**").unwrap();
-                        assert!(status < finding, "{name}: {body}");
+                        assert!(
+                            body.find("## 🧭 ADLC").is_some_and(|at| at < finding),
+                            "{name}: {body}"
+                        );
                         assert!(!author.contains("R1"), "{name}: {author}");
                     }
                     let positions: Vec<_> = ["## Why", "## Testing", "## Unknowns"]
@@ -1325,47 +1344,6 @@ mod tests {
                         .collect();
                     assert!(positions.iter().all(Option::is_some), "{name}: {body}");
                     assert!(positions.windows(2).all(|p| p[0] < p[1]), "{name}: {body}");
-                    let lower = body.to_lowercase();
-                    if author_caveat == "completed" {
-                        let words = lower.replace('`', "");
-                        if words.contains("mutation did not run")
-                            || words.contains("mutation was not run")
-                            || words.contains("mutation not run")
-                        {
-                            problems.push(format!("{name}: misleading body: {body}"));
-                        }
-                    }
-                    if later == "none" {
-                        if !body.contains(MUTATION_TOOL_ERROR_REASON)
-                            || !(lower.contains("mutation did not complete")
-                                || lower.contains("mutation is incomplete")
-                                || lower.contains("mutation was incomplete"))
-                            || lower.contains("mutation passed")
-                        {
-                            problems.push(format!(
-                                "{name}: current incomplete result missing or contradicted: {body}"
-                            ));
-                        }
-                    } else {
-                        for line in body.lines() {
-                            let lower = line.to_lowercase();
-                            let current_ordinary = later == "ordinary"
-                                && line.contains("Code uses a changed test file.");
-                            if (line.contains(MUTATION_TOOL_ERROR_REASON)
-                                || lower.contains("mutation did not complete")
-                                || lower.contains("mutation is incomplete"))
-                                && !current_ordinary
-                                && !["earlier", "previous", "prior", "historical"]
-                                    .iter()
-                                    .any(|word| lower.contains(word))
-                            {
-                                problems.push(format!("{name}: old error looks current: {body}"));
-                            }
-                        }
-                        if later == "ordinary" && !body.contains("Code uses a changed test file.") {
-                            problems.push(format!("{name}: incomplete result missing: {body}"));
-                        }
-                    }
                 }
             }
         }
@@ -1442,7 +1420,6 @@ mod tests {
         let caveats = caveats(&repo, &dir, "T-1", Some("D1: CSV, by the policy"));
         for wanted in [
             NOT_VERIFIED,
-            "ran no mutants",
             "checked no package",
             "Decided without the owner, by the human gate policy, an away answer or a leader chat: D1: CSV, by the policy.",
             "declares no screenshot tool, so the run took none. A reviewer attaches it.",
@@ -1453,6 +1430,18 @@ mod tests {
                 "{wanted}: {caveats:?}"
             );
         }
+        // The description says nothing about mutation. The run report still does.
+        assert!(
+            !caveats
+                .iter()
+                .any(|line| line.to_lowercase().contains("mutant")),
+            "{caveats:?}"
+        );
+        assert!(
+            check_caveats(&repo, &dir, "T-1", true)
+                .iter()
+                .any(|line| line.contains("ran no mutants"))
+        );
         for (value, mutation_incomplete, line) in [
             (
                 "second-opinion-third-family",
@@ -1475,7 +1464,7 @@ mod tests {
                 "Missing capability `fix-review`: A fixer changed code after the last reviewer round. No reviewer read the fix. Build and static checks ran; mutation did not complete.",
             ),
         ] {
-            assert_eq!(capability_line(value, mutation_incomplete), line);
+            assert_eq!(capability_line(value, mutation_incomplete, true), line);
         }
         let facts = Facts {
             template: PullRequestTemplate {
@@ -1500,7 +1489,7 @@ mod tests {
         for wanted in [
             "- Spec link: https://github.com/example/project/blob/aaa/x\n",
             "is `^fix`",
-            "- The mutation step ran no mutants",
+            "- The advisory check checked no package",
             "Review did not fix these findings: R1.",
             "````markdown\n## Why\n\n```md\nfenced\n```\n````\n",
             "\n> Lead with the user\n",

@@ -241,7 +241,10 @@ pub(crate) fn git_read_raw(top: &Path, args: &[&str]) -> Result<Output, Refusal>
         .env("GIT_WORK_TREE", top)
         .args(args)
         .stdin(Stdio::null());
-    adlc_evidence::git_output(&mut command, &[]).map_err(|e| cannot_run(top, args, &e))
+    // A read that names its objects by full id runs once per request.
+    adlc_evidence::reuse_object_git(top, args, || {
+        adlc_evidence::git_output(&mut command, &[]).map_err(|e| cannot_run(top, args, &e))
+    })
 }
 
 /// Like `git`, retain the caller's git environment, with stdin and raw exit status.

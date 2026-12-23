@@ -655,7 +655,24 @@ fn run_time_path_cases() {
         ),
         ("fixtures/orders.csv", "id\n1\n"),
         ("templates/page.html", "<p>page</p>\n"),
+        (
+            "app/cart/total.test.ts",
+            "import { total } from \"./total.ts\";\n",
+        ),
+        ("app/cart/total.ts", "export const total = 1;\n"),
+        ("app/shop/total.ts", "export const total = 1;\n"),
+        ("data/invoice.json", "{}\n"),
     ] {
+        std::fs::create_dir_all(s.top.join(path).parent().unwrap()).unwrap();
+        std::fs::write(s.top.join(path), text).unwrap();
+    }
+    // A test file over the read limit of the scan, which names a data file.
+    {
+        let path = "web/big.test.ts";
+        let text = format!(
+            "const NAME = \"invoice.json\";\n{}\n",
+            "/".repeat(2 * 1024 * 1024)
+        );
         std::fs::create_dir_all(s.top.join(path).parent().unwrap()).unwrap();
         std::fs::write(s.top.join(path), text).unwrap();
     }
@@ -677,43 +694,95 @@ fn run_time_path_cases() {
     support::commit(&s.top);
     let mut ctx = s.ctx();
     ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+    // Each row: a name, the edit, another command of the plan, the commands that run, the
+    // tests that the record names as missed, and whether it marks the scan incomplete.
     type Row<'a> = (
         &'a str,
         Option<(&'a str, &'a str)>,
+        Option<&'a str>,
         &'a [&'a str],
         &'a [&'a str],
+        bool,
     );
-    let rows: [Row; 5] = [
-        ("no run-time reference", None, &["test --test new"], &[]),
+    let rows: [Row; 8] = [
+        (
+            "no run-time reference",
+            None,
+            None,
+            &["test --test new"],
+            &[],
+            false,
+        ),
         (
             "rust: a fixture read with std::fs",
             Some(("fixtures/orders.csv", "id\n2\n")),
+            None,
             &["test --test new", "test --test data"],
             &[],
+            false,
         ),
         (
             "rust: an inline module that reads a folder",
             Some(("templates/page.html", "<p>new page</p>\n")),
+            None,
             &["test --test new"],
             &["src/loader.rs"],
+            false,
         ),
         (
             "ts: a fixture read with fs",
             Some(("web/reports/monthly.json", "{\"total\": 1}\n")),
+            None,
             &["test --test new", "vitest run web/report.test.ts"],
             &[],
+            false,
         ),
         (
             "ts: a dynamic import under a command that the pack cannot narrow",
             Some(("legacy/plugins/csv.js", "export default 2;\n")),
+            None,
             &["test --test new"],
             &["legacy/plugins.test.js"],
+            false,
+        ),
+        (
+            "ts: an import of a file of the same name in another folder",
+            Some(("app/shop/total.ts", "export const total = 2;\n")),
+            None,
+            &["test --test new"],
+            &[],
+            false,
+        ),
+        (
+            "a test over the read limit that no command runs",
+            Some(("data/invoice.json", "{\"total\": 2}\n")),
+            None,
+            &["test --test new"],
+            &[],
+            true,
+        ),
+        (
+            "a test over the read limit that a command runs",
+            Some(("data/invoice.json", "{\"total\": 2}\n")),
+            Some("./npx vitest run web/"),
+            &["test --test new", "vitest run web/"],
+            &[],
+            false,
         ),
     ];
-    for (name, edit, runs, missed) in rows {
+    for (name, edit, extra, runs, missed, incomplete) in rows {
         support::git(
             &s.top,
-            &["checkout", "--", "fixtures", "templates", "web", "legacy"],
+            &[
+                "checkout",
+                "--",
+                "fixtures",
+                "templates",
+                "web",
+                "legacy",
+                "data",
+                "app",
+            ],
         );
         if let Some((path, text)) = edit {
             std::fs::write(s.top.join(path), text).unwrap();
@@ -721,7 +790,7 @@ fn run_time_path_cases() {
         let tree = adlc_evidence::subject(&s.top, "HEAD", None)
             .unwrap()
             .git_tree;
-        let plan = Plan {
+        let mut plan = Plan {
             tree: tree.clone(),
             commands: vec![PlannedCommand {
                 command: "./cargo test --test new".into(),
@@ -733,6 +802,13 @@ fn run_time_path_cases() {
             }],
             uncertainty: None,
         };
+        if let Some(extra) = extra {
+            plan.commands.push(PlannedCommand {
+                command: extra.into(),
+                reason: "The web tests".into(),
+                tests: Vec::new(),
+            });
+        }
         let _ = std::fs::remove_file(s.top.join(".git/runs"));
         assert_eq!(steps::build_selected(&ctx, &plan), Verdict::Pass, "{name}");
         assert_eq!(
@@ -751,7 +827,7 @@ fn run_time_path_cases() {
             runs.len(),
             "{name}"
         );
-        if runs.len() > 1 {
+        if runs.len() > 1 && extra.is_none() {
             assert_eq!(
                 record["commands"][1]["reason"],
                 "a test that may reach a changed file through a path built at run time",
@@ -767,9 +843,12 @@ fn run_time_path_cases() {
         assert_eq!(named, missed, "{name}");
         assert_eq!(
             record["runTimePathGaps"].is_null(),
-            missed.is_empty(),
+            missed.is_empty() && !incomplete,
             "{name}"
         );
+        if incomplete {
+            assert_eq!(record["runTimePathGaps"]["capReached"], true, "{name}");
+        }
     }
 }
 
@@ -4049,6 +4128,7 @@ fn standalone_module_failure_cases() {
             shared: false,
             expected: "unknown",
         },
+        // A module that another module uses gives its kind to the tests of that module.
         Row {
             label: "shared module",
             target: "-p shipping --test it",
@@ -4056,7 +4136,27 @@ fn standalone_module_failure_cases() {
             failed_count: 1,
             frozen: false,
             shared: true,
-            expected: "unknown",
+            expected: "changed",
+        },
+        // A module that uses neither keeps the kind of its target.
+        Row {
+            label: "shared module, other module fails",
+            target: "-p shipping --test it",
+            names: &["other::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: true,
+            expected: "untouched",
+        },
+        // A module that uses a user of the module is a user too.
+        Row {
+            label: "shared module, used through another module",
+            target: "-p shipping --test it",
+            names: &["other::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: true,
+            expected: "changed",
         },
         Row {
             label: "same-named source module",
@@ -4151,9 +4251,22 @@ fn standalone_module_failure_cases() {
         std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
         let main = if row.label == "nested declaration" {
             "mod inner {\nmod foo;\n}\nmod sibling;\n"
+        } else if row.shared {
+            "mod foo;\nmod other;\nmod sibling;\n"
         } else {
             "mod foo;\nmod sibling;\n"
         };
+        if row.shared {
+            std::fs::write(
+                s.top.join("tests/it/other.rs"),
+                if row.label.contains("through another module") {
+                    "use crate::sibling;\n#[test]\nfn broken() {}\n"
+                } else {
+                    "#[test]\nfn broken() {}\n"
+                },
+            )
+            .unwrap();
+        }
         std::fs::write(s.top.join("tests/it/main.rs"), main).unwrap();
         if row.label == "explicit target" {
             let path = s.top.join("Cargo.toml");

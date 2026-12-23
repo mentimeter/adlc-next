@@ -1,6 +1,9 @@
 //! The guard and the switched copy of mutation (contract section 8, "Writes outside the
 //! worktree"). The copy lives in a folder outside the worktree whose `owner.json` names its
 //! checkout. Only the copy of the guarded checkout is closed to agent writes.
+//!
+//! The guard runs these cases on Unix only, so the whole module is Unix only.
+#![cfg(unix)]
 
 use adlc_paths::conformance::tool_before_reply;
 use serde_json::{Value, json};
@@ -32,7 +35,6 @@ fn from_home(path: &Path) -> String {
 }
 
 /// Each row: the case, the request, and whether the guard allows it.
-#[cfg(unix)]
 #[test]
 fn only_the_switched_copy_of_the_guarded_checkout_is_closed_to_writes() {
     let scratch = adlc_conformance::fixture::Scratch::temp("switched-copy-guard");

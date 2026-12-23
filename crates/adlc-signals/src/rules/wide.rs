@@ -27,6 +27,23 @@ pub fn wide_counts(
     is_test: &dyn Fn(&str) -> bool,
     manifests: Option<&BTreeSet<String>>,
 ) -> WideCounts {
+    counts(diff, repo, is_test, manifests, false)
+}
+
+/// Count the diff as [`wide_counts`] does, but count a move as one changed file, for
+/// `wide-change-deep`. A move is a rename whose old and new paths both count; its lines are
+/// the lines that differ between the two sides, as in a modified file.
+fn deep_counts(diff: &Diff, repo: &RepoRules, is_test: &dyn Fn(&str) -> bool) -> WideCounts {
+    counts(diff, repo, is_test, None, true)
+}
+
+fn counts(
+    diff: &Diff,
+    repo: &RepoRules,
+    is_test: &dyn Fn(&str) -> bool,
+    manifests: Option<&BTreeSet<String>>,
+    fold_moves: bool,
+) -> WideCounts {
     let mut files = 0u64;
     let mut lines = 0u64;
     let mut modules = BTreeSet::new();
@@ -49,8 +66,14 @@ pub fn wide_counts(
             let mut new = file.clone();
             new.status = Status::Added;
             new.old = None;
-            add(&old);
-            add(&new);
+            if fold_moves && counted(&old, repo, is_test) && counted(&new, repo, is_test) {
+                let mut moved = file.clone();
+                moved.status = Status::Modified;
+                add(&moved);
+            } else {
+                add(&old);
+                add(&new);
+            }
         } else {
             add(file);
         }
@@ -175,9 +198,11 @@ pub fn wide_signals(
             format!("The change has {}", over.join(", ")),
         ));
     }
+    // A move is mechanical, so it counts once toward the deep level (contract §5, "`wide-change`").
+    let deep = deep_counts(diff, repo, is_test);
     let deep = [
-        ("changed lines", counts.lines, 2_000),
-        ("files", counts.files, 40),
+        ("changed lines", deep.lines, 2_000),
+        ("files", deep.files, 40),
     ]
     .into_iter()
     .filter(|(_, count, limit)| count > limit)

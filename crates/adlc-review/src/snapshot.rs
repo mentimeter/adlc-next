@@ -76,6 +76,13 @@ pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String> {
     String::from_utf8(read(top, args)?)
         .map_err(|_| "Review input is not UTF-8. Use UTF-8 paths and text and retry done.".into())
 }
+/// The git folder of the checkout at `top`. A request does not move it, so it is read once per
+/// request ([`adlc_evidence::reuse_layout_read`]).
+fn git_dir(top: &Path) -> Result<String> {
+    adlc_evidence::reuse_layout_read(top, "absolute-git-dir", || {
+        text(top, &["rev-parse", "--absolute-git-dir"])
+    })
+}
 pub(crate) fn object(id: &str) -> Result<()> {
     if !adlc_evidence::object_id(id) {
         return Err("Invalid review tree id. Restore the run base and retry done.".into());
@@ -90,7 +97,7 @@ pub fn tree(top: &Path) -> Result<String> {
 /// (such as files hidden only by `core.excludesFile` or an untracked `.gitignore`).
 pub fn tree_in(top: &Path, run_dir: Option<&Path>) -> Result<String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let git_dir = text(top, &["rev-parse", "--absolute-git-dir"])?;
+    let git_dir = git_dir(top)?;
     let index = Path::new(git_dir.trim()).join(format!(
         "review-index-{}-{}",
         std::process::id(),
@@ -213,7 +220,7 @@ impl Plain {
     pub(crate) fn open(top: &Path) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         const PREPARE: &str = "Cannot prepare the review diff. Check that the git folder is writable, then retry done.";
-        let git_dir = text(top, &["rev-parse", "--absolute-git-dir"])?;
+        let git_dir = git_dir(top)?;
         let objects = text(
             top,
             &[

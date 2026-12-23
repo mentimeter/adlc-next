@@ -1528,6 +1528,13 @@ pub(crate) struct Publisher {
     trusted: TrustedProgram,
     default_ssh: bool,
     hooks: std::collections::BTreeSet<String>,
+    /// The answers of `git remote get-url`, for each argument list. A publisher is a config
+    /// snapshot for one read phase ([`crate::memo::publisher`]), and the core writes no
+    /// remote config, so the URLs stay true while the publisher lives.
+    urls: std::cell::RefCell<std::collections::HashMap<Vec<String>, String>>,
+    /// The hook keys of each local destination that [`Self::pack`] scanned. Like `urls`,
+    /// they last as long as the publisher. A failed scan is not kept.
+    destination_hooks: std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>>,
 }
 
 impl Publisher {
@@ -1561,6 +1568,8 @@ impl Publisher {
             trusted,
             default_ssh,
             hooks,
+            urls: Default::default(),
+            destination_hooks: Default::default(),
         })
     }
 
@@ -1578,26 +1587,38 @@ impl Publisher {
     pub(crate) fn pack(&self, pack: &str, destinations: &str) -> Result<String, Error> {
         let mut hooks = self.hooks.clone();
         for destination in destinations.lines().filter(|url| local_url(url)) {
-            let mut command = publish_base(&self.repo, &self.trusted).0;
-            command.arg("-C").arg(local_path(destination)?).args([
-                "config",
-                "--includes",
-                "--null",
-                "--name-only",
-                "--get-regexp",
-                "^hook\\..*\\.(command|event)$",
-            ]);
-            let output = crate::git_output(&mut command, &[]);
-            // Missing or invalid destinations still get git's normal transport error.
-            let Ok(output) = output else { continue };
-            if !output.status.success() {
-                continue;
-            }
-            for key in output
-                .stdout
-                .split(|b| *b == 0)
-                .filter(|key| !key.is_empty())
-            {
+            let kept = self.destination_hooks.borrow().get(destination).cloned();
+            let stdout = match kept {
+                Some(stdout) => stdout,
+                None => {
+                    let mut command = publish_base(&self.repo, &self.trusted).0;
+                    command.arg("-C").arg(local_path(destination)?).args([
+                        "config",
+                        "--includes",
+                        "--null",
+                        "--name-only",
+                        "--get-regexp",
+                        "^hook\\..*\\.(command|event)$",
+                    ]);
+                    let output = crate::git_output(&mut command, &[]);
+                    // Missing or invalid destinations still get git's normal transport error.
+                    let Ok(output) = output else { continue };
+                    // Git exits 1 when no key matches: the destination has no hook keys.
+                    if output.status.code() == Some(1) {
+                        self.destination_hooks
+                            .borrow_mut()
+                            .insert(destination.to_string(), Vec::new());
+                    }
+                    if !output.status.success() {
+                        continue;
+                    }
+                    self.destination_hooks
+                        .borrow_mut()
+                        .insert(destination.to_string(), output.stdout.clone());
+                    output.stdout
+                }
+            };
+            for key in stdout.split(|b| *b == 0).filter(|key| !key.is_empty()) {
                 let key = std::str::from_utf8(key).map_err(|_| {
                     Error::new(
                         "Cannot quote a non-UTF-8 destination hook key.",
@@ -1658,6 +1679,19 @@ impl Publisher {
     }
 
     pub(crate) fn text(&self, args: &[&str]) -> Result<String, Error> {
+        if !matches!(args, ["remote", "get-url", ..]) {
+            return self.run_text(args);
+        }
+        let key: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        if let Some(kept) = self.urls.borrow().get(&key) {
+            return Ok(kept.clone());
+        }
+        let text = self.run_text(args)?;
+        self.urls.borrow_mut().insert(key, text.clone());
+        Ok(text)
+    }
+
+    fn run_text(&self, args: &[&str]) -> Result<String, Error> {
         let mut command = self.command();
         command.args(args);
         let output = if matches!(args.first(), Some(&"remote" | &"symbolic-ref")) {
@@ -1718,6 +1752,42 @@ mod bundled_tests {
             assert!(Publisher::new(&repo.0).is_err());
         });
         assert!(Publisher::new(&repo.0).is_err());
+    }
+
+    /// A publisher keeps the remote URLs and the hook keys of each local destination for one
+    /// read phase. Another process's change shows after a check boundary and in a new request.
+    #[test]
+    fn remote_urls_and_destination_hooks_last_one_read_phase() {
+        let repo = fixture::Repo::new();
+        let first = fixture::Repo::new();
+        let second = fixture::Repo::new();
+        let first_url = first.0.to_str().unwrap();
+        let second_url = second.0.to_str().unwrap();
+        fixture::git(&repo.0, &["remote", "add", "origin", first_url]);
+        let urls = ["remote", "get-url", "--push", "--all", "origin"];
+        let pack = |publisher: &Publisher| publisher.pack("receive-pack", first_url).unwrap();
+        let (kept_url, kept_pack) = crate::reuse_object_reads(|| {
+            let publisher = Publisher::new(&repo.0).unwrap();
+            let url = publisher.text(&urls).unwrap();
+            let packed = pack(&publisher);
+            fixture::git(&repo.0, &["remote", "set-url", "origin", second_url]);
+            fixture::git(&first.0, &["config", "hook.synthetic.event", "pre-receive"]);
+            assert_eq!(publisher.text(&urls).unwrap(), url, "one read phase");
+            assert_eq!(pack(&publisher), packed, "one read phase");
+            crate::reset_request_reads();
+            let publisher = Publisher::new(&repo.0).unwrap();
+            assert_eq!(publisher.text(&urls).unwrap(), second_url, "check boundary");
+            assert_ne!(pack(&publisher), packed, "check boundary");
+            (url, packed)
+        });
+        assert_eq!(kept_url, first_url);
+        fixture::git(&repo.0, &["remote", "set-url", "origin", first_url]);
+        fixture::git(&first.0, &["config", "--unset", "hook.synthetic.event"]);
+        crate::reuse_object_reads(|| {
+            let publisher = Publisher::new(&repo.0).unwrap();
+            assert_eq!(publisher.text(&urls).unwrap(), first_url, "new request");
+            assert_eq!(pack(&publisher), kept_pack, "new request");
+        });
     }
 
     #[test]

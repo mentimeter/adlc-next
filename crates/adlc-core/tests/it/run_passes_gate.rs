@@ -9643,12 +9643,13 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
     }
     // A scoped test command that only the newer base's config names.
     const NEWER: &str = "cargo test --offline --quiet";
-    // Each case starts from one of two run states, built once: test-first before its first
-    // pass, and build with the build work committed.
+    // Each case starts from one of three run states, built once: test-first before its first
+    // pass, build with the build work committed, and mutation after the checks of build.
     let mut run = move_at_test_first();
     let at_test_first = Snapshot::take(&run);
     build_after_test_first(&run);
     let at_build = Snapshot::take(&run);
+    let mut at_mutation = None;
     let base = run.base.clone();
     // (case, open step at the move, whether main changes the config)
     for (name, open, config) in [
@@ -9658,28 +9659,31 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
         ("at review", "review", false),
         ("at test-first, with no pass", "test-first", false),
     ] {
-        if open == "test-first" {
-            at_test_first.restore(&run);
-        } else {
-            at_build.restore(&run);
+        match open {
+            "test-first" => at_test_first.restore(&run),
+            "review" => {
+                let at_mutation: &Snapshot = at_mutation
+                    .as_ref()
+                    .expect("the case at mutation runs before the case at review");
+                at_mutation.restore(&run);
+                assert_eq!(run.call(&["done"])["step"], "review", "{name}");
+            }
+            _ => at_build.restore(&run),
+        }
+        if open == "mutation" {
+            assert_eq!(run.call(&["done"])["step"], "static-checks", "{name}");
+            assert_eq!(run.call(&["done"])["step"], "mutation", "{name}");
+            at_mutation = Some(Snapshot::take(&run));
         }
         run.base = base.clone();
         moved_run_case(&mut run, name, open, config, NEWER);
     }
 }
 
-/// Moves `run`, at test-first or build, from step `open`. The case ends with `run` back in its
-/// source checkout.
+/// Moves `run` from its open step `open`. The case ends with `run` back in its source checkout.
 fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &str) {
     // Before the first test-first pass, the run has no build work to hold back.
     let holds = open != "test-first";
-    if matches!(open, "mutation" | "review") {
-        assert_eq!(run.call(&["done"])["step"], "static-checks", "{name}");
-        assert_eq!(run.call(&["done"])["step"], "mutation", "{name}");
-    }
-    if open == "review" {
-        assert_eq!(run.call(&["done"])["step"], "review", "{name}");
-    }
     assert_eq!(run.call(&["next"])["step"], open, "{name}");
     let head = run.repo.head();
     let mut upstream = vec![
