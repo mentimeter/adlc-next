@@ -8167,8 +8167,8 @@ owner:
 ```
 
 The URL comes from `pull-request.json` in the run folder. Other sentences of the finished instruction follow the
-message, such as review findings and artifact links. The instruction has no line for mutation that ran with `off`
-(§6, "Mutation: preview").
+message, such as review findings. The instruction names no pull request artifact. It has no line for mutation that ran
+with `off` (§6, "Mutation: preview").
 
 #### The run end: local servers
 
@@ -8961,7 +8961,7 @@ Publishing is best effort, and a refused call never blocks a step:
 
 `pull-request.json` keeps one record per artifact under `artifacts`: `name`, `commit`, `file`, `status` (`published` or
 `saved`), and `number` and `url`, or `reason` and `command`. The log adds a `pull-request-artifact` event for each
-attempt. The finished reply tells the owner each URL, or each reason and command.
+attempt. The finished reply does not name the artifacts.
 
 `adlc-next artifacts [--run ID] [--publish [--yes]]` writes the pages of a run again from its records. Use it to read a page
 before it goes out, or to publish the pages of a run that the host refused earlier. Without `--run`, it takes this

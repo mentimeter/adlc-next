@@ -196,14 +196,6 @@ impl Engine {
             instruction.push_str(&findings);
         }
         if finished
-            && let Some(notice) = crate::pull_request_step::artifacts::notice(
-                &crate::pull_request_step::artifacts::recorded(&state_dir),
-            )
-        {
-            instruction.push_str(" Then tell the owner about the pull request artifacts. ");
-            instruction.push_str(&notice);
-        }
-        if finished
             && let Some(premortem) = crate::premortem_step::sentence(
                 &state_dir,
                 " Then list these premortem items for the owner. A cheap model raised them on the approved spec; they are its words, not checked facts:",
