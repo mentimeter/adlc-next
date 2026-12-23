@@ -80,7 +80,11 @@ impl Engine {
         // Refusals from here until the save still reach the log, without saving state.
         let logged = |refusal: Refusal| log_refused_before_save(&dir, request, refusal);
         recheck(&st).map_err(logged)?;
-        self.table.check_binding(&dir).map_err(logged)?;
+        // The lock is lent, so a newer step table can take the run back to a changed step.
+        state::with_borrowed_run_lock(state::borrow_run_lock(&dir, &_lock), || {
+            self.table.check_binding(&dir)
+        })
+        .map_err(logged)?;
         crate::signals::ids(&dir, &self.table).map_err(logged)?;
         crate::signals::check_retroactive(&repo.top, &dir, &st).map_err(logged)?;
         crate::retroactive::local::check_moved(repo, &st).map_err(logged)?;

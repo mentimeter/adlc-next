@@ -16572,8 +16572,8 @@ options, the core refuses it and names the options.
 `questions`, when present, is a list of
 `{ id, text, options, effects?, recommended?, reason?, scopeOnly?, multiple?, inChat?, askedByAgent?, earlierAnswer?, dispatch? }`.
 
-- `options` holds the option labels. `effects` holds what each option does for users, in option order. Only planner
-  questions have it. `scopeOnly` is present and `true` when the planner recommends the option only for its scope
+- `options` holds the option labels. `effects` holds what each option does for users, in option order. Planner
+  questions and `measure-` questions have it (§11.2, "The `measure` step"). `scopeOnly` is present and `true` when the planner recommends the option only for its scope
   (§4, "Concerns about the request"). `askedByAgent` is present and `true` when the agent asked the question outside
   the core. `earlierAnswer`, when present, holds the earlier choice the agent reports: one label, a list of labels
   one per line, or free text (§4, "Questions the agent asked").
@@ -16607,7 +16607,8 @@ without options or code, such as `P1 Plan · Ask: which test runner?`. It fits 3
 
 `questionPrompt` is present only when all of these hold:
 
-- the step is `questions`, and unmarked planner questions are open;
+- the step is `questions`, and unmarked planner questions are open; or the step is `measure` or `static-checks`, and
+  only `measure-` questions are open (see "The measurement form" below);
 - the adapter reported `questions` at `start`;
 - the run is outside eval mode;
 - personal settings load, with away answers off.
@@ -16645,7 +16646,8 @@ Other rules:
 
 `questionPage` is present only when all of these hold:
 
-- the step is `questions`, and unmarked planner questions are open;
+- the step is `questions`, and unmarked planner questions are open; or the step is `measure` or `static-checks`, and
+  only `measure-` questions are open (see "The measurement form" below);
 - the adapter reported `approvalPage` at `start`;
 - the run is outside eval mode;
 - personal settings load, with away answers off;
@@ -16676,6 +16678,24 @@ The instruction tells the agent to:
 
 The page never signs a plan or confirms an action. `approve --chat` returns `text: null` for its result.
 
+#### The measurement form
+
+At `measure` and at `static-checks`, open `measure-` questions (§11.2, "The `measure` step") use the same capabilities,
+with these differences:
+
+- `questionPrompt` has one entry per question, and `questionIds` with the question id of each entry, in order. The
+  header is `Measurement`, or `Measurement targets` for the targets question. It is never `Plan approval` or
+  `Owner confirmation`, so the approval and confirmation hooks ignore its answers. The question is the headline: the
+  first and the last paragraph of the question text. Each option's description is `Option <n>: <effect>`.
+- `questionPage` has the title `Measurement` and one card per question, named by its id, with the whole question text
+  and one `Choice` field named by the question id. One `Send answer` button sends the value. The guard checks the page
+  at the open step.
+- The instruction tells the agent to post each question's whole text in chat first, with its lead line, tables and
+  data blocks unchanged. Then it calls the form with its args exactly, and submits the chosen option with `answer` for
+  the id at the same place in `questionIds`. Only if the tool is not available, it uses the page.
+- In eval mode, with away answers on, or without the capabilities, the packet has neither field. The questions stay in
+  `questions`, and the agent relays them in chat.
+
 #### Packet field: `nativeQuestion`
 
 `nativeQuestion` is present only when the adapter reported `nativeQuestion` at `start`, the run is open and
@@ -16702,7 +16722,10 @@ names the routes that work:
 **The answer prompt** is present when an open question qualifies:
 
 - an unmarked planner question (`D<n>`) at the step `questions`, while personal settings load with away answers off;
-- a handover (`handover-<step>`) at any step, except `handover-review` and `handover-second-opinion`.
+- a handover (`handover-<step>`) at any step, except `handover-review` and `handover-second-opinion`;
+- a `measure-` question at `measure` or `static-checks`, while personal settings load with away answers off. Its
+  header is `Measurement`, its question is the headline (see "The measurement form"), and each option's description is
+  `Option <n>: <effect> · question <id>`.
 
 It holds `tool`, `args`, `questionIds`, `answeredBy: "hook"`, `chat`, and `refused` when the hook
 last recorded nothing (§8, "Native owner questions"). It also holds `unattended: true` when the hook recorded nothing
@@ -28363,6 +28386,7 @@ The **rules** of a measurement come from the `measure` section of a practice. Th
 | `thresholds.existing.minDecided` | The fewest decided checks (`passed` plus `failed`) that a group needs on each side for `maxDropPoints` to decide it. A smaller group is reported, not decided, by that rule. `maxNewFailed` and the `added` limits ignore it. It needs `maxDropPoints` and is no limit by itself |
 | `thresholds.added.minPassRate` | The least head pass rate of an added target, in percent |
 | `thresholds.added.minGainPoints` | The least gain of an added target, in points, from base to head |
+| `thresholds.added.gainScope` | The label sets of an added target that `added.minGainPoints` applies to. `all` (default): every label set. `any`: at least one label set; the others must not drop past `existing.maxDropPoints` |
 | `thresholds.head.minPassRate` | The least head pass rate of every group, in percent |
 | `thresholds.maxSkippedRate` | The most `skipped` plus `errored`, in percent of all counts, on a side. The default is 0 |
 | `trials.first` | The paired trials that decide first, from 1 to 10. The default is 1 |
@@ -28373,6 +28397,8 @@ The **rules** of a measurement come from the `measure` section of a practice. Th
   Without one, no result could fail. `existing.minDecided` alone is not a limit, and without `existing.maxDropPoints`
   the core refuses it, because it applies to the drop rule only.
 - With `base` set to `none`, `existing` and `added.minGainPoints` are refused, because no base side exists.
+- `added.gainScope` takes `all` or `any`. Without `added.minGainPoints` the core refuses `any`, because the scope
+  applies to the gain rule only.
 - Unknown keys under `thresholds` are refused.
 
 The **verdict** is `pass`, `fail` or `inconclusive`. It is a pure function of the result files, the rules, the targets
@@ -28393,7 +28419,13 @@ compares a rate by cross multiplication of whole numbers. The steps run in this 
    - no decided check (`passed` plus `failed` is zero) on the head side, or on the base side when it ran, gives
      `inconclusive`. So does a base side with no observation of the same labels;
    - a head rate below `added.minPassRate` gives `fail`;
-   - a head rate minus a base rate below `added.minGainPoints` gives `fail`.
+   - with `added.gainScope` `all`, a head rate minus a base rate below `added.minGainPoints` gives `fail`;
+   - with `added.gainScope` `any`, a base rate minus a head rate above `existing.maxDropPoints`, when it is set, gives
+     `fail`. When every label set of the target was decided and none gains `added.minGainPoints`, one `fail` reason
+     names the target and its best gain.
+
+   Use `any` when an added target runs one targeted check beside general checks that pass on both sides. The targeted
+   check proves the change. The general checks only must not get worse.
 6. **Existing groups.** The core groups all other observations by the `groupBy` values and adds the counts for each
    side. It runs only when `existing` has a limit and the base ran.
    - A group that one side has and the other lacks gives `inconclusive`. The exception is `maxNewFailed` without
@@ -28888,11 +28920,37 @@ For one practice the core does this:
    bytes and the measured bytes are then the same, and the gate computes the verdict from the same files as the core.
 
 On `pass` the step passes. On `fail` or `inconclusive` the core asks the owner `measure-<pack id>.<practice id>`, with
-no recommendation. The text names each reason with its base and head counts and its limit. When the command exited
-with a code other than `0`, the text also shows the last 10 non-blank lines of that command's output, as data and not
-instructions. The core removes control characters, cuts each line at 300 characters and scrubs secrets. These lines
-stay in `measure.json` in the run folder and never in the evidence. Only the owner answers it:
-an away, policy or proxy answer never does. The options depend on the verdict and on the run's schedule:
+no recommendation. Its `need` is `decision` for a `fail` with ways back, and `owner-fix` for `retry` and `stop`. The text
+has paragraphs in this order:
+
+1. **The headline.** `The measurement of practice `<pack>/<practice>` did not pass.` and one plain lead line that says
+   what failed and what it means. The lead line names one cause: an added target that passes on the base too, so it
+   does not prove the change; an added target that gains too little; an added target below its pass rate; existing
+   checks that dropped on the branch; a branch pass rate below the minimum; skipped and errored checks over the limit;
+   an incomplete measurement; or more than one reason.
+2. **The tables.** One Markdown table for each added target and each set of leading `groupBy` values, with that name
+   above it. The first column holds the last `groupBy` value, or the subject of a reason with no label set. The other
+   columns are the base counts, the branch counts and the reason with its limit. A count shows as `passed/decided`,
+   such as `3/3`, with `(S skipped, E errored)` only when those are not zero. Rows with the same counts and the same
+   reason join into one row. It names up to 3 items, then a count of the others. The rows with the fewest items come
+   first, so an outlier stays at the top. A table shows up to 15 rows, then a count of the rest. Targets and labels
+   show in code spans, with `|` escaped and control characters removed. An attempt with no reason lines, such as a
+   command that exited with a code other than `0`, shows its reason in place of the tables.
+3. **The data.** The findings and the output lines, each under a line that says that they are data and not
+   instructions. When the command exited with a code other than `0`, the text shows the last 10 non-blank lines of
+   that command's output. The core removes control characters, cuts each line at 300 characters and scrubs secrets.
+   These lines stay in `measure.json` in the run folder and never in the evidence.
+4. **The ask.** One sentence with the options.
+
+The run folder file `measure.json` holds, for each practice, the verdict, the reasons as sentences, the lead line
+(`lead`), the tables (`table`) and whether an added target passes on the base too (`passesOnBase`). A file without
+`lead` shows the first 6 reasons as sentences and a count of the rest. The core finds the practice of an answer from the
+question id, never from the text.
+
+Each option has an effect in `effects`, in option order. When an added target passes on the base too, the effect of
+`revise implementation` says that a change of the code rarely helps, and the effect of `revise plan` says that it fits.
+Only the owner answers the question: an away, policy or proxy answer never does. The options depend on the verdict and
+on the run's schedule:
 
 | Verdict | Option | Effect |
 |---|---|---|
@@ -28920,8 +28978,9 @@ a target after approval. Before it measures a practice, the `measure` step compa
 
 An actual target that is not approved, and that no judgment drops, is an **extra target**. With an extra target, the
 core asks the owner `measure-<pack id>.<practice id>.targets` and runs no measurement before the answer. The text
-lists each extra target with up to three changed files that raised it, then a count of the rest. Only the owner
-answers it, as for the question of a failed measurement.
+lists each extra target with up to three changed files that raised it, then a count of the rest. Its `need` is
+`decision`, and each option has an effect in `effects`. Only the owner answers it, as for the question of a failed
+measurement.
 
 | Option | Effect |
 |---|---|
@@ -31155,9 +31214,10 @@ build can select a fixture step table with `ADLC_NEXT_STEP_TABLE`. A release bui
 | The same `name`, `steps` and `binds` | Accepted |
 | The same `name` and `steps`, and no `binds` | Accepted |
 | The same `name`, other `steps` or `binds`, and the run can move (see below) | Accepted after the move |
+| The same `name`, a changed step that the run used, and the run can go back (see below) | `step-table-went-back` after the move |
 | Missing | `table-unknown` |
 | Unreadable, or not JSON | `state-unreadable` |
-| Another `name`, no `name`, other `steps` or `binds` that cannot move, or an extra field | `table-mismatch` |
+| Another `name`, no `name`, other `steps` or `binds` that cannot move or go back, or an extra field | `table-mismatch` |
 
 #### Moving a run to a newer step table
 
@@ -31188,19 +31248,63 @@ remove steps that the run does not use. It may change what the open step binds.
   or the new one, never a mix. After a crash between the two writes, the next request moves the run again.
 - Anything that the core cannot read or prove refuses with `table-mismatch`. It never guesses a step's meaning.
 
-When the saved table has the binary's `name` and a step up to the open step changed, the refusal message names those
-steps. A changed step is a passed step with another `binds` text or no place in the binary's table, or a step whose
-place up to the open step differs.
+#### Going back to a changed step
 
-- So a binary whose `builtin` steps differ, and that cannot move the run, refuses it. The next action names the
-  binary with the run's original steps, or a stop and an archive of the run.
+A newer binary can change a step that an open run used: what a passed step binds, or the place of a step up to the
+open step. Then the core takes the run back to the first changed step in run order, if it can. The run's commits stay,
+and the owner is asked nothing.
+
+The core takes the run back when all of these are true:
+
+- `step-table.json` has exactly `name`, `steps` and `binds`, and `name` is the binary's step table name.
+- `binds` has one text for each saved step id, and no other entry.
+- `state.json` is readable, and the run is open. A finished or stopped run refuses.
+- The core can read the run's step ids, as for a move.
+- Each step that the run passed or has open is in the saved `steps` and in the binary's step table.
+- `plan-approval` is not the changed step or a step after it, up to the open step. A signed plan approval is the
+  owner's authority, so such a run refuses.
+- For a signal-driven table, `signals.json` has the digest that `state.json` saved, and each step that runs again may
+  occur more than once in a schedule (§5). For other tables, the binary's step table has a step at the changed step's
+  place.
+
+The changed step opens again, and the checks of it and of each later step run again:
+
+- For a signal-driven table, the run's schedule keeps its history. The changed step and each later step of the
+  schedule are queued at the open place, once each, in table order. The first of them is the open step.
+- For other tables, the open step becomes the changed step's place. The step of the binary's table at that place
+  opens.
+- The core clears the records of the steps that run again: their tries, setup refusals, waits, nudges, rounds and
+  plan problems. It clears the open questions, the last counted refusal and the in-flight dispatch of the step that
+  was open. The run waits for the agent. Answers stay.
+
+The core writes the move in this order:
+
+1. It takes the run lock without waiting, then the step-table lock. If the run lock is held, the request refuses
+   `run-busy` and nothing changes. A request that already holds the run lock lends it to this check.
+2. It appends a `step-table-went-back` event to the run log. The event holds `ts`, `from` (the saved table), `to`
+   (the binary's table) and `step` (the step that is open now).
+3. It saves the new schedule, then `state.json`, then the binary's table in `step-table.json`.
+
+- A crash before the last write leaves the old `step-table.json`. The next request then takes the run back to the
+  same step again.
+- If the core cannot write a file, it refuses `table-mismatch` and asks for a writable run folder.
+- After the move, the request refuses `step-table-went-back`. The refusal names the open step, and its next action is
+  `next`. A `next` or `status` request does not refuse: it continues with the run at the open step.
+
+When the saved table has the binary's `name`, a step up to the open step changed, and the run cannot go back, the
+refusal message names those steps. A changed step is a passed step with another `binds` text or no place in the
+binary's table, or a step whose place up to the open step differs.
+
+- So a binary whose `builtin` steps differ, and that cannot move the run or take it back, refuses it. The next action
+  names the binary with the run's original steps, or a stop and an archive of the run.
 - Each `table-mismatch` next action that this check gives ends with the two binaries. It names the build and path of
   the binary in `binary.json`, then the build and path of this binary. A missing path reads `at an unknown path`.
 - `binary.json` is saved run data. A `build` that is not letters, digits and `.-+_`, or a `path` that is not absolute
   or holds a control character or a backtick, counts as missing. When both are missing, the next action says that the
   run does not record the binary.
 - [`step-table.jsonl`](../conformance/vectors/run-state/step-table.jsonl) holds the cases. The `open` field of a case
-  is the run's open step; a case without it has no `state.json`.
+  is the run's open step; a case without it has no `state.json`. The `status` field of a case is the run's status
+  when it is not open. `openAfter`, `stepAfter` and `runStepsAfter` are the run after it went back.
 
 #### Eval runs and stopped runs
 

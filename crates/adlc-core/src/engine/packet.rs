@@ -3,8 +3,8 @@
 use super::{
     DISPATCH_DESCRIPTION, EVAL_ANSWERED, EVAL_APPROVED, Engine, GITHUB_APPROVED, HANDOVER_PREFIX,
     NO_OPEN_QUESTIONS, PLANNER_WITHOUT_REPORT, POLICY_ANSWERED, POLICY_APPROVED, QUESTION_SURFACE,
-    adapter, approval_prompt, approval_text, now_millis, question_page, question_prompt,
-    team_rules_line,
+    adapter, approval_prompt, approval_text, measure_instruction, measure_page, measure_prompt,
+    now_millis, question_page, question_prompt, team_rules_line,
 };
 use crate::git::Repo;
 use crate::refusal::Refusal;
@@ -404,12 +404,23 @@ impl Engine {
         relay_state
             .questions
             .retain(|q| !crate::agent_question::marked(st, q));
-        let question_prompt = (step == "questions")
-            .then(|| question_prompt(&relay_state))
-            .flatten();
-        let question_page = (step == "questions")
-            .then(|| question_page(&relay_state, repo))
-            .flatten();
+        let step_text = step.as_str().unwrap_or_default();
+        let question_prompt = if step == "questions" {
+            question_prompt(&relay_state)
+        } else {
+            measure_prompt(&relay_state, step_text)
+        };
+        let question_page = if step == "questions" {
+            question_page(&relay_state, repo)
+        } else {
+            measure_page(&relay_state, repo, step_text)
+        };
+        if step != "questions"
+            && let Some(text) =
+                measure_instruction(question_prompt.is_some(), question_page.is_some())
+        {
+            instruction = format!("{instruction} {text}");
+        }
         if step == "questions" && !st.questions.is_empty() {
             const REPLY: &str = "The owner may answer in their own words: an option's text or number, several questions at once such as `D1 2, D2 1`, an option with additions, or agreement such as `let's do it`, which means the recommended answer. This holds for typed form answers too. Work out what they mean; do not ask again about an answer you can read. Send every answer from one form or one reply in one answer call, with answers: one {question, text, reply} entry for each question it answers. Set text to the option they mean, byte for byte, or to their meaning in short words when they add to an option or no option fits, and reply to the owner's own words. Ask again only when you cannot tell what they mean. Then follow the next packet.";
             const SURFACE: &str = QUESTION_SURFACE;

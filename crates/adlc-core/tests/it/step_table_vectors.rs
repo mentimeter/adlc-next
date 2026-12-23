@@ -3,6 +3,7 @@
 use adlc_conformance::{schema, vectors};
 use adlc_core::steps::{self, StepTable};
 use serde_json::{Value, json};
+use sha2::Digest;
 
 fn table(name: &str) -> StepTable {
     match name {
@@ -24,7 +25,8 @@ fn step_table_vectors_pass() {
     let mut failures = Vec::new();
     for case in &cases {
         schema::check_vector(file, &case.value).unwrap_or_else(|e| panic!("{}: {e}", case.at()));
-        let dir = root.join(case.id());
+        // The run folder is named by the run id, as the core expects.
+        let dir = root.join(case.id()).join(RUN);
         std::fs::create_dir_all(&dir).unwrap();
         if let Some(saved) = case.value.get("saved").and_then(Value::as_str) {
             std::fs::write(dir.join("step-table.json"), saved).unwrap();
@@ -56,12 +58,33 @@ fn step_table_vectors_pass() {
             std::fs::write(dir.join("binary.json"), binary).unwrap();
         }
         if let Some(open) = case.value.get("open") {
-            std::fs::write(dir.join("state.json"), json!({ "open": open }).to_string()).unwrap();
+            // An open step waits for the owner with one open question, so a move that went back
+            // shows that it asks the owner nothing.
+            let signals = std::fs::read(dir.join("signals.json"))
+                .ok()
+                .map(|bytes| adlc_evidence::lower_hex(&sha2::Sha256::digest(bytes)));
+            let state = json!({
+                "run": RUN,
+                "request": "change the greeting",
+                "session": "s-1",
+                "open": open,
+                "status": case.value.get("status").unwrap_or(&json!("open")),
+                "flail": {"stub-one": 1, "build": 2},
+                "rounds": {"build:failed": 1},
+                "waiting_for": "owner",
+                "questions": [{"id": "handover-stub-one", "text": "Retry?", "options": ["retry"]}],
+                "answers": [],
+                "signals_sha256": signals,
+            });
+            std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
         }
+        let files_before = files(&dir);
         let before = std::fs::read(dir.join("step-table.json")).ok();
         let result = table(case.str("table")).check_binding(&dir);
         let after = std::fs::read(dir.join("step-table.json")).ok();
-        if result.is_ok() && case.value.get("open").is_some() {
+        if case.str("expect") == "step-table-went-back" {
+            went_back(case, &dir, &files_before, before.as_deref(), &mut failures);
+        } else if result.is_ok() && case.value.get("open").is_some() {
             // A carried run is bound to the reading table, and the log records the move.
             let fresh = root.join(format!("{}-fresh", case.id()));
             std::fs::create_dir_all(&fresh).unwrap();
@@ -110,6 +133,94 @@ fn step_table_vectors_pass() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The run id of every case.
+const RUN: &str = "T-0000000000000000000000000A";
+
+/// Each file in `dir`, with its bytes.
+fn files(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, std::fs::read(entry.path()).unwrap_or_default())
+        })
+        .collect()
+}
+
+/// A run that went back: it is bound to the reading table, the log records the move, the
+/// changed step is open with no owner question, and only the run's own files changed.
+fn went_back(
+    case: &vectors::Case,
+    dir: &std::path::Path,
+    files_before: &std::collections::BTreeMap<String, Vec<u8>>,
+    before: Option<&[u8]>,
+    failures: &mut Vec<String>,
+) {
+    let fresh = dir.with_file_name(format!("{RUN}-fresh"));
+    std::fs::create_dir_all(&fresh).unwrap();
+    table(case.str("table")).bind(&fresh).unwrap();
+    let read =
+        |dir: &std::path::Path, name: &str| parse(std::fs::read(dir.join(name)).ok().as_deref());
+    if read(dir, "step-table.json") != read(&fresh, "step-table.json") {
+        failures.push(format!(
+            "{}: the run was not bound to the new table",
+            case.at()
+        ));
+    }
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap_or_default();
+    let line: Value = serde_json::from_str(log.trim()).unwrap_or_default();
+    if line["event"] != "step-table-went-back"
+        || parse(before) != Some(line["from"].clone())
+        || line["to"] != read(&fresh, "step-table.json").unwrap_or_default()
+        || line["step"] != case.value["stepAfter"]
+        || !line["ts"].is_u64()
+    {
+        failures.push(format!("{}: log {log:?}", case.at()));
+    }
+    let state = read(dir, "state.json").unwrap_or_default();
+    let changed = case.value["stepAfter"].as_str().unwrap_or_default();
+    if state["open"] != case.value["openAfter"]
+        || state["waiting_for"] != "agent"
+        || state.get("questions") != Some(&json!([]))
+        || state["flail"].get(changed).is_some()
+        || state
+            .get("rounds")
+            .is_some_and(|rounds| rounds.get(format!("{changed}:failed")).is_some())
+        || state["answers"] != json!([])
+    {
+        failures.push(format!("{}: state {state}", case.at()));
+    }
+    if let Some(steps) = case.value.get("runStepsAfter") {
+        let bytes = std::fs::read(dir.join("signals.json")).unwrap_or_default();
+        let signals = parse(Some(&bytes)).unwrap_or_default();
+        if signals["steps"] != *steps
+            || state["signals_sha256"]
+                != json!(adlc_evidence::lower_hex(&sha2::Sha256::digest(&bytes)))
+        {
+            failures.push(format!("{}: signals {signals}", case.at()));
+        }
+    }
+    // The move writes only run files. It has no repository, so the run's commits stay.
+    let moved = [
+        "state.json",
+        "signals.json",
+        "step-table.json",
+        "log.jsonl",
+        "binary.json",
+    ];
+    let locks = ["state.lock", "step-table.lock"];
+    let after = files(dir);
+    for name in files_before.keys().chain(after.keys()) {
+        if files_before.get(name) != after.get(name)
+            && !moved.contains(&name.as_str())
+            && !locks.contains(&name.as_str())
+        {
+            failures.push(format!("{}: the move changed {name}", case.at()));
+        }
+    }
 }
 
 fn parse(bytes: Option<&[u8]>) -> Option<Value> {
