@@ -179,6 +179,24 @@ fn approved_config_only_retroactive_passes_gate_without_a_test_claim() {
     );
 }
 
+/// The model replies of a new run: every reviewer finds nothing. Behavior changes run
+/// correctness and tests, and every full run adds security; trust-root changes run
+/// second-opinion.
+fn reviewer_replies() -> Vec<Response> {
+    (0..3)
+        .map(|_| {
+            Response::json(
+                200,
+                json!({
+                    "model":"synthetic/reviewer",
+                    "choices":[{"message":{"content":json!({"findings":[]}).to_string()}}],
+                    "usage":{"prompt_tokens":1,"completion_tokens":1}
+                }),
+            )
+        })
+        .collect()
+}
+
 impl Run {
     fn build_open() -> Self {
         Self::open_with_command(false, None)
@@ -379,20 +397,7 @@ impl Run {
                 ]})));
             }
         }
-        // Behavior changes run correctness and tests, and every full run adds security;
-        // trust-root changes run second-opinion.
-        let mut replies = vec![];
-        replies.extend((0..3).map(|_| {
-            Response::json(
-                200,
-                json!({
-                    "model":"synthetic/reviewer",
-                    "choices":[{"message":{"content":json!({"findings":[]}).to_string()}}],
-                    "usage":{"prompt_tokens":1,"completion_tokens":1}
-                }),
-            )
-        }));
-        let models = Stub::start(replies);
+        let models = Stub::start(reviewer_replies());
         let mut run = Self {
             serve: std::cell::RefCell::new(None),
             repo,
@@ -3917,15 +3922,56 @@ fn certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs() {
     }
 }
 
+/// A run at `review` after a scoped mutation step, with the config of this thread. The test
+/// binary builds it once for each config, into a template; each call copies it.
 fn scoped_review_open() -> Run {
-    let run = scoped_mutation_open(Run::default_static_checks());
+    review_open().0
+}
+
+/// [`scoped_review_open`], and the number of [`reviewer_replies`] that the build used.
+fn review_open() -> (Run, usize) {
+    let checks = Run::default_static_checks();
+    let name = format!("review-open-{}", config_key(&checks));
+    let (run, used, _) = prepared_run(&name, reviewer_replies, || {
+        let (run, used) = mutation_open(checks);
+        open_review(&run);
+        (run, used, Value::Null)
+    });
+    (run, used)
+}
+
+/// Takes a run at `mutation` to `review`.
+fn open_review(run: &Run) {
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "review", "{packet}");
     assert!(!run.repo.0.join(".git/full-test-heads").exists());
-    run
 }
 
+/// A run at `mutation` after a scoped build, with the static checks `checks` and the config of
+/// this thread. The test binary builds it once for each config, into a template; each call
+/// copies it.
 fn scoped_mutation_open(checks: Value) -> Run {
+    mutation_open(checks).0
+}
+
+/// [`scoped_mutation_open`], and the number of [`reviewer_replies`] that the build used.
+fn mutation_open(checks: Value) -> (Run, usize) {
+    let (run, used, _) = prepared_run(&mutation_open_name(&checks), reviewer_replies, || {
+        let run = build_scoped_mutation_open(checks);
+        // The start queued one judge answer, so a judge that dispatched has none left.
+        assert!(run.judge.borrow().signal_packets() > 0);
+        (run, 0, Value::Null)
+    });
+    (run, used)
+}
+
+/// The name of the template of [`scoped_mutation_open`] with the static checks `checks`, for
+/// the config of this thread.
+fn mutation_open_name(checks: &Value) -> String {
+    format!("mutation-open-{}", config_key(checks))
+}
+
+fn build_scoped_mutation_open(checks: Value) -> Run {
     let scripted_check = checks["rust/format"] == "sh static-check.sh";
     let scoped_check = checks["rust/format"] == "sh scope-static.sh {files}";
     let run = Run::open_with(
@@ -5401,6 +5447,86 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_ru
     );
 }
 
+/// A `build` failure that the agent cannot fix within its automatic rounds asks the owner
+/// nothing: the core records `build` as failed and goes on through the safe steps, and the one
+/// message names the move command (contract §6, "Build failure: the core goes on").
+#[test]
+fn a_build_failure_at_the_round_limit_goes_on_with_no_owner_question() {
+    if fixture::isolated(
+        "run_passes_gate::a_build_failure_at_the_round_limit_goes_on_with_no_owner_question",
+    ) {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        json!({"command": "cargo test --offline --no-fail-fast"}),
+        Run::default_static_checks(),
+        |repo| {
+            repo.commit(
+                "tests/untouched_contract.rs",
+                "#[test]\nfn keeps_zero() { assert_eq!(synthetic_answer::answer(), 0); }\n",
+            );
+        },
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    // Each try changes the code, so no try is an unchanged repeat. The test outside the change
+    // fails each time, until the default round limit is reached.
+    let mut went_on = None;
+    for attempt in 0..20 {
+        run.repo.commit(
+            "src/lib.rs",
+            &format!("// Try {attempt}.\npub fn answer() -> u32 {{ 42 }}\n"),
+        );
+        let done = run.call(&["done"]);
+        assert_eq!(done["ok"], false, "{attempt}: {done}");
+        assert!(
+            run.state()["questions"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "{attempt}: {}",
+            run.state()
+        );
+        let next = done["refusal"]["next"].as_str().unwrap_or_default();
+        if next.contains("went on to step") {
+            went_on = Some(next.to_string());
+            break;
+        }
+    }
+    let next = went_on.expect("the core went on after the round limit");
+    for part in [
+        "`rounds.perCause`".to_string(),
+        "the gate stays red".to_string(),
+        format!("`adlc-next move --run {}`", run.id),
+        "asks you nothing".to_string(),
+    ] {
+        assert!(next.contains(&part), "{part}: {next}");
+    }
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    let build = run
+        .chain()
+        .into_iter()
+        .rfind(|(_, st)| st.predicate.step == "build")
+        .unwrap()
+        .1;
+    assert_eq!(build.predicate.result, StepResult::Fail);
+    assert!(adlc_evidence::built_with_continued_failure(&build));
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    let continued: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "build-continued")
+        .collect();
+    assert_eq!(continued.len(), 1, "{log}");
+    assert_eq!(continued[0]["by"], "core", "{log}");
+    assert!(!log.contains("\"unresolved\""), "{log}");
+}
+
 #[test]
 fn build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe_phases() {
     if fixture::isolated(
@@ -5700,54 +5826,72 @@ fn fix_review_replies() -> Vec<Response> {
     replies
 }
 
-/// A run at the reopened build after a review fix, and its fixed head. The test binary builds
-/// this run once, with [`build_scoped_review_fixed`], into a template; each call copies it.
+/// A run at the reopened build after a review fix, and its fixed head, with the config of this
+/// thread. The test binary builds this run once for each config, into a template; each call
+/// copies it.
 #[cfg(unix)]
 fn scoped_review_fixed() -> (Run, String) {
-    assert!(
-        EXTRA_CONFIG.with(|extra| extra.borrow().is_empty()),
-        "The shared review state has the default config. Call build_scoped_review_fixed for another config."
-    );
-    let template = scoped_review_fixed_template();
-    let note: Value = serde_json::from_str(&template.note).unwrap();
-    // `Repo` removes its folder in Drop, so the template folder gets no `Repo` of its own.
-    let repo = std::mem::ManuallyDrop::new(Repo(template.path)).copy();
-    relocate(&repo.0, note["folder"].as_str().unwrap());
-    // The new model server answers as the old one would after the requests of the build.
-    let used = note["modelRequests"].as_u64().unwrap() as usize;
-    let models = Stub::start(fix_review_replies().into_iter().skip(used).collect());
-    let run = Run {
-        serve: std::cell::RefCell::new(None),
-        remote: repo.0.join(".git/remote.git"),
-        repo,
-        base: note["base"].as_str().unwrap().into(),
-        id: note["run"].as_str().unwrap().into(),
-        models,
-        // The build used every queued judge answer.
-        judge: std::cell::RefCell::new(HarnessJudge::default()),
-        _source: None,
-    };
-    (run, note["head"].as_str().unwrap().into())
+    let (run, _, head) = prepared_run(&review_fixed_name(), fix_review_replies, || {
+        let mut run = scoped_review_open();
+        // fix_review starts its own model server with every reply of fix_review_replies.
+        let head = fix_review(&mut run);
+        (run, 0, json!(head))
+    });
+    (run, head.as_str().unwrap().into())
 }
 
-/// The template of [`scoped_review_fixed`]: the run's repository, with its origin and run
-/// folder. Its note holds the old folder name, the base, the run, the fixed head and the
-/// number of model requests. The run reads the `adlc-next` binary, so the name holds the
-/// binary's build time.
+/// The name of the template of [`scoped_review_fixed`], for the config of this thread.
 #[cfg(unix)]
-fn scoped_review_fixed_template() -> crate::template::Template {
-    let built = std::fs::metadata(support::BIN)
-        .and_then(|meta| meta.modified())
-        .unwrap()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    crate::template::prepared(&format!("run-passes-gate-review-fixed-{built}"), |tree| {
-        let (run, head) = build_scoped_review_fixed();
+fn review_fixed_name() -> String {
+    format!("review-fixed-{}", config_key(&Run::default_static_checks()))
+}
+
+/// The folder of the template `name` of [`prepared_run`], which a call built before.
+fn template_of(name: &str) -> std::path::PathBuf {
+    crate::template::prepared(&format!("run-passes-gate-{name}"), |_| {
+        unreachable!("prepared_run built the template {name}")
+    })
+    .path
+}
+
+/// The run of [`scoped_review_fixed`], built with no template, for a config of this thread that
+/// no other run shares, such as one that holds a key that the test made.
+#[cfg(unix)]
+fn fresh_scoped_review_fixed() -> (Run, String) {
+    let mut run = build_scoped_mutation_open(Run::default_static_checks());
+    open_review(&run);
+    let final_head = fix_review(&mut run);
+    (run, final_head)
+}
+
+/// A key for the templates of a run with the static checks `checks` and the config of this
+/// thread. The run reads the `adlc-next` binary, so the key also holds the binary's build time.
+fn config_key(checks: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let built = crate::template::modified(std::path::Path::new(support::BIN));
+    let extra = EXTRA_CONFIG.with(|extra| Value::Object(extra.borrow().clone()));
+    let config = json!({"checks": checks, "extra": extra, "bin": built.to_string()});
+    adlc_evidence::lower_hex(&Sha256::digest(config.to_string()))[..16].to_owned()
+}
+
+/// A copy of the run that the test binary builds once with `build` into the template `name`.
+/// `name` must name every input of `build`, such as its config.
+///
+/// `build` returns the run, the number of the model replies `replies` that came before the
+/// run's own model server, and a note. The copy's model server answers with the replies that
+/// the build did not use. Returns the copy, the number of replies that the build used, and the
+/// note. The copy's judge starts empty, so the build must use every judge answer that it
+/// queued.
+#[cfg(unix)]
+fn prepared_run(
+    name: &str,
+    replies: fn() -> Vec<Response>,
+    build: impl FnOnce() -> (Run, usize, Value),
+) -> (Run, usize, Value) {
+    let template = crate::template::prepared(&format!("run-passes-gate-{name}"), |tree| {
+        let (run, before, note) = build();
         assert_eq!(run.remote, run.repo.0.join(".git/remote.git"));
         assert!(run._source.is_none());
-        // The judge has one queued answer, so a judge that dispatched has none left.
-        assert!(run.judge.borrow().signal_packets() > 0);
         // A process in the folder would keep writing while it is copied.
         run.serve.borrow_mut().take();
         crate::template::copy(&run.repo.0, tree);
@@ -5755,44 +5899,38 @@ fn scoped_review_fixed_template() -> crate::template::Template {
             "folder": run.repo.0.file_name().unwrap().to_str().unwrap(),
             "base": run.base,
             "run": run.id,
-            "head": head,
-            "modelRequests": run.models.requests().len(),
+            "modelRequests": before + run.models.requests().len(),
+            "note": note,
         })
         .to_string()
-    })
+    });
+    let note: Value = serde_json::from_str(&template.note).unwrap();
+    // `Repo` removes its folder in Drop, so the template folder gets no `Repo` of its own.
+    let repo = std::mem::ManuallyDrop::new(Repo(template.path)).copy();
+    crate::template::relocate(&repo.0, note["folder"].as_str().unwrap());
+    // The new model server answers as the old one would after the requests of the build.
+    let used = note["modelRequests"].as_u64().unwrap() as usize;
+    let run = Run {
+        serve: std::cell::RefCell::new(None),
+        remote: repo.0.join(".git/remote.git"),
+        repo,
+        base: note["base"].as_str().unwrap().into(),
+        id: note["run"].as_str().unwrap().into(),
+        models: Stub::start(replies().into_iter().skip(used).collect()),
+        judge: std::cell::RefCell::new(HarnessJudge::default()),
+        _source: None,
+    };
+    (run, used, note["note"].clone())
 }
 
-/// Builds the run of [`scoped_review_fixed`], with the config of this thread.
-#[cfg(unix)]
-fn build_scoped_review_fixed() -> (Run, String) {
-    let mut run = scoped_review_open();
-    let final_head = fix_review(&mut run);
-    (run, final_head)
-}
-
-/// Replaces the old folder name `from` of a copied run repository with the name of `top`, in
-/// each text file under `top`. The git config names the signing key, the allowed signers and
-/// origin by their full path, and the run's logs name its files. Git objects and Cargo's build
-/// output are left as they are; Cargo builds again what it needs.
-#[cfg(unix)]
-fn relocate(top: &std::path::Path, from: &str) {
-    fn walk(top: &std::path::Path, dir: &std::path::Path, from: &str, to: &str) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            if entry.file_type().unwrap().is_dir() {
-                let skip = entry.file_name() == "objects" || path == top.join("target");
-                if !skip {
-                    walk(top, &path, from, to);
-                }
-            } else if let Ok(text) = std::fs::read_to_string(&path)
-                && text.contains(from)
-            {
-                std::fs::write(&path, text.replace(from, to)).unwrap();
-            }
-        }
-    }
-    walk(top, top, from, top.file_name().unwrap().to_str().unwrap());
+/// Outside Unix, each call builds its own run: the copies of a run are proven on Unix only.
+#[cfg(not(unix))]
+fn prepared_run(
+    _name: &str,
+    _replies: fn() -> Vec<Response>,
+    build: impl FnOnce() -> (Run, usize, Value),
+) -> (Run, usize, Value) {
+    build()
 }
 
 /// Whether the last `build` statement names a reused review rerun.
@@ -6417,6 +6555,8 @@ fn signal_driven_mutation_tool_error_rows() {
 }
 
 fn signal_driven_runaway_rows() {
+    // The rows write into their copies of the run, never into its template.
+    let mut template = None;
     for (name, question, action, case) in [
         ("fresh", None, "done", "runaway"),
         ("ordinary not-run", None, "done", "not-run"),
@@ -6438,6 +6578,10 @@ fn signal_driven_runaway_rows() {
         ),
     ] {
         let run = scoped_mutation_open(Run::default_static_checks());
+        if cfg!(unix) && template.is_none() {
+            let path = template_of(&mutation_open_name(&Run::default_static_checks()));
+            template = Some((crate::template::digest(&path), path));
+        }
         let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
         let engine = support::held_engine(run.repo.0.clone(), table);
         std::fs::write(run.dir().join("synthetic-mutation-case"), case).unwrap();
@@ -6512,6 +6656,9 @@ fn signal_driven_runaway_rows() {
             "{name}: {}",
             String::from_utf8_lossy(&output.stdout)
         );
+    }
+    if let Some((before, path)) = template {
+        assert_eq!(crate::template::digest(&path), before);
     }
 }
 
@@ -7773,10 +7920,10 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     {
         return;
     }
-    // The round writes into its copy of the shared review state, never into the template.
-    let template = scoped_review_fixed_template().path;
-    let template_before = crate::template::digest(&template);
     let (mut run, certified) = scoped_review_fixed();
+    // The round writes into its copy of the shared review state, never into the template.
+    let template = template_of(&review_fixed_name());
+    let template_before = crate::template::digest(&template);
     for next in ["static-checks", "mutation"] {
         assert_eq!(run.call(&["done"])["step"], next);
     }
@@ -8439,7 +8586,7 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
         )
     });
     // The owner's key is in the base config, so this run cannot copy the shared review state.
-    let (mut run, certified) = build_scoped_review_fixed();
+    let (mut run, certified) = fresh_scoped_review_fixed();
     EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
     for next in ["static-checks", "mutation"] {
         assert_eq!(run.call(&["done"])["step"], next);

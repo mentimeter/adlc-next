@@ -415,6 +415,11 @@ pub fn changed(pinned: &Snapshot, now: &Snapshot, name: &str) -> Option<String> 
     if !pinned.contains_key(CURL_PROGRAM) && (name == CURL_PROGRAM || TRANSPORT.contains(&name)) {
         return None;
     }
+    // `NO_PROXY` only names the hosts that skip a proxy. With no proxy on either side, it
+    // chooses no route, so a harness restart that changes it does not stop the run.
+    if NO_PROXY.contains(&name) && !any_proxy(pinned) && !any_proxy(now) {
+        return None;
+    }
     match (pinned.get(name), now.get(name)) {
         (before, after) if before == after => None,
         (None, Some(_)) => Some(format!("{name} (added)")),
@@ -429,6 +434,16 @@ pub fn changed(pinned: &Snapshot, now: &Snapshot, name: &str) -> Option<String> 
         }
         _ => Some(name.to_string()),
     }
+}
+
+/// The variables that name the hosts that skip a proxy.
+const NO_PROXY: [&str; 2] = ["NO_PROXY", "no_proxy"];
+
+/// Whether `held` holds a proxy variable.
+fn any_proxy(held: &Snapshot) -> bool {
+    VARIABLES
+        .iter()
+        .any(|(name, pin)| *pin == Pin::Proxy && held.contains_key(*name))
 }
 
 /// Checks the route variables of this process against the snapshot that run `run` took at
@@ -538,13 +553,21 @@ pub fn repin(pinned: &Snapshot, now: &Snapshot) -> Option<Repin> {
     if names.is_empty() {
         return None;
     }
+    let in_parts = |name: &str| {
+        matches!(
+            (pinned.get(name), now.get(name)),
+            (Some(Value::Object(_)), Some(Value::Object(_)))
+        )
+    };
+    // A changed `NO_PROXY` joins the offer when a proxy is held in parts on both sides: it
+    // only names hosts that skip that proxy.
+    let proxied = VARIABLES
+        .iter()
+        .any(|(name, pin)| *pin == Pin::Proxy && in_parts(name));
     let only_addresses = VARIABLES.iter().all(|(name, pin)| {
         changed(pinned, now, name).is_none()
-            || (*pin == Pin::Proxy
-                && matches!(
-                    (pinned.get(*name), now.get(*name)),
-                    (Some(Value::Object(_)), Some(Value::Object(_)))
-                ))
+            || (*pin == Pin::Proxy && in_parts(name))
+            || (proxied && NO_PROXY.contains(name))
     });
     if !only_addresses {
         return None;
@@ -898,6 +921,81 @@ mod tests {
             serde_json::json!({"NO_PROXY": {"scheme": "sha256:0", "host": "sha256:0", "port": "sha256:0"}}),
         ] {
             assert!(!valid(&bad), "{bad}");
+        }
+    }
+
+    /// `NO_PROXY` chooses no route without a proxy, so a change carries. With a proxy held in
+    /// parts, it joins the owner's re-pin offer (contract §8, "Route variables").
+    #[test]
+    fn a_changed_no_proxy_carries_without_a_proxy_and_joins_the_offer_with_one() {
+        let at = |port: &str| proxy("one", &format!("proxy.example.test:{port}"));
+        let (first, second) = (at("3128"), at("3129"));
+        // (name, start, now, refused, offered)
+        type Row<'a> = (
+            &'a str,
+            Vec<(&'a str, &'a str)>,
+            Vec<(&'a str, &'a str)>,
+            bool,
+            bool,
+        );
+        let rows: [Row; 6] = [
+            (
+                "no proxy, changed",
+                vec![("NO_PROXY", "a")],
+                vec![("NO_PROXY", "b")],
+                false,
+                false,
+            ),
+            (
+                "no proxy, added",
+                vec![],
+                vec![("no_proxy", "a")],
+                false,
+                false,
+            ),
+            (
+                "proxy, changed",
+                vec![("HTTPS_PROXY", &first), ("NO_PROXY", "a")],
+                vec![("HTTPS_PROXY", &first), ("NO_PROXY", "b")],
+                true,
+                true,
+            ),
+            (
+                "new port and changed",
+                vec![("HTTPS_PROXY", &first), ("NO_PROXY", "a")],
+                vec![("HTTPS_PROXY", &second), ("NO_PROXY", "b")],
+                true,
+                true,
+            ),
+            (
+                "proxy held whole",
+                vec![
+                    ("HTTPS_PROXY", "socks5h://localhost:1080/tmp/one.sock"),
+                    ("NO_PROXY", "a"),
+                ],
+                vec![
+                    ("HTTPS_PROXY", "socks5h://localhost:1080/tmp/one.sock"),
+                    ("NO_PROXY", "b"),
+                ],
+                true,
+                false,
+            ),
+            (
+                "no proxy, other variable",
+                vec![("SSL_CERT_FILE", "a")],
+                vec![("SSL_CERT_FILE", "b")],
+                true,
+                false,
+            ),
+        ];
+        for (name, start, now, refused, offered) in rows {
+            let (start, now) = (snapshot(env(&start)), snapshot(env(&now)));
+            assert_eq!(
+                check_run("r1", Some(&start), &now).is_err(),
+                refused,
+                "{name}"
+            );
+            assert_eq!(repin(&start, &now).is_some(), offered, "{name}");
         }
     }
 

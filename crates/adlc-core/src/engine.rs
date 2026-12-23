@@ -1427,12 +1427,15 @@ impl Engine {
             crate::stop_point::Outcome::Limit(limit) => Some(limit),
             _ => None,
         };
-        let ends = auto
+        let reaches_end = auto
             && !free
-            && !can_continue_build
             && limit.is_some()
             && !st.eval
             && !crate::human_gates::retries_handover(repo, st, &format!("{HANDOVER_PREFIX}{step}"));
+        // At `build` with remaining safe steps, the core goes on with the failure recorded
+        // instead of an end or a question (contract §6, "Build failure: the core goes on").
+        let continues = reaches_end && can_continue_build;
+        let ends = reaches_end;
         let round = (auto && decision == crate::stop_point::Outcome::Round).then_some(round_key);
         let facts = failure.facts.clone().unwrap_or_default();
         // The state before this try, so a retry or an end that the log does not record is not
@@ -1523,6 +1526,11 @@ impl Engine {
                     Ok(true) if st.waiting_for == WaitingFor::Agent => "Mutation could not complete. Call done to run its safety and preflight checks. If those checks pass, the run records mutation as not run; the gate remains red until waived.".into(),
                     Ok(true) => "Call next to see the remaining owner questions. After they are resolved, call done for the mutation safety and preflight checks.".into(),
                     Err(refusal) => return refusal,
+                    Ok(false) if continues
+                        && let Some(next) = self.continue_build_at_limit(st, repo, limit) =>
+                    {
+                        next
+                    }
                     Ok(false) => match crate::unresolved::end(
                         repo,
                         st,
@@ -1655,6 +1663,87 @@ impl Engine {
 
     /// What the agent reads after the core ended the run at an unresolved failure. A builder or
     /// planner subagent returns to the main agent, whose next packet holds the report.
+    /// Records the failed `build` as `fail` with `build-failure-continued` evidence and logs
+    /// `build-continued`, so the run can go on through its remaining safe steps (contract §6,
+    /// "Build failure: fix or continue"). `by` is the log's actor and `decider` the words for
+    /// who chose it. Returns the notice of the recorded statement. The caller moves the run on.
+    fn carry_build_failure(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        reply: Option<&str>,
+        by: &str,
+        decider: &str,
+    ) -> Result<Option<String>, Refusal> {
+        if !crate::test_report::can_continue_build(repo, st, self.table.signal_driven()) {
+            return Err(Refusal::new(
+                "not-ready",
+                "Cannot continue past `build`: no remaining phases exist in this run.",
+                "Reply `fix`, `retry` or `stop` instead.",
+            ));
+        }
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        crate::statements::require_clean(repo, "build", crate::statements::DONE_CLEAN_NEXT)?;
+        let clean = crate::statements::clean_head(repo, "build")?;
+        adlc_packs::changes::record_built(&repo.top, &dir)
+            .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+        let record = crate::test_report::build_continued_failure_record(repo, st, reply, decider)?;
+        let recorded = crate::statements::record_continued_failure(
+            repo,
+            st,
+            "build",
+            &self.table,
+            Some(&clean),
+            self.eval.as_ref(),
+            &record,
+        )?;
+        crate::publication::publish(repo, st)?;
+        state::append_log(
+            &dir,
+            &json!({"ts":now_millis(),"event":"build-continued","by":by,"step":"build","cause":record.cause,"tests":record.tests}),
+        )
+        .map_err(|e| state_io(&dir, &e))?;
+        st.build_fix_scope = None;
+        st.retried = None;
+        Ok(recorded.notice)
+    }
+
+    /// The core carries a `build` failure that reached a round limit through the remaining
+    /// safe steps, with no owner question (contract §6, "Build failure: the core goes on").
+    /// The step stays `fail`, the gate stays red and the pull request stays a draft. Returns
+    /// the agent's next action, with the one message for the owner, or `None` when the core
+    /// cannot record the failure, such as on a checkout that is not clean: then the run ends
+    /// as before.
+    fn continue_build_at_limit(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        limit: Option<crate::stop_point::Limit>,
+    ) -> Option<String> {
+        let before = st.clone();
+        let notice = match self.carry_build_failure(st, repo, None, "core", "the core") {
+            Ok(notice) => notice,
+            Err(_) => {
+                *st = before;
+                return None;
+            }
+        };
+        st.flail.remove("build");
+        st.nudges.remove("build");
+        st.waits.remove("build");
+        st.setup_refusals.remove("build");
+        st.plan_problems.remove("build");
+        st.counted_refusal = None;
+        st.open += 1;
+        st.waiting_for = WaitingFor::Agent;
+        let next_step = state::step_id(&state::run_dir(&repo.common_dir, &st.run), st.open)
+            .unwrap_or_else(|| "pull-request".into());
+        let message = crate::test_report::continued_message(&st.run, limit, notice.as_deref());
+        Some(format!(
+            "The core recorded step `build` as failed and went on to step `{next_step}`. Show the owner the text below, word for word. It asks no question, so wait for no reply. Then call next and do the work of step `{next_step}`.\n\n{message}"
+        ))
+    }
+
     fn unresolved_next(st: &RunState, report: &str) -> String {
         if Self::is_subagent_holder(st) {
             crate::build_steps::HAND_BACK.into()
@@ -2882,43 +2971,13 @@ impl Engine {
                 st.build_fix_scope = Some(scope);
                 st.retried = None;
             } else if self.table.signal_driven() {
-                if !crate::test_report::can_continue_build(repo, st, self.table.signal_driven()) {
-                    return Err(Refusal::new(
-                        "not-ready",
-                        "Cannot continue past `build`: no remaining phases exist in this run.",
-                        "Reply `fix`, `retry` or `stop` instead.",
-                    ));
-                }
-                crate::statements::require_clean(
-                    repo,
-                    "build",
-                    crate::statements::DONE_CLEAN_NEXT,
-                )?;
-                let clean = crate::statements::clean_head(repo, "build")?;
-                adlc_packs::changes::record_built(&repo.top, &dir)
-                    .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
-                let record = crate::test_report::build_continued_failure_record(
-                    repo,
-                    st,
-                    reply.as_deref(),
-                    by,
-                )?;
-                let recorded = crate::statements::record_continued_failure(
-                    repo,
-                    st,
-                    "build",
-                    &self.table,
-                    Some(&clean),
-                    self.eval.as_ref(),
-                    &record,
-                )?;
-                crate::publication::publish(repo, st)?;
-                state::append_log(
-                    &dir,
-                    &json!({"ts":now_millis(),"event":"build-continued","by":by.as_str(),"step":"build","cause":record.cause,"tests":record.tests}),
-                )
-                .map_err(|e| state_io(&dir, &e))?;
-                build_answer_notice = recorded.notice;
+                let decider = if by == AnswerBy::Leader {
+                    "the leader chat"
+                } else {
+                    "the owner"
+                };
+                build_answer_notice =
+                    self.carry_build_failure(st, repo, reply.as_deref(), by.as_str(), decider)?;
                 build_continued = true;
                 st.build_fix_scope = None;
                 st.retried = None;

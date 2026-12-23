@@ -39,10 +39,14 @@ fn roots(dir: &Path) -> Vec<String> {
 /// Whether a fail-fast `cargo test` command still ran every test that it selects: it names
 /// one package with `-p` and one integration test target with `--test`, and no other target.
 fn one_target(command: &str) -> bool {
+    selection(command) == Some((1, 1))
+}
+
+/// The count of packages and of integration test targets that a `cargo test` command names,
+/// or `None` when it names another target or the whole workspace.
+fn selection(command: &str) -> Option<(usize, usize)> {
     let words = command::words(command);
-    let Some(at) = words.iter().position(|word| word == "test") else {
-        return false;
-    };
+    let at = words.iter().position(|word| word == "test")?;
     let (mut packages, mut targets) = (0, 0);
     let mut args = words[at + 1..].iter();
     while let Some(arg) = args.next() {
@@ -57,7 +61,7 @@ fn one_target(command: &str) -> bool {
                 args.next();
             }
             "--workspace" | "--all" | "--lib" | "--bins" | "--bin" | "--tests" | "--examples"
-            | "--example" | "--benches" | "--bench" | "--all-targets" | "--doc" => return false,
+            | "--example" | "--benches" | "--bench" | "--all-targets" | "--doc" => return None,
             arg if arg.starts_with("--test=") => targets += 1,
             arg if arg.starts_with("--package=") || (arg.starts_with("-p") && arg.len() > 2) => {
                 packages += 1;
@@ -65,7 +69,7 @@ fn one_target(command: &str) -> bool {
             _ => {}
         }
     }
-    packages == 1 && targets == 1
+    Some((packages, targets))
 }
 
 /// The output of each failed test, `---- <name> stdout ----` up to the next block or list,
@@ -173,6 +177,77 @@ pub fn report(command: &str, output: &str, roots: &[String]) -> Option<Vec<BaseF
         .then_some(tests)
 }
 
+/// `command` with `--no-fail-fast` after its `test` word, or `None` when it is no plain
+/// `cargo test` command, already has the flag, has a `--` argument, or names one test
+/// target and at most one package. A stop at the first failed target hides nothing then.
+pub fn no_fail_fast(command: &str) -> Option<String> {
+    let words = command::words(command);
+    let at = words.iter().position(|word| word == "test")?;
+    if !command::is_cargo_command(command)
+        || words[at..]
+            .iter()
+            .any(|word| word == "--no-fail-fast" || word == "--")
+        || selection(command).is_some_and(|(packages, targets)| packages <= 1 && targets == 1)
+    {
+        return None;
+    }
+    // The first `test` word, as a whole word in the text.
+    let mut start = 0;
+    while let Some(found) = command[start..].find("test") {
+        let begin = start + found;
+        let end = begin + "test".len();
+        let before = command[..begin].chars().next_back();
+        let after = command[end..].chars().next();
+        if before.is_some_and(char::is_whitespace) && after.is_none_or(char::is_whitespace) {
+            return Some(format!(
+                "{} --no-fail-fast{}",
+                &command[..end],
+                &command[end..]
+            ));
+        }
+        start = end;
+    }
+    None
+}
+
+/// The complete report of a fail-fast `command` that failed with `output`: the core runs
+/// `command` with `--no-fail-fast` on the tree. It returns that command, its exit code, its
+/// output and its failed tests, which must hold each failed test of the first run. `None`
+/// when the first run is no fail-fast report, or the second run gives no complete report.
+fn complete_run(
+    ctx: &Ctx,
+    step: &str,
+    id: &str,
+    command: &str,
+    output: &str,
+) -> Option<(String, i32, String, Vec<BaseFailedTest>)> {
+    let first = test_targets::cargo_failed_tests(command, output)
+        .or_else(|| test_targets::cargo_identified_failed_tests(command, output))?;
+    if !first.fail_fast || !test_targets::identified_output_agrees(output, &first) {
+        return None;
+    }
+    let full = no_fail_fast(command)?;
+    let limits = crate::steps::limits(ctx, step, &format!("{id}-complete")).ok()?;
+    let ran = command::run_test(ctx.top, &full, &limits).ok()?;
+    let exit = complete(&ran)?;
+    let full_output = limits
+        .log
+        .as_ref()
+        .and_then(|log| command::read_regular(log).ok())
+        .filter(|bytes| bytes.len() < command::LOG_BYTES)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())?;
+    let tests = report(&full, &full_output, &roots(ctx.top))?;
+    first
+        .tests
+        .iter()
+        .all(|test| {
+            tests
+                .iter()
+                .any(|found| found.target == test.target && found.name == test.name)
+        })
+        .then_some((full, exit, full_output, tests))
+}
+
 /// Whether the core holds the whole output of a run that failed with an exit code.
 fn complete(ran: &Ran) -> Option<i32> {
     match ran.exit {
@@ -238,7 +313,15 @@ impl Verifier {
     ) -> Option<BaseFailureCommand> {
         let exit = complete(ran)?;
         let output = output?;
-        let tests = report(command, output, &roots(ctx.top))?;
+        let (command, exit, output, tests) = match report(command, output, &roots(ctx.top)) {
+            Some(tests) => (command.to_owned(), exit, output.to_owned(), tests),
+            // A command that stopped at its first failed target never ran the targets after
+            // it. The core runs it once more with `--no-fail-fast` on the tree, and compares
+            // that complete report with the base.
+            None => complete_run(ctx, step, id, command, output)?,
+        };
+        let command = command.as_str();
+        let output = output.as_str();
         if !tests.iter().all(outside) {
             return None;
         }
@@ -468,6 +551,38 @@ mod tests {
             failed.len()
         ));
         out
+    }
+
+    #[test]
+    fn a_fail_fast_command_gets_no_fail_fast_after_its_test_word() {
+        let rows = [
+            (
+                "cargo test --offline -p a -p b",
+                Some("cargo test --no-fail-fast --offline -p a -p b"),
+            ),
+            ("./cargo test", Some("./cargo test --no-fail-fast")),
+            (
+                "CARGO_TERM_COLOR=never cargo test -p a",
+                Some("CARGO_TERM_COLOR=never cargo test --no-fail-fast -p a"),
+            ),
+            ("cargo test --no-fail-fast -p a", None),
+            ("cargo test -p a -- --exact x", None),
+            ("./cargo test --test new", None),
+            ("cargo test -p a --test it", None),
+            (
+                "cargo test -p a --test it --lib",
+                Some("cargo test --no-fail-fast -p a --test it --lib"),
+            ),
+            (
+                "cargo test -p a -p b --test it",
+                Some("cargo test --no-fail-fast -p a -p b --test it"),
+            ),
+            ("pytest tests", None),
+            ("cargo build", None),
+        ];
+        for (command, expected) in rows {
+            assert_eq!(no_fail_fast(command).as_deref(), expected, "{command}");
+        }
     }
 
     #[test]
