@@ -258,7 +258,18 @@ pub(crate) fn test_first(
     let mut tree = tree::Tree::new(ctx.top, &base, &head, tests)?;
     tree.validate_tests(tests)?;
     let commands = selected.commands();
-    let runs = run_ab(ctx, "test-first", &mut tree, tests, &commands, &commands)?;
+    let runs = run_ab(
+        ctx,
+        "test-first",
+        &mut tree,
+        tests,
+        AbCommands {
+            a: &commands,
+            b: &commands,
+            red_b: &commands,
+            cached_a: None,
+        },
+    )?;
     tree.validate_tests(tests)?;
     Ok(Proof {
         base,
@@ -447,15 +458,59 @@ fn named_in_full(ctx: &Ctx, step: &str, id: &str) -> Option<Vec<String>> {
     (!names.is_empty() && names.len() < crate::failed_tests::NAMES_LIMIT).then_some(names)
 }
 
+/// The commands of Run A and Run B. `red_b` is what Run B runs when Run A fails on a red base:
+/// the same tests as Run A and the changed tests. With `cached_a`, an earlier try already ran
+/// Run A on the same tree and commands and it passed, so it does not run again.
+struct AbCommands<'a> {
+    a: &'a [&'a str],
+    b: &'a [&'a str],
+    red_b: &'a [&'a str],
+    cached_a: Option<&'a RunCache>,
+}
+
 fn run_ab(
     ctx: &Ctx,
     step: &str,
     tree: &mut tree::Tree,
     tests: &[String],
-    commands: &[&str],
-    b_commands: &[&str],
+    runs: AbCommands,
 ) -> Result<Runs, PackError> {
+    let AbCommands {
+        a: commands,
+        b: b_commands,
+        red_b,
+        cached_a,
+    } = runs;
+    if let Some(cache) = cached_a
+        && cache.passed()
+    {
+        // The export is untouched: no command ran in it. Run B overlays the tests on it.
+        tree.overlay(tests)?;
+        let (b, _, _) = run_in_tree(ctx, step, tree, "run-b", b_commands)?;
+        tree.verify_tree(tests, true)?;
+        let a = RunResult {
+            exit: Exit::Code(0),
+            reported_test_failure: false,
+            no_test_ran: false,
+        };
+        let runs = Runs {
+            a,
+            b,
+            kind: "",
+            failed_a: None,
+            failed_b: None,
+        };
+        return Ok(Runs {
+            kind: decide(true, tests.len(), a, b, Named::default()).accepted()?,
+            ..runs
+        });
+    }
     let (a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
+    if a.exit == Exit::Code(0)
+        && let Some(cache) = cached_a
+    {
+        cache.record();
+    }
     let mut failed_a = None;
     if a.exit != Exit::Code(0) {
         let decision = decide(true, tests.len(), a, a, Named::default());
@@ -518,10 +573,10 @@ fn run_ab(
     tree.verify_tree(tests, false)?;
     tree.fresh()?;
     tree.overlay(tests)?;
-    // On a red base, Run B must name the same failed tests as Run A, so it runs the full
-    // command. Otherwise it runs the narrowed command.
+    // On a red base, Run B must run the tests of Run A, so that it can name the same failed
+    // tests. Otherwise it runs the changed tests alone.
     let b_runs = if failed_a.is_some() {
-        commands
+        red_b
     } else {
         b_commands
     };
@@ -847,33 +902,62 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     tree.validate_tests(&proof.tests)?;
     // A command that edits the tests it runs cannot prove them.
     let frozen = test_record::freeze_with_deletions(ctx.top, &proof.tests)?;
+    // Run A runs the changed tests that the base has, so it shows that they pass there and
+    // that the export can run them. Without such a test, it runs the selected command.
+    let a_selected = narrowed_in(ctx.top, &selected, &tree, &proof.tests);
+    let a_commands = a_selected.commands();
+    let a_narrowed = a_commands != commands;
+    let red_b = if a_narrowed {
+        &narrowed_commands
+    } else {
+        &commands
+    };
+    let cache_a = RunCache::new(ctx, "run-a", &proof.base, &a_commands)?;
     let runs = run_ab(
         ctx,
         "base-proof",
         &mut tree,
         &proof.tests,
-        &commands,
-        &narrowed_commands,
+        AbCommands {
+            a: &a_commands,
+            b: &narrowed_commands,
+            red_b,
+            cached_a: Some(&cache_a),
+        },
     )?;
     let (a, b) = (runs.a, runs.b);
     proof.kind = runs.kind;
     if let Some((head, tests)) = head_run {
         let mut tree = tree::Tree::new(ctx.top, head, &proof.head, &tests)?;
         tree.validate_tests(&tests)?;
-        let (c1, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &commands)?;
-        if c1.exit != Exit::Code(0) {
-            decide_with_head(
-                true,
-                proof.tests.len(),
-                a,
-                b,
-                Some((c1, dummy)),
-                runs.named(),
-            )
-            .accepted()?;
-        }
-        tree.verify_tree(&tests, false)?;
-        tree.fresh()?;
+        // C1 runs the changed tests that the head has, as Run A does at the base.
+        let c1_selected = narrowed_in(ctx.top, &selected, &tree, &tests);
+        let c1_commands = c1_selected.commands();
+        let cache_c1 = RunCache::new(ctx, "run-c1", head, &c1_commands)?;
+        let c1 = if cache_c1.passed() {
+            RunResult {
+                exit: Exit::Code(0),
+                reported_test_failure: false,
+                no_test_ran: false,
+            }
+        } else {
+            let (c1, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &c1_commands)?;
+            if c1.exit != Exit::Code(0) {
+                decide_with_head(
+                    true,
+                    proof.tests.len(),
+                    a,
+                    b,
+                    Some((c1, dummy)),
+                    runs.named(),
+                )
+                .accepted()?;
+            }
+            cache_c1.record();
+            tree.verify_tree(&tests, false)?;
+            tree.fresh()?;
+            c1
+        };
         tree.overlay(&tests)?;
         let narrowed_c = crate::test_targets::for_changed_tests(ctx.top, &selected, &tests);
         let c_commands = narrowed_c.commands();
@@ -895,6 +979,68 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     }
     Ok(proof)
 }
+/// `selected` narrowed to the changed tests that the export's own commit has. Without such a
+/// test, `selected` as it is.
+fn narrowed_in(
+    top: &std::path::Path,
+    selected: &config::SelectedTest,
+    tree: &tree::Tree,
+    tests: &[String],
+) -> config::SelectedTest {
+    let present: Vec<String> = tests
+        .iter()
+        .filter(|path| tree.has_base(path))
+        .cloned()
+        .collect();
+    if present.is_empty() {
+        return selected.clone();
+    }
+    crate::test_targets::for_changed_tests(top, selected, &present)
+}
+
+/// The passing runs of an earlier try of `base-proof`, kept under the run's output. A run
+/// that passed on the same tree with the same commands passes again, so a retry does not
+/// run it. Only a pass is kept: a failure always runs again (contract §6, "`base-proof`").
+struct RunCache {
+    path: std::path::PathBuf,
+    key: String,
+}
+impl RunCache {
+    fn new(ctx: &Ctx, id: &str, commit: &str, commands: &[&str]) -> Result<Self, PackError> {
+        let tree = tree::tree_of(ctx.top, commit)?;
+        let key = adlc_evidence::sha256(json!([id, tree, commands]).to_string().as_bytes());
+        Ok(Self {
+            path: ctx
+                .run_dir
+                .join("output")
+                .join("base-proof")
+                .join("passed-runs.json"),
+            key,
+        })
+    }
+    fn keys(&self) -> Vec<String> {
+        std::fs::read(&self.path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+    fn passed(&self) -> bool {
+        self.keys().contains(&self.key)
+    }
+    /// Keeps the pass. A cache that cannot be written only costs a rerun later.
+    fn record(&self) {
+        let mut keys = self.keys();
+        if keys.contains(&self.key) {
+            return;
+        }
+        keys.push(self.key.clone());
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&self.path, json!(keys).to_string());
+    }
+}
+
 /// The changed test files that none of the selected commands collects. A command whose
 /// runner form the pack does not know is skipped: the core cannot tell what it collects.
 fn uncollected_tests(packs: &[manifest::Pack], commands: &[&str], tests: &[String]) -> Vec<String> {

@@ -1033,7 +1033,13 @@ impl Engine {
                 )?;
             }
         }
-        let dispatch = dispatches.first().cloned();
+        // Pre-review entries go in `dispatches` only. Without a builder, such as with mutation
+        // off, `dispatch` stays empty, so no agent takes a reviewer for the step's own work.
+        let dispatch = if dispatches.len() > pre_review.len() {
+            dispatches.first().cloned()
+        } else {
+            None
+        };
         let dispatches = (dispatches.len() > 1 || !pre_review.is_empty()).then_some(dispatches);
         if !pre_review.is_empty() {
             instruction.push_str(&format!(" Pre-review: `dispatches` holds {} read-only reviewer entries for the later review step. Launch each now, in parallel, in a fresh-context subagent with its own brief and title, and do not wait for them: call done for mutation in the same turn. They write only outside the repository; commit nothing for them.", pre_review.len()));

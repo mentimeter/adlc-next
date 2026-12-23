@@ -497,7 +497,13 @@ pub const SPECS: &[Spec] = &[
             req("link", Ty::Obj),
             req("expect", Ty::OneOf(&["accept", "refuse"])),
             opt("refusal", Ty::NonEmptyStr),
-            opt("outcome", Ty::OneOf(&["changed", "confirmed", "no-change"])),
+            opt(
+                "outcome",
+                Ty::OneOf(&["changed", "confirmed", "no-change", "unlinked"]),
+            ),
+            // For an `unlinked` outcome: the sections above the `---` line that changed since
+            // the answer, which the approval request names.
+            opt("changed", Ty::StrList),
             // `first-done`: the baseline is saved only when it is missing, as for an agreed
             // decision that the planner wrote, and a `done` after the edit keeps it. Without
             // the field, the answer resets the baseline.

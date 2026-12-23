@@ -985,6 +985,7 @@ pub(crate) fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String
             + &crate::proxy_answer::notice(st)
             + &crate::agent_question::notice(st)
             + &crate::recommended::notice(st)
+            + &crate::planning::unlinked_answers_notice(repo, st)
             + &crate::practice_records::raised_by_notice(repo, st)
             + &crate::measure_step::planned_targets_notice(repo, st)
             + &crate::signals::late_signal_notice(repo, st)?
