@@ -126,9 +126,10 @@ published JSON Schema.
   `small`, `bounded` and `standard` as aliases for `quick`, `light` and `full`.
 - `decisions` holds each owner question with the recorded answer, word for word.
   - Each decision links its answer in one of three ways. Linking is best effort. A decision with no link has
-    `specSection: null` and no `noChange`. The core accepts it whether or not a section changed after the answer.
-    It records a plan warning: when exactly one section above the `---` line changed, the warning names that section
-    as the inferred link; otherwise it names `Done when` with `confirms: false`.
+    `specSection: null` and no `noChange`. The core accepts it once a section above the `---` line changed after the
+    answer. Otherwise planning stays open for the planner to act on the answer. The core records a plan warning:
+    when exactly one section changed, the warning names that section as the inferred link; otherwise it names
+    `Done when` with `confirms: false`.
 
     | Link | Fields | Core check |
     |---|---|---|

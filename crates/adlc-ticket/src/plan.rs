@@ -511,9 +511,15 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                     format!("Write {id}'s answer into Intent, Done when, Behavior choices, Out of scope, Changed tests, Outside states, or Known gaps for a retroactive run. Name that section in specSection, then call done again."),
                 ));
             }
+        } else if !decision.no_change && changed_since(&saved, id, &plan.spec).is_empty() {
+            // Linking is best effort: an answer without a link passes once a section above
+            // the `---` line changed since the answer (contract §3, `decisions`). Until
+            // then the planner is still needed to act on the answer.
+            problems.push(decision_problem(
+                id,
+                "needs a changed specSection, a specSection with confirms: true, or noChange: true.",
+            ));
         }
-        // Linking is best effort: an answer without a link is never refused for the missing
-        // link (contract §3, `decisions`). `plan_warnings` names it.
     }
     for (id, _) in answers
         .iter()
