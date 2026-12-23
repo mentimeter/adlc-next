@@ -27821,7 +27821,8 @@ The narrowed command leaves out `--affected` and the variable assignments, and k
 starts turbo through its package manager: `pnpm exec turbo`, `yarn turbo`, `npx --no-install turbo` or `bunx turbo`.
 The files are relative to the package folder, after `--runTestsByPath` for Jest. Files in more than one package get no
 narrowing: a file filter of one package can match no file in another, and the runner then fails. Any other case runs
-the configured command and logs the cause `test-narrow-fallback`.
+the configured command, logs the cause `test-narrow-fallback` and records the reason in the `done` line field
+`testNarrowFallback`: `runner-form`, `file-category`, `not-one-package`, `package-not-selected` or `unquotable`.
 
 The pinning tests are `check_accepts_literal_quoted_characters` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs),
@@ -32406,6 +32407,10 @@ A `done` line has these fields:
 - `everyPackage`: the reasons that a related selection ran every tested package, when it did. An entry is
   `dependents`, `program-starters`, `package-reaches-change` or `reader-outside-packages`, as in "Rust changes"
   (§11.1, "Related test selection"). The field is absent when the selection ran fewer packages.
+- `testNarrowFallback`: the reasons that a selected test command ran as configured instead of narrowed to its
+  changed test files. An entry is `runner-form`, `file-category`, `not-one-package`, `package-not-selected` or
+  `unquotable`, as in "Supported narrowing" (§11.1, "Related test selection"). The field is absent when every
+  selected command narrowed, and on lines other than `done`.
 
 A refused line has `cause`, a stable short id. It has `causes` when there are several. The reply does not carry them.
 
