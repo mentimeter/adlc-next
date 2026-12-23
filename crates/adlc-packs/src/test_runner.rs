@@ -126,7 +126,8 @@ pub(crate) fn plain_script(text: &str) -> bool {
 ///   the script at the run base is a plain runner command and the working tree holds the
 ///   same text.
 pub(crate) fn ask(top: &Path, base: &str, pack: &Pack, command: &str) -> Option<Ask> {
-    if pack.test.runners.forms.is_empty() {
+    // A pack that steps aside claims no test command (contract §11.1, "Packs that step aside").
+    if pack.test.runners.forms.is_empty() || static_commands::set_aside(top, base, pack).is_some() {
         return None;
     }
     let found = |form: &RunnerForm, separator: &[&str]| Ask {

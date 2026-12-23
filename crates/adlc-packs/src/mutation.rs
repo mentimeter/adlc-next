@@ -3436,7 +3436,35 @@ pub(crate) fn generate<'p, E>(
             None
         }
     }));
-    for pack in packs {
+    // A pack that steps aside mutates nothing: its tools do not run in the repository
+    // (contract §11.1, "Packs that step aside").
+    let aside: Vec<&str> = packs
+        .iter()
+        .filter(|pack| crate::static_commands::set_aside(ctx.top, base, pack).is_some())
+        .map(|pack| pack.id.as_str())
+        .collect();
+    if !aside.is_empty() {
+        let listed: Vec<String> = generated
+            .skipped
+            .iter()
+            .filter_map(|entry| entry["file"].as_str().map(str::to_owned))
+            .collect();
+        generated.skipped.extend(
+            lines
+                .keys()
+                .filter(|file| !listed.contains(file))
+                .filter(|file| {
+                    packs
+                        .iter()
+                        .any(|pack| aside.contains(&pack.id.as_str()) && pack.owns(file))
+                })
+                .map(|file| json!({"file":file,"reason":"pack set aside"})),
+        );
+    }
+    for pack in packs
+        .iter()
+        .filter(|pack| !aside.contains(&pack.id.as_str()))
+    {
         let mut inputs = Vec::new();
         for (file, lines) in &lines {
             if let Some(input) = owned_input(ctx.top, pack, file, lines.clone())? {

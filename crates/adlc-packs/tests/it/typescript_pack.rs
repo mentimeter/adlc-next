@@ -375,6 +375,45 @@ fn mutation_runs_the_syntax_tool_of_the_nearest_package_and_names_it_when_missin
     }
 }
 
+/// A pack that steps aside mutates none of its files and runs no `syntaxCheck` (contract
+/// §11.1, "Packs that step aside").
+#[test]
+fn mutation_skips_the_files_of_a_pack_that_steps_aside() {
+    if !support::needs_node("mutation_skips_the_files_of_a_pack_that_steps_aside", false) {
+        return;
+    }
+    let s = Scenario::with_files(
+        "mutation-set-aside",
+        true,
+        "node --test test/strong.test.ts",
+        json!({}),
+        &[("deno.json", "{}\n")],
+    );
+    let source = s.top.join("src/shipping.ts");
+    let original = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(&source, original.replace(">=", "<")).unwrap();
+    std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(
+        &source,
+        original.replace("valueCents >= 20000", "(valueCents >= 20000)"),
+    )
+    .unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::mutation(&s.ctx()), Verdict::Pass);
+    let result: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("mutation/result.json")).unwrap())
+            .unwrap();
+    assert!(
+        result["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["file"] == "src/shipping.ts" && entry["reason"] == "pack set aside"),
+        "{result}"
+    );
+}
+
 #[test]
 fn scoped_script_runs_at_test_first_and_static_checks_and_is_rebuilt_as_evidence() {
     if !support::needs_node("scoped_script_runs_at_test_first_and_static_checks", false) {
@@ -681,6 +720,68 @@ fn typescript_missing_installed_tools_names_install_or_override_action() {
             .join("output/static-checks/typescript-typecheck.log")
             .exists()
     );
+}
+
+/// A root marker of `setAsideBy` at the run base sets the pack's command checks and their
+/// tool setup aside (contract §11.1, "Packs that step aside"). A marker that only the change
+/// adds does not.
+#[test]
+fn a_set_aside_marker_at_the_run_base_skips_the_type_check_and_its_setup() {
+    if !support::needs_node(
+        "a_set_aside_marker_at_the_run_base_skips_the_type_check_and_its_setup",
+        false,
+    ) {
+        return;
+    }
+    // The name, the files at the run base, the files that the change adds, and whether the
+    // type check and its setup are set aside.
+    type Row = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static [(&'static str, &'static str)],
+        bool,
+    );
+    let rows: [Row; 4] = [
+        ("no marker", &[], &[], false),
+        ("deno.json", &[("deno.json", "{}\n")], &[], true),
+        (
+            "deno.jsonc",
+            &[("deno.jsonc", "// Synthetic.\n{}\n")],
+            &[],
+            true,
+        ),
+        (
+            "marker only in the change",
+            &[],
+            &[("deno.json", "{}\n")],
+            false,
+        ),
+    ];
+    for (name, base, added, aside) in rows {
+        let s = Scenario::with_files("set-aside", false, "node --version", json!({}), base);
+        for (file, text) in added {
+            std::fs::write(s.top.join(file), text).unwrap();
+        }
+        s.change_source("\n// Changed source.\n");
+        s.built();
+        let outcome = steps::static_checks(&s.ctx());
+        let instruction = steps::static_check_instruction(&s.top, &s.state)
+            .unwrap()
+            .unwrap_or_default();
+        if aside {
+            assert_eq!(outcome, Verdict::Pass, "{name}");
+            assert!(
+                instruction.contains("typescript/typecheck does not run"),
+                "{name}: {instruction}"
+            );
+        } else {
+            setup_refusal(outcome, "typescript/typecheck");
+            assert!(
+                !instruction.contains("typescript/typecheck does not run"),
+                "{name}: {instruction}"
+            );
+        }
+    }
 }
 
 #[test]
