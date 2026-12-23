@@ -942,13 +942,6 @@ fn mutation_mode(ctx: &CheckCtx) -> Result<adlc_packs::mutation::Mode, crate::re
     })
 }
 fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
-    // With mutation off the core writes the preview and passes; no builder hardens tests.
-    if matches!(
-        mutation_mode(ctx),
-        Ok(adlc_packs::mutation::Mode::Off { .. })
-    ) {
-        return None;
-    }
     let input = adlc_packs::mutation::survivors(ctx.top, ctx.run, ctx.folder, ctx.state_dir).map(
         |(text, file)| DispatchInput {
             label: "survivors",
