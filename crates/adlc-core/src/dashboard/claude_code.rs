@@ -202,21 +202,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_transcript_gives_the_name_cost_and_tokens() {
+    fn the_transcript_gives_the_name_and_tokens() {
         let s = "s-1";
         let usage = |id: &str, n: u64| {
             format!(
                 r#"{{"type":"assistant","sessionId":"{s}","message":{{"id":"{id}","usage":{{"input_tokens":{n},"cache_read_input_tokens":{n},"output_tokens":{n}}}}}}}"#
             )
         };
-        // (transcript lines, expected title, cost, tokens)
-        type Row = (Vec<String>, Option<&'static str>, Option<f64>, Option<u64>);
+        // (transcript lines, expected title, tokens)
+        type Row = (Vec<String>, Option<&'static str>, Option<u64>);
         let table: Vec<Row> = vec![
-            (vec![], None, None, None),
+            (vec![], None, None),
             (
                 vec![r#"{"type":"ai-title","aiTitle":"Fix the build","sessionId":"s-1"}"#.into()],
                 Some("Fix the build"),
-                None,
                 None,
             ),
             // The person's name wins over a later name that Claude Code made.
@@ -227,18 +226,15 @@ mod tests {
                 ],
                 Some("Mine"),
                 None,
-                None,
             ),
             (
                 vec![r#"{"type":"summary","summary":"Old name"}"#.into()],
                 Some("Old name"),
                 None,
-                None,
             ),
             // Parts of one message count once; another message adds to them.
             (
                 vec![usage("m1", 1), usage("m1", 2), usage("m2", 10)],
-                None,
                 None,
                 Some(36),
             ),
@@ -252,7 +248,6 @@ mod tests {
                     r#"{"type":"ai-title","aiTitle":"Other","sessionId":"s-2"}"#.into(),
                 ],
                 None,
-                None,
                 Some(3),
             ),
             (
@@ -261,20 +256,18 @@ mod tests {
                     r#"{"type":"cost-state","totalCostUSD":2.25,"sessionId":"s-1"}"#.into(),
                 ],
                 None,
-                Some(2.25),
                 None,
             ),
             // A line that is not JSON is skipped.
-            (vec!["not json".into(), usage("m1", 1)], None, None, Some(3)),
+            (vec!["not json".into(), usage("m1", 1)], None, Some(3)),
         ];
-        for (lines, title, cost, tokens) in table {
+        for (lines, title, tokens) in table {
             let mut bytes = lines.join("\n");
             bytes.push('\n');
             // A last line without a line end is still being written.
             bytes.push_str(&usage("m-partial", 100));
             let summary = summary_in(bytes.as_bytes(), s);
             assert_eq!(summary.title.as_deref(), title, "{lines:?}");
-            assert_eq!(summary.cost, cost, "{lines:?}");
             assert_eq!(summary.tokens, tokens, "{lines:?}");
         }
     }

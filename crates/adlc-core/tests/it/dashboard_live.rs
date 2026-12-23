@@ -49,7 +49,6 @@ fn row(n: usize, state: State) -> Row {
             open: format!("session-{n}"),
             gone: None,
             busy: None,
-            cost: None,
             ..Session::default()
         },
         folder: Some(PathBuf::from("/example")),
@@ -1572,8 +1571,8 @@ fn session_column_shows_the_session_name_and_search_matches_it() {
     let line = screen.lines().find(|l| l.contains("topic/3")).unwrap();
     assert!(line.contains("Dashboard rows"), "{screen:?}");
     assert!(!line.contains("Request 3"), "{screen:?}");
-    // Session comes after Phase, Started at, In step and Run time, and before Cost, in header
-    // and row.
+    // Session comes after Phase, Started at, In step and Run time, and is the last column, in
+    // header and row.
     let header = screen.lines().find(|l| l.contains("Branch")).unwrap();
     let at = |text: &str, part: &str| {
         text.find(part)
@@ -1582,7 +1581,8 @@ fn session_column_shows_the_session_name_and_search_matches_it() {
     for part in ["Phase", "Started at", "In step", "Run time"] {
         assert!(at(header, part) < at(header, "Session"), "{header:?}");
     }
-    assert!(at(header, "Session") < at(header, "Cost"), "{header:?}");
+    assert!(!header.contains("Cost"), "{header:?}");
+    assert!(header.trim_end().ends_with("Session"), "{header:?}");
     assert_eq!(
         at(line, "Dashboard rows"),
         at(header, "Session"),
