@@ -13,6 +13,7 @@ Intent: outcome sentence+any issue link; reason bullets/boundary only if unclear
     crate::planning::spec_order!(),
     r#"
 Write .adlc/changes/{folder}/spec.md, ticket.json: {ticketShape}
+Each ### Changes file names `Check N` or `No check: <why>`. Labels ≤5 words where possible. Link each decision to its specSection or noChange:true; the core accepts a missing link.
 Core-owned: retroactive/signals/steps/size/tests. Preserve answers exactly. Answered D1: specSection=Intent, not noChange. questions.json:[{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D2+).
 "#,
     crate::planning::planner_done!(),
@@ -31,6 +32,7 @@ Intent: outcome sentence+any issue link; reason bullets/boundary only if unclear
     crate::planning::spec_order!(),
     r#"
 Write .adlc/changes/{folder}/spec.md, ticket.json: {ticketShape}
+Each ### Changes file names `Check N` or `No check: <why>`. Labels ≤5 words where possible. Link each decision to its specSection or noChange:true; the core accepts a missing link.
 questions.json:[{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D2+). Core-owned: retroactive/signals/steps/size/tests. Preserve answers exactly.
 "#,
     crate::planning::planner_done!(),

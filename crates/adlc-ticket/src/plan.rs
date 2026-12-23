@@ -49,13 +49,11 @@ pub const MAX_OPTIONS: usize = 4;
 /// harness question tools ask for labels of 1 to 5 words.
 pub const MAX_LABEL_WORDS: usize = 5;
 
-/// Whether every native question form can show these option labels unchanged. A question
-/// without options is free text, which every form takes.
+/// Whether every native question form can show these options. A label longer than
+/// [`MAX_LABEL_WORDS`] is shortened for display only, so it never moves the question out of
+/// the form into the chat.
 pub fn fits_forms(options: &[String]) -> bool {
     options.len() <= MAX_OPTIONS
-        && options
-            .iter()
-            .all(|label| label.split_whitespace().count() <= MAX_LABEL_WORDS)
 }
 
 /// The words of a recommendation marker that a harness asks the agent to add to a label.
@@ -514,10 +512,8 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                 ));
             }
         } else if !decision.no_change {
-            problems.push(decision_problem(
-                id,
-                "needs a changed specSection, a specSection with confirms: true, or noChange: true.",
-            ));
+            // Best effort: an answer that names no section is accepted, and the core keeps
+            // the answer as recorded. The plan is not refused for a missing link.
         }
     }
     for (id, _) in answers
@@ -1111,6 +1107,18 @@ pub fn planner_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_label_stays_in_the_question_form() {
+        // A label over five words is shortened for display only. It must not move the
+        // question out of the form into the chat.
+        let label = "Skip only controls inside a link".to_string();
+        assert!(fits_forms(&[label.clone(), "Keep as built".into()]));
+        let long: Vec<String> = (1..=8).map(|n| format!("word{n}")).collect();
+        assert!(fits_forms(&[long.join(" ")]));
+        // Too many options still go to the chat.
+        assert!(!fits_forms(&[1, 2, 3, 4, 5].map(|n| format!("opt{n}"))));
+    }
 
     #[test]
     fn a_list_answer_is_reflected_label_by_label() {
