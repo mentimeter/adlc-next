@@ -93,6 +93,49 @@ fn repository_config_is_accepted_by_every_reader() {
         narrowed.command,
         format!("cargo test --offline -p adlc-core --test it -- {module}::")
     );
+    for (crate_dir, test_module) in [
+        ("adlc-conformance", "affected_tests_contract"),
+        ("adlc-evidence", "batch_parity"),
+        ("adlc-gate", "bot_accounts"),
+        ("adlc-models", "model_base_parse"),
+        ("adlc-mutator", "language_free"),
+        ("adlc-packs", "autocrlf_config"),
+        ("adlc-review", "binary_files"),
+        ("adlc-signals", "no_judge_scope"),
+        ("adlc-ticket", "missing_plan_files"),
+    ] {
+        let changed = [format!("crates/{crate_dir}/tests/it/{test_module}.rs")];
+        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
+            .unwrap()
+            .unwrap();
+        let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
+        assert_eq!(
+            narrowed.command,
+            format!("cargo test --offline -p {crate_dir} --test it -- {test_module}::"),
+            "{crate_dir}"
+        );
+    }
+    let checks = adlc_packs::config::repository_checks_from(&text).unwrap();
+    let root_clippy: Vec<_> = checks
+        .iter()
+        .filter(|check| check.name == "clippy")
+        .collect();
+    assert_eq!(
+        root_clippy.len(),
+        1,
+        "expected exactly one root clippy check"
+    );
+    assert_eq!(
+        root_clippy[0].paths,
+        Some(vec!["Cargo.toml".into(), "Cargo.lock".into()])
+    );
+    let lock = ["Cargo.lock".to_string()];
+    let lock_clippy: Vec<_> = checks
+        .iter()
+        .filter(|check| check.name.starts_with("clippy") && !check.matching(&lock).is_empty())
+        .map(|check| check.name.as_str())
+        .collect();
+    assert_eq!(lock_clippy, ["clippy"]);
     for entry in crates {
         let manifest = std::fs::read_to_string(entry.path().join("Cargo.toml")).unwrap();
         let mut in_package = false;
@@ -112,6 +155,36 @@ fn repository_config_is_accepted_by_every_reader() {
                 None
             })
             .expect("set name in the crate's [package] table");
+        let crate_dir = entry.file_name();
+        let crate_dir = crate_dir.to_str().unwrap();
+        let short = package.strip_prefix("adlc-").unwrap_or(package);
+        let expected_check = format!("clippy-{short}");
+        let per_crate: Vec<_> = checks
+            .iter()
+            .filter(|check| check.name == expected_check)
+            .collect();
+        assert_eq!(per_crate.len(), 1, "expected one {expected_check} check");
+        assert_eq!(
+            per_crate[0].command,
+            format!("cargo clippy --offline --all-targets -p {package} -- -D warnings")
+        );
+        assert_eq!(
+            per_crate[0].paths,
+            Some(vec![format!("crates/{crate_dir}/**")])
+        );
+        let lint_only = [format!("crates/{crate_dir}/src/lib.rs")];
+        let matching: Vec<_> = checks
+            .iter()
+            .filter(|check| {
+                check.name.starts_with("clippy") && !check.matching(&lint_only).is_empty()
+            })
+            .map(|check| check.name.as_str())
+            .collect();
+        assert_eq!(
+            matching,
+            [expected_check.as_str()],
+            "a lint-only change in {package} runs only its clippy check"
+        );
         if matches!(package, "adlc-core" | "adlc-conformance") {
             continue;
         }

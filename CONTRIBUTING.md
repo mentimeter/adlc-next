@@ -102,6 +102,18 @@ Write each pull request title in the [Conventional Commits](https://www.conventi
 The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `signals`, `models`, `mutator`, `packs`,
 `ticket`, `conformance`, `contract`, `cli`, `ci` or `docs`.
 
+## Local build cache
+
+[sccache](https://github.com/mozilla/sccache) is an optional compiler wrapper that caches compiled crates between
+local builds. This repository does not turn it on for you, and CI does not use it. To use it, install it and set
+`RUSTC_WRAPPER=sccache` on your local commands:
+
+```sh
+RUSTC_WRAPPER=sccache cargo nextest run -p adlc-signals
+```
+
+Do not set `RUSTC_WRAPPER` in [`.cargo/config.toml`](.cargo/config.toml). Contributors without sccache cannot build.
+
 ## What CI runs
 
 [CI](.github/workflows/ci.yml) runs only the jobs that a pull request needs.

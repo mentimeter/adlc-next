@@ -89,7 +89,67 @@
     {
       "name": "clippy",
       "command": "cargo clippy --offline --all-targets -- -D warnings",
-      "paths": ["**/*.rs", "**/Cargo.toml", "Cargo.lock"]
+      "paths": ["Cargo.toml", "Cargo.lock"]
+    },
+    {
+      "name": "clippy-conformance",
+      "command": "cargo clippy --offline --all-targets -p adlc-conformance -- -D warnings",
+      "paths": ["crates/adlc-conformance/**"]
+    },
+    {
+      "name": "clippy-core",
+      "command": "cargo clippy --offline --all-targets -p adlc-core -- -D warnings",
+      "paths": ["crates/adlc-core/**"]
+    },
+    {
+      "name": "clippy-evidence",
+      "command": "cargo clippy --offline --all-targets -p adlc-evidence -- -D warnings",
+      "paths": ["crates/adlc-evidence/**"]
+    },
+    {
+      "name": "clippy-gate",
+      "command": "cargo clippy --offline --all-targets -p adlc-gate -- -D warnings",
+      "paths": ["crates/adlc-gate/**"]
+    },
+    {
+      "name": "clippy-lint",
+      "command": "cargo clippy --offline --all-targets -p adlc-lint -- -D warnings",
+      "paths": ["crates/adlc-lint/**"]
+    },
+    {
+      "name": "clippy-models",
+      "command": "cargo clippy --offline --all-targets -p adlc-models -- -D warnings",
+      "paths": ["crates/adlc-models/**"]
+    },
+    {
+      "name": "clippy-mutator",
+      "command": "cargo clippy --offline --all-targets -p adlc-mutator -- -D warnings",
+      "paths": ["crates/adlc-mutator/**"]
+    },
+    {
+      "name": "clippy-packs",
+      "command": "cargo clippy --offline --all-targets -p adlc-packs -- -D warnings",
+      "paths": ["crates/adlc-packs/**"]
+    },
+    {
+      "name": "clippy-paths",
+      "command": "cargo clippy --offline --all-targets -p adlc-paths -- -D warnings",
+      "paths": ["crates/adlc-paths/**"]
+    },
+    {
+      "name": "clippy-review",
+      "command": "cargo clippy --offline --all-targets -p adlc-review -- -D warnings",
+      "paths": ["crates/adlc-review/**"]
+    },
+    {
+      "name": "clippy-signals",
+      "command": "cargo clippy --offline --all-targets -p adlc-signals -- -D warnings",
+      "paths": ["crates/adlc-signals/**"]
+    },
+    {
+      "name": "clippy-ticket",
+      "command": "cargo clippy --offline --all-targets -p adlc-ticket -- -D warnings",
+      "paths": ["crates/adlc-ticket/**"]
     }
   ],
   "gate": {
