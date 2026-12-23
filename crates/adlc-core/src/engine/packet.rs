@@ -559,7 +559,30 @@ impl Engine {
             );
         }
         if step == "base-proof" && existing_request {
-            instruction.push_str(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. When the approved spec marks that work `Not built yet:`, the selected test command must also fail at HEAD until build writes it. Other new tests check the commits and must pass at HEAD. Write tests only in files that the selected test command collects; the core refuses a file the runner does not collect and names the command, the file and the log.");
+            let proof = adlc_packs::base_proof::proof_command(&repo.top, &state_dir);
+            let names = proof.map_or_else(String::new, |proof| {
+                format!(
+                    " The selected test command is {}. It collects files that match {}. Its log is `{}`.",
+                    proof
+                        .commands
+                        .iter()
+                        .map(|command| format!("`{command}`"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if proof.collects.is_empty() {
+                        "(unknown globs)".into()
+                    } else {
+                        proof
+                            .collects
+                            .iter()
+                            .map(|glob| format!("`{glob}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    proof.log
+                )
+            });
+            instruction.push_str(&format!(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. When the approved spec marks that work `Not built yet:`, the selected test command must also fail at HEAD until build writes it. Other new tests check the commits and must pass at HEAD. Write tests only in files that the selected test command collects; the core refuses a file the runner does not collect and names the command, the file and the log.{names}"));
         }
         let issue_question = st
             .questions

@@ -857,12 +857,27 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     let commands = selected.commands();
     // A test file that no selected command collects cannot prove anything. Refuse before
     // any export, and name the command, the file and the log.
+    let collects = collect_globs(packs, &commands);
     let uncollected = uncollected_tests(packs, &commands, &proof.tests);
     if let Some(file) = uncollected.first() {
+        let log = write_collect_log(ctx, &commands, &collects, std::slice::from_ref(file));
+        let globs = if collects.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " It collects files that match {}.",
+                collects
+                    .iter()
+                    .map(|glob| format!("`{glob}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
         return Err(PackError::new(
             format!(
-                "The selected test command `{}` does not collect the changed test file `{file}`.",
-                commands.join("` and `")
+                "The selected test command `{}` does not collect the changed test file `{file}`.{} Log: {log}.",
+                commands.join("` and `"),
+                globs
             ),
             "Move the test into a file that the command collects, such as the existing test file of that runner, or add a Check that runs it. Commit, then call done.",
         ));
@@ -1039,6 +1054,100 @@ impl RunCache {
         }
         let _ = std::fs::write(&self.path, json!(keys).to_string());
     }
+}
+
+/// The file globs that the selected commands collect, by the runner forms of `packs`. A
+/// command whose runner form the pack does not know adds no glob: the core cannot tell what
+/// it collects.
+fn collect_globs(packs: &[manifest::Pack], commands: &[&str]) -> Vec<String> {
+    let mut globs: Vec<String> = Vec::new();
+    for command in commands {
+        let words = command::words(command);
+        for pack in packs {
+            for form in &pack.test.runners.forms {
+                if form.files.is_empty()
+                    || form.words.is_empty()
+                    || !form
+                        .words
+                        .iter()
+                        .all(|word| words.iter().any(|part| part == word))
+                {
+                    continue;
+                }
+                for glob in &form.files {
+                    if !globs.contains(glob) {
+                        globs.push(glob.clone());
+                    }
+                }
+            }
+        }
+    }
+    globs
+}
+
+/// The collected files and log of the proof command, for the `base-proof` packet. `None`
+/// when no test file changed yet or the test command cannot be selected.
+pub struct ProofCommand {
+    pub commands: Vec<String>,
+    pub collects: Vec<String>,
+    pub log: String,
+}
+
+/// The selected proof command and collected file globs for `top` and `run_dir`.
+pub fn proof_command(top: &std::path::Path, run_dir: &std::path::Path) -> Option<ProofCommand> {
+    let packs = manifest::builtin().ok()?;
+    let data = crate::test_data::TestData::of_run(top, run_dir);
+    let base = crate::changes::base(run_dir).ok()?;
+    let diff = adlc_signals::diff_between(top, &base, "HEAD").ok()?;
+    let mut paths = BTreeSet::new();
+    for file in diff.files {
+        if let adlc_signals::Status::Renamed { from } = file.status {
+            paths.insert(from);
+        }
+        paths.insert(file.path);
+    }
+    let paths: Vec<String> = paths.into_iter().collect();
+    let tests: Vec<String> = paths
+        .iter()
+        .filter(|path| crate::test_data::is_test_or_data(packs, &data, path))
+        .cloned()
+        .collect();
+    if tests.is_empty() {
+        return None;
+    }
+    let selected = steps::selected_test(top, run_dir, &paths).ok()?;
+    let commands: Vec<String> = selected.commands().into_iter().map(str::to_owned).collect();
+    let refs: Vec<&str> = commands.iter().map(String::as_str).collect();
+    Some(ProofCommand {
+        collects: collect_globs(packs, &refs),
+        commands,
+        log: "output/base-proof/collect.log".into(),
+    })
+}
+
+/// Writes the collection log and returns its path for a refusal or a packet.
+fn write_collect_log(
+    ctx: &Ctx,
+    commands: &[&str],
+    collects: &[String],
+    files: &[String],
+) -> String {
+    let path = steps::log_path(ctx, "base-proof", "collect");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let text = format!(
+        "Selected test commands: {}\nCollected file globs: {}\nNot collected: {}\n",
+        commands.join(", "),
+        if collects.is_empty() {
+            "(unknown)".into()
+        } else {
+            collects.join(", ")
+        },
+        files.join(", ")
+    );
+    let _ = std::fs::write(&path, text);
+    path.to_string_lossy().into_owned()
 }
 
 /// The changed test files that none of the selected commands collects. A command whose

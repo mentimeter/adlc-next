@@ -3353,6 +3353,13 @@ When proof requires tests, the selected test command comes from the current conf
 (§11.1). It runs without a shell in the temporary tree. Each run narrows the command to its test files, as `test-first`
 does ("Supported narrowing"). A command that the pack cannot narrow runs as selected.
 
+Before any export, the core refuses a changed test file that no selected command collects. The refusal names the
+command, the file, the file globs that the runner form collects and the log `output/base-proof/collect.log`, which
+records them. The next action is to move the test into a file that the command collects, such as the existing test
+file of that runner, or to name a Check that runs it. The `base-proof` packet names the selected command, its collected
+file globs and the log folder when the request asks for extra work. The step allows writes only to test files:
+`testFiles` and `test.dataFiles` globs.
+
 - **Run A** uses the base alone. It runs the changed test files that the base has. When the base has none of them, it
   runs the selected command.
 - **Run B** uses a fresh base export. It overlays the committed regular test files from HEAD, including deletions. Only

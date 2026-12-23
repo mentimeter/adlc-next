@@ -1492,6 +1492,32 @@ fn typescript_base_proof_uses_a_copy_of_installed_dependencies() {
 
 #[cfg(unix)]
 #[test]
+fn a_test_file_the_command_does_not_collect_is_refused_before_any_export() {
+    let s = Scenario::new("npx vitest run", true);
+    write(
+        &s.top,
+        "src/__tests__/x.stories.ts",
+        "export default {};\n",
+    );
+    support::commit(&s.top);
+    let packet = base_proof::proof_command(&s.top, &s.state).unwrap();
+    assert_eq!(packet.commands, vec!["npx vitest run"]);
+    assert!(packet.collects.iter().any(|glob| glob == "**/*.test.ts"));
+    assert_eq!(packet.log, "output/base-proof/collect.log");
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert!(error.message.contains("npx vitest run"), "{error}");
+    assert!(
+        error.message.contains("src/__tests__/x.stories.ts"),
+        "{error}"
+    );
+    assert!(error.message.contains("collect.log"), "{error}");
+    assert!(error.message.contains("**/*.test.ts"), "{error}");
+    assert!(!s.state.join("output/base-proof/run-a.log").exists());
+    assert!(s.state.join("output/base-proof/collect.log").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn typescript_base_proof_without_installed_dependencies_names_the_install() {
     let s = typescript(
         "test -f node_modules/dep/index.js && exit 0\necho \"Cannot find module 'dep'\" >&2\nexit 1",
