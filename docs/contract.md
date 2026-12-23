@@ -6422,7 +6422,7 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.related[].build`, for a form without `package`. `args` holds the words after the runner that run the
   tests related to changed files, with `{files}` once, as its own word, for the files. The optional `buildFiles` list
   holds globs of the files that a related run cannot trace, relative to the repository root, with `/`. See "Related
-  test selection", "TypeScript changes".
+  test selection", "Runner-related changes".
 - `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
   own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
   with `package` has no `recheck`.
@@ -26857,7 +26857,7 @@ Repository `test.selection` sets how `build` picks its test commands. The value 
 - `"configured"`: `build` runs the selected test commands of "Scoped test commands".
 - `"related"`: `build` runs only the tests that relate to the change. It never falls back to a broad command. For a
   change to Rust files, the related tests are whole packages ("Rust changes"). For a change to TypeScript files, they
-  are the tests that the runner relates to the files ("TypeScript changes").
+  are the tests that the runner relates to the files ("Runner-related changes").
 
 The run reads the key from `.adlc/config.json` at the run base only. A `test.command` that the owner adds later at
 `test-first` does not change it ([`related_selection`](../crates/adlc-packs/src/config.rs)). Another value refuses
@@ -26944,7 +26944,7 @@ that names its path. So the core counts these packages for each data file
   the core asks an agent.
 - The rules for a program and for a left-out package that reaches outside its folder apply to these packages too.
 
-**TypeScript changes.** For a selected command whose pack has no package form, the core then tries the build form of
+**Runner-related changes.** For a selected command whose pack has no package form, the core then tries the build form of
 the pack's related form ([`build_command`](../crates/adlc-packs/src/related_build.rs)). It selects the command itself
 when all of these hold:
 
@@ -27222,7 +27222,7 @@ A test file runs only in its own package. So a pnpm command with several `--filt
   not the root package.
 
 The narrowed command runs the script in that package's folder with `--dir`. Otherwise the command gets no narrowing,
-and "TypeScript changes" or an agent's plan selects the tests. Mutation still runs the selected command for such a
+and "Runner-related changes" or an agent's plan selects the tests. Mutation still runs the selected command for such a
 script, with the reason `the test command names more than one workspace filter`.
 
 The pinning tests are `check_accepts_literal_quoted_characters` in
@@ -27243,7 +27243,7 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 `build_relates_typescript_changes_through_the_pack_or_says_why` in
 [`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs),
 `a_build_form_names_its_files_once_and_has_no_package` in
-[`related_build.rs`](../crates/adlc-packs/src/related_build.rs),
+[`typescript_pack.rs`](../crates/adlc-packs/tests/it/typescript_pack.rs),
 `nextest_selection_is_targeted_or_refused` in [`related_cargo.rs`](../crates/adlc-packs/src/related_cargo.rs),
 `tests_that_build_a_path_at_run_time_reach_the_changed_file`, `the_scan_names_the_tests_that_no_command_runs` and
 `a_gap_record_reads_back_only_in_its_own_shape` in [`related_reach.rs`](../crates/adlc-packs/src/related_reach.rs) and
@@ -27277,7 +27277,7 @@ own rules.
 |---|---|---|
 | None | The kept commands | `same tree` |
 | Only test files and test data files that still exist | The kept commands, then the pack's narrowed command for those files ("Supported narrowing") | `extended` |
-| Any other file, at a review rerun, with the source `deterministic` | The commands that `build` selects itself for the change now ("Changes to tests only", "Rust changes", "TypeScript changes", "Paths built at run time"). The step checks them as below. No file is extended or carried, and the selected tree is the tree now. When the core cannot select them, as the next row | `selected again` |
+| Any other file, at a review rerun, with the source `deterministic` | The commands that `build` selects itself for the change now ("Changes to tests only", "Rust changes", "Runner-related changes", "Paths built at run time"). The step checks them as below. No file is extended or carried, and the selected tree is the tree now. When the core cannot select them, as the next row | `selected again` |
 | Any other file, at a review rerun | The kept commands and the narrowed commands. The other files are listed in `carried`, and the next `build` selects again | `carried` |
 | Any other file, at mutation | No kept selection | — |
 

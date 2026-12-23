@@ -1219,7 +1219,7 @@ fn a_yarn_berry_workspace_runs_related_tests_in_the_named_package() {
 }
 
 /// Each row: the configured command, the changed files, and the command that `build` runs for
-/// them, or a part of why there is none (contract §11.1, "TypeScript changes").
+/// them, or a part of why there is none (contract §11.1, "Runner-related changes").
 #[test]
 fn build_relates_typescript_changes_through_the_pack_or_says_why() {
     let root = package(json!({

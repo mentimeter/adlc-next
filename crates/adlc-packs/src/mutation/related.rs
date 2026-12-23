@@ -275,7 +275,7 @@ pub(crate) struct Planned {
     /// words after them.
     pub prefix: Vec<String>,
     /// How `build` runs the tests related to changed files, after `prefix`, when the form says
-    /// how (contract §11.1, "TypeScript changes").
+    /// how (contract §11.1, "Runner-related changes").
     pub build: Option<manifest::RelatedBuild>,
     /// The file as one rendered word of the related command, for a form with `{file}`.
     pub file_word: Option<String>,

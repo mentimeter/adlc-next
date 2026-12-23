@@ -5088,7 +5088,7 @@ fn package_test_commands(
             return Err(related_tests_needed());
         }
         // A command whose pack has no package form can still run the tests that its runner
-        // relates to the changed files ("TypeScript changes").
+        // relates to the changed files ("Runner-related changes").
         let (command, reason) = match crate::mutation::related::package_command(
             ctx.top,
             packs,

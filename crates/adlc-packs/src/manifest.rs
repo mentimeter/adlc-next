@@ -147,7 +147,7 @@ pub(crate) struct RelatedForm {
     pub build: Option<RelatedBuild>,
 }
 /// How `build` runs the tests that relate to changed files, for a form without `package`
-/// (contract §11.1, "TypeScript changes").
+/// (contract §11.1, "Runner-related changes").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelatedBuild {
     /// The words after the runner. `{files}` stands for the changed files, one word each.

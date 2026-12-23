@@ -524,7 +524,7 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
 }
 
 /// A change to a TypeScript source file runs the tests that the runner relates to it, with no
-/// agent (contract §11.1, "TypeScript changes"). Each row: a name, another changed file, and
+/// agent (contract §11.1, "Runner-related changes"). Each row: a name, another changed file, and
 /// the command that `build` runs, or `None` when the core asks an agent and runs nothing.
 #[cfg(unix)]
 fn related_typescript_cases() {
