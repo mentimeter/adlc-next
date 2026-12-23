@@ -56,7 +56,8 @@
           "refuseArgs": ["--junitxml", "--junit-xml", "--rootdir", "-c", "--config-file"],
           "results": "junit-file",
           "failureSummary": "pytest",
-          "files": ["**/test_*.py", "**/*_test.py"]
+          "files": ["**/test_*.py", "**/*_test.py"],
+          "narrowOptions": ["-q", "--quiet", "-v", "--verbose", "-x", "--exitfirst", "--strict-markers", "--strict-config"]
         }
       ]
     }

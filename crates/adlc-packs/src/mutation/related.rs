@@ -83,6 +83,20 @@ fn bind_prefix<'a>(actual: &'a [Word], expected: &[String]) -> Option<Option<Bou
     Some(bound)
 }
 
+/// Whether `command` runs a runner of `pack`: its words hold the `endsWith` words of one of the
+/// pack's related forms.
+pub(crate) fn runs_runner(pack: &Pack, command: &str) -> bool {
+    let Ok(words) = words(command) else {
+        return false;
+    };
+    pack.mutation.related.iter().any(|rule| {
+        !rule.ends_with.is_empty()
+            && words
+                .windows(rule.ends_with.len())
+                .any(|window| matches_words(window, &rule.ends_with))
+    })
+}
+
 /// The words after the runner in the selected command, checked against the form's options.
 #[derive(Debug, Default)]
 struct Trailing {

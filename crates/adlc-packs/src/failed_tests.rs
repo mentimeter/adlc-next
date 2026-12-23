@@ -35,7 +35,7 @@ impl Failed {
         Self {
             command: command.to_owned(),
             exit: exit.to_owned(),
-            tests: names(output),
+            tests: names_of(command, output),
             tail: tail(output),
         }
     }
@@ -47,7 +47,9 @@ fn plain_name(name: &str) -> bool {
 }
 
 /// The failed tests that `output` names on the failed-test lines of a built-in pack
-/// (`mutation.stopAt`), such as libtest's `test <name> ... FAILED`.
+/// (`mutation.stopAt`), such as libtest's `test <name> ... FAILED`. Without the command, only
+/// a line with a prefix counts: a line such as `<name> FAILED` is too plain to read in the
+/// output of any runner.
 pub fn names(output: &str) -> Vec<String> {
     let Ok(packs) = crate::manifest::builtin() else {
         return Vec::new();
@@ -55,11 +57,28 @@ pub fn names(output: &str) -> Vec<String> {
     let stops: Vec<_> = packs
         .iter()
         .filter_map(|pack| pack.mutation.stop_at.as_ref())
+        .filter(|stop| !stop.prefix.is_empty())
         .collect();
+    read(&stops, output)
+}
+
+/// The failed tests that the output of `command` names on its failed-test line: the line of
+/// the pack whose runner the command runs, or else a line with a prefix.
+pub fn names_of(command: &str, output: &str) -> Vec<String> {
+    let Ok(packs) = crate::manifest::builtin() else {
+        return Vec::new();
+    };
+    let stops: Vec<_> = crate::mutation::stop_for(packs, command)
+        .into_iter()
+        .collect();
+    read(&stops, output)
+}
+
+fn read(stops: &[&crate::manifest::StopAt], output: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for line in crate::steps::strip_colors(output).lines() {
         let line = line.trim_end_matches('\r');
-        for stop in &stops {
+        for stop in stops {
             if let Some(name) = line
                 .strip_prefix(stop.prefix.as_str())
                 .and_then(|rest| rest.strip_suffix(stop.suffix.as_str()))
@@ -255,6 +274,8 @@ mod tests {
                 "running 3 tests\ntest a::one ... ok\ntest a::two ... FAILED\ntest b ... FAILED\n",
                 &["a::two", "b"],
             ),
+            // pytest's line has no prefix, so it counts only for a command that runs pytest.
+            ("tests/test_a.py::test_one FAILED\n", &[]),
             ("test a ... FAILED\ntest a ... FAILED\n", &["a"]),
             ("test bad`name ... FAILED\n", &[]),
             ("\u{1b}[31mtest c ... FAILED\u{1b}[0m\n", &["c"]),
@@ -270,6 +291,26 @@ mod tests {
                 .unwrap_or_default()
                 .to_owned();
             assert!(failed.tail.ends_with(&last), "{output:?}");
+        }
+        // Each row: the command, its output and the names that the record keeps.
+        let commands: &[(&str, &str, &[&str])] = &[
+            (
+                "python3 -m pytest -v",
+                "tests/test_a.py::test_one PASSED\ntests/test_a.py::test_two[1-2] FAILED\n",
+                &["tests/test_a.py::test_two[1-2]"],
+            ),
+            (
+                "uv run pytest -v && cargo test",
+                "tests/test_a.py::test_two FAILED\n",
+                &[],
+            ),
+            ("./run-tests", "tests/test_a.py::test_two FAILED\n", &[]),
+            ("./run-tests", "test a::two ... FAILED\n", &["a::two"]),
+            ("cargo test", "test a::two ... FAILED\n", &["a::two"]),
+        ];
+        for (command, output, expected) in commands {
+            let failed = Failed::of(command, "exit code 1", output);
+            assert_eq!(failed.tests, *expected, "{command}: {output:?}");
         }
         let long: String = (0..100).map(|i| format!("line {i}\n")).collect();
         let kept = tail(&long);

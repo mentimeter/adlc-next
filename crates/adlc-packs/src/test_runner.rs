@@ -101,6 +101,64 @@ pub(crate) fn plain<'a>(pack: &'a Pack, args: &[Word], prefixes: bool) -> Option
     })
 }
 
+/// `command` with the test files `files`, when a runner form of a built-in pack narrows it
+/// (contract §11.1, "Supported narrowing"). The words before the runner are nothing or one of
+/// the pack's prefixes without a folder, the words after it are options that the form lists in
+/// `narrowOptions`, and each file is a test file of the form. The files are repository paths,
+/// and the command runs at the repository root. `None` otherwise.
+pub(crate) fn with_test_files(command: &str, files: &[String]) -> Option<String> {
+    if files.is_empty() || command.chars().any(|c| c.is_control() && c != '\t') {
+        return None;
+    }
+    let args = program_words(command)?;
+    let packs = crate::manifest::builtin().ok()?;
+    let narrows = packs.iter().any(|pack| {
+        let runners = &pack.test.runners;
+        let starts: Vec<usize> = std::iter::once(0)
+            .chain(
+                runners
+                    .prefixes
+                    .iter()
+                    .filter(|prefix| {
+                        // A prefix that names a folder runs elsewhere than the root.
+                        args.get(..prefix.len())
+                            .is_some_and(|words| match_prefix(words, prefix) == Some(None))
+                    })
+                    .map(Vec::len),
+            )
+            .collect();
+        runners.forms.iter().any(|form| {
+            let Some(options) = &form.narrow_options else {
+                return false;
+            };
+            starts.iter().any(|start| {
+                let end = start + form.words.len();
+                args.get(*start..end)
+                    .is_some_and(|words| matches_words(words, &form.words))
+                    && args[end..].iter().all(|word| options.contains(&word.text))
+                    && files.iter().all(|file| {
+                        form.files
+                            .iter()
+                            .any(|pattern| adlc_paths::glob::matches(pattern, file))
+                    })
+            })
+        })
+    });
+    if !narrows {
+        return None;
+    }
+    let mut result = command.trim_end().to_owned();
+    for file in files {
+        if file.is_empty() || file.starts_with('/') || file.split('/').any(|part| part == "..") {
+            return None;
+        }
+        result.push(' ');
+        result.push_str(&literal(&format!("./{file}"))?);
+    }
+    words(&result).ok()?;
+    Some(result)
+}
+
 /// The words of `command` after its variable assignments.
 pub(crate) fn program_words(command: &str) -> Option<Vec<Word>> {
     let mut all = words(command).ok()?;

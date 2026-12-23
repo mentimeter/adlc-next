@@ -168,7 +168,11 @@ fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
         "relatedPrefixes":[["wrapper","exec"]],
         "related":[
             {"endsWith":["runner","check"],"args":["related","{file}"],"requireTest":true},
-            {"endsWith":["suite"],"args":["--include","{file}"],"requireTest":false}
+            {"endsWith":["suite"],"args":["--include","{file}"],"requireTest":false},
+            {"endsWith":["suite"],"args":["--each"],"requireTest":false,"options":{"keep":["-q"]},
+             "leaveOut":{"package":{"manifest":"unit.toml","table":"unit","key":"name"},
+                         "dependencies":[{"table":"unit","key":"needs"},{"table":"groups.extra"}],
+                         "each":["--skip={dir}"]}}
         ],
         "addedTestNames":["*.case.*"],
         "addedTestForbiddenDirs":["__fakes__"],
@@ -183,6 +187,32 @@ fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
         ("/mutation/related/0/args", json!(["{file}", "{file}"])),
         ("/mutation/related/0/args", json!(["{file}", "a\nb"])),
         ("/mutation/related/0/requireTest", json!("yes")),
+        ("/mutation/related/2/args", json!(["--each", "{file}"])),
+        ("/mutation/related/2/options", json!({"select": ["-p"]})),
+        (
+            "/mutation/related/2",
+            json!({"endsWith":["suite"],"args":["--each"],"requireTest":false,
+                   "sameBuild":[{"selected":["a"],"related":["b"]}],
+                   "leaveOut":{"package":{"manifest":"unit.toml","table":"unit","key":"name"},
+                               "dependencies":[{"table":"unit"}],"each":["{dir}"]}}),
+        ),
+        (
+            "/mutation/related/2/leaveOut",
+            json!({"package":{"manifest":"unit.toml","table":"unit","key":"name"},"dependencies":[{"table":"unit"}],"each":["--skip"]}),
+        ),
+        (
+            "/mutation/related/2/leaveOut",
+            json!({"package":{"manifest":"unit.toml","table":"unit","key":"name"},"dependencies":[{"table":"unit"}],"each":["--skip={dir}","{dir}"]}),
+        ),
+        (
+            "/mutation/related/2/leaveOut",
+            json!({"package":{"manifest":"unit.toml","table":"unit","key":"name"},"dependencies":[{"table":"a b"}],"each":["{dir}"]}),
+        ),
+        ("/mutation/related/2/leaveOut/dependencies", json!([])),
+        (
+            "/mutation/related/2/leaveOut",
+            json!({"package":{"manifest":"a/unit.toml","table":"unit","key":"name"},"dependencies":[{"table":"unit"}],"each":["{dir}"]}),
+        ),
         ("/mutation/relatedPrefixes/0", json!([])),
         ("/mutation/addedTestNames", json!(["../*.case.*"])),
         ("/mutation/addedTestForbiddenDirs", json!(["a/b"])),
@@ -493,7 +523,7 @@ fn mutation_stop_at_names_each_line_and_runs_one_test_alone() {
     assert!(parse("rust", &value.to_string()).is_ok());
     for (key, invalid) in [
         ("unknown", json!(true)),
-        ("prefix", json!("")),
+        ("prefix", json!("case\n")),
         ("suffix", json!(" ")),
         ("passed", json!("ok\n")),
         ("alone", json!([])),
@@ -506,6 +536,10 @@ fn mutation_stop_at_names_each_line_and_runs_one_test_alone() {
         let error = parse("rust", &changed.to_string()).unwrap_err();
         assert!(error.message.contains("/mutation/stopAt"), "{key}: {error}");
     }
+    // A runner whose test lines start with the test's name has no prefix.
+    let mut no_prefix = value.clone();
+    no_prefix["mutation"]["stopAt"]["prefix"] = json!("");
+    assert!(parse("rust", &no_prefix.to_string()).is_ok());
     let mut missing = value.clone();
     missing["mutation"]["stopAt"]
         .as_object_mut()

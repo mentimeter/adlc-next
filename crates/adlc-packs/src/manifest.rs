@@ -40,6 +40,9 @@ pub(crate) struct RunnerForm {
     /// How the core reads the failed tests from the output of the runner at `test-first`,
     /// such as `pytest` (contract §6, "`test-first`: pytest outcomes").
     pub failure_summary: Option<String>,
+    /// With these options, and no other word after the runner, the pack narrows the command to
+    /// named test files (contract §11.1, "Supported narrowing").
+    pub narrow_options: Option<Vec<String>>,
 }
 #[derive(Debug, Clone)]
 pub struct StaticCheck {
@@ -917,16 +920,20 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(found)
                 })
                 .transpose()?;
-            if leave_out.is_some()
-                && (form.get("dependents").is_some()
-                    || form.get("sameBuild").is_some()
-                    || form.get("recheck").is_some()
-                    || form.get("scriptOptions").is_some()
-                    || form.get("coverage").is_some()
-                    || form.get("switch").is_some())
-            {
+            if let Some(key) = leave_out.as_ref().and_then(|_| {
+                [
+                    "dependents",
+                    "sameBuild",
+                    "recheck",
+                    "scriptOptions",
+                    "coverage",
+                    "switch",
+                ]
+                .into_iter()
+                .find(|key| form.get(*key).is_some())
+            }) {
                 return Err(error(format!(
-                    "/mutation/related/{index}: a form with leaveOut has no dependents, sameBuild, recheck, scriptOptions, coverage or switch."
+                    "/mutation/related/{index}/{key}: a form with leaveOut has no dependents, sameBuild, recheck, scriptOptions, coverage or switch."
                 )));
             }
             related.push(RelatedForm {
@@ -994,7 +1001,26 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     "/test/runners/{field}: words must name the program and its subcommand, and args must be options that hold {{results}} exactly once."
                 )));
             }
+            let narrow_options = form
+                .get("narrowOptions")
+                .map(|v| plain(&format!("{field}/narrowOptions"), v))
+                .transpose()?;
+            if narrow_options.as_ref().is_some_and(|options| {
+                options.iter().any(|option| {
+                    !option.starts_with('-')
+                        || option == "--"
+                        || option.contains('{')
+                        || refuse_args
+                            .iter()
+                            .any(|refused| option.starts_with(refused.as_str()))
+                })
+            }) {
+                return Err(error(format!(
+                    "/test/runners/{field}/narrowOptions must list options that start with -, have no placeholder and set no option of refuseArgs."
+                )));
+            }
             runners.forms.push(RunnerForm {
+                narrow_options,
                 words,
                 args,
                 refuse_args,
