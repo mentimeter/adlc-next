@@ -76,8 +76,8 @@ Say what is proven and what is open:
 - Put a command that CI does not run in a folded "Test commands" block, for a person who wants to run it again.
 - Under Unknowns, write only what a reviewer must do, decide or watch, and each caveat in "Caveats this run recorded".
   Write each caveat in plain words, outside a folded block. When there is nothing, write "None known."
-- When mutation did not complete, do not say that mutation passed. The core adds the incomplete result and its reason
-  to the ADLC footer. Do not repeat it as a current claim in author text: a later mutation can replace it.
+- Do not write about the run's mutation result: not that it passed, did not complete, was off or ran no mutants. The
+  description says nothing about it. Do not claim that mutation passed.
   The description check catches common contradictions, not every possible paraphrase.
 - When the caveats name review findings that the run did not fix, do not list them. The core puts the design
   changes in the section "ADLC: needs your decision" and the other findings in one follow-ups list in the "ADLC"
@@ -177,7 +177,6 @@ The table shows what a shopper sees after a restart.
 ## Unknowns
 
 - Please check the basket wording before merge.
-- The mutation step ran no mutants on this change, so no mutant tested the new tests.
 ````
 
 ## Before and after
