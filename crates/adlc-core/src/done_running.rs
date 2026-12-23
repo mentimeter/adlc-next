@@ -1105,22 +1105,39 @@ mod tests {
         {
             // Keep the process that called listen alive, but give the actual response to a
             // different process. Linux SO_PEERCRED alone would accept this echo.
-            let echo = dir("inherited-echo");
-            let _lock = crate::state::lock(&echo).unwrap();
-            let marker = Marker::begin(&echo, "s-1", Some("build"));
-            let (bytes, body) = active_marker(&echo).unwrap();
-            #[cfg(target_os = "linux")]
-            let live = crate::done_liveness::socket_path(&body);
-            #[cfg(target_os = "macos")]
-            let live = loopback_addr(&body);
-            drop(marker);
-            #[cfg(target_os = "linux")]
-            std::fs::create_dir(live.parent().unwrap()).unwrap();
-            #[cfg(target_os = "linux")]
-            let listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
-            // Reuse the very same port while the old marker and original PID still exist.
-            #[cfg(target_os = "macos")]
-            let listener = std::net::TcpListener::bind(live).unwrap();
+            // Another process can take the freed loopback port before the test binds it again.
+            // When that happens, the test starts again with a new marker.
+            const REBIND_ATTEMPTS: u32 = 20;
+            let mut attempts = 0;
+            let (echo, _lock, bytes, live, listener) = loop {
+                attempts += 1;
+                let echo = dir("inherited-echo");
+                let lock = crate::state::lock(&echo).unwrap();
+                let marker = Marker::begin(&echo, "s-1", Some("build"));
+                let (bytes, body) = active_marker(&echo).unwrap();
+                #[cfg(target_os = "linux")]
+                let live = crate::done_liveness::socket_path(&body);
+                #[cfg(target_os = "macos")]
+                let live = loopback_addr(&body);
+                drop(marker);
+                #[cfg(target_os = "linux")]
+                std::fs::create_dir(live.parent().unwrap()).unwrap();
+                #[cfg(target_os = "linux")]
+                let bound = std::os::unix::net::UnixListener::bind(&live);
+                // Reuse the very same port while the old marker and original PID still exist.
+                #[cfg(target_os = "macos")]
+                let bound = std::net::TcpListener::bind(live);
+                match bound {
+                    Ok(listener) => break (echo, lock, bytes, live, listener),
+                    Err(error)
+                        if cfg!(target_os = "macos")
+                            && error.kind() == io::ErrorKind::AddrInUse
+                            && attempts < REBIND_ATTEMPTS => {}
+                    Err(error) => {
+                        panic!("could not bind {live:?} again after {attempts} attempt(s): {error}")
+                    }
+                }
+            };
             std::fs::write(path(&echo), bytes).unwrap();
             struct Inheritor(std::process::Child);
             impl Drop for Inheritor {
