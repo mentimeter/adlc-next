@@ -11,7 +11,7 @@ macro_rules! test_quality_checks {
 
 macro_rules! format_tests {
     () => {
-        "Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them. "
+        "Format the test files before committing; the core runs the format checks on them. "
     };
 }
 
@@ -95,9 +95,9 @@ pub(crate) const JOINED_TEST_INSTRUCTION: &str = concat!(
 );
 /// The test-first sentence for a packet that lists files with inline test modules.
 pub(crate) const TEST_MODULES_ONLY: &str = "In a `mayWriteTestModules` file, change only its test modules; done refuses any other change there.";
-/// The test-first sentence that only a repository with a pack formatter keeps.
+/// The test-first sentence that only a repository with a format check keeps.
 pub(crate) const FORMAT_TESTS: &str = format_tests!();
-/// Drop [`FORMAT_TESTS`] when no pack in use defines a formatter.
+/// Drop [`FORMAT_TESTS`] when no format check runs.
 pub(crate) fn without_missing_formatter(text: String, top: &std::path::Path) -> String {
     if text.contains(FORMAT_TESTS) && !steps::formatter_in_use(top) {
         text.replace(FORMAT_TESTS, "")

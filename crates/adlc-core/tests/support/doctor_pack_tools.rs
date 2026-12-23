@@ -45,10 +45,6 @@ fn doctor_static_checks_explain_script_override_and_default_without_running() {
                     "static-check typescript/typecheck: pnpm run {script} (package.json script {script})"
                 ),
                 "static-check typescript/security-lint: adlc-lint lint.json (pack default)"
-                    .to_owned(),
-                "static-check typescript/biome-format: not run: HEAD has no biome.json or biome.jsonc. Fix: configure the tool there, or set staticChecks typescript/biome-format in .adlc/config.json"
-                    .to_owned(),
-                "static-check typescript/oxfmt: not run: HEAD has no .oxfmtrc.json or .oxfmtrc.jsonc. Fix: configure the tool there, or set staticChecks typescript/oxfmt in .adlc/config.json"
                     .to_owned()
             ],
             "{script}"
@@ -141,12 +137,8 @@ fn doctor_pack_tools_checks_only_detected_packs_and_never_runs_commands() {
     let tool = "node_modules/typescript/bin/tsc";
     let has_file = |path: &std::path::Path| path == top.join("package.json");
     assert!(pack_tools(&top, |_| false, |_| false).unwrap().is_empty());
-    // The folder has no commits, so each check with `configuredBy` counts as configured.
     let lines = pack_tools(&top, has_file, |command| {
-        assert!(
-            command.starts_with("node ") || command.starts_with("node_modules/.bin/"),
-            "{command}"
-        );
+        assert!(command.starts_with("node "), "{command}");
         false
     })
     .unwrap();

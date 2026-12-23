@@ -3508,8 +3508,17 @@ test file. Format checks and `testFirst` static checks run before the test comma
 fail fast instead of after a slow test run. It selects each command by the pack's static check resolution rule (§11.1).
 `{files}` expands to that pack's changed test files that still exist.
 
+After the pack format checks, `test-first` runs each repository check with `"kind": "format"` (§11.1, "Repository
+checks") from the run's config. `{files}` expands to the changed test files that its `paths` match and that still
+exist. Without `paths`, it expands to all of them. A check that matches no such file does not run.
+
 The core refuses the step when a check fails and its output names a changed test file. The next
-action names the command. It asks the builder to format the tests, commit and call done.
+action names the command. It asks the builder to format the tests, commit and call done. A check whose program is
+missing does not refuse `test-first`; `static-checks` reports it.
+
+The `test-first` brief asks the builder to format the test files only when a format check runs. That is a repository
+format check in `.adlc/config.json`, or a format check of a pack in use that has no `configuredBy`, has a marker at
+the repository root at `HEAD`, or that `.adlc/config.json` replaces.
 
 #### `test-first`: static checks
 
@@ -25851,9 +25860,7 @@ The manifest:
   "test": { "command": null, "results": null, "runners": { "prefixes": […], "forms": […] } },
   "staticChecks": [
     { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected", "typecheck"], "besideTests": true, "coversSyntaxCheck": true },
-    { "id": "security-lint", "lint": "lint.json", "testFirst": {} },
-    { "id": "biome-format", "command": "node_modules/.bin/biome format --no-errors-on-unmatched --files-ignore-unknown=true {files}", "kind": "format", "configuredBy": [{ "file": "biome.json" }, { "file": "biome.jsonc" }] },
-    { "id": "oxfmt", "command": "node_modules/.bin/oxfmt --check --no-error-on-unmatched-pattern {files}", "kind": "format", "configuredBy": [{ "file": ".oxfmtrc.json" }, { "file": ".oxfmtrc.jsonc" }] }
+    { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "…",
   "grammars": [
@@ -27567,17 +27574,9 @@ marker is at the repository root at the run base.
   no <markers>; set staticChecks <pack>/<id> in .adlc/config.json to run it)`.
 - A lint check cannot set `configuredBy`.
 - The Python pack sets `configuredBy` on all three of its checks: Ruff format, Ruff check and mypy.
-- The TypeScript pack sets `configuredBy` on its two format checks. `biome-format` runs with `biome.json` or
-  `biome.jsonc`. `oxfmt` runs with `.oxfmtrc.json` or `.oxfmtrc.jsonc`. The pack has no Prettier check.
-- The `test-first` brief tells the builder to format the test files only when a format check of a pack in use runs:
-  it has no `configuredBy`, one of its markers is at the repository root at `HEAD`, or `.adlc/config.json` replaces it.
 
 The test `python_static_checks_run_only_when_the_run_base_configures_their_tool` in
 [`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) pins these rules on the Python workspace.
-`typescript_format_checks_run_only_when_the_run_base_configures_their_formatter` in
-[`typescript_pack.rs`](../crates/adlc-packs/tests/it/typescript_pack.rs) pins them for the TypeScript formatters, and
-`a_typescript_only_repository_uses_only_typescript_globs_and_a_configured_formatter` in
-[`test_first_may_write.rs`](../crates/adlc-packs/tests/it/test_first_may_write.rs) pins the brief line.
 `configured_by_names_root_files_tables_and_keys_of_a_command_check` in
 [`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs) pins the markers that the loader takes.
 
@@ -27594,6 +27593,7 @@ cannot add, remove or change its own checks.
 | `name` | Required. 1 to 64 ASCII letters, digits, `-` or `_`, unique in the list. The check's key is `repository/<name>`. |
 | `command` | Required. A nonempty command. It runs without a shell, as the static commands do. |
 | `paths` | Optional. A nonempty list of relative path globs, as in `test.scopes`. |
+| `kind` | Optional. The only value is `"format"`. It makes the entry a format check. |
 
 - The core refuses an unknown field, a wrong type, a repeated name, a bad glob and a command that the runner refuses.
   The plan step and `init` check the file in the working tree in the same way.
@@ -27605,9 +27605,11 @@ cannot add, remove or change its own checks.
 - A check that fails refuses `static-checks` as a pack check does, with the check's key, its command and its output
   tail. A check that also fails on the run base goes to the owner (§6, "Static checks that failed on the base").
 - A missing program is a setup error. The core does not preflight the tools of a repository check.
-- Repository checks do not run at `test-first`, beside build's tests or in mutation.
+- A format check also runs at `test-first` (§6, "`test-first`: format checks"). Other repository checks do not run
+  at `test-first`. No repository check runs beside build's tests or in mutation.
 
-The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` in
+The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` and
+`a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches` in
 [`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs) and
 `check_refuses_static_check_overrides_the_runner_refuses` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs).

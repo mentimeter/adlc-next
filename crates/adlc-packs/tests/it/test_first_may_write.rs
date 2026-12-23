@@ -14,20 +14,24 @@ fn typescript_only(top: &Path) {
 }
 
 #[test]
-fn a_typescript_only_repository_uses_only_typescript_globs_and_a_configured_formatter() {
+fn a_typescript_only_repository_uses_only_typescript_globs_and_its_format_check() {
     // A root file committed beside the TypeScript code, and whether a formatter is in use.
-    let rows: [(Option<(&str, &str)>, bool); 6] = [
+    let rows: [(Option<(&str, &str)>, bool); 4] = [
         (None, false),
-        (Some(("biome.json", "{}\n")), true),
-        (Some(("biome.jsonc", "{}\n")), true),
-        (Some((".oxfmtrc.json", "{}\n")), true),
         (Some((".prettierrc.json", "{}\n")), false),
         (
             Some((
                 ".adlc/config.json",
-                "{\"staticChecks\":{\"typescript/oxfmt\":\"node fmt.mjs {files}\"}}\n",
+                "{\"repositoryChecks\":[{\"name\":\"format\",\"kind\":\"format\",\"command\":\"node fmt.mjs {files}\"}]}\n",
             )),
             true,
+        ),
+        (
+            Some((
+                ".adlc/config.json",
+                "{\"repositoryChecks\":[{\"name\":\"format\",\"command\":\"node fmt.mjs {files}\"}]}\n",
+            )),
+            false,
         ),
     ];
     for (file, formatter) in rows {

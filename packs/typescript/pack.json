@@ -101,19 +101,7 @@
         ]
       }
     },
-    { "id": "security-lint", "lint": "lint.json", "testFirst": {} },
-    {
-      "id": "biome-format",
-      "command": "node_modules/.bin/biome format --no-errors-on-unmatched --files-ignore-unknown=true {files}",
-      "kind": "format",
-      "configuredBy": [{ "file": "biome.json" }, { "file": "biome.jsonc" }]
-    },
-    {
-      "id": "oxfmt",
-      "command": "node_modules/.bin/oxfmt --check --no-error-on-unmatched-pattern {files}",
-      "kind": "format",
-      "configuredBy": [{ "file": ".oxfmtrc.json" }, { "file": ".oxfmtrc.jsonc" }]
-    }
+    { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "node node_modules/typescript/bin/tsc --noEmit --noCheck",
   "setup": {

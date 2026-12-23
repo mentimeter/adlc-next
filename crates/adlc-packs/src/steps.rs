@@ -941,6 +941,45 @@ pub(crate) fn test_file_checks(
                 }
             }
         }
+        if format {
+            repository_format_checks(ctx, tests, frozen)?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs each repository check with `"kind": "format"` on the test files that it matches,
+/// from the run's config (contract §11.1, "Repository checks").
+fn repository_format_checks(
+    ctx: &Ctx,
+    tests: &[String],
+    frozen: &test_record::Frozen,
+) -> Result<(), PackError> {
+    for repository in config::repository_checks(ctx.top, config::At::Run(ctx.run_dir))? {
+        if !repository.format {
+            continue;
+        }
+        let files: Vec<String> = repository
+            .matching(tests)
+            .into_iter()
+            .filter(|path| ctx.top.join(path).is_file())
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        let key = repository.key();
+        let id = key.replace('/', "-");
+        let (ran, limit) = guard_test_file_check(ctx, frozen, true, || {
+            let limit = limits(ctx, "test-first", &id)?;
+            let ran = crate::trace::without_causes(|| {
+                command::run_args(ctx.top, &repository.command, &files, &limit)
+            });
+            Ok((ran, limit))
+        })?;
+        if let Some((ran, output)) = failed_check_output(ctx, &key, true, &limit, ran)? {
+            format_refusal(ctx, &key, &repository.command, &files, &ran, &output)?;
+        }
     }
     Ok(())
 }
@@ -1010,28 +1049,9 @@ fn check_test_file_output(
         command,
         ..
     } = *checked;
-    let ran = match ran {
-        Ok(ran) => Some(ran),
-        Err(error) if error.kind == crate::ErrorKind::ProgramUnavailable => None,
-        Err(error) => return Err(error),
-    };
-    test_file_check_budget(ctx.deadline, key, ran.as_ref())?;
-    let Some(ran) = ran.filter(|ran| !ran.passed()) else {
+    let Some((ran, output)) = failed_check_output(ctx, key, check.format, limit, ran)? else {
         return Ok(());
     };
-    let log = limit.log.as_ref().expect("step limits always set a log");
-    let label = if check.format {
-        "format check"
-    } else {
-        "static check"
-    };
-    let output = std::fs::read(log).map_err(|e| {
-        PackError::new(
-            format!("Cannot read {label} output `{}`: {e}.", log.display()),
-            "Make the command log readable, then call done again.",
-        )
-    })?;
-    let output = String::from_utf8_lossy(&output);
     if !check.format {
         let policy = check
             .test_first
@@ -1051,9 +1071,54 @@ fn check_test_file_output(
         }
         return Ok(());
     }
+    format_refusal(ctx, key, command, files, &ran, &output)
+}
+
+/// The run and output of a test-first check that failed. `None` when it passed, or when its
+/// program is missing: `static-checks` reports that.
+fn failed_check_output(
+    ctx: &Ctx,
+    key: &str,
+    format: bool,
+    limit: &Limits,
+    ran: Result<command::Ran, PackError>,
+) -> Result<Option<(command::Ran, String)>, PackError> {
+    let ran = match ran {
+        Ok(ran) => Some(ran),
+        Err(error) if error.kind == crate::ErrorKind::ProgramUnavailable => None,
+        Err(error) => return Err(error),
+    };
+    test_file_check_budget(ctx.deadline, key, ran.as_ref())?;
+    let Some(ran) = ran.filter(|ran| !ran.passed()) else {
+        return Ok(None);
+    };
+    let log = limit.log.as_ref().expect("step limits always set a log");
+    let label = if format {
+        "format check"
+    } else {
+        "static check"
+    };
+    let output = std::fs::read(log).map_err(|e| {
+        PackError::new(
+            format!("Cannot read {label} output `{}`: {e}.", log.display()),
+            "Make the command log readable, then call done again.",
+        )
+    })?;
+    Ok(Some((ran, String::from_utf8_lossy(&output).into_owned())))
+}
+
+/// Refuses the test files that the output of a failed format check names.
+fn format_refusal(
+    ctx: &Ctx,
+    key: &str,
+    command: &str,
+    files: &[String],
+    ran: &command::Ran,
+    output: &str,
+) -> Result<(), PackError> {
     let unformatted: Vec<_> = files
         .iter()
-        .filter(|file| format_output_names(&output, file, &ctx.top.join(file).to_string_lossy()))
+        .filter(|file| format_output_names(output, file, &ctx.top.join(file).to_string_lossy()))
         .map(|file| format!("`{file}`"))
         .collect();
     if unformatted.is_empty() {
@@ -6009,10 +6074,15 @@ pub fn test_module_files(top: &Path) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-/// Whether a pack in [`packs_in_use`] has a format check that runs: one without
-/// `configuredBy`, one whose marker is at the repository root at `HEAD`, or one that the
-/// working tree's `.adlc/config.json` replaces.
+/// Whether a format check runs: a repository check with `"kind": "format"` in the working
+/// tree's `.adlc/config.json`, or a format check of a pack in [`packs_in_use`] that has no
+/// `configuredBy`, has a marker at the repository root at `HEAD`, or that the config replaces.
 pub fn formatter_in_use(top: &Path) -> bool {
+    if config::repository_checks(top, config::At::Worktree)
+        .is_ok_and(|checks| checks.iter().any(|check| check.format))
+    {
+        return true;
+    }
     let overrides = manifest::builtin()
         .ok()
         .and_then(|packs| config::static_checks(top, config::At::Worktree, packs).ok())
