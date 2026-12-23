@@ -322,7 +322,7 @@ fn brief(dir: &Path, fallback: String, draft: Option<bool>) -> String {
         None => String::new(),
     };
     format!(
-        "The run already opened pull request #{} ({}). Read the pull request guide that the lines at the end name, and write the title and the description by its rules. Call done with `text` set to the description: the core checks it and saves it as the body file. Fix each problem that it names. Then run `gh pr edit {} --body-file <body file>`{ready}. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done without `text` so the core can check the open pull request.",
+        "The run already opened pull request #{} ({}). Read the pull request guide that the lines at the end name, and write the title and the description by its rules. Keep the current title when it meets them, and pass it to `--title`. Call done with `text` set to the description: the core checks it and saves it as the body file. Fix each problem that it names. Then run `gh pr edit {} --title \"…\" --body-file <body file>`{ready}. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done without `text` so the core can check the open pull request.",
         pull.number, pull.url, pull.number,
     )
 }

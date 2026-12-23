@@ -1,4 +1,4 @@
-//! Session cost, name and activity from a running OpenCode server, for the dashboard. Best
+//! Session name and activity from a running OpenCode server, for the dashboard. Best
 //! effort: every failure means "unknown" and never stops the dashboard.
 use super::Row;
 use serde_json::Value;
@@ -40,7 +40,6 @@ pub fn session_ids(rows: &[Row]) -> Vec<String> {
 /// `gone` comes from the session reply. `busy` comes from the status list.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Info {
-    pub cost: Option<f64>,
     pub title: Option<String>,
     pub gone: Option<bool>,
     pub busy: Option<bool>,
@@ -48,27 +47,18 @@ pub struct Info {
 
 impl Info {
     fn is_empty(&self) -> bool {
-        self.cost.is_none() && self.title.is_none() && self.gone.is_none() && self.busy.is_none()
+        self.title.is_none() && self.gone.is_none() && self.busy.is_none()
     }
 }
 
-/// Copy the known cost, `gone` and `busy` of each session to its rows. Unknown fields stay as they are.
+/// Copy the known `gone` and `busy` of each session to its rows. Unknown fields stay as they are.
 pub fn apply(rows: &mut [Row], infos: &BTreeMap<String, Info>) {
     for row in rows {
         if let Some(info) = infos.get(&row.session.open) {
-            row.session.cost = info.cost.or(row.session.cost);
             row.session.gone = info.gone.or(row.session.gone);
             row.session.busy = info.busy.or(row.session.busy);
         }
     }
-}
-
-/// The costs in `infos`, keyed by session id.
-pub fn costs(infos: &BTreeMap<String, Info>) -> BTreeMap<String, f64> {
-    infos
-        .iter()
-        .filter_map(|(id, info)| Some((id.clone(), info.cost?)))
-        .collect()
 }
 
 /// The session names in `infos`, keyed by session id.
@@ -88,12 +78,7 @@ pub fn load(ids: &[String]) -> Option<BTreeMap<String, Info>> {
     load_info_at(&path, ids)
 }
 
-/// Costs of the sessions the server answered for. `None` means no usable server.
-pub fn load_at(path: &Path, ids: &[String]) -> Option<BTreeMap<String, f64>> {
-    load_info_at(path, ids).map(|infos| costs(&infos))
-}
-
-/// One request per session gives its cost, name and `gone`. One status request gives `busy`.
+/// One request per session gives its name and `gone`. One status request gives `busy`.
 pub fn load_info_at(path: &Path, ids: &[String]) -> Option<BTreeMap<String, Info>> {
     let mut server = Server::discover_at(path)?;
     let mut infos: BTreeMap<String, Info> = ids
@@ -289,7 +274,6 @@ impl Server {
         }
         let data = session.get("data").filter(|data| data.is_object())?;
         Some(Info {
-            cost: data["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.0),
             title: data["title"]
                 .as_str()
                 .map(|title| super::width::clean(title).trim().to_owned())
@@ -364,7 +348,7 @@ mod budget_tests {
     // The dashboard tests check that a silent server cannot hold the load past these budgets by
     // a wide margin; this pins the budgets themselves.
     #[test]
-    fn cost_loading_waits_at_most_half_a_second_per_request_and_1500_ms_in_all() {
+    fn loading_waits_at_most_half_a_second_per_request_and_1500_ms_in_all() {
         assert_eq!(
             super::REQUEST_TIMEOUT,
             std::time::Duration::from_millis(500)

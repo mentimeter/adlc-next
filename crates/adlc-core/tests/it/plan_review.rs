@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use support::model::{Call, Model};
 
 const PR: &str = "https://github.com/example/project/pull/7";
+const PULL_REQUEST_TITLE: &str = "feat(export): export rows";
 const PULLS: &str = "/repos/example/project/pulls";
 const REVIEWS: &str = "/repos/example/project/pulls/7/reviews?per_page=100&page=1";
 
@@ -257,6 +258,7 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
     assert_eq!(bodies[0]["base"], "master");
     assert_eq!(bodies[0]["head"], "change");
     assert_eq!(bodies[0]["draft"], true);
+    assert_eq!(bodies[0]["title"], PULL_REQUEST_TITLE, "{}", bodies[0]);
     let body = bodies[0]["body"].as_str().unwrap();
     for text in [
         adlc_core::approve::prompt_body(&covered),
@@ -1042,6 +1044,7 @@ fn open_approval_with_spec(
     .unwrap();
     ticket["id"] = json!(run);
     ticket["decisions"] = json!([]);
+    ticket["pullRequestTitle"] = json!(PULL_REQUEST_TITLE);
     model.replay(vec![
         Call::write(
             format!(".adlc/changes/{run_folder}/ticket.json"),

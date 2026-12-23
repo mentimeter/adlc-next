@@ -70,6 +70,28 @@ fn good_tickets_validate() {
             assert_eq!(read.unwrap(), ticket, "{size}");
         }
     }
+    // The pull request title is optional, and it is never empty.
+    for (name, title, valid) in [
+        ("absent", None, true),
+        ("conventional", Some("feat(export): export rows"), true),
+        ("empty", Some(""), false),
+    ] {
+        let mut ticket = original.clone();
+        if let Some(title) = title {
+            ticket["pullRequestTitle"] = serde_json::json!(title);
+        }
+        let violations = schema::ticket().validate(&ticket);
+        assert_eq!(violations.is_empty(), valid, "{name}: {violations:?}");
+        if !valid {
+            assert!(
+                violations.iter().any(|v| v.pointer == "/pullRequestTitle"),
+                "{name}: {violations:?}"
+            );
+        }
+        let bytes = serde_json::to_vec(&ticket).unwrap();
+        let read = adlc_ticket::ticket::from_bytes(&bytes, ticket["id"].as_str().unwrap());
+        assert_eq!(read.is_ok(), valid, "{name}");
+    }
 }
 #[test]
 fn bad_tickets_fail_at_their_pointer() {

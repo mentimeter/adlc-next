@@ -636,7 +636,7 @@ fn json_shape_has_every_field() {
     }
     assert_eq!(
         row["session"],
-        json!({"holder":"child","open":"root","gone":null,"busy":null,"cost":null,"costPartial":true})
+        json!({"holder":"child","open":"root","gone":null,"busy":null})
     );
     assert_eq!(
         row["step"],
@@ -786,7 +786,7 @@ fn claude_code_runs_open_with_resume_and_read_their_own_files() {
             transcript: Some(title),
             stamps: &[(Stamp::Stop, NOW - 9), (Stamp::Tool, NOW - 5)],
             open: true,
-            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":false,"busy":true,"cost":0.5,"title":"Synthetic task","tokens":1234}),
+            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":false,"busy":true,"title":"Synthetic task","tokens":1234}),
         },
         Case {
             label: "idle-old-run",
@@ -795,7 +795,7 @@ fn claude_code_runs_open_with_resume_and_read_their_own_files() {
             transcript: Some(""),
             stamps: &[(Stamp::Tool, NOW - 9), (Stamp::Stop, NOW - 5)],
             open: true,
-            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":false,"busy":false,"cost":null}),
+            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":false,"busy":false}),
         },
         Case {
             label: "gone",
@@ -804,7 +804,7 @@ fn claude_code_runs_open_with_resume_and_read_their_own_files() {
             transcript: None,
             stamps: &[(Stamp::Tool, NOW - 5)],
             open: true,
-            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":true,"busy":false,"cost":null}),
+            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":true,"busy":false}),
         },
         Case {
             label: "cloud",
@@ -813,7 +813,7 @@ fn claude_code_runs_open_with_resume_and_read_their_own_files() {
             transcript: Some(""),
             stamps: &[],
             open: false,
-            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":false,"busy":null,"cost":null}),
+            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":false,"busy":null}),
         },
     ];
     for case in table {
@@ -1583,11 +1583,11 @@ mod opencode_data {
         file
     }
 
-    fn healthy(cost: f64) -> impl Fn(&str) -> Option<String> {
+    fn healthy() -> impl Fn(&str) -> Option<String> {
         move |path| {
             Some(match path {
                 "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
-                "/api/session/s1" => reply("200 OK", &json!({"data":{"cost":cost}})),
+                "/api/session/s1" => reply("200 OK", &json!({"data":{}})),
                 _ => reply("404 Not Found", &json!({"_tag":"SessionNotFoundError"})),
             })
         }
@@ -1654,13 +1654,14 @@ mod opencode_data {
     }
 
     #[test]
-    fn a_matching_server_gives_costs_and_gets_the_password() {
-        let (port, heads) = fake(healthy(1200.43));
+    fn a_matching_server_answers_for_its_sessions_and_gets_the_password() {
+        let (port, heads) = fake(healthy());
         let dir = support::scratch_repo("dashboard-opencode-load");
         let file = register(&dir, port, pid(), Some(&secret()));
         let ids = vec!["s1".to_owned(), "s2".to_owned()];
-        let costs = opencode::load_at(&file, &ids).unwrap();
-        assert_eq!(costs, [("s1".to_owned(), 1200.43)].into());
+        let infos = opencode::load_info_at(&file, &ids).unwrap();
+        assert_eq!(infos["s1"].gone, Some(false));
+        assert_eq!(infos["s2"].gone, Some(true));
         let heads = heads.lock().unwrap();
         // The info request, one request per session and one status request.
         assert_eq!(heads.len(), 4);
@@ -1674,12 +1675,12 @@ mod opencode_data {
     }
 
     /// A server that answers only requests with the password, and 401 to the rest.
-    fn guarded(cost: f64) -> impl Fn(&str, &str) -> Option<String> {
+    fn guarded() -> impl Fn(&str, &str) -> Option<String> {
         move |path, head| {
             if !head.to_lowercase().contains("authorization: basic") {
                 return Some(reply("401 Unauthorized", &json!({})));
             }
-            healthy(cost)(path)
+            healthy()(path)
         }
     }
 
@@ -1688,11 +1689,11 @@ mod opencode_data {
         let dir = support::scratch_repo("dashboard-opencode-guarded");
         let ids = vec!["s1".to_owned()];
         // This test process holds the listener, so it is the registered server.
-        let (port, heads) = fake_with(guarded(2.5));
+        let (port, heads) = fake_with(guarded());
         let file = register(&dir, port, pid(), Some(&secret()));
         assert_eq!(
-            opencode::load_at(&file, &ids).unwrap(),
-            [("s1".to_owned(), 2.5)].into()
+            opencode::load_info_at(&file, &ids).unwrap()["s1"].gone,
+            Some(false)
         );
         {
             let heads = heads.lock().unwrap();
@@ -1708,9 +1709,9 @@ mod opencode_data {
             .arg("30")
             .spawn()
             .unwrap();
-        let (port, heads) = fake_with(guarded(2.5));
+        let (port, heads) = fake_with(guarded());
         let file = register(&dir, port, u64::from(other.id()), Some(&secret()));
-        assert_eq!(opencode::load_at(&file, &ids), None);
+        assert_eq!(opencode::load_info_at(&file, &ids), None);
         let _ = other.kill();
         let _ = other.wait();
         let heads = heads.lock().unwrap();
@@ -1732,7 +1733,7 @@ mod opencode_data {
         let (port, heads) = fake(move |path| {
             Some(match path {
                 "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":other_pid})),
-                "/api/session/s1" => reply("200 OK", &json!({"data":{"cost":3.5}})),
+                "/api/session/s1" => reply("200 OK", &json!({"data":{}})),
                 _ => reply("404 Not Found", &json!({"_tag":"SessionNotFoundError"})),
             })
         });
@@ -1742,7 +1743,7 @@ mod opencode_data {
             return;
         }
         let file = register(&dir, port, other_pid, Some(&secret()));
-        let loaded = opencode::load_at(&file, &ids);
+        let loaded = opencode::load_info_at(&file, &ids);
         let _ = other.kill();
         let _ = other.wait();
         assert_eq!(loaded, None);
@@ -1756,16 +1757,16 @@ mod opencode_data {
     }
 
     #[test]
-    fn a_wrong_stopped_or_unlinked_server_gets_no_costs() {
+    fn a_wrong_stopped_or_unlinked_server_gets_no_answers() {
         let dir = support::scratch_repo("dashboard-opencode-refuse");
-        let (port, heads) = fake(healthy(1.0));
+        let (port, heads) = fake(healthy());
         let ids = vec!["s1".to_owned()];
         let other = register(&dir, port, pid() + 1, None);
-        assert_eq!(opencode::load_at(&other, &ids), None);
+        assert_eq!(opencode::load_info_at(&other, &ids), None);
         if Path::new("/proc/self").exists() {
             let stale = register(&dir, port, u64::from(u32::MAX), Some(&secret()));
             let before = heads.lock().unwrap().len();
-            assert_eq!(opencode::load_at(&stale, &ids), None);
+            assert_eq!(opencode::load_info_at(&stale, &ids), None);
             assert_eq!(
                 heads.lock().unwrap().len(),
                 before,
@@ -1777,20 +1778,20 @@ mod opencode_data {
         {
             let link = dir.join("link.json");
             std::os::unix::fs::symlink(&target, &link).unwrap();
-            assert_eq!(opencode::load_at(&link, &ids), None);
+            assert_eq!(opencode::load_info_at(&link, &ids), None);
             let fifo = dir.join("fifo.json");
             let made = std::process::Command::new("mkfifo")
                 .arg(&fifo)
                 .status()
                 .unwrap();
             assert!(made.success());
-            assert_eq!(opencode::load_at(&fifo, &ids), None);
+            assert_eq!(opencode::load_info_at(&fifo, &ids), None);
         }
-        assert!(opencode::load_at(&target, &ids).is_some());
+        assert!(opencode::load_info_at(&target, &ids).is_some());
     }
 
     #[test]
-    fn a_failing_or_silent_server_leaves_costs_unknown_within_the_budget() {
+    fn a_failing_or_silent_server_leaves_sessions_unknown_within_the_budget() {
         let dir = support::scratch_repo("dashboard-opencode-fail");
         let (port, _) = fake(|path| {
             (path == "/api/info").then(|| reply("200 OK", &json!({"version":"2.0.0","pid":pid()})))
@@ -1800,7 +1801,10 @@ mod opencode_data {
         // the budget ends the load well before that; the bound leaves room for a loaded host.
         let ids: Vec<String> = (0..40).map(|i| format!("s{i}")).collect();
         let started = Instant::now();
-        assert_eq!(opencode::load_at(&file, &ids), Some(Default::default()));
+        assert_eq!(
+            opencode::load_info_at(&file, &ids),
+            Some(Default::default())
+        );
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "{:?}",
@@ -1811,15 +1815,21 @@ mod opencode_data {
             Some(if path == "/api/info" {
                 reply("200 OK", &json!({"version":"2.0.0","pid":pid()}))
             } else {
-                reply("500 Internal Server Error", &json!({"data":{"cost":9}}))
+                reply(
+                    "500 Internal Server Error",
+                    &json!({"data":{"title":"Nine"}}),
+                )
             })
         });
         let file = register(&dir, port, pid(), None);
-        assert_eq!(opencode::load_at(&file, &ids), Some(Default::default()));
+        assert_eq!(
+            opencode::load_info_at(&file, &ids),
+            Some(Default::default())
+        );
     }
 
     #[test]
-    fn cli_shows_cost_from_a_running_server_and_na_without_one() {
+    fn cli_shows_no_cost() {
         let (path, _, _) = fixture("dashboard-opencode-cli");
         let open = snapshot(&path, false).runs[0].session.open.clone();
         let wanted = format!("/api/session/{open}");
@@ -1842,38 +1852,43 @@ mod opencode_data {
                 .unwrap()
         };
         let none = dashboard(&["dashboard", "--once"]);
-        assert!(
-            String::from_utf8_lossy(&none.stdout)
-                .lines()
-                .any(|l| l.ends_with(" N/A"))
-        );
+        let text = String::from_utf8_lossy(&none.stdout);
+        assert!(!text.contains("Cost") && !text.contains("N/A"), "{text}");
+        let json = dashboard(&["dashboard", "--json"]);
+        let value: Value = serde_json::from_slice(&json.stdout).unwrap();
+        let session = value["runs"][0]["session"].as_object().unwrap();
+        assert!(!session.contains_key("cost"), "{session:?}");
+        assert!(!session.contains_key("costPartial"), "{session:?}");
 
         register(&path.join("state"), port, pid(), Some(&secret()));
         let table = dashboard(&["dashboard", "--once"]);
         let text = String::from_utf8_lossy(&table.stdout);
         assert!(table.status.success(), "{table:?}");
-        assert!(text.lines().next().unwrap().ends_with("Cost"), "{text}");
-        assert!(text.contains(" $1,200.43"), "{text}");
+        assert!(!text.contains("Cost"), "{text}");
+        assert!(!text.contains("$1,200.43"), "{text}");
         let json = dashboard(&["dashboard", "--json"]);
         let value: Value = serde_json::from_slice(&json.stdout).unwrap();
-        assert_eq!(value["runs"][0]["session"]["cost"], json!(1200.43));
+        let session = value["runs"][0]["session"].as_object().unwrap();
+        assert!(!session.contains_key("cost"), "{session:?}");
+        assert!(!session.contains_key("costPartial"), "{session:?}");
+        assert!(!String::from_utf8_lossy(&json.stdout).contains("1200.43"));
         for output in [&table.stdout, &json.stdout, &table.stderr, &json.stderr] {
             assert!(!String::from_utf8_lossy(output).contains(&secret()));
         }
     }
 
     #[test]
-    fn session_title_comes_with_the_cost_in_one_request() {
+    fn session_title_comes_with_the_session_reply() {
         let (port, heads) = fake(|path| {
             Some(match path {
                 "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
                 "/api/session/s1" => reply(
                     "200 OK",
-                    &json!({"data":{"cost":1.5,"title":"  Fix\u{1b}[2J the\nrows "}}),
+                    &json!({"data":{"title":"  Fix\u{1b}[2J the\nrows "}}),
                 ),
                 "/api/session/s2" => reply("200 OK", &json!({"data":{"title":"Only a name"}})),
-                "/api/session/s3" => reply("200 OK", &json!({"data":{"cost":2.0,"title":""}})),
-                "/api/session/s4" => reply("200 OK", &json!({"data":{"cost":3.0,"title":7}})),
+                "/api/session/s3" => reply("200 OK", &json!({"data":{"title":""}})),
+                "/api/session/s4" => reply("200 OK", &json!({"data":{"title":7}})),
                 "/api/session/s5" => reply("200 OK", &json!({"data":{}})),
                 _ => reply("500 Internal Server Error", &json!({})),
             })
@@ -1883,21 +1898,14 @@ mod opencode_data {
         let ids: Vec<String> = (1..=6).map(|i| format!("s{i}")).collect();
         let infos = opencode::load_info_at(&file, &ids).unwrap();
         // Control characters become spaces, and the name is trimmed.
-        assert_eq!(
-            infos["s1"],
-            opencode::Info {
-                cost: Some(1.5),
-                title: Some("Fix [2J the rows".into()),
-                gone: Some(false),
-                busy: None,
-            }
-        );
+        assert_eq!(infos["s1"].title.as_deref(), Some("Fix [2J the rows"));
+        assert_eq!(infos["s1"].gone, Some(false));
+        assert_eq!(infos["s1"].busy, None);
         assert_eq!(infos["s2"].title.as_deref(), Some("Only a name"));
-        assert_eq!(infos["s2"].cost, None);
         // An empty or non-text title leaves the name unknown.
         assert_eq!(infos["s3"].title, None);
         assert_eq!(infos["s4"].title, None);
-        // A reply without cost or title gives only that the session exists.
+        // A reply without a title gives only that the session exists.
         assert_eq!(
             infos["s5"],
             opencode::Info {
@@ -1911,12 +1919,51 @@ mod opencode_data {
             opencode::titles(&infos).keys().collect::<Vec<_>>(),
             ["s1", "s2"]
         );
-        assert_eq!(
-            opencode::costs(&infos).keys().collect::<Vec<_>>(),
-            ["s1", "s3", "s4"]
-        );
         // One info request, one request per session, then one status request.
         assert_eq!(heads.lock().unwrap().len(), 2 + ids.len());
+    }
+
+    #[test]
+    fn a_live_refresh_shows_the_server_session_name_as_the_last_cell() {
+        let (path, _, _) = fixture("dashboard-opencode-live-name");
+        let mut snap = snapshot(&path, false);
+        let open = snap.runs[0].session.open.clone();
+        let wanted = format!("/api/session/{open}");
+        let (port, _) = fake(move |p| {
+            Some(match p {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                p if p == wanted => reply(
+                    "200 OK",
+                    &json!({"data":{"title":"Synthetic live name","cost":1200.43}}),
+                ),
+                _ => reply("500 Internal Server Error", &json!({})),
+            })
+        });
+        let file = register(&path.join("state"), port, pid(), None);
+        let ids = opencode::session_ids(&snap.runs);
+        assert_eq!(ids, std::slice::from_ref(&open));
+        let infos = opencode::load_info_at(&file, &ids).unwrap();
+        opencode::apply(&mut snap.runs, &infos);
+        let mut view = dashboard::view::View::new(snap, false);
+        view.set_titles(opencode::titles(&infos));
+        let style = dashboard::render::Style {
+            color: false,
+            bold: false,
+            emoji: false,
+            cursor_moves: false,
+        };
+        let screen = view.draw(200, 24, style);
+        let header = screen.lines().find(|l| l.contains("Branch")).unwrap();
+        assert!(header.trim_end().ends_with("Session"), "{screen:?}");
+        assert!(
+            !screen.contains("Cost") && !screen.contains("1,200"),
+            "{screen:?}"
+        );
+        let line = screen
+            .lines()
+            .find(|l| l.contains("Synthetic live name"))
+            .unwrap_or_else(|| panic!("{screen:?}"));
+        assert!(line.trim_end().ends_with("Synthetic live name"), "{line:?}");
     }
 
     #[test]
@@ -1926,7 +1973,7 @@ mod opencode_data {
                 "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
                 "/api/session/busy" | "/api/session/retry" | "/api/session/idle"
                 | "/api/session/unlisted" | "/api/session/odd" => {
-                    reply("200 OK", &json!({"data":{"cost":1.0}}))
+                    reply("200 OK", &json!({"data":{}}))
                 }
                 "/api/session/gone" => {
                     reply("404 Not Found", &json!({"_tag":"SessionNotFoundError"}))
@@ -2015,7 +2062,7 @@ mod opencode_data {
             let (port, _) = fake(move |path| {
                 Some(match path {
                     "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
-                    "/api/session/s1" => reply("200 OK", &json!({"data":{"cost":2.0}})),
+                    "/api/session/s1" => reply("200 OK", &json!({"data":{"title":"Kept"}})),
                     "/session/status" => status.clone(),
                     _ => reply("500 Internal Server Error", &json!({})),
                 })
@@ -2024,10 +2071,10 @@ mod opencode_data {
             let file = register(&dir, port, pid(), None);
             let infos = opencode::load_info_at(&file, &["s1".to_owned()]).unwrap();
             assert_eq!(infos["s1"].busy, None);
-            assert_eq!(infos["s1"].cost, Some(2.0));
+            assert_eq!(infos["s1"].title.as_deref(), Some("Kept"));
         }
         // No session to ask about sends no status request.
-        let (port, heads) = fake(healthy(1.0));
+        let (port, heads) = fake(healthy());
         let dir = support::scratch_repo("dashboard-opencode-activity-none");
         let file = register(&dir, port, pid(), None);
         assert_eq!(opencode::load_info_at(&file, &[]), Some(Default::default()));

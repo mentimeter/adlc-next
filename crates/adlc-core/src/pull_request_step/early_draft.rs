@@ -331,18 +331,21 @@ pub(crate) struct Skipped {
 /// The longest request line that the early draft uses as its title.
 const REQUEST_TITLE_LIMIT: usize = 100;
 
-/// The title of the early draft. A run with a plan step uses the plan title. A run without one
-/// uses the first valid title of: the plan title, the title of the linked issue or ticket, and the
-/// first line of the request. When none is valid, it skips the draft with no caveat.
+/// The title of the early draft. A run with a plan step uses the pull request title that the plan
+/// wrote, then the plan title. A run without one uses the first valid title of: those two, the
+/// title of the linked issue or ticket, and the first line of the request. When none is valid, it
+/// skips the draft with no caveat.
 pub(crate) fn pick_title(
     planned: bool,
+    pull_request_title: Option<&str>,
     plan: Option<&str>,
     issue: Option<&str>,
     request: &str,
     pattern: Option<&str>,
     skip_tokens: &[String],
 ) -> Result<String, Skipped> {
-    let from_plan = interim_title(plan, pattern, skip_tokens);
+    let from_plan = interim_title(pull_request_title, pattern, skip_tokens)
+        .or_else(|_| interim_title(plan, pattern, skip_tokens));
     if planned {
         return from_plan.map_err(|why| Skipped { why, caveat: true });
     }
@@ -383,6 +386,7 @@ fn title(top: &Path, dir: &Path, st: &RunState) -> Result<String, Skipped> {
         .and_then(|markdown| crate::named_issue::title(&markdown));
     pick_title(
         planned,
+        crate::planning::pull_request_title(top, &st.run).as_deref(),
         crate::planning::plan_title(top, &st.run).as_deref(),
         issue.as_deref(),
         &st.request,
@@ -847,12 +851,148 @@ mod tests {
             ),
         ];
         for (name, planned, plan, issue, request, pattern, want, caveat) in rows {
-            let got = pick_title(*planned, *plan, *issue, request, *pattern, &tokens);
+            let got = pick_title(*planned, None, *plan, *issue, request, *pattern, &tokens);
             match (got, want) {
                 (Ok(title), Some(want)) => assert_eq!(title, *want, "{name}"),
                 (Err(skipped), None) => assert_eq!(skipped.caveat, *caveat, "{name}"),
                 (got, _) => panic!("{name}: {got:?}"),
             }
+        }
+        /// (name, planned, pull request title, plan title, pattern, title)
+        type Written<'a> = (
+            &'a str,
+            bool,
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+        );
+        let written: &[Written] = &[
+            (
+                "planned run prefers the pull request title",
+                true,
+                Some("feat(app): save"),
+                Some("Save"),
+                None,
+                Some("feat(app): save"),
+            ),
+            (
+                "quick run prefers the pull request title",
+                false,
+                Some("feat(app): save"),
+                Some("Save"),
+                None,
+                Some("feat(app): save"),
+            ),
+            (
+                "a blank pull request title falls back to the plan title",
+                true,
+                Some("  "),
+                Some("Save"),
+                None,
+                Some("Save"),
+            ),
+            (
+                "a pull request title that breaks the pattern falls back to the plan title",
+                true,
+                Some("Save it"),
+                Some("feat: save"),
+                Some("^feat"),
+                Some("feat: save"),
+            ),
+            (
+                "neither title meets the pattern",
+                true,
+                Some("Save it"),
+                Some("Save"),
+                Some("^feat"),
+                None,
+            ),
+        ];
+        for (name, planned, pull_request, plan, pattern, want) in written {
+            let got = pick_title(
+                *planned,
+                *pull_request,
+                *plan,
+                None,
+                "Request",
+                *pattern,
+                &tokens,
+            );
+            match (got, want) {
+                (Ok(title), Some(want)) => assert_eq!(title, *want, "{name}"),
+                (Err(skipped), None) => assert!(skipped.caveat, "{name}"),
+                (got, _) => panic!("{name}: {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_early_draft_takes_the_pull_request_title_of_the_plan_then_the_plan_title() {
+        // (name, pull request title in the ticket, title pattern, title)
+        let rows: &[(&str, Option<&str>, Option<&str>, &str)] = &[
+            (
+                "the plan wrote one",
+                Some("feat(export): export rows"),
+                None,
+                "feat(export): export rows",
+            ),
+            ("an older ticket has none", None, None, "Export rows"),
+            (
+                "it breaks the pattern",
+                Some("feat(export): export rows"),
+                Some("^[A-Z]"),
+                "Export rows",
+            ),
+            (
+                "it meets the pattern",
+                Some("feat(export): export rows"),
+                Some("^feat"),
+                "feat(export): export rows",
+            ),
+        ];
+        for (name, written, pattern, want) in rows {
+            let (_scratch, repo, mut st) = run_repo("early-draft-title");
+            let run = "T-01MAHDK0SF5FAAEEFQQJJMKYV5";
+            st.run = run.into();
+            std::fs::create_dir_all(crate::state::run_dir(&repo.common_dir, run)).unwrap();
+            let mut ticket: Value = serde_json::from_str(include_str!(
+                "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+            ))
+            .unwrap();
+            ticket["id"] = json!(run);
+            ticket["decisions"] = json!([]);
+            if let Some(written) = written {
+                ticket["pullRequestTitle"] = json!(written);
+            }
+            // adlc-lint-ignore run-data-reference -- the test builds a fake run folder
+            let folder = repo.top.join(".adlc/changes").join(run);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(
+                // adlc-lint-ignore run-data-reference -- the fake run folder of run_repo
+                repo.top.join(".adlc/changes/T-1/spec.md"),
+                folder.join("spec.md"),
+            )
+            .unwrap();
+            std::fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
+            if let Some(pattern) = pattern {
+                std::fs::write(
+                    repo.top.join(".adlc/config.json"),
+                    json!({"pullRequest": {"titlePattern": pattern}}).to_string(),
+                )
+                .unwrap();
+                git(&repo.top, &["add", ".adlc/config.json"]);
+                git(&repo.top, &["commit", "--quiet", "-m", "chore: config"]);
+                let base = git(&repo.top, &["rev-parse", "HEAD"]);
+                std::fs::write(
+                    crate::state::run_dir(&repo.common_dir, run).join("state.json"),
+                    json!({"signal_base": {"base": base, "start_head": base}}).to_string(),
+                )
+                .unwrap();
+            }
+            let dir = crate::state::run_dir(&repo.common_dir, run);
+            let got = title(&repo.top, &dir, &st).unwrap_or_else(|s| panic!("{name}: {}", s.why));
+            assert_eq!(got, *want, "{name}");
         }
     }
 
