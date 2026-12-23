@@ -52,10 +52,21 @@ pub(crate) fn parse(reply: &str, allowed: &[&'static str]) -> Option<Verdict> {
 
 /// The packet that asks whether a blocker report at `step` needs the owner. `refusal` is the
 /// saved refusal of the step, and `report` is the agent's report.
-pub(crate) fn blocker_packet(step: &str, refusal: Option<&str>, report: &str) -> String {
+/// `fallback` marks the packet of the cheap fallback judge, so it differs from the first.
+pub(crate) fn blocker_packet(
+    step: &str,
+    refusal: Option<&str>,
+    report: &str,
+    fallback: bool,
+) -> String {
     let refusal = refusal.unwrap_or("(none)");
+    let fallback = if fallback {
+        " A previous judge gave no usable answer. This is the cheap fallback."
+    } else {
+        ""
+    };
     format!(
-        "You sort a blocker report for adlc-next. The agent at step `{step}` stopped and wrote the report below. \
+        "You sort a blocker report for adlc-next. The agent at step `{step}` stopped and wrote the report below.{fallback} \
          Decide who acts next. Do not run commands and do not change files.\n\n\
          Return only one JSON object: {{\"verdict\": \"...\", \"reason\": \"...\"}}. The reason is one or two plain sentences.\n\n\
          Verdicts:\n\

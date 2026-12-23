@@ -1461,6 +1461,35 @@ fn approval_notices(ctx: &CheckCtx) -> String {
         .unwrap_or_default()
 }
 
+/// The approval notice for owner answers that the planner did not link to the spec. Linking is
+/// best effort, so the core accepts such an answer once the spec changed after it, and names
+/// the sections above the `---` line that changed (contract §3, `decisions`).
+pub(crate) fn unlinked_answers_notice(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+) -> String {
+    let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+    let Ok(plan) = plan::check_plan(
+        &repo.top,
+        &st.run,
+        st.folder(),
+        &Lookup::from_env(&repo.top),
+    ) else {
+        return String::new();
+    };
+    let lines: Vec<String> = plan::unlinked_answers(&plan, &dir)
+        .into_iter()
+        .map(|(id, changed)| format!("- {id}: changed since the answer: {}.", changed.join(", ")))
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n#### Answers without a spec link\nThe planner did not link these answers to a spec section. Check that the plan above reflects them.\n{}",
+        lines.join("\n")
+    )
+}
+
 /// What the owner does when the harness shows no buttons for the approval prompt.
 pub(crate) const NO_BUTTONS_LINE: &str =
     "If no buttons show, reply `approve` here or say what to change.";

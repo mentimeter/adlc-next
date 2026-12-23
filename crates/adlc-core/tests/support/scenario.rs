@@ -27,6 +27,23 @@ impl Scenario {
             json!({"capabilities":{"judgeDispatch":true}}),
         )
     }
+    /// Like `judged`, with an adapter that also reports `modelPerDispatch` and a config that
+    /// names a `cheap` model, so a judge that gives no usable answer has a cheap fallback.
+    pub fn judged_cheap(label: &str, required: bool, reason: &str) -> Self {
+        Self::build(
+            label,
+            required,
+            reason,
+            &[(
+                ".adlc/config.json",
+                r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"on"},"models":{"strengths":{"cheap":"synthetic/cheap","mid":"synthetic/mid","frontier":"synthetic/frontier"},"roles":{"judge":"synthetic/judge"}}}"#,
+            )],
+            json!({
+                "capabilities":{"judgeDispatch":true,"modelPerDispatch":true},
+                "harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"},
+            }),
+        )
+    }
     /// Like `new`, with extra files or replacements committed in the run's base.
     pub fn with_files(label: &str, required: bool, reason: &str, files: &[(&str, &str)]) -> Self {
         Self::build(label, required, reason, files, json!({}))

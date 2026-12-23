@@ -497,7 +497,13 @@ pub const SPECS: &[Spec] = &[
             req("link", Ty::Obj),
             req("expect", Ty::OneOf(&["accept", "refuse"])),
             opt("refusal", Ty::NonEmptyStr),
-            opt("outcome", Ty::OneOf(&["changed", "confirmed", "no-change"])),
+            opt(
+                "outcome",
+                Ty::OneOf(&["changed", "confirmed", "no-change", "unlinked"]),
+            ),
+            // For an `unlinked` outcome: the sections above the `---` line that changed since
+            // the answer, which the approval request names.
+            opt("changed", Ty::StrList),
             // `first-done`: the baseline is saved only when it is missing, as for an agreed
             // decision that the planner wrote, and a `done` after the edit keeps it. Without
             // the field, the answer resets the baseline.
@@ -1587,13 +1593,19 @@ pub const SPECS: &[Spec] = &[
             // The exact next action. `<build>` and `<binary>` stand for the build and the
             // path of the binary that reads the run.
             opt("next", Ty::NonEmptyStr),
+            // The exact instruction to relay the refusal to the owner.
+            opt("relay", Ty::NonEmptyStr),
         ],
         check: |v| {
             if v.get("saved").is_some() && v.get("boundBy").is_some() {
                 return Err("give saved or boundBy, not both".into());
             }
-            if v["expect"] == "accept" && (v.get("message").is_some() || v.get("next").is_some()) {
-                return Err("an acceptance has no message and no next action".into());
+            if v["expect"] == "accept"
+                && (v.get("message").is_some()
+                    || v.get("next").is_some()
+                    || v.get("relay").is_some())
+            {
+                return Err("an acceptance has no message, no next action and no relay".into());
             }
             let back = v["expect"] == "step-table-went-back";
             if back != (v.get("openAfter").is_some() && v.get("stepAfter").is_some()) {

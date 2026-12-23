@@ -392,9 +392,37 @@ pub(crate) fn committed_stats(top: &Path, folder: &str) -> Option<Value> {
 /// The exact bytes the core writes for a run's record: indented JSON, with each step of
 /// `stats` on one line (contract §7.2, "Run stats").
 pub fn bytes(st: &RunState) -> Vec<u8> {
-    let mut text = format(&build(st)).into_bytes();
+    bytes_with(st, None)
+}
+
+/// [`bytes`] with each link whose host is not in `public` replaced by `[private link]`. `None`
+/// keeps every link: the repository did not opt in (contract §7.2, "Links that may not be
+/// committed").
+pub fn bytes_with(st: &RunState, public: Option<&[String]>) -> Vec<u8> {
+    let record = build(st);
+    let record = match public {
+        Some(public) => crate::links::public::redact_json(&record, public),
+        None => record,
+    };
+    let mut text = format(&record).into_bytes();
     text.push(b'\n');
     text
+}
+
+/// The run base's `links.publicHosts`. A run whose base the core cannot find has none. A config
+/// that the core cannot read refuses, so a record never goes out with links it should hide.
+fn public_hosts(top: &Path, st: &RunState) -> Result<Option<Vec<String>>, Refusal> {
+    let common = crate::git::git(
+        top,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .map(|dir| std::path::PathBuf::from(dir.trim()))
+    .unwrap_or_else(|_| top.join(".git"));
+    let dir = crate::state::run_dir(&common, &st.run);
+    match crate::signals::recorded_run_base(top, &dir, st.signal_base.as_ref()) {
+        Ok(Some(base)) => crate::links::public::hosts(top, &base),
+        _ => Ok(None),
+    }
 }
 
 /// `record` as indented JSON, with each entry of `stats.steps` on one line.
@@ -519,6 +547,158 @@ pub(crate) fn check_unwritten(
         return Err(forged(folder, written));
     }
     Ok(())
+}
+
+/// How the core put its own record back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Restored {
+    /// The working tree or the index held other bytes. `HEAD` held the core's bytes.
+    Checkout,
+    /// `HEAD` held other bytes. The core committed its bytes on top, with this commit.
+    Commit(String),
+}
+
+/// The commit message of the core's commit that puts its record back.
+pub const RESTORE_MESSAGE: &str = "chore(adlc): restore the run record";
+
+/// Puts back the record that the core last committed, when the copy in the working tree, in the
+/// index or at `HEAD` holds other bytes (contract §7.2, "The run record", "Agent writes"). Only
+/// the core writes the record, so the core repairs it and the agent gets no refusal.
+///
+/// `Ok(None)` when nothing changed, when the core has written no record, or when `HEAD` holds no
+/// record. The core does not restore a copy at a certified `HEAD`, or when `HEAD` is not the tip
+/// of the run branch: [`check_unwritten`] then refuses as before.
+pub(crate) fn restore(top: &Path, st: &mut RunState) -> Result<Option<Restored>, Refusal> {
+    let Some(written) = st.run_record.clone() else {
+        return Ok(None);
+    };
+    if st.eval {
+        return Ok(None);
+    }
+    let record = path(st.folder());
+    let source = format!("{}:{record}", written.commit);
+    let held = read(top, &["cat-file", "blob", &source])?;
+    if !held.status.success() || adlc_evidence::sha256(&held.stdout) != written.sha256 {
+        return Ok(None);
+    }
+    let bytes = held.stdout;
+    let blob = read_text(top, &["rev-parse", &source])?.trim().to_string();
+    let listed = read(top, &["ls-tree", "-z", "HEAD", "--", &record])?;
+    if !listed.status.success() || listed.stdout.is_empty() {
+        return Ok(None);
+    }
+    let at_head = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let mut restored = None;
+    if !at_head.starts_with(&format!("100644 blob {blob}\t")) {
+        let Some(commit) = restore_commit(top, st, &record, &blob)? else {
+            return Ok(None);
+        };
+        st.run_record = Some(Written {
+            commit: commit.clone(),
+            sha256: written.sha256.clone(),
+        });
+        restored = Some(Restored::Commit(commit));
+    }
+    let file = top.join(&record);
+    let file_differs = match std::fs::symlink_metadata(&file) {
+        Ok(meta) if meta.is_file() => {
+            std::fs::read(&file).map_err(|e| unreadable(&record, e))? != bytes
+        }
+        Ok(_) => return Ok(restored),
+        // The agent removed the file. A removal is not a change that the core repairs.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(unreadable(&record, error)),
+    };
+    let staged = read(top, &["rev-parse", "-q", "--verify", &format!(":{record}")])?;
+    let index_differs = !staged.status.success() || line(staged.stdout) != blob;
+    if file_differs || index_differs {
+        if file_differs {
+            place(top, st.folder(), &bytes)?;
+        }
+        update_index_entry(top, top, &record, Some(&blob))?;
+        restored.get_or_insert(Restored::Checkout);
+    }
+    Ok(restored)
+}
+
+/// Commits the record blob `blob` on top of `HEAD`, the tip of the run branch, and moves the
+/// branch. It changes nothing else. `Ok(None)` when `HEAD` is not the run branch's tip, or is
+/// certified: no commit may follow a certified commit.
+fn restore_commit(
+    top: &Path,
+    st: &RunState,
+    record: &str,
+    blob: &str,
+) -> Result<Option<String>, Refusal> {
+    let Some(branch) = st.branch.as_deref() else {
+        return Ok(None);
+    };
+    let reference = format!("refs/heads/{branch}");
+    let current = read(top, &["symbolic-ref", "-q", "HEAD"])?;
+    if !current.status.success() || line(current.stdout) != reference {
+        return Ok(None);
+    }
+    let tip = read_text(top, &["rev-parse", "--verify", "HEAD^{commit}"])?
+        .trim()
+        .to_string();
+    match certified_commits(top, &st.run) {
+        Ok(certified) if !certified.contains(&tip) => {}
+        _ => return Ok(None),
+    }
+    let sign = crate::git::git_input(top, &["config", "--bool", "commit.gpgSign"], &[])
+        .is_ok_and(|output| line(output.stdout) == "true");
+    if sign {
+        adlc_evidence::signing_programs(top)
+            .map_err(|e| Refusal::new("run-record-write", e.message, e.next))?;
+    }
+    let index = tempfile_index(top, &st.run);
+    let _ = std::fs::remove_file(&index);
+    let tree = (|| {
+        run_git(top, &["read-tree", &tip], &[], Some(&index))?;
+        run_git(
+            top,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{blob},{record}"),
+            ],
+            &[],
+            Some(&index),
+        )?;
+        run_git(top, &["write-tree"], &[], Some(&index)).map(line)
+    })();
+    let _ = std::fs::remove_file(&index);
+    let tree = tree?;
+    let commit = line(run_git(
+        top,
+        &[
+            "commit-tree",
+            if sign { "-S" } else { "--no-gpg-sign" },
+            &tree,
+            "-p",
+            &tip,
+            "-m",
+            RESTORE_MESSAGE,
+        ],
+        &[],
+        None,
+    )?);
+    verify_record_commit(top, &tip, &commit, record, &[])?;
+    run_git(
+        top,
+        &[
+            "update-ref",
+            "-m",
+            RESTORE_MESSAGE,
+            &reference,
+            &commit,
+            &tip,
+        ],
+        &[],
+        None,
+    )?;
+    Ok(Some(commit))
 }
 
 fn write_failed(message: impl Into<String>) -> Refusal {
@@ -923,8 +1103,10 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         }
     }
     // The state takes the folded files only when the commit is made.
+    let public = public_hosts(top, st)
+        .map_err(|refusal| write_failed(format!("{} {}", refusal.message, refusal.next)))?;
     let previous_run_files = std::mem::replace(&mut st.run_files, run_files);
-    let bytes = bytes(st);
+    let bytes = bytes_with(st, public.as_deref());
     let run_files = std::mem::replace(&mut st.run_files, previous_run_files.clone());
     let sha256 = adlc_evidence::sha256(&bytes);
     let held = read(top, &["cat-file", "blob", &format!("{tip}:{record}")])?;
@@ -1789,6 +1971,111 @@ mod tests {
         git(top, &["rm", "-q", "--", &path("T-1")]).unwrap();
         git(top, &["commit", "-q", "-m", "Remove the record"]).unwrap();
         check_unwritten(top, "T-1", Some(&written)).unwrap();
+    }
+
+    #[test]
+    fn the_core_restores_a_changed_record_without_a_refusal() {
+        let repo = crate::testutil::temp_repo("run-record-restore");
+        let top: &Path = &repo;
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
+        let mut st = written_state();
+        write(top, &mut st).unwrap();
+        let written = st.run_record.clone().unwrap();
+        let file = top.join(path("T-1"));
+        let own = std::fs::read(&file).unwrap();
+        let changed = "{\"run\":\"T-1\",\"decisions\":[]}\n";
+
+        // Nothing changed: nothing to restore.
+        assert_eq!(restore(top, &mut st).unwrap(), None);
+
+        // A changed copy in the working tree and the index goes back to the core's bytes.
+        std::fs::write(&file, changed).unwrap();
+        git(top, &["add", "--", &path("T-1")]).unwrap();
+        assert_eq!(restore(top, &mut st).unwrap(), Some(Restored::Checkout));
+        assert_eq!(std::fs::read(&file).unwrap(), own);
+        assert_eq!(status(top), "", "the tree is clean");
+        assert_eq!(st.run_record, Some(written.clone()));
+        check_unwritten(top, "T-1", st.run_record.as_ref()).unwrap();
+
+        // A committed change gets one restore commit on top, and the state names it.
+        std::fs::write(&file, changed).unwrap();
+        git(top, &["commit", "-q", "-am", "Change the record"]).unwrap();
+        let agent = head(top);
+        let Some(Restored::Commit(commit)) = restore(top, &mut st).unwrap() else {
+            panic!("expected a restore commit");
+        };
+        assert_eq!(head(top), commit);
+        let parent = git(top, &["rev-parse", &format!("{commit}^")]).unwrap();
+        assert_eq!(parent.trim(), agent);
+        let message = git(top, &["log", "-1", "--format=%s", &commit]).unwrap();
+        assert_eq!(message.trim(), RESTORE_MESSAGE);
+        assert_eq!(std::fs::read(&file).unwrap(), own);
+        assert_eq!(status(top), "", "the tree is clean");
+        let restored = st.run_record.clone().unwrap();
+        assert_eq!(
+            (restored.commit.as_str(), restored.sha256.as_str()),
+            (commit.as_str(), written.sha256.as_str())
+        );
+        check_unwritten(top, "T-1", st.run_record.as_ref()).unwrap();
+
+        // Off the run branch the core makes no commit, and the check still refuses.
+        std::fs::write(&file, changed).unwrap();
+        git(top, &["commit", "-q", "-am", "Change it again"]).unwrap();
+        git(top, &["checkout", "-q", "--detach"]).unwrap();
+        assert_eq!(restore(top, &mut st).unwrap(), None);
+        assert_eq!(
+            check_unwritten(top, "T-1", st.run_record.as_ref())
+                .unwrap_err()
+                .code,
+            "run-record-forged"
+        );
+    }
+
+    #[test]
+    fn the_record_hides_links_to_hosts_that_the_run_base_does_not_list() {
+        let repo = crate::testutil::temp_repo("run-record-private-links");
+        let top: &Path = &repo;
+        let config = top.join(".adlc/config.json");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let mut st = written_state();
+        st.follow_ups = vec![
+            json!({"id":"R1","group":"followUps","step":"review","severity":"low","reviewer":"review","path":"src/a.rs","line":4,"text":"See https://wiki.example.internal/x and https://github.com/o/r."}),
+        ];
+        let rows: &[(&str, Option<&str>, bool)] = &[
+            ("no setting", None, false),
+            (
+                "opted in",
+                Some(r#"{"links":{"publicHosts":["github.com"]}}"#),
+                true,
+            ),
+        ];
+        for (name, setting, hidden) in rows {
+            match setting {
+                Some(text) => std::fs::write(&config, text).unwrap(),
+                None => std::fs::write(&config, "{}").unwrap(),
+            }
+            git(top, &["add", "-A"]).unwrap();
+            git(top, &["commit", "-q", "--allow-empty", "-m", name]).unwrap();
+            st.signal_base = Some(crate::state::SignalBase {
+                base: Some(head(top)),
+                start_head: None,
+            });
+            st.run_record = None;
+            write(top, &mut st).unwrap();
+            let text = std::fs::read_to_string(top.join(path("T-1"))).unwrap();
+            assert_eq!(
+                !text.contains("wiki.example.internal"),
+                *hidden,
+                "{name}: {text}"
+            );
+            assert_eq!(text.contains("[private link]"), *hidden, "{name}: {text}");
+            assert!(text.contains("https://github.com/o/r."), "{name}: {text}");
+            assert_eq!(
+                st.run_record.as_ref().unwrap().sha256,
+                adlc_evidence::sha256(text.as_bytes()),
+                "{name}"
+            );
+        }
     }
 
     #[test]

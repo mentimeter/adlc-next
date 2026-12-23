@@ -1341,6 +1341,33 @@ pub fn cargo_rerun_tests(command: &str, tests: &[FailedTest]) -> String {
     rerun
 }
 
+/// The whole Cargo test command `command`, run with at most `threads` test threads (contract
+/// §6, "`build`: a failed test command"). The core runs it once more after the failed tests
+/// of a command that stops at its first failed target passed alone. A test that fails only
+/// under load then gets fewer tests beside it. The command keeps its text when its `--` tail
+/// already sets the thread count or holds a second `--`.
+pub fn cargo_fewer_threads(command: &str, threads: usize) -> String {
+    let command = command.trim_end();
+    let words = crate::command::words(command);
+    let Some(at) = words.iter().position(|word| word == "--") else {
+        return format!("{command} -- --test-threads={threads}");
+    };
+    let tail = &words[at + 1..];
+    if tail
+        .iter()
+        .any(|word| word == "--" || word == "--test-threads" || word.starts_with("--test-threads="))
+    {
+        return command.to_string();
+    }
+    format!("{command} --test-threads={threads}")
+}
+
+/// Half of the threads that this machine can run, and at least one: the test threads of
+/// [`cargo_fewer_threads`]. Libtest runs as many test threads as the machine can run.
+pub fn fewer_test_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |threads| (threads.get() / 2).max(1))
+}
+
 /// The base command prefix for [`cargo_rerun_tests`]. A plain `cargo test` command keeps its
 /// exact text; a filtered or targeted command drops its earlier target selections, name
 /// filters and `--` tail (and redundant `-p` / `--workspace` flags when every failed target
@@ -2770,6 +2797,34 @@ running 2 tests\nfailures:\n    machine_lock::tests::free\n    deep::case\ntest 
                 "{command}"
             );
         }
+    }
+
+    #[test]
+    fn cargo_fewer_threads_sets_the_thread_count_once() {
+        for (command, expected) in [
+            ("cargo test", "cargo test -- --test-threads=2"),
+            (
+                "cargo test -p web ",
+                "cargo test -p web -- --test-threads=2",
+            ),
+            (
+                "cargo test -- foo::",
+                "cargo test -- foo:: --test-threads=2",
+            ),
+            // The command already sets the count, or its tail ends libtest's options.
+            (
+                "cargo test -- --test-threads=8",
+                "cargo test -- --test-threads=8",
+            ),
+            (
+                "cargo test -- --test-threads 8",
+                "cargo test -- --test-threads 8",
+            ),
+            ("cargo test -- -- foo", "cargo test -- -- foo"),
+        ] {
+            assert_eq!(cargo_fewer_threads(command, 2), expected, "{command}");
+        }
+        assert!(fewer_test_threads() >= 1);
     }
 
     #[test]

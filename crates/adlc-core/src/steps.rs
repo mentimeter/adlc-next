@@ -398,7 +398,7 @@ impl StepTable {
             None => "This run's step-table.json names no known step table.".into(),
         };
         let next = format!("{next} {}", binaries_text(run_dir));
-        Err(Refusal::new("table-mismatch", message, next))
+        Err(Refusal::new("table-mismatch", message, next).agent_cannot_fix())
     }
 
     /// What this table would do with the open run in `run_dir`, without a change to it

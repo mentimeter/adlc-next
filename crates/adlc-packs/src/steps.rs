@@ -2379,7 +2379,8 @@ impl Reruns {
     /// Rerun the failed tests of `check` once, alone, by name, when every one of them is
     /// outside the change and outside the frozen set (contract §6, "`build`: a failed test
     /// command"). A fail-fast command never ran the targets after the failed one, so after
-    /// the failed tests pass alone, the whole command runs once more and must pass too.
+    /// the failed tests pass alone, the whole command runs once more, with fewer test
+    /// threads, and must pass too.
     fn attempt_by_name(
         &self,
         ctx: &Ctx,
@@ -2464,20 +2465,24 @@ impl Reruns {
                     "The failed tests passed alone (`{alone}`), but the core cannot remove the first run's test results file: {error}. This counts as a real failure."
                 ));
             }
+            // Fewer test threads give a test that fails only under load fewer tests beside it.
             let whole = CheckCommand {
                 id: format!("{}-full", check.id),
                 label: format!(
-                    "{} (whole command after the failed tests passed alone)",
+                    "{} (whole command with fewer test threads after the failed tests passed alone)",
                     check.label
                 ),
-                command: check.command.clone(),
+                command: crate::test_targets::cargo_fewer_threads(
+                    &check.command,
+                    crate::test_targets::fewer_test_threads(),
+                ),
                 source: CheckSource::Test { results, ask },
             };
             match whole.run(ctx, step) {
                 Ok(third) if third.passed() => {
                     let log = flaky_log(ctx, step, &whole.id, &third);
                     (
-                        format!("{alone} && {}", check.command),
+                        format!("{alone} && {}", whole.command),
                         log,
                         Some((whole.id, third)),
                     )

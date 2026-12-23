@@ -2,7 +2,10 @@
 //! an answer to the spec (contract section 3).
 use adlc_conformance::{fixture::Scratch, vectors};
 use adlc_ticket::{
-    plan::{check_decisions, check_plan, record_missing_baselines, reset_answer_baseline},
+    plan::{
+        check_decisions, check_plan, record_missing_baselines, reset_answer_baseline,
+        unlinked_answers,
+    },
     program::Lookup,
     ticket::{self, Outcome},
 };
@@ -71,6 +74,7 @@ fn decision_link_vectors() {
             let outcome = match v["outcome"].as_str().unwrap() {
                 "changed" => Outcome::Changed,
                 "confirmed" => Outcome::Confirmed,
+                "unlinked" => Outcome::Unlinked,
                 _ => Outcome::NoChange,
             };
             assert_eq!(
@@ -78,6 +82,18 @@ fn decision_link_vectors() {
                 outcome,
                 "{at}"
             );
+            let unlinked = unlinked_answers(&plan, &state);
+            if outcome == Outcome::Unlinked {
+                let changed: Vec<&str> = v["changed"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| name.as_str().unwrap())
+                    .collect();
+                assert_eq!(unlinked, vec![("D1".to_string(), changed)], "{at}");
+            } else {
+                assert!(unlinked.is_empty(), "{at}: {unlinked:?}");
+            }
         } else {
             let refusal = v["refusal"].as_str().unwrap();
             assert_eq!(problems.len(), 1, "{at}: {problems:?}");

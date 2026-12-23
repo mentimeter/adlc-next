@@ -22,6 +22,16 @@ pub struct Refusal {
     /// next action stays in `next` and never reaches the owner's question.
     /// Boxed, so a refusal in an error stays small.
     pub owner_fix: Option<Box<String>>,
+    /// The agent cannot fix the cause, so it shows the owner the code and the next action word
+    /// for word. A refusal for the owner is always relayed.
+    pub relayed: bool,
+}
+
+/// The instruction to relay a refusal that the agent cannot fix, for its code.
+pub fn relay_text(code: &str) -> String {
+    format!(
+        "Show the owner the refusal code `{code}` and the next action, word for word, before your own explanation. Do not rewrite them in your own words, and suggest no other command in their place."
+    )
 }
 
 impl Refusal {
@@ -33,7 +43,15 @@ impl Refusal {
             audience: Audience::Agent,
             dispatch: None,
             owner_fix: None,
+            relayed: false,
         }
+    }
+
+    /// Mark a refusal whose cause the agent cannot fix, such as a run that this binary cannot
+    /// continue. The reply then holds `relay`.
+    pub fn agent_cannot_fix(mut self) -> Self {
+        self.relayed = true;
+        self
     }
 
     /// Attach what only the owner can do about the refusal.
@@ -54,7 +72,8 @@ impl Refusal {
         self
     }
 
-    /// The reply body: `{ ok: false, refusal: { code, message, next, audience } }`.
+    /// The reply body: `{ ok: false, refusal: { code, message, next, audience } }`. A refusal for
+    /// the owner, or one that the agent cannot fix, also holds `relay`.
     pub fn to_json(&self) -> Value {
         let audience = match self.audience {
             Audience::Agent => "agent",
@@ -63,6 +82,9 @@ impl Refusal {
         let mut reply = json!({ "ok": false, "refusal": { "code": self.code, "message": self.message, "next": self.next, "audience": audience } });
         if let Some(dispatch) = &self.dispatch {
             reply["refusal"]["dispatch"] = (**dispatch).clone();
+        }
+        if self.relayed || self.audience == Audience::Owner {
+            reply["refusal"]["relay"] = json!(relay_text(self.code));
         }
         reply
     }

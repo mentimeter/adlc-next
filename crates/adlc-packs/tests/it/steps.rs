@@ -4916,9 +4916,13 @@ fn a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_na
     };
     assert_eq!(rerun.command, "./cargo test");
     assert_eq!(rerun.failed, ["lock::tests::free"]);
+    // The whole command runs once more with fewer test threads.
     assert_eq!(
         rerun.rerun,
-        "./cargo test -p shipping --lib -- --exact lock::tests::free && ./cargo test"
+        format!(
+            "./cargo test -p shipping --lib -- --exact lock::tests::free && ./cargo test -- --test-threads={}",
+            adlc_packs::test_targets::fewer_test_threads()
+        )
     );
     assert_eq!(rerun.exit, 101);
     assert!(rerun.first_log.contains("lock::tests::free"), "{rerun:?}");

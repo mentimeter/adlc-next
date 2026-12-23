@@ -23,6 +23,20 @@ fn git<S: AsRef<OsStr>>(top: &Path, args: &[S]) -> Result<Vec<u8>, PackError> {
     }
     Ok(out.stdout)
 }
+/// The id of the tree of `commit`.
+pub(crate) fn tree_of(top: &Path, commit: &str) -> Result<String, PackError> {
+    let out = git(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{commit}^{{tree}}"),
+        ],
+    )?;
+    Ok(String::from_utf8_lossy(&out).trim().into())
+}
+
 pub(crate) fn resolve(top: &Path, commit: &str) -> Result<String, PackError> {
     let out = git(
         top,
@@ -405,6 +419,10 @@ impl Tree {
         }
         super::deps::copy(&tree.checkout, &tree.path, tree.base.keys())?;
         Ok(tree)
+    }
+    /// Whether the exported commit has `path`.
+    pub(crate) fn has_base(&self, path: &str) -> bool {
+        self.base.contains_key(path)
     }
     pub(crate) fn path(&self) -> PathBuf {
         self.path.clone()

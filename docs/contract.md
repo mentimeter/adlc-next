@@ -125,7 +125,9 @@ published JSON Schema.
   its sealed planning value; later requirements live in run signals and statements. Readers accept older values
   `small`, `bounded` and `standard` as aliases for `quick`, `light` and `full`.
 - `decisions` holds each owner question with the recorded answer, word for word.
-  - Each decision links its answer in one of three ways. Planning cannot finish while an answer has no link.
+  - Each decision links its answer in one of three ways. Linking is best effort. A decision with no link has
+    `specSection: null` and no `noChange`. The core accepts it when a section above the `---` line changed after the
+    answer. Otherwise planning cannot finish, because the plan does not act on the answer yet.
 
     | Link | Fields | Core check |
     |---|---|---|
@@ -150,6 +152,9 @@ published JSON Schema.
   - An answer without a letter or a digit reflects nothing. The core refuses a confirmed link to a section that does
     not reflect the answer, or that changed after the answer.
   - `confirms` without `specSection`, or with `noChange`, is refused.
+  - The approval request names each accepted decision with no link under `Answers without a spec link`, with the
+    sections above the `---` line that changed after the answer. The owner checks that the plan reflects the answer.
+  - [`decision-links.jsonl`](../conformance/vectors/planning/decision-links.jsonl) holds the cases of each link.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
   - `by` is `owner`, `away`, `eval`, `policy`, `proxy`, `leader`, `agent`, `context` or `recommended`.
@@ -424,8 +429,9 @@ The plan rules and the check runner find the program of a check with one lookup:
 
 #### Changed files and their checks
 
-At the same steps, the core refuses a file under `### Changes` that no check covers. An entry of `### Changes` is a line
-that starts at the left edge, with the indented lines below it, as in `## Done when`.
+Each file under `### Changes` should have a check that covers it. This rule is best effort: the core does not refuse a
+file that no check covers. The planner brief states the rule. An entry of `### Changes` is a line that starts at the
+left edge, with the indented lines below it, as in `## Done when`.
 
 A file in an entry is a code span, also inside a link, that holds no space and no code characters, such as `(`, `<` or
 `::`. It must also hold a `/`, or end in a common file extension, such as `Cargo.toml`. So `self.rows` and `--export`
@@ -437,7 +443,7 @@ A file is covered when one of these is true:
 - Its entry holds `No check:` and a reason after it, such as `No check: docs only`.
 - A word of a check command is the file, with or without a leading `./`, or ends in `=` and the file.
 
-The refusal names the file and asks for `Check N` or `No check: <reason>` on its entry. The planner brief says the same.
+The planner brief asks for `Check N` or `No check: <reason>` on each entry.
 [`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases of both rules.
 
 #### Changed files that git ignores
@@ -3266,11 +3272,20 @@ global Git config, Git environment config or object-store redirections. The comm
 change its own environment or Git folder.
 
 When proof requires tests, the selected test command comes from the current config and the scope of the whole diff
-(§11.1). It runs without a shell in the temporary tree.
+(§11.1). It runs without a shell in the temporary tree. Each run narrows the command to its test files, as `test-first`
+does ("Supported narrowing"). A command that the pack cannot narrow runs as selected.
 
-- **Run A** uses the base alone.
+- **Run A** uses the base alone. It runs the changed test files that the base has. When the base has none of them, it
+  runs the selected command.
 - **Run B** uses a fresh base export. It overlays the committed regular test files from HEAD, including deletions. Only
-  the cargo target folder may carry over from Run A.
+  the cargo target folder may carry over from Run A. It runs the changed test files. On a red base, it runs the files of
+  Run A and the changed test files.
+
+A passing Run A or C1 is kept for the next try of the step, in `output/base-proof/passed-runs.json`:
+
+- The key is the run, the git tree of its commit and its commands.
+- A later try with the same key does not run it again. The next run uses its export, which no command changed.
+- A failed run is never kept, so it always runs again.
 
 The core refuses test symlinks and symlinked parents. On non-Unix hosts, it refuses a base that contains any symlink.
 Both runs share the step budget.
@@ -3314,7 +3329,8 @@ Run C runs after A and B only when all of these hold:
 
 Run C compares two isolated exports:
 
-- **C1** runs the same selected command on the recorded head `H` alone. C1 must pass.
+- **C1** runs on the recorded head `H` alone. It runs the changed test files that `H` has, or the selected command when
+  `H` has none of them. C1 must pass. A passing C1 is kept for the next try, as Run A is.
 - **C2** uses a fresh export of `H` with only the `H..HEAD` test-file changes overlaid, including deletions. The same
   regular-file and symlink rules apply as for Run B. C2 must exit nonzero. A reported test failure and a build failure
   both count.
@@ -4466,6 +4482,12 @@ command pass alone, the core runs the whole test command once more. Its log is `
 pass too, or the failure is real. A pass proves the tests of test-first again: the core removes the first run's results
 file before it starts.
 
+This run of the whole command uses fewer test threads, so a test that fails only under load has fewer tests beside it.
+The core adds `--test-threads=<n>` to libtest's arguments, after the command's `--` or after a new `--`. `<n>` is half
+of the threads that the machine can run, and at least 1. A command whose `--` tail already sets `--test-threads`, or
+holds a second `--`, runs as configured. The check is `cargo_fewer_threads_sets_the_thread_count_once` in
+[`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
+
 | Rerun | Result |
 |---|---|
 | Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test goes to the owner instead (see "`build`: a test command stopped at its time limit"). |
@@ -4482,7 +4504,7 @@ A flaky pass is recorded, not hidden:
   `adlc.flaky-test/1`. It holds the step, the checked tree and, for each flaky command, the command, its first exit
   code, the failed test files, the rerun command and the end of both logs, at most 64 KiB each.
 - After a rerun by name, the failed test files are the failed test names. The rerun command is the rerun alone, and
-  for a command that stops at its first failed target, `<rerun> && <command>`. The rerun log is then the log of the
+  for a command that stops at its first failed target, `<rerun> && <command with fewer test threads>`. The rerun log is then the log of the
   whole command's run.
 - The `tests` reviewer's packet names it in `flakyTests` (see "`tests` reviewer: `flakyTests`").
 - The gate status comment names it (§10).
@@ -6917,6 +6939,8 @@ With `off`, the step runs every check that comes before the mutants: the recover
 changed tests and the static checks on changed files. Then it runs no mutant and no test:
 
 - It writes the preview ("Mutation: preview") and passes on, with no question to the owner.
+- The step's packet has no dispatch: no mutant can survive, so no builder has work. The orchestrator calls `done`. A
+  builder that holds the run in its own session calls `done` too.
 - The core records a `mutation` statement with result `notRun` and the reason
   `Mutation testing was off for this run.` The statement has no `mutation` evidence entry.
 - The statement has one `mutation-off` evidence entry. Its JSON is `{schema, source, tree, mutants, files}`: the schema
@@ -7787,7 +7811,8 @@ When the main agent asks for the `mutation` packet and `review` comes later in t
 2. It writes a packet for each reviewer in the run folder, under `pre-review/`, and a record, `pre-review/meta.json`.
    The record holds the run base, the tree of the packets and `nonTestDiffHash`.
 3. The `mutation` packet lists the reviewers in `dispatches`, as `reviewer.<id>`. The instruction asks the main agent
-   to launch them in parallel and to call `done` for `mutation` in the same turn, without waiting for them.
+   to launch them in parallel and to call `done` for `mutation` in the same turn, without waiting for them. They are
+   never in `dispatch`: without a mutation builder, such as with mutation off, `dispatch` is null.
 
 Rules for the packet:
 
@@ -15495,9 +15520,41 @@ Agent writes:
 - Before the core writes the record, a copy in the working tree or at HEAD is an agent write. At `done` for every step,
   the core refuses it with `run-record-forged`. The next action is to remove the file, commit the removal and call
   `done` again.
-- After the core writes the record, a copy in the working tree or at HEAD must hold the written bytes. Any other copy
-  refuses `run-record-forged`. The next action is to restore the file from the core's commit, commit the result
-  and call `done` again. A removed copy is not refused.
+- After the core writes the record, only the core repairs it. At `done` for every step, before it records the checked
+  HEAD, the core puts its last written bytes back
+  ([`restore`](../crates/adlc-core/src/run_record.rs)):
+
+  | The copy that changed | What the core does | Logged `outcome` |
+  |---|---|---|
+  | The working tree or the index, while HEAD holds the written bytes | Writes the bytes and the index entry again | `restored` |
+  | HEAD, on the tip of the run branch, not certified | Commits the bytes on top of HEAD, with message `chore(adlc): restore the run record`, and puts them in the working tree and the index. The commit changes nothing else, and run state `runRecord` names it | `written`, with `commit` |
+
+  - The log event is `run-record` with `moment: restore` and the step.
+  - A removed copy is not restored and not refused.
+  - The core does not restore a copy at a certified HEAD, at a detached HEAD, or when its own bytes no longer match
+    `runRecord`. A failed restore logs `outcome: failed` and the reason.
+  - When a copy still differs after this, `done` refuses `run-record-forged`. The next action is to restore the file
+    from the core's commit, commit the result and call `done` again.
+
+#### Links that may not be committed
+
+A repository can keep links to its private hosts out of the run record. It lists its public hosts in
+`links.publicHosts` of `.adlc/config.json` (§12). The core reads the list from the run base, never from the working
+tree.
+
+- With the list, each `http` or `https` link in the record whose host is not on the list becomes `[private link]`.
+  This covers every text of the record, the folded run files included.
+- The core reads the host as for links in outside text ("Links in outside text"). A host matches only exactly, so a
+  subdomain needs its own entry. A link with no DNS host name, such as an IP address, is never public.
+- Punctuation at the end of a link stays.
+- An empty list makes every link private. Without the key, the record keeps every link.
+- `runRecord.sha256` is the digest of the bytes with the links replaced.
+- When the core cannot read the run base's config, the write refuses `run-record-write`, so the record never goes out
+  with a link that the setting hides.
+
+The pinning tests are `the_record_hides_links_to_hosts_that_the_run_base_does_not_list` and
+`the_core_restores_a_changed_record_without_a_refusal` in [`run_record.rs`](../crates/adlc-core/src/run_record.rs),
+and `redact_keeps_only_links_to_public_hosts` in [`public.rs`](../crates/adlc-core/src/links/public.rs).
 
 The shapes are in [`run_record.rs`](../crates/adlc-core/src/run_record.rs). The vectors in
 `conformance/vectors/run-state/run-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
@@ -17317,7 +17374,14 @@ A **refusal** always names the next action and its audience:
   | `complete` | The core runs the step's checks, as for a `done` without `reason`. | `complete` |
   | `agent-fix` | The core refuses `blocker-agent-fix` with the judge's reason. The refusal counts as a try. | `agent-fix` |
   | `owner-needed` | The core asks the owner, as below. | None |
-  | No answer | The core runs the step's checks. | `no-verdict` |
+  | No answer from either judge | The core runs the step's checks. | `no-verdict` |
+
+  When the judge gives no usable answer and the adapter also reports `modelPerDispatch`, the cheap fallback judge gets
+  one try. It answers the same question on the configured `cheap` model, and its packet says that it is the fallback.
+  Its verdict counts as the judge's. The logged event then holds `fallback`: `true` when the fallback judge answered,
+  and `false` when it gave no usable answer either. Without `modelPerDispatch`, the core takes no fallback, and the
+  event holds no `fallback`. The rows of `the_judge_sorts_a_blocker_report_before_the_owner_sees_it` in
+  [`build_steps.rs`](../crates/adlc-core/tests/it/build_steps.rs) pin this.
 
 - A report at `build` that can offer `revise plan` always goes to the owner, because it can change the approved plan.
   Without `judgeDispatch`, every report after a saved refusal goes to the owner.
@@ -17331,6 +17395,11 @@ A **refusal** always names the next action and its audience:
 - An owner `retry` lets the agent continue; `stop` ends the run. A replacement builder starts a new fallback wait when
   the prior builder returned, even if dispatch tracking failed.
 - `audience: owner` means the refusal is for the owner. The agent relays it when it receives it.
+- A refusal for the owner, and a refusal whose cause the agent cannot fix, also holds `relay`. It tells the agent to
+  show the owner the code and the next action word for word, before its own explanation, and to suggest no other
+  command in their place. The refusals that the agent cannot fix are `table-mismatch` and `run-saved-names`
+  ([`refusal.rs`](../crates/adlc-core/src/refusal.rs)). The
+  [step-table vectors](../conformance/vectors/run-state/step-table.jsonl) pin `relay` on `table-mismatch`.
 - Refusals from the settings command are for the owner. The terminal's cancelled plan approval and terminal or
   dashboard stop refusals are also for the owner.
 - A team-review refusal returned by the approval chat or the agent's `approve` action is for the owner. Other refusals
@@ -27039,7 +27108,8 @@ narrowed command passes. When only test data changed, or at `build` with `broadT
 configured.
 
 Otherwise the command runs as configured. A missing target would make Cargo exit with an error, and that error must
-never count as the failing test. The base proof, `build` and mutation always run the selected command as configured.
+never count as the failing test. `build` and mutation always run the selected command as configured. The base proof
+narrows its runs as "`base-proof`" says.
 The scope evidence of the statement stays the same.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
@@ -30296,6 +30366,20 @@ branch after `done` (§9.1, "The run branch at done").
 - Any other value adds `branchPush` with `ok: false` and the fix to each `done` reply, and pushes nothing.
 - Each push can start workflows that run on a push to the run branch. Teams that want no such runs from local
   sessions keep the default.
+
+#### Repository `links.publicHosts`
+
+`.adlc/config.json` may hold `{"links":{"publicHosts":["github.com", ...]}}`. It lists the hosts whose links the run
+record may hold (§7.2, "Links that may not be committed"). Each other link in the record becomes `[private link]`.
+
+- It takes at most 50 distinct DNS host names, without a scheme, a port or a path, as `links.allowedHosts` does. Each
+  matches only that exact host.
+- Absent means the record keeps every link. An empty list makes every link private.
+- The core reads it from `.adlc/config.json` at the run base, never from the working tree.
+- Any other key under `links` than `allowedHosts` and `publicHosts`, or another shape, refuses `config`.
+- [`links_public_hosts`](../crates/adlc-paths/src/config.rs) reads it, and the table test
+  `links_public_hosts_is_absent_until_a_repository_opts_in` in
+  [`config.rs`](../crates/adlc-paths/tests/it/config.rs) pins its shape.
 
 #### Repository `setup.command`
 

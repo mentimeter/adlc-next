@@ -14,6 +14,35 @@ use crate::timing;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
+/// Puts back a run record that differs from the core's last write, and logs a `run-record`
+/// event with `moment: restore`. A failed restore changes nothing: the agent-write check
+/// refuses as before.
+fn restore_run_record(top: &Path, dir: &Path, st: &mut RunState, step: &str) {
+    let mut event =
+        json!({"ts": now_millis(), "event": "run-record", "moment": "restore", "step": step});
+    match crate::run_record::restore(top, st) {
+        Ok(None) => return,
+        Ok(Some(crate::run_record::Restored::Checkout)) => {
+            event["outcome"] = json!("restored");
+        }
+        Ok(Some(crate::run_record::Restored::Commit(commit))) => {
+            event["outcome"] = json!("written");
+            event["commit"] = json!(commit);
+            if let Err(error) = state::save_atomic(dir, st) {
+                event["outcome"] = json!("failed");
+                event["reason"] = json!(format!(
+                    "The record is committed, but the run state could not be saved: {error}."
+                ));
+            }
+        }
+        Err(refusal) => {
+            event["outcome"] = json!("failed");
+            event["reason"] = json!(refusal.message);
+        }
+    }
+    let _ = state::append_log(dir, &event);
+}
+
 fn closes_before_tail(steps: &[String], open: usize) -> bool {
     let left = steps.get(open + 1..).unwrap_or_default();
     left.is_empty() || left == ["pull-request"]
@@ -228,6 +257,14 @@ fn description(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
     }
 }
 
+/// What the judges said about a blocker report (contract §7.2, "Refusals").
+struct SortedBlocker {
+    /// The checked verdict, or `None` when no judge gave a usable answer.
+    verdict: Option<crate::decision_judge::Verdict>,
+    /// Whether the cheap fallback judge gave a usable answer, when the core asked it.
+    fallback: Option<bool>,
+}
+
 impl Engine {
     /// Records the process group of each check command in the run folder. A
     /// group that a killed core left behind ends before the check (§13).
@@ -282,8 +319,10 @@ impl Engine {
     }
 
     /// The judge's verdict on a blocker report at `step`, through the harness (contract §7.2,
-    /// "Refusals"). `None` when the adapter reports no `judgeDispatch`. `Some(None)` when the
-    /// judge gave no usable answer. An error is the judge's dispatch refusal.
+    /// "Refusals"). `None` when the adapter reports no `judgeDispatch`. A verdict of `None`
+    /// means that no judge gave a usable answer. When the first judge gives none, the cheap
+    /// fallback judge gets one try, where the harness can choose the model of a dispatch. An
+    /// error is a judge's dispatch refusal.
     fn sort_blocker(
         &self,
         st: &RunState,
@@ -292,34 +331,71 @@ impl Engine {
         step: &str,
         refusal: Option<&str>,
         report: &str,
-    ) -> Result<Option<Option<crate::decision_judge::Verdict>>, Refusal> {
+    ) -> Result<Option<SortedBlocker>, Refusal> {
         use crate::signals::harness_judge;
         let replies = harness_judge::replies(obj.get(harness_judge::REPLIES_FIELD))?;
+        let harness = adapter::parse_harness(st.harness.as_ref())?;
         let Some(judge) = harness_judge::for_point(
             harness_judge::Point::Done(step),
             &st.session,
             &repo.common_dir,
             &repo.top,
             &st.capabilities,
-            adapter::parse_harness(st.harness.as_ref())?,
-            replies,
+            harness.clone(),
+            replies.clone(),
         ) else {
             return Ok(None);
         };
-        let packet = crate::decision_judge::blocker_packet(step, refusal, report);
-        Ok(Some(
-            match judge.ask(
-                &packet,
-                crate::session_title::BLOCKER_JUDGE,
-                "Sorting the blocker report",
-                "the core then runs the step's checks.",
-            )? {
-                harness_judge::Asked::Reply(reply) => {
-                    crate::decision_judge::parse(&reply, crate::decision_judge::BLOCKER_VERDICTS)
-                }
-                harness_judge::Asked::Missing => None,
-            },
-        ))
+        let ask = |judge: &harness_judge::HarnessJudge,
+                   fallback: bool|
+         -> Result<Option<crate::decision_judge::Verdict>, Refusal> {
+            let packet = crate::decision_judge::blocker_packet(step, refusal, report, fallback);
+            let (key, what) = if fallback {
+                (
+                    crate::session_title::BLOCKER_FALLBACK,
+                    "Sorting the blocker report with the cheap fallback judge",
+                )
+            } else {
+                (
+                    crate::session_title::BLOCKER_JUDGE,
+                    "Sorting the blocker report",
+                )
+            };
+            Ok(
+                match judge.ask(&packet, key, what, "the core then runs the step's checks.")? {
+                    harness_judge::Asked::Reply(reply) => crate::decision_judge::parse(
+                        &reply,
+                        crate::decision_judge::BLOCKER_VERDICTS,
+                    ),
+                    harness_judge::Asked::Missing => None,
+                },
+            )
+        };
+        if let Some(verdict) = ask(&judge, false)? {
+            return Ok(Some(SortedBlocker {
+                verdict: Some(verdict),
+                fallback: None,
+            }));
+        }
+        let Some(cheap) = harness_judge::for_cheap_fallback(
+            harness_judge::Point::Done(step),
+            &st.session,
+            &repo.common_dir,
+            &repo.top,
+            &st.capabilities,
+            harness,
+            replies,
+        ) else {
+            return Ok(Some(SortedBlocker {
+                verdict: None,
+                fallback: None,
+            }));
+        };
+        let verdict = ask(&cheap, true)?;
+        Ok(Some(SortedBlocker {
+            fallback: Some(verdict.is_some()),
+            verdict,
+        }))
     }
 
     /// Settle the run's footer summary request once, after a `footer-summary-needed` refusal at
@@ -755,6 +831,8 @@ impl Engine {
         // `owner-needed` opens the handover question. Without a usable answer the checks run;
         // without a judge route the owner is asked.
         let mut checked_report: Option<(&str, String)> = None;
+        // Whether the cheap fallback judge answered a blocker report, when it was asked.
+        let mut blocker_fallback: Option<bool> = None;
         if let Some(value) = obj.get("reason") {
             if matches!(open.id, "plan" | "questions" | "plan-approval")
                 || marker.is_some()
@@ -836,18 +914,20 @@ impl Engine {
                 } else {
                     self.sort_blocker(st, repo, obj, open.id, saved.as_deref(), report)?
                 };
-                match sorted {
+                blocker_fallback = sorted.as_ref().and_then(|sorted| sorted.fallback);
+                match sorted.map(|sorted| sorted.verdict) {
                     Some(Some(verdict)) if verdict.verdict == "agent-fix" => {
-                        let _ = state::append_log(
-                            &dir,
-                            &json!({
-                                "ts": super::now_millis(),
-                                "event": "blocker-report",
-                                "step": open.id,
-                                "outcome": "agent-fix",
-                                "reason": verdict.reason,
-                            }),
-                        );
+                        let mut event = json!({
+                            "ts": super::now_millis(),
+                            "event": "blocker-report",
+                            "step": open.id,
+                            "outcome": "agent-fix",
+                            "reason": verdict.reason,
+                        });
+                        if let Some(fallback) = blocker_fallback {
+                            event["fallback"] = json!(fallback);
+                        }
+                        let _ = state::append_log(&dir, &event);
                         return Err(self.flail(
                             st,
                             repo,
@@ -867,8 +947,12 @@ impl Engine {
                     Some(None) => {
                         checked_report = Some((
                             "no-verdict",
-                            "The judge gave no usable answer, so the core ran the step's checks."
-                                .into(),
+                            if blocker_fallback == Some(false) {
+                                "Both the judge and the cheap fallback judge gave no usable answer, so the core ran the step's checks."
+                            } else {
+                                "The judge gave no usable answer, so the core ran the step's checks."
+                            }
+                            .into(),
                         ));
                     }
                     Some(Some(_)) | None => {}
@@ -914,16 +998,17 @@ impl Engine {
             }
         }
         if let Some((outcome, reason)) = checked_report {
-            let _ = state::append_log(
-                &dir,
-                &json!({
-                    "ts": super::now_millis(),
-                    "event": "blocker-report",
-                    "step": open.id,
-                    "outcome": outcome,
-                    "reason": reason,
-                }),
-            );
+            let mut event = json!({
+                "ts": super::now_millis(),
+                "event": "blocker-report",
+                "step": open.id,
+                "outcome": outcome,
+                "reason": reason,
+            });
+            if let Some(fallback) = blocker_fallback {
+                event["fallback"] = json!(fallback);
+            }
+            let _ = state::append_log(&dir, &event);
         }
         // A valid `done` for the open step releases any outstanding fixer packet guard,
         // so harnesses without child turn-end hooks (such as Claude Code) and failed or
@@ -1156,6 +1241,9 @@ impl Engine {
         if open.id == "review" {
             crate::review_step::commit_pre_review_answers(&repo.top, &dir, st.folder());
         }
+        // Only the core writes the run record, so the core puts back a changed copy before it
+        // records the checked HEAD (contract §7.2, "The run record").
+        restore_run_record(&repo.top, &dir, st, open.id);
         let checked_head = if clean_before_check(&self.table, open.id) {
             let result = timing::phase("clean-before", || {
                 if matches!(open.id, "test-first" | "mutation") {
