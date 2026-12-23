@@ -1,0 +1,71 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [
+    {
+      "answer": "\"🎉 The run is finished.\" on the first line, a blank line, then \"🔗 Pull request: <url>\" (with emoji on both lines), and no mutation-testing warning line.",
+      "by": "context",
+      "id": "D1",
+      "noChange": true,
+      "question": "Finish message format",
+      "specSection": null
+    },
+    {
+      "answer": "keep it about the end-of-run message only.",
+      "by": "context",
+      "id": "D2",
+      "noChange": true,
+      "question": "Scope",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MAJ6VA7MSGV0NS58FA4BN1JS",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(core): show the pull request link in the finished message",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Change the final message of a finished adlc-next run to the preferred format: an emoji line \"🎉 The run is finished.\" followed by a pull request link line \"🔗 Pull request: <url>\", with no mutation-testing warning line.\n\nExample of the preferred final message:\n🎉 The run is finished.\n\n🔗 Pull request: https://github.com/mentimeter/adlc-next/pull/2645/"
+  },
+  "scope": [
+    "crates/adlc-core/src/engine/packet.rs",
+    "crates/adlc-core/tests/it/full_lifecycle.rs",
+    "crates/adlc-core/tests/it/run_passes_gate.rs",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "diff",
+      "id": "behavior-change",
+      "reason": "crates/adlc-core/src/engine/packet.rs changes code or executable data"
+    },
+    {
+      "from": "diff",
+      "id": "existing-test-change",
+      "reason": "The committed diff changes an existing test file or how its tests run."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "minimal",
+    "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Show the pull request link in the finished message"
+}
