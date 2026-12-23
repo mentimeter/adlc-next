@@ -15,9 +15,16 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 /// The answer for each repository and exact ref text.
 type Kept = HashMap<(PathBuf, String), Option<String>>;
 
+/// The answer of one ref listing for each repository and its exact list of names.
+type Listings = HashMap<(PathBuf, Vec<String>), Vec<Option<String>>>;
+
 thread_local! {
     static KEPT: RefCell<Kept> = RefCell::new(HashMap::new());
-    /// The open ref batch of each repository. It closes when the kept answers drop.
+    /// The kept answers of [`reuse_listing`]. They drop with the other kept answers.
+    static LISTINGS: RefCell<Listings> = RefCell::new(HashMap::new());
+    /// The open ref batch of each repository. It closes at a check boundary and at the end of
+    /// the request. A ref change by this thread keeps it open: git reads each ref again for
+    /// each name.
     static BATCHES: RefCell<HashMap<PathBuf, RefBatch>> = RefCell::new(HashMap::new());
 }
 
@@ -129,26 +136,27 @@ fn changes_refs<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> bool {
 
 /// Drop this thread's kept ref answers, and close its ref batches.
 pub(crate) fn clear() {
-    KEPT.with_borrow_mut(HashMap::clear);
+    forget();
     // Close outside the borrow: a batch waits for its git process to end.
     drop(BATCHES.with_borrow_mut(std::mem::take));
 }
 
 /// Drop this thread's kept ref answers, and keep its ref batches open. Use it around a ref
-/// update that this thread makes: the batches read each ref again for each name.
+/// change that this thread makes: the batches read each ref again for each name.
 pub(crate) fn forget() {
     KEPT.with_borrow_mut(HashMap::clear);
+    LISTINGS.with_borrow_mut(HashMap::clear);
 }
 
 /// Marks a git command that this thread runs. When `command` can change refs, every kept
 /// ref answer drops now and again when the returned guard drops, after the command ends.
 /// Every runner of git in the core calls this, so a ref answer never outlives a change that
-/// the request makes.
+/// the request makes. The ref batches stay open: they read each ref again for each name.
 #[must_use = "keep the guard until the git command ends"]
 pub fn git_runs(command: &Command) -> GitRun {
     let changes = changes_refs(command.get_args());
     if changes {
-        clear();
+        forget();
     }
     GitRun(changes)
 }
@@ -159,7 +167,7 @@ pub struct GitRun(bool);
 impl Drop for GitRun {
     fn drop(&mut self) {
         if self.0 {
-            clear();
+            forget();
         }
     }
 }
@@ -200,10 +208,31 @@ pub fn reuse_ref<E>(
     Ok(answer)
 }
 
+/// Reads the refs `names` in `repo` together with `read`, or returns the answer that this
+/// read phase already has for the same names. `read` runs git. A failure is never kept.
+/// Outside a request, `read` runs on every call.
+pub(crate) fn reuse_listing<E>(
+    repo: &Path,
+    names: &[String],
+    read: impl FnOnce() -> Result<Vec<Option<String>>, E>,
+) -> Result<Vec<Option<String>>, E> {
+    if !crate::memo::active() {
+        return read();
+    }
+    let key = (repo.to_path_buf(), names.to_vec());
+    if let Some(answer) = LISTINGS.with_borrow(|kept| kept.get(&key).cloned()) {
+        return Ok(answer);
+    }
+    let answer = read()?;
+    LISTINGS.with_borrow_mut(|kept| kept.insert(key, answer.clone()));
+    Ok(answer)
+}
+
 /// The object id that `git rev-parse --verify <name>` prints in `repo`, read with one
-/// `git cat-file --batch-check` that every ref read of this read phase shares. Git reads the
-/// ref again for each name, and the batch closes with the kept ref answers, so it never
-/// outlives a ref change, a check boundary or the request.
+/// `git cat-file --batch-check` that every ref read of the request shares until the next
+/// check boundary. Git reads the ref again for each name, so the batch sees each ref change,
+/// also one that this thread makes. It closes at each check boundary and at the end of the
+/// request, so a person's check never inherits it.
 ///
 /// `None` means that the caller runs its own `rev-parse --verify`: outside a request, for a
 /// name that the batch does not take, when the batch fails, and for each answer that is not
@@ -521,9 +550,10 @@ mod tests {
     }
 
     /// Git reads the ref again for each name, so a batched read sees a ref that another
-    /// process moved. A ref change by this thread and a check boundary close the batch.
+    /// process moved, and one that this thread moved. A ref change by this thread drops the
+    /// kept answers and keeps the batch; a check boundary and the request's end close it.
     #[test]
-    fn a_batched_read_sees_a_moved_ref_and_the_batch_closes_with_the_kept_answers() {
+    fn a_batched_read_sees_a_moved_ref_and_the_batch_closes_at_a_check_boundary() {
         let repo = crate::git::fixtures::Repo::new();
         let top = repo.0.as_path();
         let first = repo.head();
@@ -540,11 +570,30 @@ mod tests {
             fixtures(&["update-ref", "-d", "refs/adlc/moved"]);
             assert_eq!(batched_rev(top, "refs/adlc/moved"), None);
             assert_eq!(open_batches(), 1);
-            drop(git_runs(&unstarted(&["update-ref", "refs/x", "e"])));
-            assert_eq!(open_batches(), 0, "a ref change closes the batch");
-            batched_rev(top, "HEAD").unwrap();
+            // A ref change by this thread: the kept answer drops, the batch stays open and
+            // reads the moved ref.
+            let kept = |answer: &str| {
+                let answer = answer.to_string();
+                reuse_ref(top, "refs/adlc/own", move || Ok::<_, ()>(Some(answer)))
+            };
+            assert_eq!(kept("kept"), Ok(Some("kept".into())));
+            {
+                let _refs = git_runs(&unstarted(&["update-ref", "refs/adlc/own", &second]));
+                fixtures(&["update-ref", "refs/adlc/own", &second]);
+            }
+            assert_eq!(kept("read again"), Ok(Some("read again".into())));
+            assert_eq!(
+                open_batches(),
+                1,
+                "a ref change by this thread keeps the batch"
+            );
+            assert_eq!(batched_rev(top, "refs/adlc/own"), Some(second.clone()));
+            assert_eq!(open_batches(), 1, "the same batch reads the moved ref");
             crate::check_boundary(|| assert_eq!(open_batches(), 0, "a check never sees a batch"));
             assert_eq!(open_batches(), 0);
+            batched_rev(top, "HEAD").unwrap();
+            assert_eq!(open_batches(), 1);
         });
+        assert_eq!(open_batches(), 0, "the batch closes with the request");
     }
 }

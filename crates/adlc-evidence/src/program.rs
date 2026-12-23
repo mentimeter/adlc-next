@@ -1233,9 +1233,11 @@ pub fn git_write_command(repo: &Path) -> Result<Command, Error> {
 }
 
 /// Refuse a signed evidence write when clone-local or worktree config names a signing program
-/// path or `gpg.ssh.defaultKeyCommand`. A build can write `.git/config`.
+/// path or `gpg.ssh.defaultKeyCommand`. A build can write `.git/config`, so the check reads the
+/// settings of the write itself: one read for the request's read phase, as
+/// [`git_write_command`] shares it. A check boundary reads them again.
 pub fn signing_programs(repo: &Path) -> Result<(), Error> {
-    Writer::new(repo)?.signing_programs()
+    crate::memo::writer(repo, || Writer::new(repo))?.signing_programs()
 }
 
 /// Resolve the host CLI with the same checkout exclusions as other inspection tools.
