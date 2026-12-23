@@ -452,7 +452,8 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
     let test = "from pathlib import Path\n\n\ndef test_refund_is_ready() -> None:\n    assert Path(\".git/refund-ready\").exists()\n";
     // Each row: the test command, whether build also adds a source file of billing, and the
     // command that build selects with its reason, or `None` when an agent picks the tests.
-    let rows: [(&str, bool, Option<(&str, &str)>); 5] = [
+    type Row<'a> = (&'a str, bool, Option<(&'a str, &'a str)>);
+    let rows: [Row; 5] = [
         (
             "python3 -m pytest",
             false,

@@ -1025,6 +1025,7 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             "scopes",
             "results",
             "dataFiles",
+            "files",
             "budgetSeconds",
             "broadTests",
             "ciChecks",
@@ -1035,7 +1036,7 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, budgetSeconds, broadTests, ciChecks and selection, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks and selection, then call done."
                 ),
             ));
         }

@@ -1001,7 +1001,11 @@ fn initialize(
     // A pack that steps aside needs the repository's own checks (contract §11.1, "Packs that
     // step aside").
     let checks = adlc_packs::config::repository_checks_from(&merged).unwrap_or_default();
-    lines.extend(crate::doctor::set_aside_lines(&repo.top, &checks));
+    let test_files = adlc_packs::test_data::TestData::from_config(Some(&merged))
+        .is_ok_and(|data| !data.test_globs().is_empty());
+    lines.extend(crate::doctor::set_aside_lines(
+        &repo.top, &checks, test_files,
+    ));
     // A formatter must not rewrite run documents (contract §7.1, "Formatters and run documents").
     lines.extend(crate::formatter_ignore::doctor_lines(&repo.top));
     if let Some(signing) = learn_ci {

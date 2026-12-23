@@ -3285,7 +3285,10 @@ fn check_inner(
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
 ) -> Result<Checked, PackError> {
-    check_inner_mode(ctx, packs, read, builtin, &Mode::On, false)
+    // The repository's own test file globs make more files tests (contract §6, "Repository
+    // test files").
+    let packs = crate::test_data::TestData::of_run(ctx.top, ctx.run_dir).with_tests(packs);
+    check_inner_mode(ctx, &packs, read, builtin, &Mode::On, false)
 }
 
 fn check_inner_mode(

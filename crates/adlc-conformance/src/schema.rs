@@ -2914,18 +2914,24 @@ pub const SPECS: &[Spec] = &[
             // Paths that a glob matches but that are not test data, such as a protected
             // schema. `test-first` refuses a change to one, and the change lands at `build`.
             opt("atBuild", Ty::StrList),
+            // Paths that are test files by `test.files` under a valid config.
+            opt("tests", Ty::StrList),
+            // Paths that are not test files by `test.files` under a valid config.
+            opt("notTests", Ty::StrList),
         ],
         check: |v| {
-            let lists = ["covered", "notCovered", "atBuild"]
+            let lists = ["covered", "notCovered", "atBuild", "tests", "notTests"]
                 .iter()
                 .any(|field| v.get(field).is_some());
             match (v["expect"].as_str(), lists) {
-                (Some("invalid"), true) => {
-                    Err("an invalid config lists no covered, notCovered or atBuild paths".into())
-                }
-                (Some("valid"), false) => {
-                    Err("a valid config lists covered, notCovered or atBuild paths".into())
-                }
+                (Some("invalid"), true) => Err(
+                    "an invalid config lists no covered, notCovered, atBuild, tests or notTests paths"
+                        .into(),
+                ),
+                (Some("valid"), false) => Err(
+                    "a valid config lists covered, notCovered, atBuild, tests or notTests paths"
+                        .into(),
+                ),
                 _ => Ok(()),
             }
         },

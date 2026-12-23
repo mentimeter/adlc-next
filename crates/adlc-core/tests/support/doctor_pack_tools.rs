@@ -455,42 +455,54 @@ fn doctor_names_the_python_checks_that_head_configures_and_their_missing_tools()
 #[test]
 fn doctor_names_the_checks_that_a_repository_declares_when_a_pack_steps_aside() {
     let check = |name: &str, kind: &str| serde_json::json!({"name": name, "kind": kind, "command": "synthetic-check {files}"});
-    // The name, the root marker, the repository checks, and the kinds that the note names as
-    // missing, or `None` for no note.
+    // The name, the root marker, the repository checks, whether the config names its own test
+    // files, and the kinds that the note names as missing, or `None` for no note.
     type Row = (
         &'static str,
         Option<&'static str>,
         Vec<serde_json::Value>,
+        bool,
         Option<&'static [&'static str]>,
     );
-    let rows: [Row; 5] = [
-        ("no marker", None, Vec::new(), None),
+    let rows: [Row; 6] = [
+        ("no marker", None, Vec::new(), false, None),
         (
             "deno.json and no checks",
             Some("deno.json"),
             Vec::new(),
+            false,
             Some(&["format", "lint"]),
         ),
         (
             "deno.jsonc and a format check",
             Some("deno.jsonc"),
             vec![check("fmt", "format")],
+            false,
             Some(&["lint"]),
         ),
         (
             "deno.json and both checks",
             Some("deno.json"),
             vec![check("fmt", "format"), check("lint", "lint")],
+            false,
+            Some(&[]),
+        ),
+        (
+            "deno.json, both checks and test files",
+            Some("deno.json"),
+            vec![check("fmt", "format"), check("lint", "lint")],
+            true,
             Some(&[]),
         ),
         (
             "no marker and both checks",
             None,
             vec![check("fmt", "format"), check("lint", "lint")],
+            false,
             None,
         ),
     ];
-    for (name, marker, checks, missing) in rows {
+    for (name, marker, checks, files, missing) in rows {
         let top = crate::testutil::temp_repo("doctor-set-aside");
         std::fs::create_dir_all(top.join("src")).unwrap();
         std::fs::write(top.join("src/main.ts"), "export const a = 1;\n").unwrap();
@@ -498,11 +510,12 @@ fn doctor_names_the_checks_that_a_repository_declares_when_a_pack_steps_aside() 
             std::fs::write(top.join(marker), "{}\n").unwrap();
         }
         std::fs::create_dir_all(top.join(".adlc")).unwrap();
-        std::fs::write(
-            top.join(".adlc/config.json"),
-            serde_json::json!({"repositoryChecks": checks}).to_string(),
-        )
-        .unwrap();
+        let mut config = serde_json::json!({"repositoryChecks": checks});
+        if files {
+            config["test"] =
+                serde_json::json!({"command": "synthetic-test", "files": ["**/*_test.ts"]});
+        }
+        std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
         let lines = super::static_check_lines(&top, false).unwrap();
         let note = lines
             .iter()
@@ -515,6 +528,7 @@ fn doctor_names_the_checks_that_a_repository_declares_when_a_pack_steps_aside() 
                     let named = note.contains(&format!("\"kind\": \"{kind}\""));
                     assert_eq!(named, missing.contains(&kind), "{name}: {note}");
                 }
+                assert_eq!(note.contains("test.files"), !files, "{name}: {note}");
             }
             (note, _) => panic!("{name}: expected {missing:?}, got {note:?}"),
         }

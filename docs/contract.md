@@ -1014,7 +1014,8 @@ both line forms below and the allowed `Test:` paths. This includes briefs for qu
   - `- <dependency> — <state>: <behavior>. Cannot happen: <reason>`
 - A hyphen can replace the dash between the dependency and the state.
 - Omit the section when the changed code reaches no outside dependency, even if the signal was raised.
-- At `plan`, each `Test:` path must match a language pack's `testFiles` or `test.dataFiles` globs and use `/` separators.
+- At `plan`, each `Test:` path must match a language pack's `testFiles`, `test.files` or `test.dataFiles` globs and
+  use `/` separators.
 - A present section requires plan approval. A spec without it keeps its approval digest.
 
 #### Practice sections
@@ -1179,8 +1180,9 @@ the packs in use and says that new tests go only there.
 
 - Under `### Test plan`, the planner names each new test file as ``Test: `<path>` ``.
 - At `plan`, `questions` and `plan-approval`, the core refuses each such path that matches no pack's `testFiles`
-  globs and is not test data by the config at the run base ("Test data files"). The refusal's next action names the
-  allowed globs, the `test.dataFiles` globs too. It also says that an existing file with unit tests, such as a
+  globs, is no repository test file ("Repository test files") and is not test data by the config at the run base
+  ("Test data files"). The refusal's next action names the allowed globs, the `test.files` and `test.dataFiles` globs
+  too. It also says that an existing file with unit tests, such as a
   `#[cfg(test)]` module, goes under `## Changed tests` with a reason instead.
 - The core does not add a refused path to the run's scope. The planner moves the test to an allowed file.
 
@@ -1247,6 +1249,32 @@ paths pin the paths that a glob matches and that `test-first` refuses.
 
 For example, this repository lists `conformance/vectors/**/*.jsonl`. A test that pins new vectors then writes them
 with the test at `test-first`.
+
+#### Repository test files
+
+A repository can name its own test file globs in `test.files` of `.adlc/config.json`, such as `["**/*_test.ts"]`. A
+Deno repository names its tests this way. A path is a **repository test file** when a glob matches it and a language
+pack owns it. It then acts as a test file of each pack that owns the files that the glob names, as the pack's own
+`testFiles` globs do:
+
+- `test-first` may write it. The packet's `mayWrite` and the guard add the globs.
+- `test-first` counts it as a changed test, and it freezes with the tests of test-first. The gate reads the frozen
+  tests the same way (§10).
+- `build` selects tests for it as for a test change ("Related test selection"), and it proves it as a frozen test.
+- Mutation does not mutate it, and the plan check takes it as a `Test:` path.
+
+The core reads the globs only from the config at the run base, as for test data. The gate reads them only from the
+config at the pull request base. Without the key, nothing changes. The config reader refuses a glob that breaks one of
+these rules, with the action to fix it:
+
+- It is a relative path with `/` separators. It has no empty, `.` or `..` part, no part that starts with `.`, no
+  backslash, colon or control character, and at most 256 bytes. `test.files` holds at most 16 globs.
+- Its last part is a file name with a literal extension that a language pack owns, such as `.ts`.
+- The name before the extension holds a letter or a digit, such as `*_test`. A name of only wildcards, such as `*.ts`,
+  would make every source file of the pack a test.
+
+The [test data vectors](../conformance/vectors/test-first/test-data.jsonl) pin which globs parse and which paths are
+repository test files.
 
 #### Concerns about the request
 
@@ -3791,7 +3819,7 @@ base only, when `start` fixes it (§6, "Mutation: off").
   has `test.command` and the newer one does not, because the checks then read the run's branch for one. The `notice`
   names the problem at each `next` and `done` until the default branch fixes it.
 - The run base, the branch, the signals, the steps and the evidence do not change. Signals, approvers, signers and
-  gates keep the config at the run base. `test.dataFiles` also comes from the run base.
+  gates keep the config at the run base. `test.dataFiles` and `test.files` also come from the run base.
 - A new run base (`rebase`, `adlc-next move`) resets the config commit to that base.
 - An eval run and a retroactive run keep the run base as the config commit.
 - The config commit comes from origin's default branch, never from the run's branch, so a run cannot loosen its own
@@ -6088,6 +6116,21 @@ switch form, and the `--` that starts the pack's `stopAt.alone`.
   switch form: <reason>`. The reason is the first one that the core found, such as a command that tests the file's
   package together with another one. The step summary shows the note.
 
+**A kept command of a build form.** `build` makes a command for all changed files with the build form of a related
+form ("Runner-related changes"). Mutation can keep that command. The core then gives the mutated file the related plan
+of the configured command that made it ([`kept_related.rs`](../crates/adlc-packs/src/mutation/kept_related.rs)):
+
+- The candidates are the selected commands of the change and `test.command`.
+- A candidate made the kept command when the related plan of the mutated file for the candidate has a build form, and
+  the kept command is exactly the words before the file, the form's `build.args` with one or more files in place of
+  `{files}`, and the kept words. A word of `build.args` that the kept words hold is left out, as at `build`.
+- The files of the kept command include the mutated file.
+
+The file then gets that related plan: its related baseline, its related command with the form's early stop, such as
+`--bail=1`, and the form's switched build. Only a file whose related baseline passes leaves the kept command. A kept
+command that no build form made, or that does not name the file, runs as before. So the runner relates the tests to
+the mutated file alone, and it runs no test that the kept command did not run.
+
 So a call whose switched build of a kept selection decides every mutant runs no classic baseline.
 `a_call_whose_switched_build_decides_every_mutant_runs_no_classic_baseline` in
 [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs) and
@@ -6533,12 +6576,16 @@ Packs are data. The TypeScript, Rust and Python forms live in each pack's `pack.
   tests". `package` has `manifest`, `table` and `key`, as for a form with `package`. `dependencies` lists at least one
   place with a `table`, such as `project.optional-dependencies`, and an optional `key`. Each part of a table name is a
   plain name. Without `key`, each array of the table counts. `each` holds `{dir}` once. A form with `leaveOut` has no
-  `package`, no placeholder in `args`, and no `dependents`, `sameBuild`, `recheck`, `scriptOptions`, `coverage`,
-  `switch` or `build`.
-- `mutation.related[].build`, for a form without `package`. `args` holds the words after the runner that run the
-  tests related to changed files, with `{files}` once, as its own word, for the files. The optional `buildFiles` list
-  holds globs of the files that a related run cannot trace, relative to the repository root, with `/`. See "Related
-  test selection", "Runner-related changes".
+  `package`, no placeholder in `args`, and no `dependents`, `sameBuild`, `recheck`, `scriptOptions`, `coverage` or
+  `switch`. Its `build` form has `leaveOut` and no `args`.
+- `mutation.related[].build`, for a form without `package`. It has one of two shapes:
+  - `args` holds the words after the runner that run the tests related to changed files, with `{files}` once, as its
+    own word, for the files. See "Related test selection", "Runner-related changes".
+  - `leaveOut: true`, only for a form with `leaveOut`. `build` then runs the selected command without the packages
+    that no changed file reaches. See "Related test selection", "Left-out packages".
+
+  The optional `buildFiles` list holds globs of the files that a related run cannot trace, relative to the repository
+  root, with `/`.
 - `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
   own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
   with `package` has no `recheck`.
@@ -27008,7 +27055,9 @@ Repository `test.selection` sets how `build` picks its test commands. The value 
 - `"configured"`: `build` runs the selected test commands of "Scoped test commands".
 - `"related"`: `build` runs only the tests that relate to the change. It never falls back to a broad command. For a
   change to Rust files, the related tests are whole packages ("Rust changes"). For a change to TypeScript files, they
-  are the tests that the runner relates to the files ("Runner-related changes").
+  are the tests that the runner relates to the files ("Runner-related changes"). For a change to Python files, they
+  are the tests of the workspace packages that the change can reach ("Left-out packages"). When every package can
+  reach it, or the core cannot read the packages, those are all the tests of the command.
 
 The run reads the key from `.adlc/config.json` at the run base only. A `test.command` that the owner adds later at
 `test-first` does not change it ([`related_selection`](../crates/adlc-packs/src/config.rs)). Another value refuses
@@ -27119,6 +27168,28 @@ relates to them`.
   has no related plan, the core makes the command from `test.command` for the files of that scope.
 - The runner traces imports. "Paths built at run time" adds the tests that read a changed file in another way.
 - The commands are `verified: false`, as for "Rust changes".
+
+**Left-out packages.** A related form with `leaveOut` can have the build form `{"leaveOut": true}`. The selected
+command runs that form when it ends in the form's runner and its prefix runs it at the repository root. The core then
+selects the command itself when all of these hold ([`build_command`](../crates/adlc-packs/src/related_build.rs)):
+
+- The pack that owns each file that the command's scope covers is the pack of that form. So a change to a manifest,
+  such as `pyproject.toml`, asks an agent.
+- No file matches the form's `build.buildFiles`.
+
+The command is the selected command, then the words of `leaveOut.each` for each package that no changed file can
+reach, by the rules of "Mutation: related tests". A package that holds a changed file, or that lists such a package
+directly or through other packages, stays. The reason is `changed files and the workspace packages that can reach
+them`. The whole selected command runs in these cases, with the reason that says why:
+
+- Every package can reach a changed file: `every workspace package can reach a changed file, so the whole command
+  runs`.
+- The core cannot read the packages, or a changed file is in no package: `the core cannot read the workspace packages
+  of the changed files, so the whole command runs`.
+
+The Python pack has this form. A source change in one member of a `uv` workspace runs pytest with one `--ignore=<member>`
+for each member that it cannot reach. The commands are `verified: false`. The
+[left-out build vectors](../conformance/vectors/packs/left-out-build.jsonl) pin the commands and the reasons.
 
 **Other changes.** Otherwise, before any done-when check or test command runs, the core asks an agent for a plan:
 
@@ -27470,6 +27541,8 @@ own rules.
   Otherwise the baseline runs the same commands.
 - The selected command matches no related form of a pack, so the mutants run it, and no nearest-package command runs.
   Its commands can still give the mutants a switched build ("Mutation: switched build", "A kept related selection").
+  A command that a build form made gives each file that it names the related plan of its configured command
+  ("Mutation: switched build", "A kept command of a build form").
 - When the baseline fails, the step refuses with the failed tests ("The failed tests of a step"). It never starts a
   broader command.
 - `result.json` saves `selection`: the tree that `build` selected for (`selectedAt`), the source, `selection`, the

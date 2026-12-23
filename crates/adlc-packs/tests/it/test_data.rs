@@ -52,9 +52,22 @@ fn test_data_vectors_pass() {
             }
         }
         for (field, want) in [("covered", true), ("notCovered", false)] {
-            for path in case.get(field).as_array().into_iter().flatten() {
+            let paths = case.value.get(field).and_then(|paths| paths.as_array());
+            for path in paths.into_iter().flatten() {
                 let path = path.as_str().unwrap();
                 if data.covers(path) != want {
+                    failures.push(format!("{}: {field} `{path}`", case.at()));
+                }
+            }
+        }
+        // The repository's own test files (contract §6, "Repository test files").
+        let packs = data.with_tests(adlc_packs::manifest::builtin().unwrap());
+        for (field, want) in [("tests", true), ("notTests", false)] {
+            let paths = case.value.get(field).and_then(|paths| paths.as_array());
+            for path in paths.into_iter().flatten() {
+                let path = path.as_str().unwrap();
+                let pack_test = packs.iter().any(|pack| pack.is_test(path));
+                if data.is_test(path) != want || pack_test != want {
                     failures.push(format!("{}: {field} `{path}`", case.at()));
                 }
             }

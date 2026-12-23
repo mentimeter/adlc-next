@@ -423,6 +423,22 @@ pub struct Pack {
     /// run base, the pack's tools step aside (contract §11.1, "Packs that step aside").
     pub set_aside_by: Vec<ConfigMarker>,
 }
+/// The packs with the repository's own test file globs of `test.files` (contract §6,
+/// "Repository test files"). Each glob joins the `testFiles` of each pack that owns a file
+/// that it names.
+pub fn with_test_files(packs: &[Pack], globs: &[String]) -> Vec<Pack> {
+    let mut packs = packs.to_vec();
+    for glob in globs {
+        // A file that the glob names: each wildcard stands for one plain letter.
+        let sample = glob.replace("**/", "").replace(['*', '?'], "x");
+        for pack in packs.iter_mut().filter(|pack| pack.owns(&sample)) {
+            if !pack.test_files.contains(glob) {
+                pack.test_files.push(glob.clone());
+            }
+        }
+    }
+    packs
+}
 impl Pack {
     pub fn owns(&self, path: &str) -> bool {
         adlc_paths::glob::any_match(&self.files, path)

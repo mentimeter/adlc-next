@@ -289,7 +289,8 @@ impl Record {
             let test = globs
                 .iter()
                 .any(|glob| adlc_paths::glob::matches(glob, &path))
-                || data.covers(&path);
+                || data.covers(&path)
+                || data.is_test(&path);
             let module = || {
                 crate::test_modules::rule_for(&path).is_some()
                     && crate::test_modules::change(
@@ -381,7 +382,8 @@ impl Record {
             let test = globs
                 .iter()
                 .any(|glob| adlc_paths::glob::matches(glob, path))
-                || data.covers(path);
+                || data.covers(path)
+                || data.is_test(path);
             let read = |reader: &ReadFile<'_>| {
                 reader(path).map_err(|e| io_error(format!("Cannot read `{path}`: {e}.")))
             };
