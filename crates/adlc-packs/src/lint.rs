@@ -457,25 +457,28 @@ pub fn for_review_with(
             "Restore the review tree and retry done.",
         ));
     }
+    // Each read names the reviewed tree by full id, so the request's object batch answers it.
     let read = |args: &[&str]| -> Result<Vec<u8>, PackError> {
-        let output = adlc_evidence::git_read_command(top)
-            .map_err(|e| PackError::new(e.message, e.next))?
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| {
-                PackError::new(
-                    format!("Cannot read lint review input: {e}."),
-                    "Check git and retry done.",
-                )
-            })?;
-        if !output.status.success() {
-            return Err(PackError::new(
-                "Cannot read the reviewed tree for lint.",
-                "Fetch missing review objects and retry done.",
-            ));
-        }
-        Ok(output.stdout)
+        adlc_evidence::reuse_object_output(top, args, || {
+            let output = adlc_evidence::git_read_command(top)
+                .map_err(|e| PackError::new(e.message, e.next))?
+                .args(args)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| {
+                    PackError::new(
+                        format!("Cannot read lint review input: {e}."),
+                        "Check git and retry done.",
+                    )
+                })?;
+            if !output.status.success() {
+                return Err(PackError::new(
+                    "Cannot read the reviewed tree for lint.",
+                    "Fetch missing review objects and retry done.",
+                ));
+            }
+            Ok(output.stdout)
+        })
     };
     let packs = manifest::builtin()?;
     let mut inputs = Vec::new();

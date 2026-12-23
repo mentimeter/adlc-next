@@ -22,7 +22,9 @@ thread_local! {
 }
 
 /// Git subcommands that never change a ref. Any other subcommand counts as a ref change.
+/// Some of them write only the index or objects, such as `update-index` and `write-tree`.
 const READS: &[&str] = &[
+    "add",
     "cat-file",
     "check-attr",
     "check-ignore",
@@ -34,6 +36,7 @@ const READS: &[&str] = &[
     "diff-index",
     "diff-tree",
     "for-each-ref",
+    "grep",
     "hash-object",
     "log",
     "ls-files",
@@ -42,13 +45,16 @@ const READS: &[&str] = &[
     "merge-base",
     "mktree",
     "patch-id",
+    "read-tree",
     "rev-list",
     "rev-parse",
     "show",
     "show-ref",
     "status",
+    "update-index",
     "var",
     "version",
+    "write-tree",
 ];
 
 /// Global options of git that take the next argument as their value.
@@ -104,6 +110,19 @@ fn changes_refs<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> bool {
             &args[1..],
             [] | [Some("-v" | "--verbose")] | [Some("get-url"), ..]
         );
+    }
+    // `symbolic-ref` with one name and only read options prints the target. With a second
+    // name, `-d` or `-m` it writes.
+    if subcommand == "symbolic-ref" {
+        let mut names = 0;
+        for arg in &args[1..] {
+            match arg {
+                Some("-q" | "--quiet" | "--short" | "--no-recurse" | "--recurse") => {}
+                Some(name) if !name.starts_with('-') => names += 1,
+                _ => return true,
+            }
+        }
+        return names != 1;
     }
     true
 }
@@ -303,6 +322,16 @@ mod tests {
             (&["remote", "-v"], false),
             (&["remote", "get-url", "--push", "origin"], false),
             (&["--version"], false),
+            (
+                &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+                false,
+            ),
+            (&["symbolic-ref", "-q", "--short", "HEAD"], false),
+            (&["update-index", "--force-remove", "--", "a"], false),
+            (&["read-tree", "HEAD"], false),
+            (&["add", "-A", "--", "."], false),
+            (&["write-tree"], false),
+            (&["grep", "-l", "-z", "x"], false),
             (&[], false),
             (&["update-ref", "refs/adlc/cert/x", "a"], true),
             (&["-c", "rev-parse", "commit", "-m", "x"], true),
@@ -311,6 +340,9 @@ mod tests {
             (&["push", "origin"], true),
             (&["checkout", "main"], true),
             (&["symbolic-ref", "HEAD", "refs/heads/x"], true),
+            (&["symbolic-ref", "-d", "refs/remotes/origin/HEAD"], true),
+            (&["symbolic-ref", "-m", "x", "HEAD", "refs/heads/x"], true),
+            (&["symbolic-ref", "--quiet"], true),
             (&["remote", "set-head", "origin", "--auto"], true),
             (&["worktree", "add", "x"], true),
             (&["an-alias"], true),

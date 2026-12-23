@@ -2416,6 +2416,17 @@ fn starts(events: &[Value], args: impl Fn(&[Value]) -> bool) -> usize {
         .count()
 }
 
+/// The git processes that the core itself starts in `events`: not a git that another git
+/// starts, such as `receive-pack` for a local push, and not the person's check command.
+fn core_git_starts(events: &[Value]) -> usize {
+    events
+        .iter()
+        .filter(|event| event["event"] == "start")
+        .filter(|event| !event["sid"].as_str().unwrap().contains('/'))
+        .filter(|event| event["argv"].as_array().unwrap().last().unwrap() != "--version")
+        .count()
+}
+
 /// A git start of the clean check that reads one setting on its own: the owner's
 /// `config --system|--global --includes --get core.autocrlf`, or `config --get core.worktree`.
 /// The changed-line read of a pack reads `core.autocrlf` from every scope, so it is not one.
@@ -2468,6 +2479,11 @@ fn assert_config_reads_once_per_phase(events: &[Value], label: &str) {
     }
 }
 
+/// The most git processes that the core may start for the checked `done` at `build` and at
+/// `static-checks` of the documentation fixture below.
+const BUILD_DONE_GIT_STARTS: usize = 52;
+const STATIC_CHECKS_DONE_GIT_STARTS: usize = 57;
+
 /// The git work of a checked `done`, as GIT_TRACE2 shows it: what it reads once, how often
 /// it checks the tree, and what it does before and after the person's check command.
 #[test]
@@ -2515,6 +2531,11 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         "build: the clean check reads core.autocrlf and core.worktree with its filter scan"
     );
     assert_config_reads_once_per_phase(&events, "build");
+    let started = core_git_starts(&events);
+    assert!(
+        started <= BUILD_DONE_GIT_STARTS,
+        "build: one checked done started git {started} times"
+    );
     // A person's check command never inherits a live batch.
     let mut open = 0;
     let mut commands = 0;
@@ -2575,6 +2596,11 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         "static-checks: the clean check reads core.autocrlf and core.worktree with its filter scan"
     );
     assert_config_reads_once_per_phase(&events, "static-checks");
+    let started = core_git_starts(&events);
+    assert!(
+        started <= STATIC_CHECKS_DONE_GIT_STARTS,
+        "static-checks: one checked done started git {started} times"
+    );
     // Before review, the tour checks origin to choose the default artifacts level. That
     // reads publication settings before the check; publication must read them again after it.
     let publishers: Vec<_> = events

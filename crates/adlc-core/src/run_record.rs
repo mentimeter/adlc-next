@@ -716,8 +716,11 @@ fn read(top: &Path, args: &[&str]) -> Result<std::process::Output, Refusal> {
         .map_err(|e| Refusal::new("run-record-write", e.message, e.next))?;
     command.args(args);
     let verb = if args[0] == "-C" { args[2] } else { args[0] };
-    adlc_evidence::git_output(&mut command, &[])
-        .map_err(|e| write_failed(format!("Cannot run git {verb}: {e}.")))
+    // A read that names its objects by full id runs once per request.
+    adlc_evidence::reuse_object_git(top, args, || {
+        adlc_evidence::git_output(&mut command, &[])
+            .map_err(|e| write_failed(format!("Cannot run git {verb}: {e}.")))
+    })
 }
 
 /// [`read_text`] of a read that names its objects by id: inside a request, the request's

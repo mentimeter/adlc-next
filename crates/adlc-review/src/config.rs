@@ -249,11 +249,12 @@ fn tree_value(top: &Path, tree: &str) -> std::result::Result<Value, TreeError> {
     }
 }
 /// The text of `.adlc/config.json` in `tree`, or `None` when the tree has no such file.
+/// Each read names an object by full id, and `-z` lets the request's object batch answer it.
 fn tree_text(top: &Path, tree: &str) -> std::result::Result<Option<String>, TreeError> {
     crate::snapshot::object(tree)
         .map_err(|error| TreeError::Read(format!("Invalid review tree id: {error}")))?;
     let directory =
-        crate::snapshot::text(top, &["ls-tree", tree, "--", ".adlc"]).map_err(|error| {
+        crate::snapshot::text(top, &["ls-tree", "-z", tree, "--", ".adlc"]).map_err(|error| {
             TreeError::Read(format!(
                 "Cannot read the config directory objects with git ls-tree {tree} -- .adlc: {error}"
             ))
@@ -267,14 +268,13 @@ fn tree_text(top: &Path, tree: &str) -> std::result::Result<Option<String>, Tree
             "Restore .adlc as a regular directory".into(),
         ));
     }
-    let entry = crate::snapshot::text(top, &["ls-tree", parts[2], "--", "config.json"]).map_err(
-        |error| {
+    let entry = crate::snapshot::text(top, &["ls-tree", "-z", parts[2], "--", "config.json"])
+        .map_err(|error| {
             TreeError::Read(format!(
                 "Cannot read the config entry objects with git ls-tree {} -- config.json: {error}",
                 parts[2]
             ))
-        },
-    )?;
+        })?;
     if entry.is_empty() {
         return Ok(None);
     }

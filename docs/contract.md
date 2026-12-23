@@ -18490,6 +18490,8 @@ Rules for kept answers:
 
 - A git command counts as a ref change unless it is on a short list of known reads, such as `rev-parse`, `cat-file`,
   `ls-tree`, `diff`, `status` and `config`. An unknown command or an alias is a ref change.
+- Commands that write only the index or objects are on the list too, such as `update-index`, `read-tree`, `add` and
+  `write-tree`. So is `symbolic-ref` with one name and no `-d` or `-m`, which only prints the target.
 - A failed read is not kept. A missing ref is kept as missing.
 - A ref write keeps its compare-and-swap old value. A ref that another process moved still fails the write.
 - These reads stay live, because their decision must see a ref that another process may move during the request:
@@ -18525,9 +18527,12 @@ phases. The helpers are in [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
 
 - The repository lookup reads the top folder, the git folders and the object format with one git process. Later
   lookups of the same top folder in the request reuse that answer, and no other read asks git for the object format.
+  The review snapshot reads the git folder once per request in the same way.
 - A read whose output depends only on objects that it names by full object id runs once (`reuse_object_output`). An
   example is a tree entry or a blob at a path in the run base. A ref name, a short id or a path with pathspec magic
   reads again each time.
+- The shared object readers of the core, the run record, the change pack, the lint of the reviewed tree, the review
+  config and the evidence store all take this path. A failed read is not kept.
 - The request's object batch, one `git cat-file --batch` for each repository and read phase, answers most of these
   reads without a new git process. It builds the bytes that git prints in
   [`object_answer.rs`](../crates/adlc-evidence/src/object_answer.rs):
@@ -24722,6 +24727,10 @@ Rules:
   empty, `receive.denyCurrentBranch=refuse` and `receive.autogc=false`.
 - The core resolves all push URLs first. A remote that mixes local and network URLs refuses. The next action names
   using one kind of push URL before retrying.
+- Inside a request, the publication settings are a snapshot for one read phase ("Ref reads within a request"). The
+  remote URLs (`git remote get-url`) and the hook keys of each local destination follow the same rule. In one read
+  phase, the core reads each of them once, in [`program.rs`](../crates/adlc-evidence/src/program.rs). The core writes
+  no remote config.
 
 #### Trusted git for evidence writes
 
