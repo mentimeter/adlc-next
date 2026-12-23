@@ -153,6 +153,12 @@ the pack checks:
 | `"lint"` | The check also runs at `test-first`, after the pack checks, on the changed test files that `paths` matches. A test file that its output names is refused. |
 
 - A check without `kind` runs only at `static-checks`. Any other value of `kind` is refused.
+- `adlc-next init` proposes format and lint checks from your CI workflows, `package.json` scripts, `Makefile`,
+  `justfile` and `Rakefile`. It tests each format check by running it on a copy of a tracked file. Run
+  `adlc-next init --apply-proposals` to write the proposals. See
+  [the contract](contract.md#repository-check-proposals).
+- For a CI step that `init` cannot sort, `init` asks the agent to propose entries. The agent passes its answer with
+  `adlc-next init --agent-checks <file>`, and `init` checks each entry before it proposes it.
 - At `test-first`, a check whose program is missing does not refuse the step. `static-checks` reports it.
 - `doctor` and `init` run each format check on a sample run document in `.adlc/changes/`. When the output names it,
   they print a `formatter: note:` line: the formatter can rewrite an approved `spec.md`. Keep `.adlc/changes/` out

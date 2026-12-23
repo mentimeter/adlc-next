@@ -214,6 +214,8 @@ pub(super) struct Proposals {
     sensitive: Option<Vec<String>>,
     judge_paths: Option<Vec<String>>,
     story: Option<StoryMove>,
+    /// The `repositoryChecks` entries to add.
+    repository_checks: Vec<Value>,
 }
 
 pub(super) fn detect(top: &Path, config: &Value, rules: &adlc_signals::RepoRules) -> Proposals {
@@ -620,6 +622,15 @@ fn set_path(text: &mut String, keys: &[&str], value: Value) -> bool {
 }
 
 impl Proposals {
+    /// Adds the repository check proposals and their lines.
+    pub fn add_repository_checks(&mut self, found: crate::repository_check_proposals::Proposals) {
+        for proposal in found.entries {
+            self.lines.push(proposal.line);
+            self.repository_checks.push(proposal.entry);
+        }
+        self.lines.extend(found.lines);
+    }
+
     /// Whether the config names the removed built-in `storybook` pack, so that applying moves it.
     pub fn moves_builtin_storybook(&self) -> bool {
         self.story.as_ref().is_some_and(|story| story.from_builtin)
@@ -671,6 +682,17 @@ impl Proposals {
     /// Apply only the proposals shown to the owner, to the config text built by init.
     pub fn apply(&self, text: &mut String) -> Vec<&'static str> {
         let mut changed = Vec::new();
+        if !self.repository_checks.is_empty() {
+            let config: Value = serde_json::from_str(text).expect("validated JSON");
+            let mut checks = config["repositoryChecks"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            checks.extend(self.repository_checks.iter().cloned());
+            if set_path(text, &["repositoryChecks"], json!(checks)) {
+                changed.push("repositoryChecks");
+            }
+        }
         if let Some(paths) = &self.sensitive
             && set_path(text, &["signals", "sensitive-code", "paths"], json!(paths))
         {

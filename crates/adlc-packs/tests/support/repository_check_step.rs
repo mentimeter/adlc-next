@@ -127,8 +127,22 @@ fn a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_mat
     let clean = "#[test]\nfn missing() {}\n";
     let flagged = "#[test]\nfn missing() {}\n// FLAGGED\n";
     let rows: [TestFirstRow; 10] = [
-        ("a formatted test passes", Some("format"), None, clean, true, false),
-        ("an unformatted test refuses", Some("format"), None, flagged, true, true),
+        (
+            "a formatted test passes",
+            Some("format"),
+            None,
+            clean,
+            true,
+            false,
+        ),
+        (
+            "an unformatted test refuses",
+            Some("format"),
+            None,
+            flagged,
+            true,
+            true,
+        ),
         (
             "matching paths run the check",
             Some("format"),
@@ -145,7 +159,14 @@ fn a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_mat
             false,
             false,
         ),
-        ("a clean test passes the lint check", Some("lint"), None, clean, true, false),
+        (
+            "a clean test passes the lint check",
+            Some("lint"),
+            None,
+            clean,
+            true,
+            false,
+        ),
         (
             "a lint check that names a test file refuses",
             Some("lint"),
@@ -170,7 +191,14 @@ fn a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_mat
             false,
             false,
         ),
-        ("a check without kind does not run", None, None, flagged, false, false),
+        (
+            "a check without kind does not run",
+            None,
+            None,
+            flagged,
+            false,
+            false,
+        ),
         (
             "a check without kind skips matching paths too",
             None,

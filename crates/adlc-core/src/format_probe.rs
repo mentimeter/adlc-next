@@ -140,11 +140,49 @@ pub fn test_format_check(top: &Path, command: &str, source: &str) -> Verdict {
         None => (String::new(), source),
     };
     let relative = format!("{folder}{}", unique_name(name));
-    let probe = match ProbeFile::create(top, &relative, &text) {
+    let before = tracked_changes(top);
+    let verdict = run_test(top, command, source, &relative, text);
+    // A check that rewrites tracked files is no format check; say so, as init cannot undo it.
+    let after = tracked_changes(top);
+    if before != after {
+        return Verdict::NotFormat(format!(
+            "it changed tracked files ({}); check them with git diff",
+            after
+                .iter()
+                .filter(|path| !before.contains(path))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    verdict
+}
+
+/// The tracked files that differ from the index or from `HEAD`. Empty when git cannot say.
+fn tracked_changes(top: &Path) -> Vec<String> {
+    std::process::Command::new("git")
+        .args(["status", "--porcelain", "-z", "--untracked-files=no"])
+        .current_dir(top)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            output
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter(|entry| entry.len() > 3)
+                .map(|entry| String::from_utf8_lossy(&entry[3..]).into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn run_test(top: &Path, command: &str, source: &str, relative: &str, text: Vec<u8>) -> Verdict {
+    let probe = match ProbeFile::create(top, relative, &text) {
         Ok(probe) => probe,
         Err(error) => return Verdict::Skipped(error),
     };
-    match run(top, command, &relative) {
+    match run(top, command, relative) {
         Ran::Passed => {}
         Ran::NotRun(why) => return Verdict::Skipped(why),
         Ran::NamedFile | Ran::FailedElsewhere => {
@@ -156,7 +194,7 @@ pub fn test_format_check(top: &Path, command: &str, source: &str) -> Verdict {
     if let Err(error) = probe.write(&changed) {
         return Verdict::Skipped(error);
     }
-    let verdict = match run(top, command, &relative) {
+    let verdict = match run(top, command, relative) {
         Ran::NamedFile => Verdict::Formats,
         Ran::Passed => Verdict::NotFormat(format!(
             "it passes a copy of {source} with blank lines added at the end"
@@ -187,19 +225,4 @@ pub fn tracked_files(top: &Path) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// The tracked file that the format check test copies for a check with `paths`: the first
-/// regular file that a glob matches, outside run data and hidden folders. Without `paths`,
-/// the first such file of all.
-pub fn sample_source(top: &Path, paths: Option<&[String]>, tracked: &[String]) -> Option<String> {
-    tracked
-        .iter()
-        .filter(|path| !path.split('/').any(|part| part.starts_with('.')))
-        .filter(|path| !adlc_signals::ignored(path))
-        .filter(|path| paths.is_none_or(|globs| adlc_paths::glob::any_match(globs, path)))
-        .find(|path| {
-            std::fs::symlink_metadata(top.join(path)).is_ok_and(|meta| meta.file_type().is_file())
-        })
-        .cloned()
 }

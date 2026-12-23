@@ -1731,6 +1731,35 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/repository-check-proposals.jsonl",
+        id_prefix: "repository-check-proposals.",
+        fields: &[
+            // The files of the repository, all tracked: path to text.
+            req("files", Ty::Obj),
+            // The `.adlc/config.json` before init, besides what init adds.
+            opt("config", Ty::Obj),
+            // The agent's answer that `init --agent-checks` reads.
+            opt("agentChecks", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // The repositoryChecks entries that init proposes, in order.
+                    req("proposals", Ty::List),
+                    // The number of agent instructions.
+                    req("agentLines", Ty::Count),
+                    // The number of refused agent entries.
+                    req("refused", Ty::Count),
+                    // The number of doctor notes before init applies the proposals.
+                    req("doctor", Ty::Count),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "planning/start-context.jsonl",
         id_prefix: "start-context.",
         fields: &[

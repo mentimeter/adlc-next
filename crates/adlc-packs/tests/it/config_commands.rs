@@ -270,7 +270,11 @@ fn check_accepts_static_check_overrides_the_runner_accepts() {
     let kinds: Vec<Option<&str>> = adlc_packs::config::repository_checks_from(&text)
         .unwrap()
         .iter()
-        .map(|check| check.kind.map(adlc_packs::config::RepositoryCheckKind::as_str))
+        .map(|check| {
+            check
+                .kind
+                .map(adlc_packs::config::RepositoryCheckKind::as_str)
+        })
         .collect();
     assert_eq!(kinds, [None, None, Some("format"), Some("lint")]);
 }

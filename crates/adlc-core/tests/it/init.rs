@@ -2136,3 +2136,106 @@ fn formatter_ignore_vectors_drive_doctor_and_init() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `init` proposes the repository's own format and lint checks, tests each format check by
+/// running it, asks the agent about CI steps that it cannot sort and checks the agent's
+/// answer. `--apply-proposals` writes them, and a second `init` writes nothing.
+#[cfg(unix)]
+#[test]
+fn repository_check_proposal_vectors_drive_init_and_doctor() {
+    let file = "planning/repository-check-proposals.jsonl";
+    let mut failures = Vec::new();
+    for case in adlc_conformance::vectors::load(file).unwrap() {
+        adlc_conformance::schema::check_vector(file, &case.value).unwrap();
+        let r = Repo::new();
+        for (path, text) in case.get("files").as_object().unwrap() {
+            r.put(path, text.as_str().unwrap());
+        }
+        let existing = case.value.get("config").cloned();
+        if let Some(config) = &existing {
+            r.put(".adlc/config.json", &config.to_string());
+        }
+        r.git(&["add", "-A"]);
+        let expect = case.get("expect");
+        let doctor = adlc_core::repository_check_proposals::doctor_lines(&r.0).len();
+        if Some(doctor as u64) != expect["doctor"].as_u64() {
+            failures.push(format!("{}: doctor gives {doctor} notes", case.at()));
+        }
+        let mut args = vec!["init".to_string()];
+        if let Some(answer) = case.value.get("agentChecks") {
+            r.put("agent-checks.json", &answer.to_string());
+            args.extend(["--agent-checks".into(), "agent-checks.json".into()]);
+        }
+        let run = |extra: &[&str]| {
+            let o = r.command(BIN).args(&args).args(extra).output().unwrap();
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            assert!(o.status.success(), "{}: {text}", case.at());
+            text
+        };
+        let text = run(&[]);
+        let proposed: Vec<Value> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("proposal: repositoryChecks += "))
+            .map(|rest| serde_json::from_str(&rest[..rest.find(" (from ").unwrap()]).unwrap())
+            .collect();
+        let expected = expect["proposals"].as_array().unwrap();
+        if &proposed != expected {
+            failures.push(format!("{}: init proposes {proposed:?}\n{text}", case.at()));
+        }
+        let count = |prefix: &str| text.lines().filter(|line| line.starts_with(prefix)).count();
+        if Some(count("agent: ") as u64) != expect["agentLines"].as_u64() {
+            failures.push(format!("{}: agent lines differ\n{text}", case.at()));
+        }
+        let refused = text
+            .lines()
+            .filter(|line| line.contains(": refused: "))
+            .count();
+        if Some(refused as u64) != expect["refused"].as_u64() {
+            failures.push(format!("{}: refusals differ\n{text}", case.at()));
+        }
+        if fs::read_dir(&r.0).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("adlc-probe-")
+        }) || fs::read_dir(r.0.join("docs"))
+            .unwrap()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("adlc-probe-")
+            })
+        {
+            failures.push(format!("{}: a probe file is left", case.at()));
+        }
+        run(&["--apply-proposals"]);
+        let config: Value = serde_json::from_str(&r.config()).unwrap();
+        let mut written: Vec<Value> = existing
+            .as_ref()
+            .and_then(|config| config["repositoryChecks"].as_array().cloned())
+            .unwrap_or_default();
+        written.extend(expected.iter().cloned());
+        let checks = config["repositoryChecks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if checks != written {
+            failures.push(format!("{}: init wrote {checks:?}", case.at()));
+        }
+        adlc_packs::config::check_test_settings(&r.config()).unwrap();
+        if !adlc_core::repository_check_proposals::doctor_lines(&r.0).is_empty() {
+            failures.push(format!("{}: doctor still reports a CI check", case.at()));
+        }
+        let before = r.config();
+        let again = run(&["--apply-proposals"]);
+        if r.config() != before || again.contains("proposal: repositoryChecks") {
+            failures.push(format!(
+                "{}: a second init proposes again\n{again}",
+                case.at()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

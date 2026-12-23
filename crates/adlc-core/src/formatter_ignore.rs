@@ -48,8 +48,7 @@ pub fn unignored(top: &Path) -> Vec<Unignored> {
         "{IGNORE_LINE}{}/spec.md",
         crate::format_probe::unique_name("run")
     );
-    let Ok(_probe) = crate::format_probe::ProbeFile::create(top, &sample, SAMPLE.as_bytes())
-    else {
+    let Ok(_probe) = crate::format_probe::ProbeFile::create(top, &sample, SAMPLE.as_bytes()) else {
         return Vec::new();
     };
     checks

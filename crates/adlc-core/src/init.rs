@@ -394,6 +394,15 @@ pub(crate) fn test_suggestions(top: &Path) -> Vec<String> {
     detect(top).map_or_else(|_| Vec::new(), |found| found.tests)
 }
 
+/// How `init` treats proposals.
+#[derive(Debug, Default)]
+pub struct Proposing {
+    /// `--apply-proposals`: write the proposals.
+    pub apply: bool,
+    /// `--agent-checks <file>`: the agent's `repositoryChecks` proposals.
+    pub agent_checks: Option<std::path::PathBuf>,
+}
+
 /// Run from any folder in the working tree. Never stage or commit settings.
 /// With `learn_ci`, also add the learn job workflow when it is missing, signed or unsigned.
 /// With `verify_ci`, also add the pull request verify workflow when it is missing.
@@ -401,7 +410,7 @@ pub fn run(
     out: &mut impl Write,
     learn_ci: Option<crate::learn::ci::Signing>,
     verify_ci: bool,
-    apply_proposals: bool,
+    proposing: Proposing,
 ) -> i32 {
     let result = std::env::current_dir()
         .map_err(|e| {
@@ -414,7 +423,7 @@ pub fn run(
                 &cwd,
                 learn_ci,
                 verify_ci.then_some(&crate::verify_release::GitHubReleases as _),
-                apply_proposals,
+                &proposing,
             )
         });
     match result {
@@ -682,9 +691,20 @@ fn initialize(
     cwd: &Path,
     learn_ci: Option<crate::learn::ci::Signing>,
     verify_ci: Option<&dyn crate::verify_release::ReleaseLister>,
-    apply_proposals: bool,
+    proposing: &Proposing,
 ) -> Result<Vec<String>, Refusal> {
+    let apply_proposals = proposing.apply;
     let repo = crate::git::discover(cwd)?;
+    let agent_checks = match &proposing.agent_checks {
+        Some(file) => Some(fs::read_to_string(cwd.join(file)).map_err(|e| {
+            Refusal::new(
+                "init-config",
+                format!("Cannot read the --agent-checks file {}: {e}.", file.display()),
+                "Write the agent's {\"repositoryChecks\": [...]} to a readable file, then run adlc-next init --agent-checks <file> again.",
+            )
+        })?),
+        None => None,
+    };
     let folder = repo.top.join(".adlc");
     let path = folder.join("config.json");
     check_type(&folder, true)?;
@@ -743,7 +763,7 @@ fn initialize(
     for dependency in &found.missing_dependencies {
         lines.push(format!("{dependency}: warning: no {dependency} dependency found. Fix: add {dependency} to devDependencies with your package manager."));
     }
-    let proposals = proposals::detect(&repo.top, &value, &rules);
+    let mut proposals = proposals::detect(&repo.top, &value, &rules);
     let mut additions = Vec::new();
     if let Some(test) = object.get("test") {
         lines.push("test: kept".into());
@@ -819,6 +839,19 @@ fn initialize(
         lines.push(format!("rule packs: added ({})", recommended.join(", ")));
         additions.push(("packs", json!({"use": recommended})));
     }
+    // Repository check proposals (contract §11.1, "Repository check proposals").
+    let test_command = object
+        .get("test")
+        .and_then(|test| test["command"].as_str())
+        .map(str::to_owned)
+        .or_else(|| (found.tests.len() == 1).then(|| found.tests[0].clone()));
+    let checks = crate::repository_check_proposals::proposals(
+        &repo.top,
+        &value,
+        test_command.as_deref(),
+        agent_checks.as_deref(),
+    );
+    proposals.add_repository_checks(checks);
     let mut merged = if additions.is_empty() {
         original.as_deref().unwrap_or("{\n}\n").to_owned()
     } else {
@@ -838,7 +871,9 @@ fn initialize(
             && applied.contains(&"signals.sensitive-code.paths"))
             || (line.starts_with("proposal: signals.behavior-change")
                 && applied.contains(&"signals.behavior-change.judgePaths"))
-            || (line.starts_with("proposal: Storybook") && applied.contains(&"packs.storybook"));
+            || (line.starts_with("proposal: Storybook") && applied.contains(&"packs.storybook"))
+            || (line.starts_with("proposal: repositoryChecks")
+                && applied.contains(&"repositoryChecks"));
         lines.push(if applied_line {
             line.replace(
                 "review and apply; not written",

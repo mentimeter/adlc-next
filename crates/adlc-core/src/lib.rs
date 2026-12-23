@@ -110,6 +110,7 @@ pub mod repeat_failure;
 pub mod repin;
 pub mod repin_page;
 mod report;
+pub mod repository_check_proposals;
 mod resolution_round;
 mod restack;
 mod restart;
