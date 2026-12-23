@@ -6601,21 +6601,7 @@ fn a_question_added_in_a_replan_is_asked_before_a_new_approval_request() {
     assert_eq!(decision["question"], "Add a header row?");
     assert_eq!(decision["answer"], "Yes");
     assert_eq!(decision["by"], "owner");
-    // Until the planner links the answer, there is no new approval request.
-    let reply = model.one(Call::send("done"));
-    assert_refusal(&reply, "not-ready");
-    assert!(
-        reply["refusal"]["message"].as_str().unwrap().contains("D2"),
-        "{reply}"
-    );
-    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
-    let mut value = ticket(&model, &run);
-    for decision in value["decisions"].as_array_mut().unwrap() {
-        if decision["id"] == "D2" {
-            decision["noChange"] = json!(true);
-        }
-    }
-    save_ticket(&mut model, &run, &value);
+    // A missing link is best effort, so done opens the new approval request directly.
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["step"], "plan-approval", "{reply}");
     let id = reply["questions"][0]["id"].as_str().unwrap();

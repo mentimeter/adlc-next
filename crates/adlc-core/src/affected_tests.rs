@@ -420,8 +420,8 @@ fn files_with(
     is_test: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<String>, Refusal> {
     use std::sync::{LazyLock, Mutex};
-    static CACHE: LazyLock<Mutex<std::collections::HashMap<String, (String, Vec<String>)>>> =
-        LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    type Cache = std::collections::HashMap<String, (String, Vec<String>)>;
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::new()));
     let head = crate::git::git_input(top, &["rev-parse", "--verify", "HEAD"], &[])
         .ok()
         .filter(|out| out.status.success())

@@ -367,8 +367,8 @@ fn an_answer_can_link_to_a_new_changed_tests_section() {
     std::fs::write(change.join("questions.json"), json!([{"id":"D1","text":"Change the expected count?","options":[],"recommended":"Yes","reason":"Count all rows."}]).to_string()).unwrap();
     let lookup = adlc_ticket::program::Lookup::from_env(top);
     let answers = [("D1", "Yes")];
-    // Sync D1 before the planner links the answer to a spec change.
-    assert!(matches!(
+    // Sync D1 before the planner links the answer: a missing link is best effort now.
+    assert!(
         check_step(
             top,
             (run, run),
@@ -377,9 +377,9 @@ fn an_answer_can_link_to_a_new_changed_tests_section() {
             &lookup,
             Stage::Questions,
             &mut |_| Ok(None)
-        ),
-        Err(CheckError::Problems(_))
-    ));
+        )
+        .is_ok()
+    );
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(ticket["decisions"][0]["answer"], "Yes");
     ticket["decisions"][0]["specSection"] = json!("Changed tests");
