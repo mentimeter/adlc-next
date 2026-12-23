@@ -257,7 +257,8 @@ pub(crate) fn test_first(
     let head = tree::resolve(ctx.top, "HEAD")?;
     let mut tree = tree::Tree::new(ctx.top, &base, &head, tests)?;
     tree.validate_tests(tests)?;
-    let runs = run_ab(ctx, "test-first", &mut tree, tests, &selected.commands())?;
+    let commands = selected.commands();
+    let runs = run_ab(ctx, "test-first", &mut tree, tests, &commands, &commands)?;
     tree.validate_tests(tests)?;
     Ok(Proof {
         base,
@@ -452,6 +453,7 @@ fn run_ab(
     tree: &mut tree::Tree,
     tests: &[String],
     commands: &[&str],
+    b_commands: &[&str],
 ) -> Result<Runs, PackError> {
     let (a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
     let mut failed_a = None;
@@ -516,7 +518,14 @@ fn run_ab(
     tree.verify_tree(tests, false)?;
     tree.fresh()?;
     tree.overlay(tests)?;
-    let (b, _, b_id) = run_in_tree(ctx, step, tree, "run-b", commands)?;
+    // On a red base, Run B must name the same failed tests as Run A, so it runs the full
+    // command. Otherwise it runs the narrowed command.
+    let b_runs = if failed_a.is_some() {
+        commands
+    } else {
+        b_commands
+    };
+    let (b, _, b_id) = run_in_tree(ctx, step, tree, "run-b", b_runs)?;
     tree.verify_tree(tests, true)?;
     // Run A's names cover only the command where it stopped.
     let failed_b = (failed_a.is_some() && b_id.strip_prefix("run-b") == a_id.strip_prefix("run-a"))
@@ -791,12 +800,61 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     proof.command = Some(selected.label());
     proof.scope = scrubbed_scope(&selected);
     let commands = selected.commands();
+    // A test file that no selected command collects cannot prove anything. Refuse before
+    // any export, and name the command, the file and the log.
+    let uncollected = uncollected_tests(packs, &commands, &proof.tests);
+    if let Some(file) = uncollected.first() {
+        return Err(PackError::new(
+            format!(
+                "The selected test command `{}` does not collect the changed test file `{file}`.",
+                commands.join("` and `")
+            ),
+            "Move the test into a file that the command collects, such as the existing test file of that runner, or add a Check that runs it. Commit, then call done.",
+        ));
+    }
+    // Before the slow proof runs, try the new tests alone at HEAD. When they already pass,
+    // the outcome is the same refusal in seconds instead of four full runs.
+    if let Some((_, head_tests)) = &head_run {
+        let narrowed = crate::test_targets::for_changed_tests(ctx.top, &selected, head_tests);
+        let narrowed_commands = narrowed.commands();
+        let every_narrowed = narrowed_commands.len() == commands.len()
+            && narrowed_commands
+                .iter()
+                .zip(&commands)
+                .all(|(narrow, full)| narrow != full);
+        if every_narrowed {
+            let mut passed = true;
+            for (index, command) in narrowed_commands.iter().enumerate() {
+                let id = steps::command_id("head-precheck", index);
+                let limits = steps::limits(ctx, "base-proof", &id)?;
+                let ran = command::run_test(ctx.top, command, &limits)?;
+                if ran.exit != Exit::Code(0) {
+                    passed = false;
+                    break;
+                }
+            }
+            if passed {
+                Decision::Refuse("base-proof-passes-at-head").accepted()?;
+            }
+        }
+    }
+    // Run B and Run C2 roll the changed test files over the tree. The test command runs
+    // only those files when the runner can narrow to them.
+    let narrowed = crate::test_targets::for_changed_tests(ctx.top, &selected, &proof.tests);
+    let narrowed_commands = narrowed.commands();
     let mut tree = tree::Tree::new(ctx.top, &proof.base, &proof.head, &proof.tests)?;
     // Check before Run A as well as before overlay: no proof can follow a link.
     tree.validate_tests(&proof.tests)?;
     // A command that edits the tests it runs cannot prove them.
     let frozen = test_record::freeze_with_deletions(ctx.top, &proof.tests)?;
-    let runs = run_ab(ctx, "base-proof", &mut tree, &proof.tests, &commands)?;
+    let runs = run_ab(
+        ctx,
+        "base-proof",
+        &mut tree,
+        &proof.tests,
+        &commands,
+        &narrowed_commands,
+    )?;
     let (a, b) = (runs.a, runs.b);
     proof.kind = runs.kind;
     if let Some((head, tests)) = head_run {
@@ -817,7 +875,9 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         tree.verify_tree(&tests, false)?;
         tree.fresh()?;
         tree.overlay(&tests)?;
-        let (c2, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &commands)?;
+        let narrowed_c = crate::test_targets::for_changed_tests(ctx.top, &selected, &tests);
+        let c_commands = narrowed_c.commands();
+        let (c2, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &c_commands)?;
         tree.verify_tree(&tests, true)?;
         decide_with_head(true, proof.tests.len(), a, b, Some((c1, c2)), runs.named()).accepted()?;
         tree.validate_tests(&tests)?;
@@ -835,6 +895,45 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     }
     Ok(proof)
 }
+/// The changed test files that none of the selected commands collects. A command whose
+/// runner form the pack does not know is skipped: the core cannot tell what it collects.
+fn uncollected_tests(packs: &[manifest::Pack], commands: &[&str], tests: &[String]) -> Vec<String> {
+    let mut files: Vec<Vec<String>> = Vec::new();
+    for command in commands {
+        let words = command::words(command);
+        let mut found = false;
+        for pack in packs {
+            for form in &pack.test.runners.forms {
+                if form.files.is_empty()
+                    || form.words.is_empty()
+                    || !form
+                        .words
+                        .iter()
+                        .all(|word| words.iter().any(|part| part == word))
+                {
+                    continue;
+                }
+                found = true;
+                files.push(form.files.clone());
+            }
+        }
+        // A command whose runner form the pack does not know can collect anything.
+        if !found {
+            return Vec::new();
+        }
+    }
+    tests
+        .iter()
+        .filter(|file| packs.iter().any(|pack| pack.is_test(file)))
+        .filter(|file| {
+            !files
+                .iter()
+                .any(|globs| adlc_paths::glob::any_match(globs, file))
+        })
+        .cloned()
+        .collect()
+}
+
 fn error(message: impl Into<String>) -> PackError {
     PackError::new(
         message,

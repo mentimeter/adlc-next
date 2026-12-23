@@ -8,11 +8,12 @@ as-built spec from B..H and intent.txt: ## Intent: why; ## Done when: diff behav
 "#,
     crate::planning::request_check_plan!(),
     r#"
-Intent: outcome sentence+any issue link; reason bullets/boundary only if unclear. Each Done-when outcome's first line reads alone. {textLimits} Config-only without new tests: ## Behavior choices: `- No new test: <reason>`. Paths/commands/implementation below ---. One runnable Check N per outcome, from repo root; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; pipes/redirects/`;`/`&&`/`$`: scripts.
+Intent: outcome sentence+any issue link; reason only if unclear. {textLimits} Config-only without new tests: ## Behavior choices: `- No new test: <reason>`. Paths/commands/implementation below ---. One runnable Check N per outcome; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; pipes/redirects/`;`/`&&`/`$`: scripts.
 "#,
     crate::planning::spec_order!(),
     r#"
 Write .adlc/changes/{folder}/spec.md, ticket.json: {ticketShape}
+Changes: Check N|No check:. Labels≤5w. Decisions: link or noChange.
 Core-owned: retroactive/signals/steps/size/tests. Preserve answers exactly. Answered D1: specSection=Intent, not noChange. questions.json:[{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D2+).
 "#,
     crate::planning::planner_done!(),
@@ -26,11 +27,12 @@ as-built: ## Intent: request; ## Done when: existing behavior, explicitly reques
 "#,
     crate::planning::request_check_plan!(),
     r#"
-Intent: outcome sentence+any issue link; reason bullets/boundary only if unclear. Each Done-when outcome's first line reads alone. {textLimits} Config-only without new tests: ## Behavior choices: `- No new test: <reason>`. Other paths/commands/implementation below ---. One runnable Check N per outcome, from repo root; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; pipes/redirects/`;`/`&&`/`$`: scripts.
+Intent: outcome sentence+any issue link; reason only if unclear. {textLimits} Config-only without new tests: ## Behavior choices: `- No new test: <reason>`. Other paths/commands/implementation below ---. One runnable Check N per outcome; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; pipes/redirects/`;`/`&&`/`$`: scripts.
 "#,
     crate::planning::spec_order!(),
     r#"
 Write .adlc/changes/{folder}/spec.md, ticket.json: {ticketShape}
+Changes: Check N|No check:. Labels≤5w. Decisions: link or noChange.
 questions.json:[{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D2+). Core-owned: retroactive/signals/steps/size/tests. Preserve answers exactly.
 "#,
     crate::planning::planner_done!(),
