@@ -7121,10 +7121,9 @@ The preview has these fields. Its lists are sorted, so two previews of the same 
 
 With `off`, one line names the preview, such as
 `Mutation testing did not run (off). Preview: 42 mutants on 6 files, would have paused: no.` It reads the counts from
-the `mutation-off` evidence and `wouldPause` from the preview of the same tree. The line appears:
-
-- in the gate comment, as `Mutation testing was off for this run. No mutant tested the tests.`;
-- in the instruction of a finished run.
+the `mutation-off` evidence and `wouldPause` from the preview of the same tree. The line appears in the gate comment,
+as `Mutation testing was off for this run. No mutant tested the tests.` It does not appear in the instruction of a
+finished run.
 
 The run report shows no caveats: its steps show the mutation step as `off`.
 
@@ -8195,6 +8194,21 @@ sentence of the review error. The pinning test is `review_without_a_fix_reruns_o
 commit, in the same atomic push as the run's refs. It does not push the branch when the branch is origin's default
 branch (§9.3). So `gh pr create --head <branch>` needs no push by hand.
 
+#### The run end: the finished message
+
+When a finished run has an open pull request, the finished packet tells the agent to send this exact message to the
+owner:
+
+```
+🎉 The run is finished.
+
+🔗 Pull request: <url>
+```
+
+The URL comes from `pull-request.json` in the run folder. Other sentences of the finished instruction follow the
+message, such as review findings. The instruction names no pull request artifact. It has no line for mutation that ran
+with `off` (§6, "Mutation: preview").
+
 #### The run end: local servers
 
 The agent can start a local server from the run's worktree, such as a dev server, and leave it running. The finished
@@ -8986,7 +9000,7 @@ Publishing is best effort, and a refused call never blocks a step:
 
 `pull-request.json` keeps one record per artifact under `artifacts`: `name`, `commit`, `file`, `status` (`published` or
 `saved`), and `number` and `url`, or `reason` and `command`. The log adds a `pull-request-artifact` event for each
-attempt. The finished reply tells the owner each URL, or each reason and command.
+attempt. The finished reply does not name the artifacts.
 
 `adlc-next artifacts [--run ID] [--publish [--yes]]` writes the pages of a run again from its records. Use it to read a page
 before it goes out, or to publish the pages of a run that the host refused earlier. Without `--run`, it takes this

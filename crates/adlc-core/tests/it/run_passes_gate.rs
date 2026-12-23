@@ -7754,6 +7754,11 @@ fn mutation_off_records_not_run_evidence_that_passes_verify() {
     let packet = run.call(&["done"]);
     assert_eq!(packet["ok"], true, "{packet}");
     assert!(packet["step"].is_null(), "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert!(
+        !instruction.contains("Mutation testing did not run"),
+        "{packet}"
+    );
     let output = run.verify();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
