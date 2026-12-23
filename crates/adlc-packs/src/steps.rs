@@ -1151,7 +1151,7 @@ fn format_refusal(
             ran.tail
         ),
         format!(
-            "Format the test files named above so `{command}` passes (for cargo fmt --check, run cargo fmt and commit only the test-file changes), then call done."
+            "Format the test files named above so `{command}` passes, then commit only the test-file changes and call done."
         ),
     ).with_cause("format-failed"))
 }

@@ -1,4 +1,4 @@
-use adlc_packs::config::{check_test_settings, test_commands_from};
+use adlc_packs::config::{check_test_settings, static_checks_from, test_commands_from};
 use serde_json::{Value, json};
 
 fn refuses(row: &str, test: Value, field: &str, reason: &str) {
@@ -138,15 +138,12 @@ fn repository_check_reads_the_config_file_and_skips_a_missing_one() {
 #[test]
 fn check_refuses_static_check_overrides_the_runner_refuses() {
     for (command, reason) in [("cargo clippy *", "'*'"), ("A=1", "no program")] {
-        let text = json!({"staticChecks":{"rust/clippy": command}}).to_string();
+        let text = json!({"staticChecks":{"rust/check": command}}).to_string();
         let error = check_test_settings(&text).expect_err("invalid override must be refused");
         assert!(error.message.contains(".adlc/config.json"), "{error}");
-        assert!(
-            error.message.contains("staticChecks.rust/clippy"),
-            "{error}"
-        );
+        assert!(error.message.contains("staticChecks.rust/check"), "{error}");
         assert!(error.message.to_lowercase().contains(reason), "{error}");
-        assert!(error.next.contains("staticChecks.rust/clippy"), "{error}");
+        assert!(error.next.contains("staticChecks.rust/check"), "{error}");
         assert!(error.next.contains("script"), "{error}");
     }
     // Repository checks (contract §11.1, "Repository checks"). Each row: the name, the
@@ -245,19 +242,16 @@ fn check_refuses_static_check_overrides_the_runner_refuses() {
         assert!(error.next.contains("repositoryChecks"), "{row}: {error}");
         assert!(error.next.contains("done"), "{row}: {error}");
     }
-    let text = json!({"staticChecks":{"rust/clippy": 5}}).to_string();
+    let text = json!({"staticChecks":{"rust/check": 5}}).to_string();
     let error = check_test_settings(&text).expect_err("a non-string override must be refused");
-    assert!(
-        error.message.contains("staticChecks.rust/clippy"),
-        "{error}"
-    );
+    assert!(error.message.contains("staticChecks.rust/check"), "{error}");
 }
 
 #[test]
 fn check_accepts_static_check_overrides_the_runner_accepts() {
     let text = json!({"staticChecks":{
         "typescript/typecheck":"node lint.js {files}",
-        "rust/clippy":"cargo clippy -- \"-D warnings\""
+        "rust/check":"cargo check --offline"
     },"repositoryChecks":[
         {"name":"owners","command":"./check-owners {files}","paths":["docs/**",".github/CODEOWNERS"]},
         {"name":"links_2","command":"node scripts/links.js"},
@@ -277,4 +271,31 @@ fn check_accepts_static_check_overrides_the_runner_accepts() {
         })
         .collect();
     assert_eq!(kinds, [None, None, Some("format"), Some("lint")]);
+}
+
+#[test]
+fn retired_static_check_keys_name_the_move_to_repository_checks() {
+    let packs = adlc_packs::manifest::builtin().unwrap();
+    for (key, entry) in [
+        ("rust/format", "with \"kind\": \"format\""),
+        ("rust/clippy", "without kind"),
+        ("ruby/rubocop", "with \"kind\": \"lint\""),
+        ("python/ruff-format", "with \"kind\": \"format\""),
+        ("python/ruff-check", "with \"kind\": \"lint\""),
+    ] {
+        let text = json!({"staticChecks": {key: "git --version"}}).to_string();
+        let error = static_checks_from(&text, packs).expect_err("a retired key must be refused");
+        assert!(
+            error
+                .message
+                .contains(&format!("`{key}` is no longer a pack check")),
+            "{key}: {error}"
+        );
+        assert!(
+            error.message.contains(&format!(
+                "Add the command to repositoryChecks {entry}, then remove the staticChecks key."
+            )),
+            "{key}: {error}"
+        );
+    }
 }

@@ -20,7 +20,7 @@ pub const EVIDENCE: &str = "reused-static-checks";
 /// One shipped static command that passed beside build's tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Passed {
-    /// The check key, such as `rust/clippy`.
+    /// The check key, such as `rust/check`.
     pub check: String,
     /// The command id, which also names its log under `output/static-checks/`.
     pub id: String,
@@ -292,14 +292,14 @@ mod tests {
     #[test]
     fn reused_record_names_build_the_tree_and_each_check_time() {
         let (top, run) = folders();
-        save_reused(&top, &run, "tree-a", &[pass("clippy")]).unwrap();
+        save_reused(&top, &run, "tree-a", &[pass("check")]).unwrap();
         let record = reused(&run).unwrap().unwrap();
         assert_eq!(record["schema"], SCHEMA);
         assert_eq!(record["step"], "build");
         assert_eq!(record["tree"], "tree-a");
         assert_eq!(
             record["checks"],
-            json!([{"check":"rust/clippy","command":"cargo clippy","ms":1200}])
+            json!([{"check":"rust/check","command":"cargo check","ms":1200}])
         );
         clear_reused(&run).unwrap();
         assert!(reused(&run).unwrap().is_none());

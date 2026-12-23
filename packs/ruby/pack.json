@@ -13,13 +13,7 @@
     "addedTestForbiddenDirs": ["support", "factories", "fixtures", "helpers"]
   },
   "test": { "command": null, "results": null },
-  "staticChecks": [
-    {
-      "id": "rubocop",
-      "command": "bundle exec rubocop --force-exclusion {files}",
-      "testFirst": {}
-    }
-  ],
+  "staticChecks": [],
   "versionChecks": [
     {
       "program": "ruby",

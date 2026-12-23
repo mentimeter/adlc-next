@@ -219,7 +219,7 @@ fn passed_format_check_is_not_refused_after_the_deadline() {
         stderr: None,
         late_output: false,
     };
-    assert!(test_file_check_budget(Instant::now(), "rust/format", Some(&ran)).is_ok());
+    assert!(test_file_check_budget(Instant::now(), "repository/format", Some(&ran)).is_ok());
 }
 
 #[test]
@@ -231,8 +231,9 @@ fn failed_format_check_is_refused_after_the_deadline() {
         stderr: None,
         late_output: false,
     };
-    let error = test_file_check_budget(Instant::now(), "rust/format", Some(&ran)).unwrap_err();
-    assert!(error.message.contains("while `rust/format` ran."));
+    let error =
+        test_file_check_budget(Instant::now(), "repository/format", Some(&ran)).unwrap_err();
+    assert!(error.message.contains("while `repository/format` ran."));
     assert!(error.next.contains("retry"));
 }
 
@@ -248,7 +249,7 @@ fn timed_out_format_check_is_refused_before_the_step_deadline() {
     assert!(
         test_file_check_budget(
             Instant::now() + Duration::from_secs(1),
-            "rust/format",
+            "repository/format",
             Some(&ran)
         )
         .is_err()

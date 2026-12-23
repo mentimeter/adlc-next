@@ -110,8 +110,7 @@ fn base_proof_replaces_test_first_before_build() {
             " Try local fixes first (untracked setup, nothing tracked outside mayWrite).",
             " Still blocked? Call done with `reason`: what stopped, what you tried, an owner",
             " ```bash command or `Decide:` line. Do not ask.",
-            " Static checks: rust/format runs `git --version` (.adlc/config.json staticChecks);",
-            " rust/clippy runs `git --version` (.adlc/config.json staticChecks)."
+            " Static checks: rust/check runs `git --version` (.adlc/config.json staticChecks)."
         )
     );
     assert!(run.dir().join("ticket-lock.json").exists());

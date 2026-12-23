@@ -338,7 +338,7 @@ fn passing_static_checks_record_only_replacements_that_ran() {
         json!({
             "typescript/typecheck":"git --version",
             "typescript/security-lint":"git --version",
-            "rust/format":"git --version"
+            "rust/check":"git --version"
         }),
     );
     s.spec("git --version", "git --version");

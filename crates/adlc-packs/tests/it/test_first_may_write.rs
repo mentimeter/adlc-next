@@ -58,12 +58,31 @@ fn a_typescript_only_repository_uses_only_typescript_globs_and_its_format_check(
 }
 
 #[test]
-fn a_rust_only_repository_uses_only_rust_globs_and_its_formatter() {
-    let scratch = support::scratch("test-first-rust");
-    support::fixture(&scratch.path);
-    let globs = steps::may_write_test_first_in_use(&scratch.path);
-    assert_eq!(globs, ["**/tests.rs", "**/tests/**/*.rs", "tests/**/*.rs"]);
-    assert!(steps::formatter_in_use(&scratch.path));
+fn a_rust_only_repository_uses_only_rust_globs_and_its_repository_formatter() {
+    for (config, formatter) in [
+        (None, false),
+        (
+            Some(
+                "{\"repositoryChecks\":[{\"name\":\"format\",\"kind\":\"format\",\"command\":\"node fmt.mjs {files}\"}]}\n",
+            ),
+            true,
+        ),
+    ] {
+        let scratch = support::scratch("test-first-rust");
+        support::fixture(&scratch.path);
+        if let Some(text) = config {
+            std::fs::create_dir_all(scratch.path.join(".adlc")).unwrap();
+            std::fs::write(scratch.path.join(".adlc/config.json"), text).unwrap();
+            support::commit_config(&scratch.path);
+        }
+        let globs = steps::may_write_test_first_in_use(&scratch.path);
+        assert_eq!(globs, ["**/tests.rs", "**/tests/**/*.rs", "tests/**/*.rs"]);
+        assert_eq!(
+            steps::formatter_in_use(&scratch.path),
+            formatter,
+            "{config:?}"
+        );
+    }
 }
 
 #[test]
@@ -76,7 +95,7 @@ fn a_repository_without_pack_files_keeps_every_pack() {
         .map(|glob| glob.to_string())
         .collect();
     assert_eq!(steps::may_write_test_first_in_use(&scratch.path), all);
-    assert!(steps::formatter_in_use(&scratch.path));
+    assert!(!steps::formatter_in_use(&scratch.path));
 }
 
 #[test]

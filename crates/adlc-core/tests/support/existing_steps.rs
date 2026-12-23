@@ -76,7 +76,7 @@ impl Run {
             ".adlc/config.json",
             &json!({
                 "signing":{"mode":"git","emailDomain":"example.org"}, "test":test,
-                "staticChecks":{"rust/format":"git --version","rust/clippy":"git --version"},
+                "staticChecks":{"rust/check":"git --version"},
                 // These runs prove each step, mutation included, so mutation is on.
                 "mutation":{"mode":"on"}
             })

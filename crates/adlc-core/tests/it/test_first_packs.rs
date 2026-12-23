@@ -125,7 +125,7 @@ fn a_typescript_only_repository_gets_only_typescript_test_globs_and_its_format_c
 }
 
 #[test]
-fn a_rust_only_repository_gets_only_rust_test_globs_and_the_formatter() {
+fn a_rust_only_repository_gets_only_rust_test_globs_and_no_pack_formatter() {
     let (_plan, test_first) = packets(
         "packs-in-use-rust",
         &[
@@ -145,7 +145,7 @@ fn a_rust_only_repository_gets_only_rust_test_globs_and_the_formatter() {
         "{test_first}"
     );
     for text in texts(&test_first) {
-        assert!(text.contains(FORMAT), "{text}");
+        assert!(!text.contains(FORMAT), "{text}");
     }
 }
 

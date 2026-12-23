@@ -39,7 +39,7 @@ impl Scenario {
             top.join(".adlc/config.json"),
             json!({
                 "test":{"command":"git diff --no-index --quiet -- .git/red-a .git/red-b"},
-                "staticChecks":{"rust/clippy":"git --version","rust/format":"git --version"}
+                "staticChecks":{"rust/check":"git --version"}
             })
             .to_string(),
         )

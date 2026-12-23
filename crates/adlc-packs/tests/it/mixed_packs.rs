@@ -20,8 +20,8 @@ fn mixed_rust_and_typescript_changes_run_both_packs_on_their_own_files() {
         false,
         "node --test test/passing.test.ts",
         json!({
-            "rust/format":"node record.mjs rust-format {files}",
-            "rust/clippy":"node record.mjs rust-clippy {files}",
+            "rust/check":"node record.mjs rust-check {files}",
+            "rust/security-lint":"node record.mjs rust-security {files}",
             "typescript/typecheck":"node record.mjs ts-typecheck {files}",
             "typescript/security-lint":"node record.mjs ts-security {files}"
         }),
@@ -36,8 +36,8 @@ fn mixed_rust_and_typescript_changes_run_both_packs_on_their_own_files() {
     s.built();
     assert_eq!(steps::static_checks(&s.ctx()), steps::Verdict::Pass);
     for (check, expected) in [
-        ("rust-format", "src/lib.rs"),
-        ("rust-clippy", "src/lib.rs"),
+        ("rust-check", "src/lib.rs"),
+        ("rust-security", "src/lib.rs"),
         ("ts-typecheck", "src/shipping.ts"),
         ("ts-security", "src/shipping.ts"),
     ] {

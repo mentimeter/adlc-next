@@ -1,7 +1,7 @@
 use super::*;
 use adlc_conformance::fixture::Scratch;
 
-fn clippy() -> &'static manifest::StaticCheck {
+fn check() -> &'static manifest::StaticCheck {
     manifest::builtin()
         .unwrap()
         .iter()
@@ -9,7 +9,7 @@ fn clippy() -> &'static manifest::StaticCheck {
         .unwrap()
         .static_checks
         .iter()
-        .find(|check| check.id == "clippy")
+        .find(|check| check.id == "check")
         .unwrap()
 }
 
@@ -46,14 +46,12 @@ fn nearest_command_scopes_files_of_one_package_below_the_root() {
     let top = workspace("nearest-one");
     let command = nearest_command(
         &top,
-        clippy(),
+        check(),
         &files(&["crates/one/src/lib.rs", "crates/one/tests/new.rs"]),
     );
     assert_eq!(
         command.as_deref(),
-        Some(
-            "cargo clippy --offline --all-targets --manifest-path crates/one/Cargo.toml -- -D warnings"
-        )
+        Some("cargo check --offline --all-targets --manifest-path crates/one/Cargo.toml")
     );
 }
 
@@ -75,22 +73,22 @@ fn nearest_command_falls_back_to_the_workspace() {
         &[],
     ] {
         assert_eq!(
-            nearest_command(&top, clippy(), &files(paths)),
+            nearest_command(&top, check(), &files(paths)),
             None,
             "{paths:?}"
         );
     }
-    let format = manifest::builtin()
+    let without_nearest = manifest::builtin()
         .unwrap()
         .iter()
         .find(|pack| pack.id == "rust")
         .unwrap()
         .static_checks
         .iter()
-        .find(|check| check.format)
+        .find(|check| check.id == "security-lint")
         .unwrap();
     assert_eq!(
-        nearest_command(&top, format, &files(&["crates/one/src/lib.rs"])),
+        nearest_command(&top, without_nearest, &files(&["crates/one/src/lib.rs"])),
         None
     );
 }
@@ -101,7 +99,7 @@ fn nearest_command_falls_back_when_the_package_folder_is_a_link() {
     let top = workspace("nearest-link");
     std::os::unix::fs::symlink(top.join("crates/one"), top.join("crates/linked")).unwrap();
     assert_eq!(
-        nearest_command(&top, clippy(), &files(&["crates/linked/src/lib.rs"])),
+        nearest_command(&top, check(), &files(&["crates/linked/src/lib.rs"])),
         None
     );
 }

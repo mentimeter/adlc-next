@@ -37,7 +37,7 @@ fn test_first_refuses_an_unformatted_rust_test_then_passes_through_static_checks
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         top.join(".adlc/config.json"),
-        r#"{"test":{"command":"cargo test --offline"}}"#,
+        r#"{"test":{"command":"cargo test --offline"},"repositoryChecks":[{"name":"format","kind":"format","command":"rustfmt --check --edition 2024 {files}","paths":["**/*.rs"]}]}"#,
     )
     .unwrap();
     support::commit_config(&top);
@@ -52,11 +52,11 @@ fn test_first_refuses_an_unformatted_rust_test_then_passes_through_static_checks
         panic!("unformatted tests must not be frozen");
     };
     assert!(
-        message.contains("rust/format") && message.contains("tests/new.rs"),
+        message.contains("repository/format") && message.contains("tests/new.rs"),
         "{message}"
     );
     assert!(
-        next.contains("cargo fmt") && next.contains("done"),
+        next.contains("rustfmt --check") && next.contains("done"),
         "{next}"
     );
     let formatted = std::process::Command::new("cargo")
@@ -116,7 +116,7 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         top.join(".adlc/config.json"),
-        r#"{"test":{"command":"cargo test --offline"}}"#,
+        r#"{"test":{"command":"cargo test --offline"},"repositoryChecks":[{"name":"format","kind":"format","command":"rustfmt --check --edition 2024 {files}","paths":["**/*.rs"]}]}"#,
     )
     .unwrap();
     support::commit_config(&top);
@@ -127,9 +127,9 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
     assert_eq!(static_checks(&ctx), Verdict::Pass);
     std::fs::write(&file, formatted + "pub fn extra( )->u32{1}\n").unwrap();
     let Verdict::NotReady { message, next } = static_checks(&ctx) else {
-        panic!("unformatted Rust must fail the pack's format check");
+        panic!("unformatted Rust must fail the repository format check");
     };
-    assert!(message.contains("rust/format"), "{message}");
+    assert!(message.contains("repository/format"), "{message}");
     assert!(!next.is_empty());
 }
 
@@ -291,11 +291,11 @@ fn test_first_log(ctx: &Ctx, name: &str) -> String {
     std::fs::read_to_string(ctx.run_dir.join(format!("output/test-first/{name}.log"))).unwrap()
 }
 
-fn assert_clippy_refusal(_ctx: &Ctx, verdict: Verdict, diagnostic: &str) -> String {
+fn assert_compile_refusal(_ctx: &Ctx, verdict: Verdict, diagnostic: &str) -> String {
     let Verdict::NotReady { message, next } = verdict else {
-        panic!("expected clippy to refuse {diagnostic}, got {verdict:?}");
+        panic!("expected the compile check to refuse {diagnostic}, got {verdict:?}");
     };
-    assert!(message.contains("rust/clippy"), "{message}");
+    assert!(message.contains("rust/check"), "{message}");
     assert!(
         message.replace('\\', "/").contains("tests/new.rs"),
         "{message}"
@@ -312,7 +312,7 @@ fn test_first_refuses_a_rust_test_with_a_type_error() {
         "#[test]\nfn fee() {\n    let _: u32 = \"wrong\";\n}\n",
         "",
         |ctx, verdict| {
-            assert_clippy_refusal(ctx, verdict, "error[E0308]");
+            assert_compile_refusal(ctx, verdict, "error[E0308]");
         },
     );
 }
@@ -325,7 +325,7 @@ fn test_first_allows_a_missing_rust_function() {
         "",
         |ctx, verdict| {
             assert_eq!(verdict, Verdict::Pass);
-            let log = test_first_log(ctx, "rust-clippy");
+            let log = test_first_log(ctx, "rust-check");
             assert!(log.contains("error[E0425]"), "{log}");
         },
     );
@@ -338,16 +338,16 @@ fn test_first_refuses_a_rust_type_error_alongside_a_missing_function() {
         "#[test]\nfn fee() {\n    let _: u32 = \"wrong\";\n    assert_eq!(shipping::missing_fee(), 0);\n}\n",
         "",
         |ctx, verdict| {
-            let message = assert_clippy_refusal(ctx, verdict, "error[E0308]");
+            let message = assert_compile_refusal(ctx, verdict, "error[E0308]");
             assert!(!message.contains("error[E0425]"), "{message}");
-            let log = test_first_log(ctx, "rust-clippy");
+            let log = test_first_log(ctx, "rust-check");
             assert!(
                 log.contains("error[E0308]") && log.contains("error[E0425]"),
                 "{log}"
             );
             assert!(
                 !ctx.run_dir.join("output/test-first/test.log").exists(),
-                "clippy failure should refuse before running the test command"
+                "compile check failure should refuse before running the test command"
             );
         },
     );
@@ -361,7 +361,7 @@ fn test_first_leaves_rust_source_errors_to_static_checks() {
         "\npub const INVALID: u32 = \"wrong\";\n",
         |ctx, verdict| {
             assert_eq!(verdict, Verdict::Pass);
-            let log = test_first_log(ctx, "rust-clippy").replace('\\', "/");
+            let log = test_first_log(ctx, "rust-check").replace('\\', "/");
             assert!(
                 log.contains("error[E0308]") && log.contains("src/lib.rs"),
                 "{log}"
@@ -378,10 +378,10 @@ fn test_first_refuses_a_missing_rust_crate() {
         "use missing_package::fee;\n\n#[test]\nfn check_fee() {\n    assert_eq!(fee(), absent_package::fee());\n}\n",
         "",
         |ctx, verdict| {
-            let message = assert_clippy_refusal(ctx, verdict, "error[E0432]");
+            let message = assert_compile_refusal(ctx, verdict, "error[E0432]");
             assert!(message.contains("unlinked crate"), "{message}");
             assert!(message.contains("error[E0433]"), "{message}");
-            let log = test_first_log(ctx, "rust-clippy");
+            let log = test_first_log(ctx, "rust-check");
             assert!(
                 log.contains("error[E0432]") && log.contains("unlinked crate `missing_package`"),
                 "{log}"
@@ -392,7 +392,7 @@ fn test_first_refuses_a_missing_rust_crate() {
             );
             assert!(
                 !ctx.run_dir.join("output/test-first/test.log").exists(),
-                "clippy failure should refuse before running the test command"
+                "compile check failure should refuse before running the test command"
             );
         },
     );

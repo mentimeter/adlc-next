@@ -61,7 +61,7 @@ fn plan_refuses_invalid_static_check_override_before_freezing() {
     let config = json!({
         "signing":{"mode":"unsigned"},
         "test":{"command":"node test"},
-        "staticChecks":{"rust/clippy":"cargo clippy *"}
+        "staticChecks":{"rust/check":"cargo clippy *"}
     })
     .to_string();
     std::fs::write(model.repo.join(".adlc/config.json"), &config).unwrap();
@@ -76,6 +76,6 @@ fn plan_refuses_invalid_static_check_override_before_freezing() {
     );
     let message = reply["refusal"]["message"].as_str().unwrap_or_default();
     assert!(message.contains(".adlc/config.json"), "{reply}");
-    assert!(message.contains("staticChecks.rust/clippy"), "{reply}");
+    assert!(message.contains("staticChecks.rust/check"), "{reply}");
     assert!(message.contains("'*'"), "{reply}");
 }

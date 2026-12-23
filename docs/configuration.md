@@ -109,7 +109,8 @@ fetch, and the run's next check uses it, with no question and no new approval. I
 
 ### Static checks
 
-Each language pack has default type-check and lint commands. You can replace one:
+Each language pack has default type-check or compile commands, and its security lint when it has one. The packs name
+no formatter and no linter. You can replace a pack static check:
 
 ```json
 { "staticChecks": { "typescript/typecheck": "pnpm run typecheck:affected" } }
@@ -121,6 +122,9 @@ and the package manager settings match the run's base commit.
 
 If neither script is eligible, the pack uses its shipped type-check command. [The contract](contract.md#package-scripts)
 has the exact rules.
+
+A `staticChecks` key for a pack check that moved to a repository check is refused. The error names the move and the
+`kind` to use: `rust/format`, `rust/clippy`, `ruby/rubocop`, `python/ruff-format` and `python/ruff-check`.
 
 ### Repository checks
 
@@ -146,6 +150,32 @@ the pack checks:
     { "name": "format", "kind": "format", "command": "npx prettier --check {files}", "paths": ["**/*.ts"] },
     { "name": "lint", "kind": "lint", "command": "npx eslint {files}", "paths": ["**/*.ts"] } ] }
 ```
+
+The built-in packs name no formatter or linter. Add them as repository checks. These examples use Rust, Ruby and
+Python tools:
+
+```json
+{ "repositoryChecks": [
+    { "name": "format", "kind": "format", "command": "rustfmt --check --edition 2024 {files}", "paths": ["**/*.rs"] },
+    { "name": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings", "paths": ["**/*.rs", "**/Cargo.toml", "Cargo.lock"] } ] }
+```
+
+Clippy has no `kind`: it compiles the code, so at `test-first` it would refuse a new test that calls code that does not
+exist yet. Without `kind`, it runs only at `static-checks`.
+
+```json
+{ "repositoryChecks": [
+    { "name": "rubocop", "kind": "lint", "command": "bundle exec rubocop --force-exclusion {files}", "paths": ["**/*.rb"] } ] }
+```
+
+```json
+{ "repositoryChecks": [
+    { "name": "ruff-format", "kind": "format", "command": "ruff format --check {files}", "paths": ["**/*.py"] },
+    { "name": "ruff-check", "kind": "lint", "command": "ruff check {files}", "paths": ["**/*.py"] } ] }
+```
+
+A Python repository that uses `uv` can use `uv run --locked ruff format --check {files}` and `uv run --locked ruff
+check {files}`.
 
 | `kind` | What it adds |
 | --- | --- |

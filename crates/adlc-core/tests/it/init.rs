@@ -699,7 +699,7 @@ fn a_ruby_or_python_manifest_names_a_test_command_only_when_it_shows_the_runner(
 
 #[test]
 fn a_python_project_gets_the_static_checks_that_its_files_configure() {
-    const RUFF: &str = "[tool.ruff.lint]\nselect = [\"E\"]\n";
+    const MYPY: &str = "[tool.mypy]\nfiles = [\"src\"]\n";
     const ALL: &str = "[tool.ruff]\n[tool.ruff.format]\n[tool.mypy]\nfiles = [\"src\"]\n";
     // The files, the `staticChecks` that init adds, and text that its lines hold.
     type Row = (
@@ -712,24 +712,21 @@ fn a_python_project_gets_the_static_checks_that_its_files_configure() {
             vec![("pyproject.toml", "[project]\nname = \"demo\"\n")],
             Value::Null,
             &[
-                "static checks: note: python/ruff-check does not run until the repository has ruff.toml, .ruff.toml or a [tool.ruff] table in pyproject.toml, or staticChecks sets python/ruff-check.",
                 "python/mypy does not run until the repository has `files` in the [mypy] table of mypy.ini",
             ],
         ),
         (
-            vec![("pyproject.toml", RUFF)],
+            vec![("pyproject.toml", MYPY)],
             Value::Null,
-            &["static checks: note: the tools of python/ruff-check run from PATH"],
+            &["static checks: note: the tools of python/mypy run from PATH"],
         ),
         (
             vec![("pyproject.toml", ALL), ("uv.lock", "version = 1\n")],
             serde_json::json!({
-                "python/ruff-format": "uv run --locked ruff format --check --no-cache --force-exclude {files}",
-                "python/ruff-check": "uv run --locked ruff check --no-cache --no-fix --force-exclude --output-format=concise {files}",
                 "python/mypy": "uv run --locked mypy",
             }),
             &[
-                "static checks: added (python/mypy, python/ruff-check, python/ruff-format, through `uv run --locked`)",
+                "static checks: added (python/mypy, through `uv run --locked`)",
                 "static checks: note: uv run first syncs",
             ],
         ),

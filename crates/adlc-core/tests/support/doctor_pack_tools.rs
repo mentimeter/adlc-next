@@ -372,21 +372,21 @@ fn doctor_names_the_python_checks_that_head_configures_and_their_missing_tools()
     let none = "not run: HEAD has no";
     // The `pyproject.toml` at HEAD, the line of each check, and what pack-tools finds
     // missing when no program is on PATH.
-    let rows: [(&str, [&str; 3], &str); 3] = [
+    let rows: [(&str, [&str; 1], &str); 3] = [
         (
             "[project]\nname = \"shop\"\n",
-            [none, none, none],
+            [none],
             "pack-tools python: ok",
         ),
         (
             "[tool.ruff.lint]\nselect = [\"E\"]\n\n[tool.mypy]\nstrict = true\n",
-            [none, "ruff check", none],
-            "ruff on PATH",
+            [none],
+            "pack-tools python: ok",
         ),
         (
             "[tool.ruff]\n[tool.ruff.format]\n[tool.mypy]\nfiles = [\"src\"]\n",
-            ["ruff format", "ruff check", "mypy (pack default)"],
-            "mypy, ruff on PATH",
+            ["mypy (pack default)"],
+            "mypy on PATH",
         ),
     ];
     for (pyproject, checks, tools) in rows {
@@ -418,7 +418,7 @@ fn doctor_names_the_python_checks_that_head_configures_and_their_missing_tools()
             "Add pyproject",
         ]);
         let lines = super::static_check_lines(&top, true).unwrap();
-        for (check, want) in ["ruff-format", "ruff-check", "mypy"].iter().zip(checks) {
+        for (check, want) in ["mypy"].iter().zip(checks) {
             let line = lines
                 .iter()
                 .find(|line| line.starts_with(&format!("static-check python/{check}: ")))

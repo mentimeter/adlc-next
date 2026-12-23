@@ -250,15 +250,13 @@ const CLEAN: &str = "def refund(amount: int) -> int:\n    return amount\n";
 #[test]
 fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
     let test = "python_step::python_static_checks_run_only_when_the_run_base_configures_their_tool";
-    for program in ["ruff", "mypy"] {
-        if adlc_conformance::test_env::skip_without_program(
-            test,
-            program,
-            &["--version"],
-            "Install Ruff and mypy, for example with `bash scripts/python-tools.sh <folder>`, and put its bin folder first on PATH.",
-        ) {
-            return;
-        }
+    if adlc_conformance::test_env::skip_without_program(
+        test,
+        "mypy",
+        &["--version"],
+        "Install mypy, for example with `bash scripts/python-tools.sh <folder>`, and put its bin folder first on PATH.",
+    ) {
+        return;
     }
     const SOURCE: &str = "packages/billing/src/billing/refund.py";
     // The label, the run base, a `staticChecks` override, the files of the change, the Python
@@ -271,37 +269,14 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
         &'static [&'static str],
         Option<&'static str>,
     );
-    let all: &[&str] = &["python-ruff-format", "python-ruff-check", "python-mypy"];
-    let rows: [Row; 7] = [
+    let rows: [Row; 5] = [
         (
             "py-static-clean",
             Base::Configured,
             None,
             &[(SOURCE, CLEAN)],
-            all,
+            &["python-mypy"],
             None,
-        ),
-        (
-            "py-static-lint",
-            Base::Configured,
-            None,
-            &[(
-                SOURCE,
-                "import os\n\n\ndef refund(amount: int) -> int:\n    return amount\n",
-            )],
-            all,
-            Some("python/ruff-check"),
-        ),
-        (
-            "py-static-format",
-            Base::Configured,
-            None,
-            &[(
-                SOURCE,
-                "def refund(amount: int) -> int:\n    return amount  \n\n\n\n",
-            )],
-            all,
-            Some("python/ruff-format"),
         ),
         (
             "py-static-type",
@@ -311,7 +286,7 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
                 SOURCE,
                 "def refund(amount: int) -> int:\n    return str(amount)\n",
             )],
-            all,
+            &["python-mypy"],
             Some("python/mypy"),
         ),
         (
@@ -320,7 +295,7 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
             None,
             &[(
                 SOURCE,
-                "import os\ndef refund(amount: int) -> int:\n    return str(amount)\n",
+                "def refund(amount: int) -> int:\n    return str(amount)\n",
             )],
             &[],
             None,
@@ -332,12 +307,9 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
             &[
                 (
                     SOURCE,
-                    "import os\ndef refund(amount: int) -> int:\n    return str(amount)\n",
+                    "def refund(amount: int) -> int:\n    return str(amount)\n",
                 ),
-                (
-                    "ruff.toml",
-                    "[lint]\nselect = [\"F\"]\n\n[format]\nquote-style = \"double\"\n",
-                ),
+                ("mypy.ini", "[mypy]\nfiles = src\n"),
             ],
             &[],
             None,
@@ -393,14 +365,13 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
             .collect();
         assert_eq!(ran, runs, "{label}: {:?}", trace.commands);
         // A check that does not run says so, with the files that turn it on.
-        for check in ["ruff-format", "ruff-check", "mypy"] {
-            let silent = format!("python/{check} does not run (the run base has no ");
-            assert_eq!(
-                instruction.contains(&silent),
-                !runs.contains(&format!("python-{check}").as_str()),
-                "{label}: {instruction}"
-            );
-        }
+        let check = "mypy";
+        let silent = format!("python/{check} does not run (the run base has no ");
+        assert_eq!(
+            instruction.contains(&silent),
+            !runs.contains(&"python-mypy"),
+            "{label}: {instruction}"
+        );
         match (refused, verdict) {
             (None, Verdict::Pass) => {}
             (Some(check), Verdict::NotReady { message, .. }) => {

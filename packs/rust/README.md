@@ -5,14 +5,15 @@ globs. The contract rules for every pack are in [contract 11.1](../../docs/contr
 
 ## Install the tools
 
-The pack runs Cargo, rustfmt and Clippy from your `PATH`. Install Rust with rustup, then add the two components:
+The pack runs Cargo from your `PATH`. Install Rust with rustup, then fetch the dependencies:
 
 ```sh
-rustup component add rustfmt clippy
 cargo fetch
 ```
 
-- The pack runs Clippy and `cargo check` with `--offline`. Run `cargo fetch` first, so the dependencies are present.
+- The pack runs `cargo check` with `--offline`. Run `cargo fetch` first, so the dependencies are present.
+- If you declare `rustfmt` or Clippy as repository checks, install their components: `rustup component add rustfmt
+  clippy`.
 - If `adlc-next doctor` reports `pack-tools rust: missing`, install the program it names.
 - If a step refuses with `setup`, install the tools, then call done. A `setup` refusal does not spend a try.
 - If you cannot install the tools, tell the owner. After a handover, the owner can fix the setup and reply `retry`.
@@ -55,13 +56,31 @@ rustup component add llvm-tools
 
 | Step | Checks |
 |---|---|
-| `test-first` | `cargo fmt --check`, then Clippy for the nearest package of the changed tests, then the security lint on changed tests |
-| `static-checks` | `cargo fmt --check`, Clippy on the whole project and the security lint, with no exceptions |
+| `test-first` | The compile check for the nearest package of the changed tests, then the security lint on changed tests |
+| `static-checks` | The compile check on the whole project and the security lint, with no exceptions |
 | `mutation` | `cargo check` on the unmutated code, on a switched copy that does not build, and on each mutant that fails the tests the classic way |
 
-When all changed files of a step share one package below the repository root, Clippy at `test-first` and in mutation's
-static checks runs with `--manifest-path <package>/Cargo.toml`. Otherwise it runs on the whole project.
-[Nearest package](../../docs/contract.md#nearest-package) in the contract gives the rules.
+The compile check is `cargo check --offline --all-targets`. When all changed files of a step share one package below the
+repository root, the check at `test-first` and in mutation's static checks runs with `--manifest-path
+<package>/Cargo.toml`. Otherwise it runs on the whole project. [Nearest package](../../docs/contract.md#nearest-package)
+in the contract gives the rules.
+
+The pack has no format check and no linter check. Add your formatter and linter, such as `rustfmt` and Clippy, as
+repository checks. See [repository checks](../../docs/configuration.md#repository-checks). For example:
+
+```json
+{
+  "repositoryChecks": [
+    { "name": "format", "kind": "format", "command": "rustfmt --check --edition 2024 {files}", "paths": ["**/*.rs"] },
+    { "name": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings", "paths": ["**/*.rs", "**/Cargo.toml", "Cargo.lock"] }
+  ]
+}
+```
+
+- The format check has `"kind": "format"`, so it also runs at `test-first` on the changed tests.
+- Clippy has no `kind`, so it runs only at `static-checks`. Clippy compiles the code. A lint check also runs at
+  `test-first`, where it would refuse a new test that calls code that does not exist yet. The pack's compile check
+  allows that at `test-first`.
 
 A check can create `Cargo.lock` when the repository does not commit one. The pack declares it in `checkOutputs`, so the
 core removes a new `Cargo.lock` after the check. It lists each removal in `check-outputs.jsonl` in the run's state
@@ -100,15 +119,17 @@ The script does three things:
 The core reads a `file` attribute on a `testsuite`. [The contract](../../docs/contract.md#per-test-results-at-build)
 has the exact rule.
 
-### Clippy at `test-first`
+### The compile check at `test-first`
 
 At `test-first`, tests may call code that does not exist yet. So the pack allows some compiler errors in changed tests:
 E0061, E0412, E0422, E0423, E0425, E0432, E0433, E0560, E0599 and E0609.
 
 - Errors outside the changed tests wait for `static-checks`.
-- The core still refuses `undeclared crate`, `unlinked crate`, E0308 (mismatched types) and Clippy lint errors.
+- The core still refuses `undeclared crate`, `unlinked crate` and E0308 (mismatched types).
 - The allowed errors can hide a typo. E0432 and E0433 can hide one in a crate path. E0599 and E0609 can hide one on
   an existing type.
+- The check compiles the code. It runs no linter. A repository lint check has no allow list and can refuse a test
+  for code that does not exist yet.
 
 The exact rules are in [contract 6](../../docs/contract.md#test-first-static-checks).
 

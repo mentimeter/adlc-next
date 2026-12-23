@@ -127,7 +127,7 @@ fn mutation_rebuild_contract(
     if fail_static {
         repo.commit("static-check.sh", "for file in \"$@\"; do if [ \"$file\" = tests/extra.rs ]; then echo synthetic-static-failure; exit 1; fi; done\n");
     }
-    let mut config = json!({"signing":{"mode":if not_run_second_opinion {"git"} else {"unsigned"}},"test":{"command":"cargo test --offline"},"staticChecks":{"rust/format":if fail_static {"sh static-check.sh {files}"} else {"git --version"},"rust/clippy":"git --version"}});
+    let mut config = json!({"signing":{"mode":if not_run_second_opinion {"git"} else {"unsigned"}},"test":{"command":"cargo test --offline"},"staticChecks":{"rust/check":if fail_static {"sh static-check.sh {files}"} else {"git --version"}}});
     if not_run_second_opinion {
         // Every model is in one family, so second opinion has no other family and does not
         // run. The run keeps its gateway key: a key change during a run is refused.

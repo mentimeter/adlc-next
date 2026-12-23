@@ -74,7 +74,7 @@ fn git_line_names_the_version_and_requires_git_2_39() {
 }
 
 #[test]
-fn pack_tools_need_the_rust_components_and_node_24() {
+fn pack_tools_need_node_24() {
     use adlc_core::doctor::{Probe, pack_tools_with};
     use std::path::Path;
     let lines = |probe: &dyn Fn(&str) -> Probe| {
@@ -103,23 +103,18 @@ fn pack_tools_need_the_rust_components_and_node_24() {
         "node" => version("v22.11.0"),
         _ => Probe::Failed,
     });
-    assert_eq!(
-        line(&missing, "rust"),
-        "pack-tools rust: missing: the rustfmt component, the clippy component. Fix: Run rustup component add rustfmt. Run rustup component add clippy."
-    );
+    assert_eq!(line(&missing, "rust"), "pack-tools rust: ok");
     assert_eq!(
         line(&missing, "typescript"),
         "pack-tools typescript: missing: Node 24 or newer (node on PATH is v22.11.0). Fix: Install Node 24 or newer and put it first on PATH."
     );
-    // Only the component that fails is named.
-    let clippy = lines(&|program| match program {
-        "cargo-clippy" => Probe::Failed,
-        _ => version("v24.0.0"),
+    // The Rust pack names no version checks for rustfmt or clippy.
+    let no_rust_components = lines(&|program| match program {
+        "rustfmt" | "cargo-clippy" => panic!("doctor probed `{program}`"),
+        "node" => version("v24.0.0"),
+        _ => Probe::Failed,
     });
-    assert_eq!(
-        line(&clippy, "rust"),
-        "pack-tools rust: missing: the clippy component. Fix: Run rustup component add clippy."
-    );
+    assert_eq!(line(&no_rust_components, "rust"), "pack-tools rust: ok");
 }
 
 #[test]

@@ -17,9 +17,9 @@ Use a small repository and a small request for your first run.
 | An agent harness | [OpenCode](https://opencode.ai) 2.x, or [Claude Code](https://code.claude.com) with Node on `PATH`. |
 | A repository | A Rust, TypeScript, Ruby or Python repository on GitHub that you can push to. A fork is fine. |
 | For TypeScript | Node 24, with `typescript` and `@types/node` as development dependencies. |
-| For Rust | The repository's Rust toolchain, with `rustfmt` and `clippy`: `rustup component add rustfmt clippy`. |
-| For Ruby | Ruby and Bundler, with RuboCop in the bundle. The [Ruby pack](../packs/ruby/README.md) lists what it does not check yet. |
-| For Python | Python 3 and pytest in the project's environment. The [Python pack](../packs/python/README.md) lists what it does not check yet. |
+| For Rust | The repository's Rust toolchain. Add `rustfmt` and `clippy` with `rustup component add rustfmt clippy` if you declare them as `repositoryChecks`. |
+| For Ruby | Ruby and Bundler. The pack names no linter; add RuboCop as a `repositoryChecks` check if your repository uses it. The [Ruby pack](../packs/ruby/README.md) lists what it does not check yet. |
+| For Python | Python 3, pytest in the project's environment, and mypy when the repository configures it. The [Python pack](../packs/python/README.md) lists what it does not check yet. |
 | A signing key | A GPG or SSH key that signs your git commits, which GitHub shows as **Verified**. |
 
 You can also use OpenChamber connected to an OpenCode server.
@@ -285,6 +285,16 @@ Open `.adlc/config.json` and check it:
 - `test.command` must run your tests. Init skips it when it finds no test command, or more than one. Then add it
   yourself: `"test": {"command": "npm test"}`. If a run needs tests and the command is missing, the run asks you for
   it at `plan` and commits your answer.
+- The language packs name no formatter and no linter. Add your format and lint checks to `repositoryChecks` with
+  `"kind": "format"` and `"kind": "lint"`. For example, for Rust:
+
+  ```json
+  { "repositoryChecks": [
+      { "name": "format", "kind": "format", "command": "rustfmt --check --edition 2024 {files}", "paths": ["**/*.rs"] },
+      { "name": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings", "paths": ["**/*.rs", "**/Cargo.toml", "Cargo.lock"] } ] }
+  ```
+
+  [Configuration](configuration.md#repository-checks) shows examples for Ruby and Python.
 - If init skipped signing, add `"signing": {"mode": "git", "emailDomain": "example.com"}` with the domain of your
   signing email, in lowercase.
 

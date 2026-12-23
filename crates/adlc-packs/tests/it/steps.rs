@@ -371,7 +371,7 @@ fn test_first_narrows_cargo_targets_with_test_data_and_falls_back_when_narrowed_
             s.top.join(".adlc/config.json"),
             json!({
                 "test": {"command": "./cargo test", "dataFiles": ["testdata/*.jsonl"]},
-                "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+                "staticChecks": {"rust/check": "true"}
             })
             .to_string(),
         )
@@ -421,7 +421,7 @@ fn test_first_runs_format_and_lint_before_the_test_command() {
             s.top.join(".adlc/config.json"),
             json!({
                 "test": {"command": "./run-test"},
-                "staticChecks": {"rust/format": "./check", "rust/clippy": "true"}
+                "repositoryChecks": [{"name": "format", "kind": "format", "command": "./check"}]
             })
             .to_string(),
         )
@@ -434,7 +434,7 @@ fn test_first_runs_format_and_lint_before_the_test_command() {
             "format failure should refuse before running the test command"
         );
     }
-    // In-process adlc-lint failure skips both clippy and the test command.
+    // In-process adlc-lint failure skips both the compile check and the test command.
     {
         let s = Scenario::new("lint-before-test", true, "./run-test");
         evidence_repo::write_executable(
@@ -443,15 +443,15 @@ fn test_first_runs_format_and_lint_before_the_test_command() {
             0o755,
         );
         evidence_repo::write_executable(
-            &s.top.join("run-clippy"),
-            "#!/bin/sh\ntouch .git/clippy-ran\nexit 0\n",
+            &s.top.join("run-check"),
+            "#!/bin/sh\ntouch .git/check-ran\nexit 0\n",
             0o755,
         );
         std::fs::write(
             s.top.join(".adlc/config.json"),
             json!({
                 "test": {"command": "./run-test"},
-                "staticChecks": {"rust/format": "true", "rust/clippy": "./run-clippy"}
+                "staticChecks": {"rust/check": "./run-check"}
             })
             .to_string(),
         )
@@ -462,8 +462,8 @@ fn test_first_runs_format_and_lint_before_the_test_command() {
         std::fs::write(s.top.join("tests/new.rs"), bad_test).unwrap();
         refusal(steps::test_first(&s.ctx()), "run-data-reference");
         assert!(
-            !s.top.join(".git/clippy-ran").exists(),
-            "in-process adlc-lint failure should refuse before spawning clippy"
+            !s.top.join(".git/check-ran").exists(),
+            "in-process adlc-lint failure should refuse before spawning the compile check"
         );
         assert!(
             !s.top.join(".git/test-ran").exists(),
@@ -533,7 +533,7 @@ fn related_typescript_cases() {
         s.top.join(".adlc/config.json"),
         json!({
             "test": {"command": "./npx vitest run", "selection": "related"},
-            "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+            "staticChecks": {"rust/check": "true"}
         })
         .to_string(),
     )
@@ -629,7 +629,7 @@ fn run_time_path_cases() {
                 {"paths": ["web/**"], "command": "./npx vitest run"},
                 {"paths": ["legacy/**"], "command": "./check"}
             ]},
-            "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+            "staticChecks": {"rust/check": "true"}
         })
         .to_string(),
     )
@@ -781,7 +781,7 @@ fn selected_result_certainty_cases() {
         s.top.join(".adlc/config.json"),
         json!({
             "test": {"command":"./check", "results":{"rust":"junit"}},
-            "staticChecks": {"rust/format":"true", "rust/clippy":"true"}
+            "staticChecks": {"rust/check":"true"}
         })
         .to_string(),
     )
@@ -909,7 +909,7 @@ fn related_opt_in_cases() {
     let s = Scenario::new("related-opt-in", true, "./cargo test");
     let settings = json!({
         "test": {"command": "./cargo test", "selection": "related"},
-        "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+        "staticChecks": {"rust/check": "true"}
     })
     .to_string();
     std::fs::write(s.top.join(".adlc/config.json"), &settings).unwrap();
@@ -1148,8 +1148,10 @@ fn selected_build_cases() {
     let s = Scenario::new("selected-build", true, "./cargo test");
     std::fs::write(
         s.top.join(".adlc/config.json"),
-        json!({"test": {"command": "./cargo test"}, "staticChecks": {"rust/format": "true", "rust/clippy": "true"}}).to_string(),
-    ).unwrap();
+        json!({"test": {"command": "./cargo test"}, "staticChecks": {"rust/check": "true"}})
+            .to_string(),
+    )
+    .unwrap();
     let package = json!({"scripts": {"selected": "node baseline.js"}}).to_string();
     std::fs::write(s.top.join("package.json"), &package).unwrap();
     evidence_repo::write_executable(
@@ -1800,23 +1802,35 @@ fn test_first_ignores_format_failures_outside_test_files() {
     if !support::isolate_cargo("steps::test_first_ignores_format_failures_outside_test_files") {
         return;
     }
-    let s = Scenario::new(
-        "format-outside-tests",
-        true,
-        &support::file_check("missing"),
-    );
+    let command = support::file_check("missing");
+    let s = Scenario::new("format-outside-tests", true, &command);
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command": command},
+            "repositoryChecks": [{
+                "name": "format",
+                "kind": "format",
+                "command": "rustfmt --check --edition 2024 src/lib.rs"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    support::commit_config(&s.top);
     let path = s.top.join("src/lib.rs");
     let source = std::fs::read_to_string(&path).unwrap() + "\npub fn extra( )->u32{1}\n";
     std::fs::write(path, source).unwrap();
     support::commit(&s.top);
     changes::record_base(&s.top, &s.state).unwrap();
     s.red();
-    let log = std::fs::read_to_string(s.state.join("output/test-first/rust-format.log")).unwrap();
+    let log =
+        std::fs::read_to_string(s.state.join("output/test-first/repository-format.log")).unwrap();
     assert!(log.replace('\\', "/").contains("src/lib.rs"), "{log}");
 }
 
 #[test]
-fn test_first_uses_the_format_replacement() {
+fn test_first_uses_the_repository_format_check() {
     for command in [
         "git --version",
         "git diff --no-index -- tests/new.rs Cargo.toml",
@@ -1825,8 +1839,13 @@ fn test_first_uses_the_format_replacement() {
         let s = Scenario::new("format-replacement", true, &support::file_check("missing"));
         std::fs::write(
             s.top.join(".adlc/config.json"),
-            json!({"test":{"command":support::file_check("missing")},"staticChecks":{"rust/format":command}}).to_string(),
-        ).unwrap();
+            json!({
+                "test": {"command": support::file_check("missing")},
+                "repositoryChecks": [{"name": "format", "kind": "format", "command": command}]
+            })
+            .to_string(),
+        )
+        .unwrap();
         support::commit_config(&s.top);
         std::fs::write(
             s.top.join("tests/new.rs"),
@@ -1837,7 +1856,7 @@ fn test_first_uses_the_format_replacement() {
         if command.starts_with("git diff") {
             let message = refusal(verdict, command);
             assert!(
-                message.contains("rust/format") && message.contains("tests/new.rs"),
+                message.contains("repository/format") && message.contains("tests/new.rs"),
                 "{message}"
             );
         } else {
@@ -1856,14 +1875,14 @@ fn test_first_reads_format_paths_from_the_log_and_expands_only_tests() {
         ));
         std::fs::write(
             s.top.join(".adlc/config.json"),
-            json!({"test":{"command":"test -f missing"},"staticChecks":{"rust/format":"./check {files}"}}).to_string(),
+            json!({"test":{"command":"test -f missing"},"repositoryChecks":[{"name":"format","kind":"format","command":"./check {files}"}]}).to_string(),
         ).unwrap();
         support::commit_config(&s.top);
         std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
         std::fs::write(s.top.join("src/changed.rs"), "// Synthetic change.\n").unwrap();
         let verdict = steps::test_first(&s.ctx());
         if refuses {
-            let message = refusal(verdict, "rust/format");
+            let message = refusal(verdict, "repository/format");
             assert!(
                 message.contains("Unformatted test files: `tests/new.rs`."),
                 "{message}"
@@ -1879,8 +1898,8 @@ fn test_first_reads_format_paths_from_the_log_and_expands_only_tests() {
         } else {
             assert_eq!(verdict, Verdict::Pass);
         }
-        let log =
-            std::fs::read_to_string(s.state.join("output/test-first/rust-format.log")).unwrap();
+        let log = std::fs::read_to_string(s.state.join("output/test-first/repository-format.log"))
+            .unwrap();
         assert!(log.starts_with(path) && log.len() > 4096, "{log}");
     }
 }
@@ -1892,7 +1911,7 @@ fn test_first_refuses_an_exhausted_format_budget_without_freezing() {
     s.script("sleep 2");
     std::fs::write(
         s.top.join(".adlc/config.json"),
-        json!({"test":{"command":"test -f missing"},"staticChecks":{"rust/format":"./check"}})
+        json!({"test":{"command":"test -f missing"},"repositoryChecks":[{"name":"format","kind":"format","command":"./check"}]})
             .to_string(),
     )
     .unwrap();
@@ -1900,9 +1919,13 @@ fn test_first_refuses_an_exhausted_format_budget_without_freezing() {
     std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
     refusal(
         steps::test_first(&s.budget(Duration::from_secs(1))),
-        "The step time budget ran out while `rust/format` ran.",
+        "The step time budget ran out while `repository/format` ran.",
     );
-    assert!(s.state.join("output/test-first/rust-format.log").exists());
+    assert!(
+        s.state
+            .join("output/test-first/repository-format.log")
+            .exists()
+    );
 }
 
 #[test]
@@ -1910,7 +1933,7 @@ fn skipped_test_first_runs_no_format_check() {
     let s = Scenario::new("skip-format", false, "git --version");
     std::fs::write(
         s.top.join(".adlc/config.json"),
-        json!({"test":{"command":"git --version"},"staticChecks":{"rust/format":"git diff --no-index --output=.git/format-ran -- tests/new.rs Cargo.toml"}})
+        json!({"test":{"command":"git --version"},"repositoryChecks":[{"name":"format","kind":"format","command":"git diff --no-index --output=.git/format-ran -- tests/new.rs Cargo.toml"}]})
             .to_string(),
     )
     .unwrap();
@@ -1918,7 +1941,11 @@ fn skipped_test_first_runs_no_format_check() {
     std::fs::write(s.top.join("tests/new.rs"), "#[test] fn unformatted( ){}\n").unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     assert!(!s.top.join(".git/format-ran").exists());
-    assert!(!s.state.join("output/test-first/rust-format.log").exists());
+    assert!(
+        !s.state
+            .join("output/test-first/repository-format.log")
+            .exists()
+    );
 }
 
 #[test]
@@ -2667,7 +2694,7 @@ fn test_first_proof_needs_a_failed_run_test() {
             s.top.join(".adlc/config.json"),
             json!({
                 "test": {"command": "./cargo test", "dataFiles": ["testdata/*.jsonl"]},
-                "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+                "staticChecks": {"rust/check": "true"}
             })
             .to_string(),
         )
@@ -2754,27 +2781,47 @@ fn static_checks_require_a_saved_build_snapshot() {
     refusal(steps::static_checks(&s.ctx()), "built.json");
 }
 
+/// Compile a small Rust program at `.git/rewrite` that rewrites `src/lib.rs` from `from`
+/// to `to`. The config can run it as a static check command on every platform.
+fn rewriting_check(s: &Scenario, from: &str, to: &str) -> String {
+    let source = format!(
+        "fn main() {{\n    let text = std::fs::read_to_string(\"src/lib.rs\").unwrap();\n    std::fs::write(\"src/lib.rs\", text.replace({from:?}, {to:?})).unwrap();\n}}\n"
+    );
+    std::fs::write(s.top.join(".git/rewrite.rs"), source).unwrap();
+    let command = format!(".git/rewrite{}", std::env::consts::EXE_SUFFIX);
+    let out = std::process::Command::new("rustc")
+        .arg(".git/rewrite.rs")
+        .arg("-o")
+        .arg(&command)
+        .current_dir(&s.top)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    format!("./{command}")
+}
+
 #[test]
 fn static_checks_retest_code_changed_by_a_static_command() {
     if !support::isolate_cargo("steps::static_checks_retest_code_changed_by_a_static_command") {
         return;
     }
     let s = Scenario::new("static-rewrite", false, "cargo test --offline");
+    let command = rewriting_check(&s, "else { 500 }", "else { 7 }");
+    std::fs::write(s.top.join("src/notes.rs"), "pub fn note() {}\n").unwrap();
     std::fs::write(
-        s.top.join("build.rs"),
-        r#"fn main() {
-    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
-    if std::env::var("RUSTC_WORKSPACE_WRAPPER")
-        .unwrap_or_default()
-        .contains("clippy-driver")
-    {
-        let source = std::fs::read_to_string("src/lib.rs").unwrap();
-        std::fs::write("src/lib.rs", source.replace("else { 500 }", "else { 7 }")).unwrap();
-    }
-}
-"#,
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command": "cargo test --offline"},
+            "staticChecks": {"rust/check": command}
+        })
+        .to_string(),
     )
     .unwrap();
+    support::commit_config(&s.top);
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
     let message = refusal(
@@ -2875,8 +2922,7 @@ fn test_first_refuses_a_step_level_timeout() {
         json!({
             "test": {"command": "sleep 5"},
             "staticChecks": {
-                "rust/format": "true",
-                "rust/clippy": "true",
+                "rust/check": "true",
                 "rust/security-lint": "true"
             }
         })
@@ -2929,29 +2975,31 @@ fn static_checks_refuse_code_unformatted_by_a_static_command() {
         return;
     }
     let s = Scenario::new("static-unformats", false, "cargo test --offline");
+    let command = rewriting_check(&s, "else { 500 }", "else {     500     }");
+    std::fs::write(s.top.join("src/notes.rs"), "pub fn note() {}\n").unwrap();
     std::fs::write(
-        s.top.join("build.rs"),
-        r#"fn main() {
-    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
-    if std::env::var("RUSTC_WORKSPACE_WRAPPER")
-        .unwrap_or_default()
-        .contains("clippy-driver")
-    {
-        let source = std::fs::read_to_string("src/lib.rs").unwrap();
-        let (from, to) = ("else { 500 }", "else {     500     }");
-        std::fs::write("src/lib.rs", source.replace(from, to)).unwrap();
-    }
-}
-"#,
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command": "cargo test --offline"},
+            "staticChecks": {"rust/check": command},
+            "repositoryChecks": [{
+                "name": "format",
+                "kind": "format",
+                "command": "rustfmt --check --edition 2024 {files}",
+                "paths": ["**/*.rs"]
+            }]
+        })
+        .to_string(),
     )
     .unwrap();
+    support::commit_config(&s.top);
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
     refusal(
         steps::static_checks(&s.ctx()),
         "A static check changed the code",
     );
-    refusal(steps::static_checks(&s.ctx()), "rust/format");
+    refusal(steps::static_checks(&s.ctx()), "repository/format");
 }
 
 #[cfg(unix)]
@@ -3006,11 +3054,8 @@ fn cargo_scenarios_use_an_isolated_target_for_tests_and_static_checks() {
     std::fs::write(
         s.top.join("build.rs"),
         r#"fn main() {
-    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
-    let clippy = std::env::var("RUSTC_WORKSPACE_WRAPPER")
-        .unwrap_or_default()
-        .contains("clippy-driver");
-    let path = if clippy {
+    println!("cargo:rerun-if-changed=.git/check-now");
+    let path = if std::path::Path::new(".git/check-now").exists() {
         ".git/static-target"
     } else {
         ".git/test-target"
@@ -3022,7 +3067,10 @@ fn cargo_scenarios_use_an_isolated_target_for_tests_and_static_checks() {
     .unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
-    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
+    std::fs::write(s.top.join(".git/check-now"), "").unwrap();
+    let mut ctx = s.ctx();
+    ctx.built_tree = Some(support::git(&s.top, &["rev-parse", "HEAD^{tree}"]));
+    assert_eq!(steps::static_checks(&ctx), Verdict::Pass);
     for path in [".git/test-target", ".git/static-target"] {
         assert_eq!(
             PathBuf::from(std::fs::read_to_string(s.top.join(path)).unwrap()),
@@ -3102,25 +3150,32 @@ fn build_removes_a_lock_file_that_the_test_command_creates() {
     assert!(s.state.join("built.json").exists());
 }
 
-/// Build runs `rust/format` beside the test command (contract §11.1, "Static checks beside
-/// build's tests"). It keeps the pass only when the work tree did not change while the
-/// commands ran, and keeps it in the run's state folder.
-fn static_pass_kept(label: &str, drop_lock: bool) -> Scenario {
-    let s = Scenario::new(label, false, "cargo test --offline");
-    if drop_lock {
-        support::git(&s.top, &["rm", "Cargo.lock"]);
-        support::commit(&s.top);
-        changes::record_base(&s.top, &s.state).unwrap();
+/// Build runs the shipped TypeScript typecheck beside the test command (contract §11.1,
+/// "Static checks beside build's tests"). It keeps the pass only when the work tree did not
+/// change while the commands ran, and keeps it in the run's state folder.
+fn static_pass_kept(label: &str, create_lock: bool) -> support::TypeScriptScenario {
+    let command = if create_lock {
+        "node write-lock.cjs"
+    } else {
+        "node --test test/passing.test.ts"
+    };
+    let s = support::TypeScriptScenario::new(label, false, command, json!({}));
+    let tsc = s.top.join("node_modules/typescript/bin/tsc");
+    std::fs::create_dir_all(tsc.parent().unwrap()).unwrap();
+    std::fs::write(&tsc, "console.log('synthetic tsc ran');\n").unwrap();
+    if create_lock {
+        std::fs::write(
+            s.top.join("write-lock.cjs"),
+            "require('fs').writeFileSync('Cargo.lock', 'lock\\n');\n",
+        )
+        .unwrap();
     }
-    s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    let file = s.top.join("src/lib.rs");
-    let source = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(file, format!("{source}// Synthetic change.\n")).unwrap();
+    s.change_source("\nexport const count: number = 1;\n");
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
     assert!(
         s.state
-            .join("output/static-checks/rust-format.log")
+            .join("output/static-checks/typescript-typecheck.log")
             .exists()
     );
     assert!(!s.top.join("static-overlap.json").exists());
@@ -3129,7 +3184,10 @@ fn static_pass_kept(label: &str, drop_lock: bool) -> Scenario {
 
 #[test]
 fn build_keeps_a_static_pass_when_the_tree_did_not_change() {
-    if !support::isolate_cargo("steps::build_keeps_a_static_pass_when_the_tree_did_not_change") {
+    if !support::needs_node(
+        "steps::build_keeps_a_static_pass_when_the_tree_did_not_change",
+        false,
+    ) {
         return;
     }
     let s = static_pass_kept("static-pass-kept", false);
@@ -3138,13 +3196,14 @@ fn build_keeps_a_static_pass_when_the_tree_did_not_change() {
 
 #[test]
 fn build_keeps_no_static_pass_when_the_tree_changed_while_it_ran() {
-    if !support::isolate_cargo(
+    if !support::needs_node(
         "steps::build_keeps_no_static_pass_when_the_tree_changed_while_it_ran",
+        false,
     ) {
         return;
     }
-    // The test command creates Cargo.lock while the format check runs. The core removes
-    // it after, as a check output, but the format check saw another tree.
+    // The test command creates Cargo.lock while the typecheck runs. The core removes it
+    // after, as a check output, but the typecheck saw another tree.
     let s = static_pass_kept("static-pass-dropped", true);
     assert!(!s.top.join("Cargo.lock").exists());
     assert!(!s.state.join("static-overlap.json").exists());
@@ -3158,7 +3217,7 @@ fn output_scenario(label: &str, body: &str) -> Scenario {
     // The run base holds the config, so the run reads it.
     std::fs::write(
         s.top.join(".adlc/config.json"),
-        json!({"test":{"command":"test -f missing"},"staticChecks":{"rust/format":"./check"}})
+        json!({"test":{"command":"test -f missing"},"repositoryChecks":[{"name":"format","kind":"format","command":"./check"}]})
             .to_string(),
     )
     .unwrap();
@@ -3180,7 +3239,7 @@ fn test_first_removes_a_declared_output_that_a_check_creates() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    // The format check removes first. Clippy, which runs next, can create its own lock file.
+    // The format check removes first. The compile check, which runs next, can create its own lock file.
     assert!(
         !lines.is_empty() && lines.iter().all(|line| line["path"] == "Cargo.lock"),
         "{record}"
@@ -4085,7 +4144,8 @@ fn standalone_module_failure_cases() {
         );
         std::fs::write(
             s.top.join(".adlc/config.json"),
-            json!({"test": {"command": command}, "staticChecks": {"rust/format": "true", "rust/clippy": "true"}}).to_string(),
+            json!({"test": {"command": command}, "staticChecks": {"rust/check": "true"}})
+                .to_string(),
         )
         .unwrap();
         std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
@@ -4297,7 +4357,7 @@ fn module_failure_in_multiple_commands() {
                     {"paths": ["tests/**"], "command": "./cargo test -p two"}
                 ]
             },
-            "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+            "staticChecks": {"rust/check": "true"}
         })
         .to_string(),
     )
@@ -4976,7 +5036,7 @@ fn a_filtered_related_test_command_with_ignored_dependency_symlinks_classifies_a
             s.top.join(".adlc/config.json"),
             json!({
                 "test": {"command": "./cargo test"},
-                "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+                "staticChecks": {"rust/check": "true"}
             })
             .to_string(),
         )
