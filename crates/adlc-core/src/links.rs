@@ -7,6 +7,7 @@
 //! a source needs an MCP server that the session does not have. A link in outside text to a host
 //! that the core does not know waits for the owner before the planner reads it.
 pub(crate) mod hosts;
+pub(crate) mod public;
 
 use crate::state::{Answer, Question};
 use sha2::{Digest, Sha256};

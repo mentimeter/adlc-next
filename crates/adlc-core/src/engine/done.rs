@@ -14,6 +14,35 @@ use crate::timing;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
+/// Puts back a run record that differs from the core's last write, and logs a `run-record`
+/// event with `moment: restore`. A failed restore changes nothing: the agent-write check
+/// refuses as before.
+fn restore_run_record(top: &Path, dir: &Path, st: &mut RunState, step: &str) {
+    let mut event =
+        json!({"ts": now_millis(), "event": "run-record", "moment": "restore", "step": step});
+    match crate::run_record::restore(top, st) {
+        Ok(None) => return,
+        Ok(Some(crate::run_record::Restored::Checkout)) => {
+            event["outcome"] = json!("restored");
+        }
+        Ok(Some(crate::run_record::Restored::Commit(commit))) => {
+            event["outcome"] = json!("written");
+            event["commit"] = json!(commit);
+            if let Err(error) = state::save_atomic(dir, st) {
+                event["outcome"] = json!("failed");
+                event["reason"] = json!(format!(
+                    "The record is committed, but the run state could not be saved: {error}."
+                ));
+            }
+        }
+        Err(refusal) => {
+            event["outcome"] = json!("failed");
+            event["reason"] = json!(refusal.message);
+        }
+    }
+    let _ = state::append_log(dir, &event);
+}
+
 fn closes_before_tail(steps: &[String], open: usize) -> bool {
     let left = steps.get(open + 1..).unwrap_or_default();
     left.is_empty() || left == ["pull-request"]
@@ -1156,6 +1185,9 @@ impl Engine {
         if open.id == "review" {
             crate::review_step::commit_pre_review_answers(&repo.top, &dir, st.folder());
         }
+        // Only the core writes the run record, so the core puts back a changed copy before it
+        // records the checked HEAD (contract §7.2, "The run record").
+        restore_run_record(&repo.top, &dir, st, open.id);
         let checked_head = if clean_before_check(&self.table, open.id) {
             let result = timing::phase("clean-before", || {
                 if matches!(open.id, "test-first" | "mutation") {

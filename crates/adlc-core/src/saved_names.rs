@@ -137,7 +137,8 @@ fn refuse_if_found(run: &str, state: Option<&Value>, found: Vec<String>) -> Resu
             found.join(", ")
         ),
         "Nothing was changed. Do not rename the fields by hand: the ticket and the evidence are sealed. To finish the run, use the adlc-next build that started it. Otherwise ask the owner to stop the run with the `confirm` action, kind `stop`. Stopping keeps the commits, the run folder and the evidence. Then call start again: a new run checks the same commits.",
-    ))
+    )
+    .agent_cannot_fix())
 }
 
 fn read_regular(path: &Path) -> Option<Value> {

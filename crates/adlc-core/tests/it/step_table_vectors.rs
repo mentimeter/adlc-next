@@ -148,6 +148,16 @@ fn step_table_vectors_pass() {
                 failures.push(format!("{}: next {:?}", case.at(), refusal.next));
             }
         }
+        if let (Err(refusal), Some(relay)) = (&result, case.value.get("relay")) {
+            let reply = refusal.to_json();
+            if reply["refusal"]["relay"] != *relay {
+                failures.push(format!(
+                    "{}: relay {}",
+                    case.at(),
+                    reply["refusal"]["relay"]
+                ));
+            }
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
