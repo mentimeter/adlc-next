@@ -414,7 +414,12 @@ mod tests {
     #[test]
     fn batch_results_map_cases_to_each_selector() {
         // (case name, status, expected pass for A, expected pass for B)
-        let rows: &[(&[(&str, &str)], Exit, Option<(bool, bool)>)] = &[
+        type Row = (
+            &'static [(&'static str, &'static str)],
+            Exit,
+            Option<(bool, bool)>,
+        );
+        let rows: &[Row] = &[
             (
                 &[("A one", "passed"), ("B one", "passed")],
                 Exit::Code(0),

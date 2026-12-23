@@ -3262,7 +3262,7 @@ fn run_checks_with(
             }
         }
         let batch_result = batch
-            .and_then(|(_, _)| check_number)
+            .and(check_number)
             .and_then(|number| batch_results.remove(&number));
         let started = Instant::now();
         let (result, watched) = if let Some(batch_result) = batch_result {
