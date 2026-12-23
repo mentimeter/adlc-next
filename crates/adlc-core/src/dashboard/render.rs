@@ -599,22 +599,6 @@ pub fn started_in(started: u64, now: u64, zone: &jiff::tz::TimeZone) -> String {
 }
 
 // ANSI is added after cutting/padding, never included in width calculations.
-/// The live view shows Session after the time columns, as its last column. Every other index
-/// keeps its place.
-const LIVE_ORDER: [usize; 8] = [0, 1, 2, 4, 5, 6, 7, 3];
-
-/// `items` in display order: the live order in the live view, else as given.
-fn ordered<T: Clone>(items: &[T], live: bool) -> Vec<T> {
-    if live {
-        LIVE_ORDER
-            .iter()
-            .map(|&index| items[index].clone())
-            .collect()
-    } else {
-        items.to_vec()
-    }
-}
-
 fn fields(
     values: &[String],
     widths: &[usize],
@@ -871,8 +855,8 @@ fn table_inner(
         style.bold.then_some("1")
     };
     let header = fields(
-        &ordered(&titles, live),
-        &ordered(&widths, live),
+        &titles,
+        &widths,
         &vec![header_code; titles.len()],
         &[],
         style,
@@ -1007,14 +991,7 @@ fn table_inner(
                 };
             }
             let dim = row.state == State::Abandoned && (style.bold || style.color);
-            let line = fields(
-                &ordered(&values, live),
-                &ordered(&widths, live),
-                &ordered(&codes, live),
-                &[],
-                style,
-                cols,
-            );
+            let line = fields(&values, &widths, &codes, &[], style, cols);
             if line.is_empty() {
                 continue;
             }
