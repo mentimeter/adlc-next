@@ -45,7 +45,7 @@ One test in the evidence crate fails under plain `cargo test` when the person's 
 
 ### Test plan
 
-- Test: `crates/adlc-evidence/src/memo.rs`
+- Unchanged: no new test file; the one changed test sits in the unit test module listed under Changed tests.
 - Manual check before review: run Check 2 with `HOME` set to a scratch folder whose `.gitconfig` holds an `includeIf` section. It must pass. Without the guard it fails at the `an unchanged config keeps the list` assertion.
 
 ### Checks
