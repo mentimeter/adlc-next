@@ -134,18 +134,11 @@ pub(crate) fn forget() {
 }
 
 /// Sets `reference` to `oid` in the kept listing after a confirmed update by this thread.
-/// Other kept answers drop, because a peeled or symbolic name can depend on the updated ref.
-/// A kept listing of another path drops too: the path can name the same repository.
+/// The kept single-ref answers drop, because a peeled or symbolic name, or a ref that
+/// another process moves before the next read, must be read fresh. A kept listing of another
+/// path drops too: the path can name the same repository.
 pub(crate) fn updated(repo: &Path, reference: &str, oid: &str) {
-    KEPT.with_borrow_mut(|kept| {
-        kept.clear();
-        if crate::memo::active() {
-            kept.insert(
-                (repo.to_path_buf(), reference.to_string()),
-                Some(oid.to_string()),
-            );
-        }
-    });
+    KEPT.with_borrow_mut(HashMap::clear);
     LISTINGS.with_borrow_mut(|listings| {
         listings.retain(|(entry_repo, names), answers| {
             if entry_repo != repo {

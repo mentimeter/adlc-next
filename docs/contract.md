@@ -18713,7 +18713,8 @@ One process for the ref reads between check boundaries:
 - A ref change by the request's thread ends the read phase for the kept answers, but the process stays open. This
   holds for a git command that can change refs and for an update through the request's ref writer (see "Trusted git
   for evidence writes"). The next read through the process sees the change. A confirmed update through the ref writer
-  keeps the kept listing and sets the updated ref to its new id, because only that ref changed.
+  keeps the kept listing and sets the updated ref's entry to its new id, because only that ref changed. The kept
+  single-ref answers drop, so a peeled or symbolic name and a ref that another process moved read fresh.
 - The process answers a name with an object id. It answers a peeled name, such as `HEAD^{commit}` or `<ref>^{tree}`,
   also when the name names nothing: git must read the object to peel it, so `rev-parse --verify` fails too. With
   `--quiet` or `-q` that is exit code 1 and no output; without them, git runs and gives its own error. For any other
