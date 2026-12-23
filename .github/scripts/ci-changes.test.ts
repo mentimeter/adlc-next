@@ -473,17 +473,20 @@ test("a change to the support crate tests only the tests that can use the change
 
 // A workspace for the coverage map: adlc-core uses base and derive, a procedural macro crate. The map has a row for
 // each library file of base and adlc-core but new.rs, which is new, and one for the build script of base. lib.rs of adlc-core reads table.rs with
-// include_str!, and macros.rs defines a macro. gone.rs was deleted.
+// include_str!, and macros.rs defines a macro. gone.rs was deleted. The unit test module engine::replay_tests reads a
+// fixture with include_str!, and the map's row of engine.rs does not list its tests.
 const sourced = (name: string, deps: string[], sources: Record<string, string>, procMacro = false): Crate => {
   const files = new Map(Object.entries(sources));
-  const tests = new Map([...files].filter(([path]) => path.startsWith("tests/")));
-  const library = [...files].filter(([path]) => !path.startsWith("tests/")).map(([, text]) => text).join("\n");
+  const isTest = (path: string) => /^tests\/|(?:^|\/)(?:[^/]*_tests|tests)\.rs$/.test(path);
+  const tests = new Map([...files].filter(([path]) => isTest(path)));
+  const library = [...files].filter(([path]) => !isTest(path)).map(([, text]) => text).join("\n");
   return { name, deps, devDeps: [], library, tests, modules: new Map([["it", new Set(["cli", "plan"])]]), sources: files, procMacro };
 };
 const mapped: Workspace = new Map([
   ["core", sourced("adlc-core", ["base", "derive"], {
     "src/lib.rs": 'mod engine;\nmod macros;\nmod new;\nconst TABLE: &str = include_str!("table.rs");\n',
-    "src/engine.rs": "pub fn run() {}\n", "src/macros.rs": "macro_rules! step {\n    () => {};\n}\n", "src/new.rs": "pub fn later() {}\n",
+    "src/engine.rs": "pub fn run() {}\n#[cfg(test)]\nmod replay_tests;\n",
+    "src/engine/replay_tests.rs": 'const RECORDED: &str = include_str!("../../tests/fixtures/recorded.jsonl");\n', "src/macros.rs": "macro_rules! step {\n    () => {};\n}\n", "src/new.rs": "pub fn later() {}\n",
     "src/table.rs": "pub fn rows() {}\n", "tests/it/main.rs": "mod cli;\nmod plan;\n", "tests/it/cli.rs": "#[test]\nfn runs() {}\n",
   })],
   ["base", sourced("base", [], { "src/lib.rs": "mod parse;\n", "src/parse.rs": "pub fn parse() {}\n", "build.rs": "fn main() {}\n" })],
@@ -530,6 +533,11 @@ const coverageCases: [string, string[], Coverage | undefined, string[] | null, s
   ["Cargo.lock: every crate", ["Cargo.lock", "crates/core/src/engine.rs"], coverage, null, null],
   ["a file that include_str! reads: its crate", ["crates/core/src/table.rs"], coverage, ["adlc-core"], "package(=adlc-core)"],
   ["a file that defines a macro: its crate", ["crates/core/src/macros.rs"], coverage, ["adlc-core"], "package(=adlc-core)"],
+  ["map used, with a change to a unit test module that reads a fixture: the row's tests and that module",
+    ["crates/core/src/engine.rs", "crates/core/src/engine/replay_tests.rs"], coverage, ["adlc-core"],
+    `(binary_id(=adlc-core) & test(/^engine::replay_tests::/)) | ${engineTests}`],
+  ["a fixture that a unit test module reads: its crate", ["crates/core/tests/fixtures/recorded.jsonl"], coverage, ["adlc-core"],
+    "package(=adlc-core)"],
   ["a procedural macro crate: it and its dependents", ["crates/derive/src/lib.rs"], coverage, ["adlc-core", "derive"],
     "package(=adlc-core) | package(=derive)"],
 ];
