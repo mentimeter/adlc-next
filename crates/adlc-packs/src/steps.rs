@@ -3744,6 +3744,127 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
     let spec = spec::parse(&text).map_err(|_| unreadable("it does not parse"))?;
     Ok(Some((commit, spec)))
 }
+
+/// The next action of a `build` refusal after the core reran only the named failed tests
+/// first and one still failed (contract §6, "`build`: the named failed tests first on a
+/// retry").
+const FAILED_FIRST_NEXT: &str = "Dispatch the builder to fix the failed tests, then call done. The core runs only the named failed tests first; when they pass, it runs every build check and test command again.";
+
+/// After a `build` refusal that named failed tests, run only those named failed tests first
+/// (contract §6, "`build`: the named failed tests first on a retry"). Returns `Ok(Some(error))`
+/// when the build must refuse at once: cause `test-failed` and a failed-test record when a
+/// test of the run still fails, or the timeout refusal when the rerun stops at the time
+/// limit. Returns `Ok(None)` when every named test passes, when the record names no test
+/// that the core can rerun by name, or when only tests outside the run's change failed. The
+/// full build then decides on a flaky rerun, the run base or `test-first`.
+fn failed_tests_first(ctx: &Ctx, reruns: &mut Reruns) -> Result<Option<PackError>, PackError> {
+    let Some(record) = crate::failed_tests::last(ctx.run_dir) else {
+        return Ok(None);
+    };
+    let before: Vec<String> = crate::test_failure::before_change(ctx.run_dir)
+        .map(|before| before.names())
+        .unwrap_or_default();
+    for (index, named) in crate::failed_tests::named_reruns(&record, "build", &before)
+        .into_iter()
+        .enumerate()
+    {
+        let check = CheckCommand {
+            id: format!("test-failed-first-{index}"),
+            label: "Failed test command (only the tests that failed before)".into(),
+            command: named.rerun,
+            source: CheckSource::Test {
+                results: None,
+                ask: None,
+            },
+        };
+        let ran = match crate::trace::without_causes(|| check.run(ctx, "build")) {
+            Ok(ran) => ran,
+            Err(_) => return Ok(None),
+        };
+        if ran.passed() {
+            continue;
+        }
+        if ran.exit == Exit::TimedOut {
+            crate::failed_tests::clear(ctx.run_dir)?;
+            let full = full_output(ctx, "build", &check, &ran);
+            let progress = crate::test_targets::CargoProgress::of(&full);
+            if !progress.failed {
+                let mut facts = vec![format!(
+                    "{} (`{}`) ran for {} s, and the core stopped it at the step time limit.",
+                    check.label,
+                    check.command,
+                    ran.took.as_secs()
+                )];
+                facts.push(progress.text());
+                facts.push(TIMED_OUT_CAUSE_TEXT.into());
+                crate::trace::cause(TIMED_OUT_CAUSE);
+                return Ok(Some(
+                    PackError::new(facts.join("\n"), TIMED_OUT_NEXT.to_owned())
+                        .with_cause(TIMED_OUT_CAUSE),
+                ));
+            }
+            crate::trace::cause("test-failed");
+            return Ok(Some(PackError::new(
+                format!(
+                    "{} (`{}`) failed with a timeout.\n{}",
+                    check.label,
+                    check.command,
+                    shown_output(ctx, "build", &check, &ran)
+                ),
+                FAILED_FIRST_NEXT.to_owned(),
+            )));
+        }
+        let exit = exit_text(ran.exit);
+        let output = saved_output(ctx, "build", &check.id, &ran);
+        let failed = crate::failed_tests::Failed::of(&named.command, &exit, &output);
+        reruns.note_failure(ctx, "build", &check, &ran);
+        let own = !reruns.failed.frozen.is_empty()
+            || !reruns.failed.changed.is_empty()
+            || !reruns.failed.tests.frozen.is_empty()
+            || !reruns.failed.tests.changed.is_empty();
+        if !own {
+            // The full build classifies the failure again from its own command.
+            reruns.failed = Default::default();
+            return Ok(None);
+        }
+        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .ok()
+            .map(|subject| subject.git_tree);
+        crate::failed_tests::save(
+            ctx.run_dir,
+            "build",
+            tree.as_deref(),
+            std::slice::from_ref(&failed),
+        );
+        crate::trace::cause("test-failed");
+        let mut next = FAILED_FIRST_NEXT.to_owned();
+        if matches!(ran.exit, Exit::Code(_))
+            && let Some((targets, rerun)) = crate::test_targets::cargo_failed_rerun(
+                &named.command,
+                ran.stderr.as_deref(),
+                &output,
+            )
+        {
+            next.push_str(&format!(
+                " To reproduce the failure quickly, rerun only the failed test targets {} with `{rerun}`.",
+                backticked(&targets)
+            ));
+        }
+        if !failed.tests.is_empty() && failed.tests.iter().any(|name| before.contains(name)) {
+            next.push_str(crate::failed_tests::BASE_FAILURE_NEXT);
+        }
+        let message = format!(
+            "The core ran only the named failed tests of `{}` first (`{}`), and they failed with {exit}.\n{}\n{}",
+            named.command,
+            check.command,
+            shown_output(ctx, "build", &check, &ran),
+            crate::failed_tests::refusal_text(ctx.run_dir, std::slice::from_ref(&failed)),
+        );
+        return Ok(Some(PackError::new(message, next)));
+    }
+    Ok(None)
+}
+
 fn build_check(
     ctx: &Ctx,
     full: bool,
@@ -3762,7 +3883,11 @@ fn build_check(
     let (built, _, on_base) = build_checked(ctx, "build", full, plan)?;
     changes::save_built(ctx.run_dir, &built)?;
     // The tree was built and its tests ran, but the check failed in tests that fail the same
-    // way on the run base. The core records the failure and the run goes on.
+    // way on the run base. The core records the failure and the run goes on. The failed-test
+    // record must not start a failed-first rerun on a later build.
+    if on_base.is_some() {
+        crate::failed_tests::clear(ctx.run_dir)?;
+    }
     on_base.map_or(Ok(()), Err)
 }
 
@@ -5682,6 +5807,13 @@ fn build_checked<'a>(
     let mut reruns = Reruns::new(ctx, &changed.paths)?;
     if plan.is_some() {
         reruns.before = None;
+    }
+    if step == "build" {
+        if let Some(refusal) = failed_tests_first(ctx, &mut reruns)? {
+            crate::test_failure::save(ctx.top, ctx.run_dir, std::mem::take(&mut reruns.failed))?;
+            return Err(refusal);
+        }
+        crate::failed_tests::clear(ctx.run_dir)?;
     }
     // Only build overlaps. A static-checks rerun of build runs its own checks next.
     let overlap = if step == "build" {

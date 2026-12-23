@@ -1728,6 +1728,159 @@ pub fn cargo_rerun_tests(command: &str, tests: &[FailedTest]) -> String {
     rerun
 }
 
+/// The command that reruns only the named failed tests `names` of `command`: the Cargo test
+/// command with its earlier name filters and `--` tail left out, with its environment
+/// assignments and target, package and feature options kept, then `-- --exact` and each name
+/// once (contract §6, "`build`: the named failed tests first on a retry"). `None` when
+/// `command` is not a Cargo test command, has an option that the core does not know, has
+/// execution options in its `--` tail, or a name is not a libtest test name.
+pub fn cargo_rerun_named(command: &str, names: &[String]) -> Option<String> {
+    if names.is_empty() || !names.iter().all(|name| test_name(name)) {
+        return None;
+    }
+    let mut unique: Vec<&str> = Vec::new();
+    for name in names {
+        if !unique.contains(&name.as_str()) {
+            unique.push(name);
+        }
+    }
+    let words = adlc_ticket::program::words(command).ok()?;
+    let mut at = 0;
+    let mut kept: Vec<String> = Vec::new();
+    while words.get(at).is_some_and(|word| word.assignment_ok) {
+        let (name, value) = words[at].text.split_once('=')?;
+        kept.push(format!("{name}={}", shell_word(value)));
+        at += 1;
+    }
+    let program = words.get(at)?;
+    let file = Path::new(&program.text).file_name()?.to_str()?;
+    if !matches!(file, "cargo" | "cargo.exe") {
+        return None;
+    }
+    kept.push(shell_word(&program.text));
+    at += 1;
+    if words
+        .get(at)
+        .is_some_and(|word| !word.assignment_ok && word.text.starts_with('+'))
+    {
+        kept.push(shell_word(&words[at].text));
+        at += 1;
+    }
+    let test = words.get(at)?;
+    if test.assignment_ok || test.text != "test" {
+        return None;
+    }
+    kept.push("test".into());
+    at += 1;
+    // Options that the pack can also classify from the failed command's output
+    // (`cargo_identified_failed_tests`). Any other option gives no rerun.
+    const VALUED: &[&str] = &[
+        "-p",
+        "--package",
+        "--features",
+        "-F",
+        "-j",
+        "--jobs",
+        "--profile",
+        "--target-dir",
+        "--test",
+        "--bin",
+    ];
+    const FLAGS: &[&str] = &[
+        "--workspace",
+        "--all",
+        "--offline",
+        "--locked",
+        "--frozen",
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--all-features",
+        "--no-default-features",
+        "--release",
+        "--no-fail-fast",
+        "--lib",
+    ];
+    while let Some(word) = words.get(at) {
+        at += 1;
+        if word.assignment_ok {
+            return None;
+        }
+        let arg = word.text.as_str();
+        if arg == "--" {
+            // Execution options in the tail can change what runs, so the full build handles them.
+            for tail in &words[at..] {
+                if tail.assignment_ok {
+                    return None;
+                }
+                let option = tail.text.as_str();
+                if matches!(
+                    option,
+                    "--ignored" | "--include-ignored" | "--skip" | "--list" | "--test-threads"
+                ) || option.starts_with("--test-threads=")
+                {
+                    return None;
+                }
+            }
+            break;
+        }
+        if !arg.starts_with('-') {
+            // An earlier test name filter is replaced by `-- --exact <names>`.
+            continue;
+        }
+        if arg == "--exact" {
+            return None;
+        }
+        if let Some((flag, value)) = arg.split_once('=') {
+            if !matches!(flag, "--package" | "--test" | "--bin") || value.is_empty() {
+                return None;
+            }
+            if value.contains('\'') {
+                return None;
+            }
+            kept.push(format!("{flag}={}", shell_word(value)));
+            continue;
+        }
+        if VALUED.contains(&arg) {
+            let value = words.get(at)?;
+            if value.assignment_ok || value.text.contains('\'') {
+                return None;
+            }
+            kept.push(shell_word(arg));
+            kept.push(shell_word(&value.text));
+            at += 1;
+            continue;
+        }
+        let attached = arg.starts_with("-p") && arg.len() > 2;
+        if FLAGS.contains(&arg) || (attached && !arg.contains('\'')) {
+            kept.push(shell_word(arg));
+            continue;
+        }
+        return None;
+    }
+    kept.push("--".into());
+    kept.push("--exact".into());
+    kept.extend(unique.into_iter().map(str::to_owned));
+    let rerun = kept.join(" ");
+    adlc_ticket::program::words(&rerun).ok()?;
+    Some(rerun)
+}
+
+/// One shell word for a command that the core builds. Plain words stay as written; other
+/// words are single-quoted.
+pub(crate) fn shell_word(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-./:@%+=,".contains(&b));
+    if plain {
+        text.to_owned()
+    } else {
+        adlc_paths::quote::shell_quote(text)
+    }
+}
+
 /// The whole Cargo test command `command`, run with at most `threads` test threads (contract
 /// §6, "`build`: a failed test command"). The core runs it once more after the failed tests
 /// of a command that stops at its first failed target passed alone. A test that fails only
@@ -3224,6 +3377,53 @@ mod tests {
             cargo_rerun_tests("cargo test --no-fail-fast", &found.tests),
             "cargo test --no-fail-fast -p core --lib -p web --test api -- --exact machine_lock::tests::free deep::case get"
         );
+        // Each row: the recorded command, the named failed tests, and the command that
+        // reruns only them, or `None` when the record cannot name a Cargo rerun.
+        let rows: [(&str, &[&str], Option<&str>); 11] = [
+            (
+                "cargo test --no-fail-fast",
+                &["machine_lock::tests::free", "deep::case"],
+                Some("cargo test --no-fail-fast -- --exact machine_lock::tests::free deep::case"),
+            ),
+            (
+                "cargo test -p web --test api -- foo:: --nocapture",
+                &["foo::one"],
+                Some("cargo test -p web --test api -- --exact foo::one"),
+            ),
+            (
+                "./cargo +stable test --package=web --features x -p other -- old --exact tail",
+                &["foo::one", "foo::two"],
+                Some(
+                    "./cargo +stable test --package=web --features x -p other -- --exact foo::one foo::two",
+                ),
+            ),
+            (
+                "DATABASE_URL=postgres://x RUST_BACKTRACE=1 cargo test --features 'feat-a feat-b' --workspace --profile dev",
+                &["api::one", "api::one", "api::two"],
+                Some(
+                    "DATABASE_URL=postgres://x RUST_BACKTRACE=1 cargo test --features 'feat-a feat-b' --workspace --profile dev -- --exact api::one api::two",
+                ),
+            ),
+            (
+                "cargo test --workspace --exclude slow-crate",
+                &["api::one"],
+                None,
+            ),
+            ("cargo test -- --test-threads=1", &["a::one"], None),
+            ("cargo test -- --ignored", &["a::one"], None),
+            ("cargo test --no-run", &["a::one"], None),
+            ("cargo test", &["bad name"], None),
+            ("pnpm vitest run", &["src/a.test.ts > adds"], None),
+            ("cargo test", &[], None),
+        ];
+        for (command, names, rerun) in rows {
+            let tests: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            assert_eq!(
+                cargo_rerun_named(command, &tests).as_deref(),
+                rerun,
+                "{command} {names:?}"
+            );
+        }
         // Separated stdout-then-stderr (two failed targets + trailing doc-tests stdout) and
         // stderr-before-stdout produce the exact same failed-test list and pass agreement checks.
         let separated = "\

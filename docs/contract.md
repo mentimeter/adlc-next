@@ -4539,6 +4539,34 @@ test command runs until the plan is accepted. The done-when checks are the same 
 
 The pinning test is `build_records_the_test_and_each_check` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
+#### `build`: the named failed tests first on a retry
+
+After a `build` refusal with cause `test-failed` whose failed-test record (§6, "The failed tests of a step") is of `build` and names failed tests of a Cargo test command, the next `build` runs only those named failed tests first.
+
+- The core reads each failed Cargo test command of the record, in record order. Each recorded test name must be a libtest test name
+  (§11.1, "Rerun of failed tests by name"). A command whose record names no such test, a command that is not a Cargo test
+  command, a command with an option that the core does not know, or a command whose `--` tail holds an execution option such
+  as `--test-threads` or `--ignored` gives no rerun.
+- The rerun command keeps the recorded command's environment assignments and its package, target and feature options. It leaves
+  out the command's earlier name filters and its `--` tail, then adds `-- --exact` and each recorded test name once.
+- When every named failed test passes, the build goes on with the full done-when checks and selected test commands as usual. The
+  rerun makes no check pass by itself.
+- When a rerun command fails with an exit code and a test of the run is one of the failed tests, the step refuses at once with cause
+  `test-failed`, the failure text of "`build`: the failure text", and a failed-test record of the original command. No done-when
+  check and no selected test command runs. A failed test outside the run's change falls through to the full build, which makes the
+  flaky rerun, the run-base verification and the `build-test-failure.json` record as that section says.
+- The rule does not apply when every failed test of the record failed at `test-first` ("Tests that failed before the change"). That
+  failure stays with the owner as that section says.
+- A stop at the time limit refuses with the rules of "`build`: a test command stopped at its time limit" when no test failed
+  before the stop, and with cause `test-failed` when a test failed before the stop. A signal or a setup error falls through to
+  the full build.
+
+The core removes the failed-test record when the full build runs and when a build fails only in verified run-base failures, so
+an older record never starts a rerun. The rerun runs under the same step budget as a test command of `build` and keeps its log
+in `output/build/<id>.log`. The conformance vectors are in
+[failed-first.jsonl](../conformance/vectors/packs/failed-first.jsonl). The pinning test is
+`a_build_retry_runs_only_the_named_failed_tests_first` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
 #### `build`: a failed test command
 
 A test can fail under load and pass on the next run. Such a failure must not spend a try or make the agent change
@@ -28162,6 +28190,7 @@ planned order. The order holds for the commands of a kept selection ("One select
   [`steps.rs`](../crates/adlc-packs/src/steps.rs) pins the order.
 
 This rerun keeps its own rule. It does not use the selection of "Scoped test commands".
+The retry of `build` after a failed test has its own rule (§6, "`build`: the named failed tests first on a retry").
 
 **Tests that fail on the run base.** The core verifies a failed command of this rerun on the exact run base, as at
 `build` (§6, "Tests that fail the same way on the run base"). The failed tests must be outside the change from the run

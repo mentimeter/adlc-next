@@ -2828,6 +2828,28 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "packs/failed-first.jsonl",
+        id_prefix: "failed-first.",
+        fields: &[
+            // The command of a failed-test record and the failed tests it names.
+            req("command", Ty::NonEmptyStr),
+            req("tests", Ty::StrList),
+            // The step of the record; `build` when absent.
+            opt("step", Ty::NonEmptyStr),
+            // The tests that failed at test-first.
+            opt("before", Ty::StrList),
+            // `retry`: a rerun command runs only the named tests first; `none`: no rerun.
+            req("expect", Ty::OneOf(&["retry", "none"])),
+            opt("rerun", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            if (v["expect"] == "retry") != v.get("rerun").is_some() {
+                return Err("a retry vector names `rerun` and a none vector does not".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "test-first/test-timeout.jsonl",
         id_prefix: "test-timeout.",
         fields: &[
