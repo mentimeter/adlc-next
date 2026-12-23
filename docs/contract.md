@@ -7758,7 +7758,8 @@ When the main agent asks for the `mutation` packet and `review` comes later in t
 2. It writes a packet for each reviewer in the run folder, under `pre-review/`, and a record, `pre-review/meta.json`.
    The record holds the run base, the tree of the packets and `nonTestDiffHash`.
 3. The `mutation` packet lists the reviewers in `dispatches`, as `reviewer.<id>`. The instruction asks the main agent
-   to launch them in parallel and to call `done` for `mutation` in the same turn, without waiting for them.
+   to launch them in parallel and to call `done` for `mutation` in the same turn, without waiting for them. They are
+   never in `dispatch`: without a mutation builder, such as with mutation off, `dispatch` is null.
 
 Rules for the packet:
 
