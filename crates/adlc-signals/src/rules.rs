@@ -340,6 +340,56 @@ fn text_path_signals<'a>(
         .collect()
 }
 
+/// The path signals that a sentence raises only with a change word (contract §5, "Rules for the
+/// request scan"). A path that a sentence only names is not an edit.
+const EDIT_SIGNALS: &[SignalId] = &[
+    SignalId::TrustRootChange,
+    SignalId::InstructionChange,
+    SignalId::TeamRuleChange,
+    SignalId::GatePolicyChange,
+];
+
+/// The sentences of `line`. A sentence ends at `.`, `!` or `?` before a space, or at the end
+/// of the line.
+fn sentences(line: &str) -> impl Iterator<Item = &str> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest
+            .char_indices()
+            .find(|&(at, c)| {
+                matches!(c, '.' | '!' | '?') && rest[at + 1..].starts_with(char::is_whitespace)
+            })
+            .map_or(rest.len(), |(at, _)| at + 1);
+        let (sentence, tail) = rest.split_at(end);
+        rest = tail;
+        Some(sentence)
+    })
+}
+
+/// The path signals of a text scan, one sentence at a time. A sentence without a change word keeps
+/// only `sensitive-code`.
+fn sentence_path_signals(
+    text: &str,
+    repo: &RepoRules,
+    ignore: impl Fn(&str) -> bool,
+) -> Vec<Signal> {
+    let mut out = vec![];
+    for sentence in text.lines().flat_map(sentences) {
+        let mut signals = text_path_signals(sentence.split_whitespace(), repo, &ignore);
+        if !ownership::change_word(sentence) {
+            signals.retain(|signal| !EDIT_SIGNALS.contains(&signal.id));
+        }
+        if !ownership::request_change(sentence) {
+            signals.retain(|signal| signal.id != SignalId::OwnershipChange);
+        }
+        out.extend(signals);
+    }
+    out
+}
+
 /// The paths that the words of a text name, in order. An absolute path names a file on a
 /// machine, not a path of this repository, so it is left out. The diff check still raises
 /// the signal when the build changes such a file.
@@ -412,7 +462,7 @@ pub(crate) fn under_run_folder(path: &str) -> bool {
 pub fn spec_path_signals(spec: &str, repo: &RepoRules) -> Vec<Signal> {
     let scanned = adlc_ticket::spec::covered_in_scope(spec);
     let text = scanned.as_deref().unwrap_or(spec);
-    text_path_signals(text.split_whitespace(), repo, under_run_folder)
+    sentence_path_signals(text, repo, under_run_folder)
 }
 
 /// Apply path rules to the entries of the plan's `scope` (contract §5, "Rules for the scope scan"). Each result holds the
@@ -561,19 +611,10 @@ pub fn in_scope_text(text: &str) -> String {
             out.push('\n');
             continue;
         }
-        let mut rest = line;
-        while !rest.is_empty() {
-            let end = rest
-                .char_indices()
-                .find(|&(at, c)| {
-                    matches!(c, '.' | '!' | '?') && rest[at + 1..].starts_with(char::is_whitespace)
-                })
-                .map_or(rest.len(), |(at, _)| at + 1);
-            let (sentence, tail) = rest.split_at(end);
+        for sentence in sentences(line) {
             if !holds_out_of_scope(sentence) {
                 out.push_str(sentence);
             }
-            rest = tail;
         }
         if line.ends_with('\n') && !out.ends_with('\n') {
             out.push('\n');
@@ -584,25 +625,7 @@ pub fn in_scope_text(text: &str) -> String {
 
 pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
     let in_scope = in_scope_text(text);
-    let mut raised = Vec::new();
-    for line in in_scope.lines() {
-        let mut rest = line;
-        while !rest.is_empty() {
-            let end = rest
-                .char_indices()
-                .find(|&(at, c)| {
-                    matches!(c, '.' | '!' | '?') && rest[at + 1..].starts_with(char::is_whitespace)
-                })
-                .map_or(rest.len(), |(at, _)| at + 1);
-            let (sentence, tail) = rest.split_at(end);
-            let mut signals = text_path_signals(sentence.split_whitespace(), repo, |_| false);
-            if !ownership::request_change(sentence) {
-                signals.retain(|signal| signal.id != SignalId::OwnershipChange);
-            }
-            raised.extend(signals);
-            rest = tail;
-        }
-    }
+    let raised = sentence_path_signals(&in_scope, repo, |_| false);
     let mut outcome = RuleOutcome {
         raised,
         undecided: vec![
