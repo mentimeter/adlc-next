@@ -173,10 +173,12 @@ pub(crate) fn has_continued_failed_step(top: &Path, run: &str) -> bool {
     !current_base_failures(top, run).is_empty() || !current_continued_failures(top, run).is_empty()
 }
 
-/// The ADLC block lines of [`current_continued_failures`], one for each failed/incomplete step.
+/// The ADLC block lines of [`current_continued_failures`], one for each failed build step.
+/// The pull request never says anything about mutation, so a mutation record has no line.
 pub(crate) fn continued_failure_lines(top: &Path, run: &str) -> Vec<String> {
     current_continued_failures(top, run)
         .iter()
+        .filter(|record| record.step != "mutation")
         .map(continued_failure_line)
         .collect()
 }
@@ -209,10 +211,12 @@ pub(crate) fn continued_failure_line(record: &adlc_evidence::ContinuedFailure) -
     )
 }
 
-/// The ADLC block lines of [`current_base_failures`], one for each failed step.
+/// The ADLC block lines of [`current_base_failures`], one for each failed build step.
+/// The pull request never says anything about mutation, so a mutation record has no line.
 pub(crate) fn base_failure_lines(top: &Path, run: &str) -> Vec<String> {
     current_base_failures(top, run)
         .iter()
+        .filter(|record| record.step != "mutation")
         .map(base_failure_line)
         .collect()
 }
@@ -2798,16 +2802,11 @@ mod tests {
             assert!(adlc_evidence::failed_on_base(&statement), "{name}");
         }
         adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
-        // The pull request names both steps and each of the twelve tests: ten inline, the
-        // other two in a folded list.
+        // The pull request names the build and each of the twelve tests: ten inline, the other
+        // two in a folded list. It says nothing about mutation.
         let lines = super::base_failure_lines(&top, run);
-        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("⚠️ Build failed"), "{}", lines[0]);
-        assert!(
-            lines[1].starts_with("⚠️ Mutation did not complete"),
-            "{}",
-            lines[1]
-        );
         for line in &lines {
             assert!(line.contains("and 2 more, listed below"), "{line}");
             assert!(
