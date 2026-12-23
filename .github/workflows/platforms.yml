@@ -4,6 +4,7 @@
 # - A pull request with the ci:mac or ci:windows label runs that suite when the label
 #   is added and on every later push. Removing the label stops later runs.
 # - A manual run (workflow_dispatch) runs either suite or both on any branch.
+# - Each suite has a Python job beside it, which runs only the tests of the Python pack.
 #
 # No check here is required. The required Linux checks are in ci.yml, which label
 # events never start. Every run reports each job here, skipped when not wanted, and
@@ -82,6 +83,72 @@ jobs:
 
       - name: conformance (ADLC_NEXT_BIN)
         run: bash scripts/ci-conformance.sh
+
+  # The Python pack on macOS and Windows: the same Python tests as Linux, with the same pinned tools.
+  # They run with the ci:mac and ci:windows labels, as the suites above.
+  python-macos:
+    name: on request / python (macos-latest)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.platforms != 'windows') ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ci:mac'))
+    concurrency:
+      group: ci-platforms-python-macos-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac') && (github.event.action != 'labeled' || github.event.label.name == 'ci:mac')) && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      # A test must not read the runner's personal settings file. Every version of adlc-next
+      # refuses this file, so any test that reads the personal settings file fails.
+      - name: Hostile personal settings
+        run: bash scripts/hostile-personal-settings.sh "$HOME"
+
+      # Only the tests of the Python pack: real pytest, Ruff and mypy, the related pytest
+      # command and the Python vectors.
+      - name: cargo nextest
+        # The guard test fails, not skips, when the git-isolation setup script did not run.
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
+        run: cargo nextest run --locked --workspace --profile ci -E 'test(/python/)'
+
+  # A cold Windows runner compiles for about 20 minutes before the first test starts.
+  python-windows:
+    name: on request / python (windows-latest)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.platforms != 'macos') ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ci:windows'))
+    concurrency:
+      group: ci-platforms-python-windows-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') && (github.event.action != 'labeled' || github.event.label.name == 'ci:windows')) && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      # A test must not read the runner's personal settings file. Every version of adlc-next
+      # refuses this file, so any test that reads the personal settings file fails.
+      - name: Hostile personal settings
+        shell: bash
+        run: bash scripts/hostile-personal-settings.sh "$USERPROFILE"
+
+      # Only the tests of the Python pack: real pytest, Ruff and mypy, the related pytest
+      # command and the Python vectors.
+      - name: cargo nextest
+        # The guard test fails, not skips, when the git-isolation setup script did not run.
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
+        run: cargo nextest run --locked --workspace --profile ci -E 'test(/python/)'
 
   # Windows checks split into lint, twelve test slices and binary conformance, so each
   # job stays within its time limit. The Windows result job below passes only when all of them pass.

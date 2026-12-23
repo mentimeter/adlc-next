@@ -57,6 +57,7 @@ function group(name: string): string {
 }
 
 const windows = ["windows-lint", "windows-tests", "windows-conformance", "windows"];
+const macosJobs = ["macos", "python-macos"];
 const cases: { event: Event; macos: boolean; windows: boolean }[] = [
   { event: { event_name: "pull_request", action: "labeled", label: "ci:mac", labels: ["ci:mac"] }, macos: true, windows: false },
   { event: { event_name: "pull_request", action: "labeled", label: "ci:windows", labels: ["ci:windows"] }, macos: false, windows: true },
@@ -74,8 +75,10 @@ const cases: { event: Event; macos: boolean; windows: boolean }[] = [
 
 test("labels and manual runs pick the suites", () => {
   for (const { event, macos, windows: wantWindows } of cases) {
-    assert.equal(Boolean(evaluate(condition("macos"), event)), macos, JSON.stringify(event));
-    for (const name of windows) {
+    for (const name of macosJobs) {
+      assert.equal(Boolean(evaluate(condition(name), event)), macos, `${name} ${JSON.stringify(event)}`);
+    }
+    for (const name of [...windows, "python-windows"]) {
       assert.equal(Boolean(evaluate(condition(name), event)), wantWindows, `${name} ${JSON.stringify(event)}`);
     }
   }
@@ -85,8 +88,10 @@ test("labels and manual runs pick the suites", () => {
 test("only pull request runs that want a job share its concurrency group", () => {
   for (const { event, macos, windows: wantWindows } of cases) {
     const shared = (want: boolean) => event.event_name === "pull_request" && want ? 7 : 99;
-    assert.equal(evaluate(group("macos"), event), shared(macos), JSON.stringify(event));
-    for (const name of windows.slice(0, 3)) {
+    for (const name of macosJobs) {
+      assert.equal(evaluate(group(name), event), shared(macos), `${name} ${JSON.stringify(event)}`);
+    }
+    for (const name of [...windows.slice(0, 3), "python-windows"]) {
       assert.equal(evaluate(group(name), event), shared(wantWindows), `${name} ${JSON.stringify(event)}`);
     }
   }
@@ -97,7 +102,7 @@ test("the platform workflow runs pull request code with a read-only token", () =
   assert.match(platforms, /^on:\n {2}pull_request:\n {4}types: \[labeled, synchronize, reopened\]\n {2}workflow_dispatch:\n/m);
   assert.doesNotMatch(platforms, /pull_request_target|workflow_run|secrets\.|write/);
   assert.match(platforms, /^permissions:\n {2}contents: read\n\n/m);
-  for (const name of ["macos", "windows-lint", "windows-tests", "windows-conformance"]) {
+  for (const name of ["macos", "python-macos", "python-windows", "windows-lint", "windows-tests", "windows-conformance"]) {
     assert.match(job(platforms, name), /persist-credentials: false/);
   }
 });
@@ -257,7 +262,7 @@ test("the Windows test and conformance jobs have time to compile and run", () =>
 // passed, so an on-request job must never share a name with a CI check.
 test("no on-request check can stand in for a CI check", () => {
   const names = [...platforms.matchAll(/^ {4}name: (.+)$/gm)].map((match) => match[1]);
-  assert.equal(names.length, 5);
+  assert.equal(names.length, 7);
   for (const name of names) assert.ok(name.startsWith("on request / "), name);
   const ciNames = [...ci.matchAll(/^ {4}name: (.+)$/gm)].map((match) => match[1]);
   for (const name of names) assert.ok(!ciNames.includes(name), name);
@@ -410,6 +415,8 @@ test("CI plants a hostile personal settings file before every Rust test and conf
     [ci, "rust-tests", "cargo nextest"],
     [platforms, "macos", "cargo nextest"],
     [platforms, "windows-tests", "cargo nextest"],
+    [platforms, "python-macos", "cargo nextest"],
+    [platforms, "python-windows", "cargo nextest"],
     [platforms, "windows-conformance", "conformance (ADLC_NEXT_BIN)"],
   ] as const) {
     const text = job(workflow, name);
@@ -482,4 +489,19 @@ test("the Rust cache key follows the root manifest but not the workspace version
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// The Python jobs run only the Python tests, on each system, with the pinned tools of the setup.
+test("the Python jobs run the Python tests with the pinned tools", () => {
+  for (const [name, runner] of [["python-macos", "macos-latest"], ["python-windows", "windows-latest"]] as const) {
+    const text = job(platforms, name);
+    assert.match(text, new RegExp(`^ {4}name: on request \\/ python \\(${runner}\\)$`, "m"));
+    assert.match(text, new RegExp(`^ {4}runs-on: ${runner}$`, "m"));
+    assert.match(text, /^ {6}- uses: \.\/\.github\/actions\/rust-setup$/m);
+    assert.match(text, /^ {8}run: cargo nextest run --locked --workspace --profile ci -E 'test\(\/python\/\)'$/m);
+  }
+  const action = readFileSync(new URL("../actions/rust-setup/action.yml", import.meta.url), "utf8");
+  const start = action.indexOf("    - name: Install Python fixture tools\n");
+  assert.notEqual(start, -1, "missing step Install Python fixture tools");
+  assert.match(action.slice(start), /^ {6}if: inputs\.tests == 'true'$/m);
 });
