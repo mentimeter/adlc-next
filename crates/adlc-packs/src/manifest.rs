@@ -40,6 +40,9 @@ pub(crate) struct RunnerForm {
     /// How the core reads the failed tests from the output of the runner at `test-first`,
     /// such as `pytest` (contract §6, "`test-first`: pytest outcomes").
     pub failure_summary: Option<String>,
+    /// With these options, and no other word after the runner, the pack narrows the command to
+    /// named test files (contract §11.1, "Supported narrowing").
+    pub narrow_options: Option<Vec<String>>,
 }
 #[derive(Debug, Clone)]
 pub struct StaticCheck {
@@ -147,6 +150,7 @@ pub(crate) struct RelatedForm {
     pub dependents: Option<Dependents>,
     pub coverage: Option<Coverage>,
     pub switch: Option<Switch>,
+    pub leave_out: Option<LeaveOut>,
     pub build: Option<RelatedBuild>,
 }
 /// How `build` runs the tests that relate to changed files, for a form without `package`
@@ -158,6 +162,26 @@ pub struct RelatedBuild {
     /// Globs of files that a related run cannot trace, such as the runner's config. A change
     /// to one needs an agent's plan.
     pub build_files: Vec<String>,
+}
+/// How a related form leaves out the tests of the packages that cannot reach the mutated file
+/// (contract, "Mutation: related tests"). The related command is the selected command with
+/// the words of `each` for each such package folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeaveOut {
+    /// The manifest file name and where it names its package.
+    pub package: PackageKey,
+    /// Where a manifest lists the names of the packages that it depends on.
+    pub dependencies: Vec<DependencyList>,
+    /// The words that leave out the tests of one package folder. `{dir}` stands for the folder.
+    pub each: Vec<String>,
+}
+/// One place in a manifest that lists package names as an array of requirement texts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DependencyList {
+    /// The table, such as `project` or `dependency-groups`.
+    pub table: String,
+    /// The key of the array. Without a key, each array of the table counts.
+    pub key: Option<String>,
 }
 /// How the core builds every mutant of a change into one copy of the source, each behind a
 /// switch, and lists the test units of that build (contract, "Mutation: switched build").
@@ -262,7 +286,7 @@ pub(crate) struct RecheckForm {
     pub project: Option<Vec<String>>,
 }
 /// Where a related form reads the name of the package that holds a file.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PackageKey {
     pub manifest: String,
     pub table: String,
@@ -533,6 +557,16 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     })
                 })
                 .transpose()?;
+            let leave_out = form
+                .get("leaveOut")
+                .map(|found| {
+                    leave_out(found).ok_or_else(|| {
+                        error(format!(
+                            "/mutation/related/{index}/leaveOut needs a package that names a file without slashes and a plain table and key, dependencies with a dotted table of plain names and an optional plain key, and each words that hold {{dir}} once."
+                        ))
+                    })
+                })
+                .transpose()?;
             let placeholder = if package.is_some() {
                 "{package}"
             } else {
@@ -547,9 +581,16 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         || (word.contains("{file}") && package.is_some())
                 })
             };
-            if placeholders(&args) != 1 || misplaced(&args) {
+            // A form with leaveOut runs the selected tests without the left-out folders, so
+            // its args name no file and no package.
+            let wanted = usize::from(leave_out.is_none());
+            if placeholders(&args) != wanted
+                || misplaced(&args)
+                || (leave_out.is_some()
+                    && (package.is_some() || args.iter().any(|w| w.contains('{'))))
+            {
                 return Err(error(format!(
-                    "/mutation/related/{index}/args must contain {placeholder} exactly once as its own word. Use {{package}} only with package, and {{file}} only without it."
+                    "/mutation/related/{index}/args must contain {placeholder} exactly once as its own word. Use {{package}} only with package, and {{file}} only without it. A form with leaveOut has no package and no placeholder in args."
                 )));
             }
             let mut same_build = Vec::new();
@@ -629,14 +670,17 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         select: list("select")?,
                         select_all: list("selectAll")?,
                     };
-                    if package.is_none()
+                    // A form with leaveOut keeps the selected command's words, so its options
+                    // can only be kept.
+                    let selects = !options.select.is_empty() || !options.select_all.is_empty();
+                    if (package.is_none() && (leave_out.is_none() || selects))
                         || [&options.keep, &options.select, &options.select_all]
                             .iter()
                             .flat_map(|words| words.iter())
                             .any(|word| !word.starts_with('-') || word.contains('{'))
                     {
                         return Err(error(format!(
-                            "/mutation/{field}: only a form with package has options, and each option starts with - and has no placeholder."
+                            "/mutation/{field}: only a form with package or leaveOut has options, a form with leaveOut has only keep, and each option starts with - and has no placeholder."
                         )));
                     }
                     Ok(options)
@@ -893,6 +937,23 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(found)
                 })
                 .transpose()?;
+            if let Some(key) = leave_out.as_ref().and_then(|_| {
+                [
+                    "dependents",
+                    "sameBuild",
+                    "recheck",
+                    "scriptOptions",
+                    "coverage",
+                    "switch",
+                    "build",
+                ]
+                .into_iter()
+                .find(|key| form.get(*key).is_some())
+            }) {
+                return Err(error(format!(
+                    "/mutation/related/{index}/{key}: a form with leaveOut has no dependents, sameBuild, recheck, scriptOptions, coverage, switch or build."
+                )));
+            }
             let build = form
                 .get("build")
                 .map(|build| {
@@ -918,6 +979,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 })
                 .transpose()?;
             related.push(RelatedForm {
+                leave_out,
                 build,
                 switch,
                 coverage,
@@ -982,7 +1044,26 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     "/test/runners/{field}: words must name the program and its subcommand, and args must be options that hold {{results}} exactly once."
                 )));
             }
+            let narrow_options = form
+                .get("narrowOptions")
+                .map(|v| plain(&format!("{field}/narrowOptions"), v))
+                .transpose()?;
+            if narrow_options.as_ref().is_some_and(|options| {
+                options.iter().any(|option| {
+                    !option.starts_with('-')
+                        || option == "--"
+                        || option.contains('{')
+                        || refuse_args
+                            .iter()
+                            .any(|refused| option.starts_with(refused.as_str()))
+                })
+            }) {
+                return Err(error(format!(
+                    "/test/runners/{field}/narrowOptions must list options that start with -, have no placeholder and set no option of refuseArgs."
+                )));
+            }
             runners.forms.push(RunnerForm {
+                narrow_options,
                 words,
                 args,
                 refuse_args,
@@ -1291,9 +1372,14 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                             .map(|word| word.as_str().unwrap_or("").to_owned())
                             .collect(),
                     };
-                    if [&stop.prefix, &stop.suffix, &stop.passed]
+                    // The prefix can be empty, as for a runner whose test lines start with the
+                    // test's name.
+                    if [&stop.suffix, &stop.passed]
                         .iter()
-                        .any(|part| part.trim().is_empty() || part.contains(['\r', '\n', '\0']))
+                        .any(|part| part.trim().is_empty())
+                        || [&stop.prefix, &stop.suffix, &stop.passed]
+                            .iter()
+                            .any(|part| part.contains(['\r', '\n', '\0']))
                         || stop.alone.iter().filter(|word| *word == "{test}").count() != 1
                         || stop.alone.iter().any(|word| {
                             word.contains(['\r', '\n', '\0'])
@@ -1301,7 +1387,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         })
                     {
                         return Err(error(
-                            "/mutation/stopAt needs a prefix, a suffix and a passed suffix, each on one line, and alone words with {test} once as its own word.".to_owned(),
+                            "/mutation/stopAt needs a prefix, which can be empty, a suffix and a passed suffix, each on one line, and alone words with {test} once as its own word.".to_owned(),
                         ));
                     }
                     Ok(stop)
@@ -1406,6 +1492,53 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         check_outputs,
         version_checks,
         set_aside_by,
+    })
+}
+
+/// The `leaveOut` of a related form: a package key, the places of the dependency lists, and
+/// words that hold `{dir}` once. `None` when a part breaks these rules.
+fn leave_out(found: &Value) -> Option<LeaveOut> {
+    let package = package_key(&found["package"])?;
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let mut dependencies = Vec::new();
+    for list in found["dependencies"].as_array()? {
+        let table = list["table"].as_str()?;
+        let key = match list.get("key") {
+            Some(key) => Some(key.as_str()?),
+            None => None,
+        };
+        if !table.split('.').all(plain) || key.is_some_and(|key| !plain(key)) {
+            return None;
+        }
+        dependencies.push(DependencyList {
+            table: table.to_owned(),
+            key: key.map(str::to_owned),
+        });
+    }
+    let each = found["each"]
+        .as_array()?
+        .iter()
+        .map(|word| word.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    let bad = dependencies.is_empty()
+        || each.iter().any(|word| word.contains(['\0', '\r', '\n']))
+        || each
+            .iter()
+            .map(|word| word.matches("{dir}").count())
+            .sum::<usize>()
+            != 1
+        || each
+            .iter()
+            .any(|word| word.replace("{dir}", "").contains(['{', '}']));
+    (!bad).then_some(LeaveOut {
+        package,
+        dependencies,
+        each,
     })
 }
 

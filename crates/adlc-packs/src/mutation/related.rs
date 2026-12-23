@@ -83,6 +83,20 @@ fn bind_prefix<'a>(actual: &'a [Word], expected: &[String]) -> Option<Option<Bou
     Some(bound)
 }
 
+/// Whether `command` runs a runner of `pack`: its words hold the `endsWith` words of one of the
+/// pack's related forms.
+pub(crate) fn runs_runner(pack: &Pack, command: &str) -> bool {
+    let Ok(words) = words(command) else {
+        return false;
+    };
+    pack.mutation.related.iter().any(|rule| {
+        !rule.ends_with.is_empty()
+            && words
+                .windows(rule.ends_with.len())
+                .any(|window| matches_words(window, &rule.ends_with))
+    })
+}
+
 /// The words after the runner in the selected command, checked against the form's options.
 #[derive(Debug, Default)]
 struct Trailing {
@@ -225,7 +239,13 @@ pub(crate) fn nearest_package(
     None
 }
 
-fn manifest_value(text: &str, package: &manifest::PackageKey) -> Option<String> {
+pub(crate) fn manifest_value(text: &str, package: &manifest::PackageKey) -> Option<String> {
+    manifest_text(text, package).filter(|value| plain_name(value))
+}
+
+/// The value of `key = "value"` in the `[table]` section of the manifest `text`, as written.
+/// A key that appears twice, or a value that is not one text in double quotes, gives none.
+pub(crate) fn manifest_text(text: &str, package: &manifest::PackageKey) -> Option<String> {
     let header = format!("[{}]", package.table);
     let mut inside = false;
     let mut found = None;
@@ -247,9 +267,6 @@ fn manifest_value(text: &str, package: &manifest::PackageKey) -> Option<String> 
             return None;
         }
         let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
-        if !plain_name(value) {
-            return None;
-        }
         found = Some(value.to_owned());
     }
     found
@@ -424,6 +441,13 @@ fn plan_subject(
         };
         ("{file}", file_arg(relative))
     };
+    // A form with leaveOut runs the selected tests without the packages that cannot reach the
+    // file. Its words come after the form's args.
+    let leave = match (&rule.leave_out, subject) {
+        (Some(leave_out), Subject::File(file)) => super::leave_out::words(top, leave_out, file)?,
+        (Some(_), Subject::Package(_)) => return Err(NO_FORM),
+        (None, _) => Vec::new(),
+    };
     // Keep the matched executable and replace only its trailing arguments. The selected
     // command's own trailing words follow: all of them for a command that stands for the
     // selected command, and the kept ones for a related command.
@@ -465,7 +489,8 @@ fn plan_subject(
         })
         .map_or(Some(None), |plan| plan.map(Some))
         .ok_or(UNSAFE_WORD)?;
-    let by_file = placeholder == "{file}";
+    // A leaveOut form names no file in its command, so it has no file word and no build form.
+    let by_file = placeholder == "{file}" && rule.leave_out.is_none();
     Ok(Planned {
         build: rule.build.clone().filter(|_| by_file),
         file_word: if by_file {
@@ -473,7 +498,8 @@ fn plan_subject(
         } else {
             None
         },
-        command: render(&rule.args, &keep).ok_or(UNSAFE_WORD)?,
+        command: render(&rule.args, &[leave.as_slice(), keep.as_slice()].concat())
+            .ok_or(UNSAFE_WORD)?,
         require_test: rule.require_test,
         same_build,
         recheck: rule.recheck.clone().map(|form| (prefix.clone(), form)),

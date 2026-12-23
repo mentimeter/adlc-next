@@ -453,6 +453,52 @@ fn related_unavailable_vectors_hold() {
     }
 }
 
+#[test]
+fn related_python_vectors_hold() {
+    const FILE: &str = "mutator/related-python.jsonl";
+    for case in adlc_conformance::vectors::load(FILE).unwrap() {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let files = case.value["files"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str().unwrap()))
+            .collect::<Vec<_>>();
+        let (scratch, base) = repo("related-python", &files);
+        let file = case.str("file");
+        let (plans, why) = plans(
+            &scratch.path,
+            Some(&base),
+            manifest::builtin().unwrap(),
+            case.str("selected"),
+            &python_mutants(file),
+        );
+        assert_eq!(
+            plans.get(file).map(|plan| plan.command.as_str()),
+            case.value["command"].as_str(),
+            "{}",
+            case.at()
+        );
+        assert_eq!(why, case.value["reason"].as_str(), "{}", case.at());
+    }
+}
+
+/// Pending mutants of a Python source file at `file`.
+fn python_mutants(file: &str) -> Vec<Mutant> {
+    let mutants = builtin("python")
+        .unwrap()
+        .generate(vec![Input {
+            file: file.into(),
+            bytes: b"def fee(weight: int) -> int:\n    return weight + 1\n".to_vec(),
+            lines: None,
+        }])
+        .unwrap()
+        .mutants;
+    assert!(mutants.iter().any(|m| m.outcome == "pending"), "{file}");
+    mutants
+}
+
 /// Why the mutants of `file` run the selected command, or `None` when `file` has a plan.
 fn why(top: &Path, base: &str, selected: &str, file: &str) -> Option<&'static str> {
     let (plans, why) = plans(

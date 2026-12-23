@@ -421,3 +421,114 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
         }
     }
 }
+
+#[test]
+fn mutation_runs_the_member_tests_and_stops_at_the_first_failed_test() {
+    if skip_without_pytest(
+        "python_step::mutation_runs_the_member_tests_and_stops_at_the_first_failed_test",
+    ) {
+        return;
+    }
+    let s = scenario("pytest-related-mutation", "python3 -m pytest");
+    let result = adlc_packs::mutation::mutate_reply(&serde_json::json!({
+        "repo": s.top,
+        "pack": "python",
+        "testCommand": "python3 -m pytest",
+        "changed": [{"file": "packages/billing/src/billing/invoice.py", "lines": null}],
+    }));
+    // The root package lists billing, so its tests stay. Shipping does not, so its tests are
+    // left out.
+    let related = "python3 -m pytest -v --color=no --override-ini=console_output_style=classic -p no:cacheprovider --ignore=packages/shipping";
+    let mutants = result["mutants"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{result}"));
+    let ran: Vec<_> = mutants
+        .iter()
+        .filter(|m| m["outcome"] == "killed" || m["outcome"] == "survived")
+        .collect();
+    assert!(!ran.is_empty(), "{result}");
+    for m in &ran {
+        assert_eq!(m["command"], related, "{result}");
+        assert_eq!(m["tests"], "related", "{result}");
+    }
+    // A killed mutant stops at the failed line of a billing test that passed in the baseline.
+    let stopped: Vec<&str> = ran.iter().filter_map(|m| m["stoppedAt"].as_str()).collect();
+    assert!(!stopped.is_empty(), "{result}");
+    for line in &stopped {
+        assert!(
+            line.starts_with("packages/billing/tests/test_invoice.py::")
+                || line.starts_with("tests/test_checkout.py::"),
+            "{line}"
+        );
+        assert!(line.ends_with(" FAILED"), "{line}");
+    }
+    assert!(
+        ran.iter()
+            .filter(|m| m["outcome"] == "survived")
+            .all(|m| m.get("stoppedAt").is_none()),
+        "{result}"
+    );
+}
+
+#[test]
+fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
+    if skip_without_pytest(
+        "python_step::related_build_narrows_a_pytest_command_to_the_changed_tests",
+    ) {
+        return;
+    }
+    // The test fails until a file outside the change exists, so the change holds only the test.
+    let test = "from pathlib import Path\n\n\ndef test_refund_is_ready() -> None:\n    assert Path(\".git/refund-ready\").exists()\n";
+    for (command, narrowed) in [
+        (
+            "python3 -m pytest",
+            Some("python3 -m pytest ./packages/billing/tests/test_refund.py"),
+        ),
+        (
+            "python3 -m pytest -q --strict-markers",
+            Some("python3 -m pytest -q --strict-markers ./packages/billing/tests/test_refund.py"),
+        ),
+        // A path or an option that the pack does not list gives no narrowed form, so an
+        // agent picks the tests.
+        ("python3 -m pytest packages", None),
+        ("python3 -m pytest --maxfail=2", None),
+    ] {
+        let s = Scenario::new(&format!("pytest-related-{}", command.len()), true, command);
+        copy_tree(&workspace(), &s.top);
+        std::fs::write(s.top.join(".gitignore"), "/target\n__pycache__/\n.venv/\n").unwrap();
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            serde_json::json!({"test": {"command": command, "selection": "related"}}).to_string(),
+        )
+        .unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join(TEST), test).unwrap();
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{command}");
+        support::commit(&s.top);
+        let mut ctx = s.ctx();
+        let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
+        ctx.frozen_at = Some(frozen_at);
+        std::fs::write(s.top.join(".git/refund-ready"), "").unwrap();
+        let verdict = steps::build(&ctx);
+        let Some(narrowed) = narrowed else {
+            assert!(
+                matches!(&verdict, Verdict::Refused { code, .. } if *code == "related-tests-needed"),
+                "{command}: {verdict:?}"
+            );
+            continue;
+        };
+        assert_eq!(verdict, Verdict::Pass, "{command}");
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let record = steps::statement_related_tests(&s.state, "build", &tree)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{command}: no related record"));
+        assert_eq!(record["source"], "deterministic", "{command}");
+        assert_eq!(record["commands"][0]["command"], narrowed, "{record}");
+        assert_eq!(
+            record["commands"][0]["reason"], "changed tests only",
+            "{record}"
+        );
+        assert_eq!(record["commands"][0]["verified"], true, "{record}");
+    }
+}

@@ -105,10 +105,10 @@ runs:
       run: npm ci --ignore-scripts --no-audit --no-fund
 
     # The Python pack tests run pytest, Ruff and mypy. CI fails a test that skips for a missing
-    # program, so the setup installs them. The Python pack tests run on Linux and macOS only.
-    # The assignment keeps the exit status of the script.
+    # program, so the setup installs them on every system. The assignment keeps the exit status
+    # of the script.
     - name: Install Python fixture tools
-      if: inputs.tests == 'true' && runner.os != 'Windows'
+      if: inputs.tests == 'true'
       shell: bash
       run: |
         bin=$(bash scripts/python-tools.sh "$RUNNER_TEMP/python-tools")

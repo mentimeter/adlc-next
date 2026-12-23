@@ -189,6 +189,7 @@ pub(crate) mod coverage;
 pub use coverage::{Tools as CoverageTools, tools as coverage_tools};
 pub(crate) mod incremental;
 pub(crate) mod kept_switch;
+pub(crate) mod leave_out;
 pub mod lint_worker;
 pub(crate) mod parallel;
 pub mod preview;
@@ -963,19 +964,39 @@ pub(crate) struct BaselineRun<'a> {
     pub run: Option<&'a str>,
 }
 
-/// The failed-test line of the first pack that has one, when each command that can print it
-/// can also run one test alone (contract, "Mutation: stopping at the first failed test"). A
-/// chain of selected commands stops in the part that printed the line, so each part needs
-/// that form.
+/// The failed-test line of `command`, when each command that can print it can also run one
+/// test alone (contract, "Mutation: stopping at the first failed test"). A chain of selected
+/// commands stops in the part that printed the line, so each part needs that form.
 pub(crate) fn stop_at<'a>(packs: &'a [Pack], command: &str) -> Option<&'a manifest::StopAt> {
-    let stop = packs
-        .iter()
-        .find_map(|pack| pack.mutation.stop_at.as_ref())?;
+    let stop = stop_for(packs, command)?;
     let parts = command::chain_parts(command).unwrap_or_else(|| vec![command.to_owned()]);
     parts
         .iter()
         .all(|part| alone_fits(stop, part))
         .then_some(stop)
+}
+
+/// The failed-test line that `command` prints: the line of the first pack whose runner each
+/// part of the command runs, by the words of a related form. Otherwise the line of the first
+/// pack whose line has a prefix. A line without a prefix, such as `<name> FAILED`, is too
+/// plain to read in the output of another runner.
+pub(crate) fn stop_for<'a>(packs: &'a [Pack], command: &str) -> Option<&'a manifest::StopAt> {
+    let parts = command::chain_parts(command).unwrap_or_else(|| vec![command.to_owned()]);
+    packs
+        .iter()
+        .find(|pack| {
+            pack.mutation.stop_at.is_some()
+                && parts.iter().all(|part| related::runs_runner(pack, part))
+        })
+        .or_else(|| {
+            packs.iter().find(|pack| {
+                pack.mutation
+                    .stop_at
+                    .as_ref()
+                    .is_some_and(|stop| !stop.prefix.is_empty())
+            })
+        })
+        .and_then(|pack| pack.mutation.stop_at.as_ref())
 }
 
 /// True when the pack's `alone` words can follow `command`. A command with a `--` word passes
@@ -1110,7 +1131,7 @@ fn baseline_watched(
             }
             let mut message = "The test command fails without mutants.".to_owned();
             // Only named failed tests can point at the new test files.
-            let names = crate::failed_tests::names(&ran.tail);
+            let names = crate::failed_tests::names_of(command, &ran.tail);
             // The implementation is the one that build checked, so a failure only in tests
             // that the run did not write, change or freeze is outside the change.
             let outside = run.is_some_and(|run| {

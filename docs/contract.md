@@ -3969,8 +3969,9 @@ A failed test command in any step keeps its failed tests, so nobody has to run a
   40 lines and 4096 bytes. Each save replaces the record.
 - `build`, the build checks of `static-checks`, the quick test rerun after a review fix and the mutation baseline write
   it. A test command that the core stopped at its time limit is not in it.
-- The failed tests are the names on the failed-test lines of a built-in pack's `mutation.stopAt`, such as
-  `test <name> ... FAILED`, each once, at most 200 per command. A name with a backtick or a control character is left
+- The failed tests are the names on the failed-test lines of the command, such as `test <name> ... FAILED`, each
+  once, at most 200 per command. The line is the `mutation.stopAt` of the pack that "Mutation: stopping at the first
+  failed test" picks for the command. Output without a command, such as a CI log, reads only lines with a prefix. A name with a backtick or a control character is left
   out. Output with no such line names no test, and the refusal says so.
 - The refusal names the failed tests of each command and the record.
 - At the mutation baseline, when no failed test is a test of the run, the next action says that the failure is
@@ -5216,7 +5217,22 @@ A mutant is killed as soon as one test fails, so a mutant run can stop there. A 
 | `passed` | ` ... ok` | Ends the line of a passed test |
 | `alone` | `-- --exact {test}` | Added to the test command, runs the named test alone |
 
-The text between the prefix and the suffix is the test's name. These rules keep the verdict as strict:
+The Python pack uses the lines of `pytest -v` in its classic style. Its related form asks for them ("Mutation: related
+tests"):
+
+| Field | Python value | Meaning |
+|---|---|---|
+| `prefix` | empty | A line starts with the test's node id, such as `tests/test_cart.py::test_total[2-3]` |
+| `suffix` | ` FAILED` | Ends the line of a failed test |
+| `passed` | ` PASSED` | Ends the line of a passed test |
+| `alone` | `{test}` | Added to the test command, runs the node id alone |
+
+The text between the prefix and the suffix is the test's name. A command uses the line of the first pack whose runner
+it runs: each part of the command holds the `endsWith` words of one of the pack's related forms. Otherwise it uses the
+line of the first pack whose line has a prefix, such as libtest's line for a script. A line without a prefix is too
+plain to read in the output of another runner ([`stop_for`](../crates/adlc-packs/src/mutation.rs)).
+
+These rules keep the verdict as strict:
 
 - Each baseline of a command keeps the names of its passed tests, under the cache key. The selected baseline saves them
   in `passedTests`, and each related baseline in its record.
@@ -5632,6 +5648,48 @@ The roots check also makes sure that the selected command tests the package itse
 `sameBuild: false` with the baseline and the mutant runs the selected command. The core runs each selected form once per
 call, for all packages.
 
+The Python pack names related tests when the selected test command is `pytest`, with optional variable assignments
+before it. The words before `pytest` must be nothing or one of the pack's `mutation.relatedPrefixes`, such as
+`python3 -m` or `uv run --locked`. The program can be a path, such as `.venv/bin/pytest`. Only `-q`, `--quiet`, `-x`,
+`--exitfirst`, `--strict-markers` and `--strict-config` may follow `pytest`. Any other word, such as a test path, runs
+the selected command.
+
+The related command is the selected command without the tests of each workspace package that cannot reach the
+mutated file ([`leave_out.rs`](../crates/adlc-packs/src/mutation/leave_out.rs)). So it never runs a test that the
+selected command does not run:
+
+- A package is a folder with a `pyproject.toml` file that Git tracks, or that is new and not ignored. Its name is the
+  `name = "<name>"` line of the `[project]` table.
+- The package of the mutated file is the nearest `pyproject.toml` above it, read as for the Rust pack. Its name has
+  only ASCII letters, digits, `-` and `_`.
+- A package can reach the file when it is that package, or when its manifest lists a package that can reach the file.
+  The lists are `dependencies` in `[project]`, and each array of `[project.optional-dependencies]` and
+  `[dependency-groups]`. Each text of a list starts with a package name. Names match without case, and `-`, `_` and
+  `.` count as the same.
+- A package whose manifest the core cannot read, or whose list has another form, such as a text that is not in an
+  array, can reach the file.
+- The related command adds `-v --color=no --override-ini=console_output_style=classic -p no:cacheprovider` after
+  `pytest`, so each test prints its line, and `--ignore=<folder>` for each folder of a package that cannot reach the
+  file. The top folder, and a folder that holds a package that can reach the file, are never left out. The kept options
+  follow at the end.
+
+For example, a mutant in `packages/billing` of a workspace whose root package lists `billing` runs
+`uv run --locked pytest -v --color=no --override-ini=console_output_style=classic -p no:cacheprovider
+--ignore=packages/shipping`. The root tests run, because the root package lists `billing`.
+
+A test can import a package that its own package does not list, through the shared environment or a path setting.
+Such a test can be left out. Then fewer tests run, which can only add survivors, never a false kill. The mutant runs
+the selected command in these cases:
+
+- No folder can be left out.
+- The file has no package, or the package has no plain name.
+- Git cannot list the files, or the repository has more than 512 `pyproject.toml` files.
+
+The cases are in [`related-python.jsonl`](../conformance/vectors/mutator/related-python.jsonl), checked by
+`related_python_vectors_hold` in [`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs).
+`mutation_runs_the_member_tests_and_stops_at_the_first_failed_test` in
+[`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) runs it with pytest.
+
 Other packs run the selected command.
 
 Before any mutant uses a related command, that command runs once on the unmutated tree, under the same deadline. It must
@@ -5662,7 +5720,7 @@ order:
 | `the test command does not end in a runner form that the pack knows` | No form matches the selected command, or a word around the runner is not one that the form allows. |
 | `a word of the test command cannot be passed on as one plain word` | A word of the related command would need quotes. |
 | `the file is not inside the folder that the test command names` | The folder checks fail. |
-| `the core cannot read the package name of the file` | The Rust pack finds no single plain package name. |
+| `the core cannot read the package name of the file` | The Rust or Python pack finds no single plain package name. |
 | `the package manager does not pass arguments through to the script` | The selected command has words after the script name, or the manager cannot take them. |
 | `the package script is not the same at the run base and in the working tree` | The script changed, or one side lacks it. |
 | `the package script is not plain words` | The script's text fails the plain-words rule. |
@@ -5672,7 +5730,7 @@ order:
 | ``the package manager has no `exec` form that runs in the script's folder`` | For example `yarn --cwd <dir> test` or `npm --prefix <dir> test`. |
 | ``the pack does not allow the `exec` form of the package manager`` | The `exec` words are not one of the pack's `mutation.relatedPrefixes`. |
 | `the one-off reply has no run base to check the package script` | The one-off mutation reply runs a script. |
-| `the package listings name no smaller set of tests than the selected command` | A Rust listing fails, the related command would run every tested package, or a package of the related command builds a program. |
+| `the package listings name no smaller set of tests than the selected command` | A Rust listing fails, the related command would run every tested package, or a package of the related command builds a program. For Python, no folder can be left out, or Git cannot list the manifests. |
 | `the related command builds other features than the selected command` | A same-build check fails. |
 | `the related baseline did not pass or found no test` | The related baseline fails or finds no test. |
 | `no time was left for the related baseline` | The deadline came before the related baseline. |
@@ -6444,7 +6502,7 @@ tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs
 `a_kept_chain_saves_the_killing_test_with_its_own_command` and
 `a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time` pin the killing test.
 
-Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
+Packs are data. The TypeScript, Rust and Python forms live in each pack's `pack.json`:
 
 - `mutation.related`, with `endsWith`, `args` and `requireTest`. In `args`, `{file}` stands for the mutated file as one
   word.
@@ -6455,7 +6513,8 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   contain the form's placeholder once.
 - `mutation.related[].options`, with optional `keep`, `select` and `selectAll` word lists. They name the words that may
   follow `endsWith` in the selected command. `keep` words stay on the related command. Each `select` word takes a package
-  name as the next word. Only a form with `package` has `options`. Without `options`, no word may follow `endsWith`.
+  name as the next word. Only a form with `package` or `leaveOut` has `options`, and a form with `leaveOut` has only
+  `keep`. Without `options`, no word may follow `endsWith`.
 - `mutation.related[].scriptOptions`, a word list for a form without `package`. It names the words that may follow
   `endsWith` in the text of a package script that the selected command runs. Each word starts with `-` and is not `--`.
 - `mutation.related[].dependents`, with `roots`, `args` and `each` word lists. `roots` lists the tested packages. `args`
@@ -6467,6 +6526,12 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   optional `buildFiles` list holds globs of the files that can change how the packages build, such as `**/Cargo.toml`.
   Each glob is relative to the repository root, with `/`. A form without the list selects no package command for a
   change to a file that is not a source file of the pack ("Rust changes").
+- `mutation.related[].leaveOut`, with `package`, `dependencies` and `each`. See the Python pack in "Mutation: related
+  tests". `package` has `manifest`, `table` and `key`, as for a form with `package`. `dependencies` lists at least one
+  place with a `table`, such as `project.optional-dependencies`, and an optional `key`. Each part of a table name is a
+  plain name. Without `key`, each array of the table counts. `each` holds `{dir}` once. A form with `leaveOut` has no
+  `package`, no placeholder in `args`, and no `dependents`, `sameBuild`, `recheck`, `scriptOptions`, `coverage`,
+  `switch` or `build`.
 - `mutation.related[].build`, for a form without `package`. `args` holds the words after the runner that run the
   tests related to changed files, with `{files}` once, as its own word, for the files. The optional `buildFiles` list
   holds globs of the files that a related run cannot trace, relative to the repository root, with `/`. See "Related
@@ -6504,7 +6569,8 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder. Or it can contain `{workspace}` once instead, as the third word right after `workspace`, to bind a Yarn
   workspace name. The core accepts a `{workspace}` prefix only for `yarn`.
-- `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
+- `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. The prefix can be empty. `alone` contains `{test}`
+  once, as its own word.
 - `mutation.addedTestNames`,
 - `mutation.addedTestForbiddenDirs`,
 - `mutation.styleOnly`, a boolean. `true` skips the pack's style-only mutants (see "Mutation: style-only mutants").
@@ -26136,6 +26202,7 @@ A pack names its runners in `test.runners` of the manifest. The shipped TypeScri
 | `results` | The format of the results file. The core reads `jest-json` and `junit-file`. |
 | `files` | The test files of test-first that the runner must report. |
 | `failureSummary` | Optional. `pytest`: the core reads the failed tests from the output at `test-first` (§6, "`test-first`: pytest outcomes"). |
+| `narrowOptions` | Optional. The options with which the core narrows the command to test files ("Supported narrowing"). Each starts with `-` and sets no option of `refuseArgs`. |
 
 The shipped Python pack names one form:
 
@@ -26149,7 +26216,8 @@ The shipped Python pack names one form:
       "refuseArgs": ["--junitxml", "--junit-xml", "--rootdir", "-c", "--config-file"],
       "results": "junit-file",
       "failureSummary": "pytest",
-      "files": ["**/test_*.py", "**/*_test.py"]
+      "files": ["**/test_*.py", "**/*_test.py"],
+      "narrowOptions": ["-q", "--quiet", "-v", "--verbose", "-x", "--exitfirst", "--strict-markers", "--strict-config"]
     }
   ]
 }
@@ -27285,6 +27353,7 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 | Rails | `rails test` or `bin/rails test`, directly or through `bundle exec` | The changed test files |
 | Minitest | `ruby -Itest test/<name>_test.rb` | One command for each file under `test/` that ends in `_test.rb` |
 | Playwright | `playwright test` with known options, directly or through `npx`, `pnpm exec`, `bunx --no-install` or `npm exec --no --`, on Unix | One regular expression for each file that matches its absolute path from start to end |
+| A runner form with `narrowOptions` ("Runner results at `build`"), such as `pytest` | The form's words, directly or after a prefix of the pack without a folder, then only options of `narrowOptions` | The changed test files, each as `./<path>`, when each is a test file of the form |
 
 A command with an option that the pack does not know gets no narrowing. A narrowed command proves nothing by its
 form: Playwright can still run the tests of dependency projects, and nextest can still build other binaries.
@@ -27324,7 +27393,9 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 `tests_that_build_a_path_at_run_time_reach_the_changed_file`, `the_scan_names_the_tests_that_no_command_runs` and
 `a_gap_record_reads_back_only_in_its_own_shape` in [`related_reach.rs`](../crates/adlc-packs/src/related_reach.rs) and
 `build_selects_the_packages_of_rust_changes_or_asks_an_agent` in
-[`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs).
+[`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs). The pytest row is pinned
+by `related_build_narrows_a_pytest_command_to_the_changed_tests` in
+[`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs).
 
 #### One selection per tree
 

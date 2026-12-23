@@ -4825,6 +4825,8 @@ fn mark_related_verified(
                         .is_some_and(|commands| commands == [command.command.clone()])
                     || crate::related_runners::with_test_files_in(ctx.top, base, &files).as_deref()
                         == Some(&command.command)
+                    || crate::test_runner::with_test_files(base, &files).as_deref()
+                        == Some(&command.command)
                     || crate::related_runners::with_minitest_files(base, &files)
                         .is_some_and(|commands| commands == [command.command.clone()])
             });
@@ -4994,6 +4996,7 @@ pub(crate) fn narrowed_for(top: &Path, base: &str, covered: &[String]) -> Option
     crate::test_targets::cargo_test_targets(top, base, &paths)
         .or_else(|| crate::test_targets::js_test_targets(top, base, &paths))
         .or_else(|| crate::related_runners::with_test_files_in(top, base, covered))
+        .or_else(|| crate::test_runner::with_test_files(base, covered))
         .or_else(|| {
             crate::related_cargo::nextest_targets(top, base, covered)
                 .or_else(|| crate::related_runners::with_minitest_files(base, covered))

@@ -102,6 +102,7 @@ impl Recheck {
             .clone();
         pack.syntax_check = Some("git diff --no-index --quiet -- .git/green .git/green".into());
         pack.mutation.related = vec![RelatedForm {
+            leave_out: None,
             build: None,
             switch: None,
             ends_with: vec!["helper".into(), "run".into()],

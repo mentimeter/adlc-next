@@ -15,7 +15,7 @@ Python run.
 | Test runner | pytest. A unittest suite runs through pytest. |
 | Environment | The project's own environment: `uv`, Poetry, PDM or an activated virtual environment. |
 | Layouts | One project, a `src/` layout, nested packages and a `uv` workspace with several members. |
-| Platforms | Linux. The macOS suite runs on request. Windows is not tested. |
+| Platforms | Linux. The Python tests also run on macOS and Windows on request. See [test it](#test-it). |
 
 ## Set up a repository
 
@@ -189,7 +189,27 @@ tests or test support.
 
 - The core reads the last line of pytest, such as `1 failed, 2 passed in 0.12s`. Keep it: a wrapper that prints more
   lines after pytest makes the core fall back to the syntax check.
-- Mutation runs the configured test command, with its scopes. It does not select tests for Python.
+
+### Related tests and the early stop
+
+Mutation runs a smaller pytest command for each mutated file, when the selected command is a plain pytest command
+([contract](../../docs/contract.md#mutation-related-tests)). `relatedPrefixes` and `related` in
+[`pack.json`](pack.json) hold the form.
+
+- The command is the selected pytest command with `-v --color=no --override-ini=console_output_style=classic -p
+  no:cacheprovider`. pytest then prints one line for each test, such as `tests/test_refund.py::test_refund PASSED`.
+- In a workspace, the command adds `--ignore=<folder>` for each member that cannot reach the mutated file. A member
+  reaches it when it is the file's own member, or when its `pyproject.toml` lists that member, also through other
+  members. The core reads `[project] dependencies`, `[project.optional-dependencies]` and `[dependency-groups]`.
+- A member whose lists the core cannot read counts as one that reaches the file. The top folder is never left out.
+- The selected command may keep `-q`, `-x` and the strict options after `pytest`. Any other word, such as a path or
+  `-k`, gives no related command, and mutation runs the selected command.
+- The run stops at the first `FAILED` line (`mutation.stopAt`). The core then runs that test alone to prove the kill
+  ([contract](../../docs/contract.md#mutation-stopping-at-the-first-failed-test)).
+- `-q` hides the test lines, so a command with `-q` runs to the end, without the early stop.
+
+A member that imports another member without listing it in its `pyproject.toml` does not count as one that reaches the
+file. Its tests then do not run on the mutant, and the mutant can survive. List every member that a member imports.
 
 ### Syntax check
 
@@ -244,9 +264,16 @@ To update the grammar:
 ## What the pack does not do yet
 
 - **Ruff and mypy only.** Other tools, such as Black, Flake8 or Pyright, need a `repositoryChecks` entry
-  ([contract 11.1](../../docs/contract.md#repository-checks)). The Python checks do not run at `test-first`.
-- **Classic mutation only.** Mutation runs the whole configured test command on each mutant. It does not select
-  related tests, stop at the first failed test or use parallel workers for Python.
+  ([contract 11.1](../../docs/contract.md#repository-checks)).
+- **No pack checks at `test-first`.** The pack's Ruff and mypy checks run at `static-checks`. To check the new test
+  files at `test-first`, add a repository check with `"kind": "lint"`
+  ([contract](../../docs/contract.md#test-first-static-checks)).
+- **No switched build or parallel workers.** Mutation runs one mutant at a time, with the related command or the
+  selected command.
+- **No related form at `build`.** pytest cannot list the tests that a changed source file reaches. With
+  `test.selection: "related"`, `build` narrows a pytest command to the changed test files only, such as
+  `python3 -m pytest ./tests/test_refund.py` ([contract](../../docs/contract.md#related-test-selection)). A change to
+  code runs the whole command.
 - **pytest only.** Another runner, such as `python -m unittest`, keeps the exit code at `build`, and `test-first` does
   not read its output.
 - **Bytecode caches.** pytest writes `__pycache__/` folders when it runs the tests. Ignore them in `.gitignore`, or set
@@ -272,6 +299,10 @@ CI uses into a new virtual environment. Then run:
 ```sh
 cargo nextest run -p adlc-packs --test it python
 ```
+
+On a pull request, the `ci:mac` and `ci:windows` labels run the Python tests on macOS and on Windows, as the
+`on request / python` jobs of [`platforms.yml`](../../.github/workflows/platforms.yml). A manual run of that workflow
+runs them too. Pull request CI runs Linux only.
 
 The mutation vectors are in [`python-test-repo.jsonl`](../../conformance/vectors/mutator/python-test-repo.jsonl). In
 the test repository, run:

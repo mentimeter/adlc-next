@@ -446,6 +446,19 @@ fn a_manifest_with_a_broken_runner_form_is_refused() {
             &|r| r["forms"][0]["refuseArgs"] = serde_json::json!(["--a\n"]),
             "must list literal words",
         ),
+        (
+            "a narrow option that is no option",
+            &|r| r["forms"][0]["narrowOptions"] = serde_json::json!(["tests"]),
+            "narrowOptions must list options",
+        ),
+        (
+            "a narrow option that sets a refused option",
+            &|r| {
+                r["forms"][0]["refuseArgs"] = serde_json::json!(["--reporter"]);
+                r["forms"][0]["narrowOptions"] = serde_json::json!(["--reporter=dot"]);
+            },
+            "narrowOptions must list options",
+        ),
     ] {
         let error = with(edit).unwrap_err();
         assert!(error.message.contains(reason), "{label}: {}", error.message);
