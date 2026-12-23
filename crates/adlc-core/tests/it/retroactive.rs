@@ -34,10 +34,20 @@ impl Fixture {
     }
 
     fn with_config(label: &str, message: &str, config: &str) -> Self {
+        Self::with_base_files(label, message, config, &[])
+    }
+
+    /// [`Fixture::with_config`], with more files in the base commit, such as a pack.
+    fn with_base_files(label: &str, message: &str, config: &str, files: &[(&str, &str)]) -> Self {
         let scratch = support::scratch_repo(label);
         let repo = scratch.path.clone();
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(repo.join(".adlc/config.json"), config).unwrap();
+        for (path, text) in files {
+            let path = repo.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-m", "Base"]);
         let base = git(&repo, &["rev-parse", "HEAD"]);
@@ -1177,6 +1187,74 @@ fn approval_prompt_shows_owner_and_intent_source() {
     .unwrap();
     assert_eq!(ticket["retroactive"]["head"], f.head);
     assert!(ticket["retroactive"].get("tree").is_none());
+}
+
+#[test]
+fn a_practice_signal_with_a_measure_keeps_its_pack_fields_out_of_the_retroactive_ticket() {
+    // mm-js#43060: a retroactive `done` at `plan` copied `measure` and `static_only` from
+    // signals.json into ticket.json, and the ticket schema then refused the core's own file.
+    let mut f = Fixture::with_base_files(
+        "existing-practice-measure",
+        "Add CSV export for invoices",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},
+            "packs":{"use":["accessibility"],"external":[{"id":"sample","path":"tools/sample-pack"}]}}"#,
+        &[
+            (
+                "tools/sample-pack/pack.json",
+                r#"{"schema": "adlc.external-pack/2", "id": "sample", "version": "0.1.0",
+                    "prose": {"planner": "planner.md"},
+                    "practices": [{
+                      "id": "proof",
+                      "when": {"paths": ["README.md"]},
+                      "measure": {
+                        "at": "static-checks",
+                        "command": ["sh", "tools/measure.sh"],
+                        "targets": [{"paths": ["README.md"], "run": ["area:a"]}],
+                        "groupBy": ["k"],
+                        "thresholds": {"existing": {"maxDropPoints": 5}},
+                        "timeoutSeconds": 60
+                      }
+                    }]}"#,
+            ),
+            (
+                "tools/sample-pack/planner.md",
+                "# Sample\n\n## Notes\n\nA synthetic pack.\n",
+            ),
+            ("tools/measure.sh", "exit 0\n"),
+        ],
+    );
+    let run = f.start();
+    let reply = f.ask("done", json!({}));
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    f.write_plan(&run);
+    let reply = f.done_plan();
+    assert_eq!(reply["step"], "questions", "{reply}");
+    let raised: Value =
+        serde_json::from_slice(&std::fs::read(f.dir(&run).join("signals.json")).unwrap()).unwrap();
+    let practice = raised["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|signal| signal["id"] == "repository/sample/proof")
+        .unwrap_or_else(|| panic!("the practice signal is not raised: {raised}"));
+    assert_eq!(practice["measure"], true, "{raised}");
+    let ticket: Value = serde_json::from_slice(
+        &std::fs::read(f.repo.join(format!(
+            ".adlc/changes/{}/ticket.json",
+            adlc_evidence::run_folder::name(&run, None)
+        )))
+        .unwrap(),
+    )
+    .unwrap();
+    let signal = ticket["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|signal| signal["id"] == "repository/sample/proof")
+        .unwrap_or_else(|| panic!("the ticket lacks the practice signal: {ticket}"));
+    for field in ["measure", "static_only", "plan"] {
+        assert!(signal.get(field).is_none(), "{field}: {ticket}");
+    }
 }
 
 #[test]
