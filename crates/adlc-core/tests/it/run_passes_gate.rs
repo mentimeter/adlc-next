@@ -5446,6 +5446,31 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_ru
         let build = latest(&run, "build");
         assert_eq!(build.predicate.result, StepResult::Pass, "{mode}");
         assert!(adlc_evidence::built_with_base_failures(&build), "{mode}");
+        // The run record lists the failure in `unrelatedTests`, and the log has its event.
+        let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
+        let record = adlc_core::run_record::build(&state);
+        let unrelated = record["unrelatedTests"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(unrelated.len(), 1, "{mode}: {record}");
+        assert_eq!(unrelated[0]["step"], "build", "{mode}: {record}");
+        assert_eq!(
+            unrelated[0]["tree"], build.subject[0].digest.git_tree,
+            "{mode}: {record}"
+        );
+        assert!(
+            unrelated[0]["failed"][0]
+                .as_str()
+                .is_some_and(|name| name.starts_with("red_on_base in ")),
+            "{mode}: {record}"
+        );
+        let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+        assert_eq!(
+            log.matches("\"event\":\"unrelated-failure\"").count(),
+            1,
+            "{mode}: {log}"
+        );
         assert_eq!(
             run.call(&["status"])["flail"]["count"],
             0,
@@ -5500,6 +5525,91 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_ru
             "{mode}: {text}"
         );
     }
+}
+
+/// A test outside the change that fails once and passes on one rerun of its file is a flaky
+/// pass: `build` passes with its `flaky-test` evidence, the run asks nothing, and the run record
+/// lists it in `flakyTests` with its log event (contract §7.2, "Tests outside the change").
+#[cfg(unix)]
+#[test]
+fn a_flaky_test_outside_the_change_passes_build_and_is_in_the_run_record() {
+    if fixture::isolated(
+        "run_passes_gate::a_flaky_test_outside_the_change_passes_build_and_is_in_the_run_record",
+    ) {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline --no-fail-fast"}),
+        Run::default_static_checks(),
+        |repo| {
+            // The test fails once after the run arms it, then passes.
+            repo.commit(
+                "tests/flips.rs",
+                "#[test]\nfn flips_once() {\n    let armed = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/target/flips-armed\");\n    if std::fs::remove_file(armed).is_ok() {\n        panic!(\"synthetic flaky failure\");\n    }\n}\n",
+            );
+        },
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    std::fs::create_dir_all(run.repo.0.join("target")).unwrap();
+    std::fs::write(run.repo.0.join("target/flips-armed"), "").unwrap();
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    assert!(
+        packet["notice"]
+            .as_str()
+            .is_some_and(|notice| notice.contains("records a flaky pass")),
+        "{packet}"
+    );
+    let build = run
+        .chain()
+        .into_iter()
+        .rfind(|(_, statement)| statement.predicate.step == "build")
+        .unwrap()
+        .1;
+    assert_eq!(build.predicate.result, StepResult::Pass);
+    assert!(
+        build
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == adlc_evidence::FLAKY_EVIDENCE),
+        "{build:?}"
+    );
+    let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
+    let record = adlc_core::run_record::build(&state);
+    let flaky = record["flakyTests"].as_array().cloned().unwrap_or_default();
+    assert_eq!(flaky.len(), 1, "{record}");
+    assert_eq!(flaky[0]["step"], "build", "{record}");
+    assert_eq!(
+        flaky[0]["tree"], build.subject[0].digest.git_tree,
+        "{record}"
+    );
+    assert_eq!(
+        flaky[0]["command"], "cargo test --offline --no-fail-fast",
+        "{record}"
+    );
+    assert!(
+        flaky[0]["rerun"]
+            .as_str()
+            .is_some_and(|rerun| rerun.contains("--test flips")),
+        "{record}"
+    );
+    assert!(record.get("unrelatedTests").is_none(), "{record}");
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    assert_eq!(log.matches("\"event\":\"flaky-pass\"").count(), 1, "{log}");
+    assert_eq!(
+        run.call(&["status"])["flail"]["count"],
+        0,
+        "no try is spent"
+    );
 }
 
 /// A `build` failure that the agent cannot fix within its automatic rounds asks the owner

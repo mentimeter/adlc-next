@@ -34,6 +34,8 @@ fn run_record_vectors_pass() {
             "asked": case.value.get("asked").cloned().unwrap_or(json!({})),
             "followUps": case.value.get("followUps").cloned().unwrap_or(json!([])),
             "relatedTests": case.value.get("relatedTests").cloned().unwrap_or(json!({})),
+            "flakyTests": case.value.get("flakyTests").cloned().unwrap_or(json!({})),
+            "unrelatedTests": case.value.get("unrelatedTests").cloned().unwrap_or(json!({})),
             "stats": case.value.get("stats"),
             "reviewLevel": case.value.get("reviewLevel"),
             "runFiles": case.value.get("runFiles").cloned().unwrap_or(json!({})),
@@ -61,6 +63,16 @@ fn run_record_vectors_pass() {
                 record["relatedTests"]
             ));
         }
+        // `flakyTests` and `unrelatedTests` are in the record exactly when the vector expects
+        // them.
+        for (key, expect) in [
+            ("flakyTests", "expectFlakyTests"),
+            ("unrelatedTests", "expectUnrelatedTests"),
+        ] {
+            if record.get(key) != case.value.get(expect) {
+                failures.push(format!("{}: got {key} {}", case.at(), record[key]));
+            }
+        }
         // `stats` is in the record exactly when the run state holds it.
         if record.get("stats") != case.value.get("stats") {
             failures.push(format!("{}: got stats {}", case.at(), record["stats"]));
@@ -86,6 +98,8 @@ fn run_record_vectors_pass() {
             != (case.value["expect"] != json!([])
                 || case.value.get("expectFollowUps").is_some()
                 || case.value.get("expectRelatedTests").is_some()
+                || case.value.get("expectFlakyTests").is_some()
+                || case.value.get("expectUnrelatedTests").is_some()
                 || case.value.get("stats").is_some())
         {
             failures.push(format!("{}: has_entries differs", case.at()));

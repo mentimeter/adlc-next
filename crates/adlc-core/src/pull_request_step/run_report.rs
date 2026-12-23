@@ -83,6 +83,9 @@ pub(crate) struct Report {
     /// The tool-owned folders that the run's clean checks dropped (contract §9.2, "Folders
     /// that tools own").
     pub tool_owned: Vec<String>,
+    /// The flaky passes and the failures that fail the same way on the run base, one line each
+    /// (contract §7.2, "Tests outside the change").
+    pub tests_outside_change: Vec<String>,
 }
 
 /// How a question got its answer.
@@ -206,6 +209,9 @@ pub(crate) fn keep_settings_that_added_work(stats: &mut Value, tour: bool) {
 }
 
 /// The note on the page when the machine was under heavy load during the run.
+/// The note of the "Tests outside the change" section.
+const TESTS_OUTSIDE_CHANGE: &str = "These tests failed outside the change. The build passed: each one passed on one rerun, or fails the same way on the run base. The run spent no try on them.";
+
 pub(crate) const HEAVY_LOAD: &str =
     "⚠️ The machine was under heavy load during this run. Timings may be slower than usual.";
 
@@ -373,6 +379,14 @@ impl Report {
                 .and_then(|state| state.named_issue.clone())
                 .map(|issue| (issue.reference, issue.url)),
             questions: state.as_ref().map(questions).unwrap_or_default(),
+            tests_outside_change: state
+                .as_ref()
+                .map(|state| {
+                    let mut lines = crate::run_record::flaky_lines(state);
+                    lines.extend(crate::run_record::unrelated_lines(state));
+                    lines
+                })
+                .unwrap_or_default(),
             overrides: state.map(|state| state.overrides).unwrap_or_default(),
             ..Self::default()
         };
@@ -703,6 +717,18 @@ impl Report {
                 );
             }
             out.push_str("</section>");
+        }
+        if !self.tests_outside_change.is_empty() {
+            let _ = write!(
+                out,
+                "<section class=\"warning\"><h2>⚠️ Tests outside the change ({})</h2><p class=\"muted\">{}</p><ul>",
+                number(self.tests_outside_change.len() as u64),
+                e(TESTS_OUTSIDE_CHANGE)
+            );
+            for line in &self.tests_outside_change {
+                let _ = write!(out, "<li>{}</li>", super::report_markdown::inline(&e(line)));
+            }
+            out.push_str("</ul></section>");
         }
         if !self.tool_owned.is_empty() {
             let _ = write!(
@@ -1398,9 +1424,16 @@ mod tests {
                 }],
             }),
             tool_owned: vec![".husky/_/".into(), format!("{hostile}/")],
+            tests_outside_change: vec![format!("⚠️ Flaky pass at `build`: `{hostile}` failed.")],
             ..Report::default()
         };
         let html = report.render();
+        // The tests outside the change show in the summary as a warning, escaped.
+        assert!(
+            html.contains("<h2>⚠️ Tests outside the change (1)</h2>")
+                && html.contains("<code>&lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp;</code> failed.</li>"),
+            "{html}"
+        );
         assert!(!html.contains("ABC-12"), "the title has no handle");
         // The tool-owned folders show in the summary, escaped.
         assert!(

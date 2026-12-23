@@ -1297,6 +1297,56 @@ pub struct Recorded {
     pub related_tests: Option<Value>,
     /// HEAD is clean, but it does not match the reviewed snapshot tree.
     pub review_pending: bool,
+    /// The flaky passes of this statement, one entry for each rerun (contract §7.2, "Tests
+    /// outside the change").
+    pub flaky_tests: Vec<Value>,
+    /// The failures of this `build` statement that fail the same way on the run base, one
+    /// entry for each command.
+    pub unrelated_tests: Vec<Value>,
+}
+
+/// The run record entry of each rerun of a flaky pass at `step` on `tree`.
+fn flaky_entries(step: &str, tree: &str, record: &adlc_evidence::FlakyEvidence) -> Vec<Value> {
+    record
+        .reruns
+        .iter()
+        .map(|rerun| {
+            serde_json::json!({
+                "step": step,
+                "tree": tree,
+                "command": rerun.command,
+                "failed": rerun.failed,
+                "rerun": rerun.rerun,
+            })
+        })
+        .collect()
+}
+
+/// The run record entry of each command of a `build` that failed only in tests that fail the
+/// same way on the run base. A `mutation` record has none: it is no pass.
+fn unrelated_entries(record: &adlc_evidence::BaseFailures) -> Vec<Value> {
+    if record.step != "build" {
+        return Vec::new();
+    }
+    record
+        .commands
+        .iter()
+        .map(|command| {
+            let failed: Vec<String> = command
+                .tests
+                .iter()
+                .map(|test| format!("{} in {}", test.name, test.target))
+                .collect();
+            serde_json::json!({
+                "step": record.step,
+                "tree": record.tree,
+                "command": command.command,
+                "failed": failed,
+                "rerun": command.command,
+                "base": record.base,
+            })
+        })
+        .collect()
 }
 
 fn record_replaced_checks(
@@ -1587,12 +1637,12 @@ fn record_flaky(
     tree: &str,
     evidence: &mut Vec<adlc_evidence::EvidenceRef>,
     notices: &mut Vec<String>,
-) -> Result<(), Refusal> {
+) -> Result<Vec<Value>, Refusal> {
     let Some(bytes) =
         adlc_packs::steps::statement_flaky(&state::run_dir(&repo.common_dir, &st.run), step, tree)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?
     else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     evidence.push(structured_evidence(
         &repo.top,
@@ -1611,7 +1661,7 @@ fn record_flaky(
         "Step `{step}` passed only when the core reran the failed test files {} once. The run records a flaky pass; the `tests` reviewer and the gate comment name it. Fix the flaky test in a separate change.",
         failed.join(", ")
     ));
-    Ok(())
+    Ok(flaky_entries(step, tree, &record))
 }
 
 /// Record the frozen test files that this step's tests did not prove to run, so the pass on
@@ -2183,6 +2233,7 @@ fn record_inner(
         )?);
         notices.push(on_base_notice(step, record));
     }
+    let unrelated_tests = on_base.as_ref().map(unrelated_entries).unwrap_or_default();
     if let Some(record) = continued {
         let bytes = serde_json::to_vec(record).map_err(|error| {
             Refusal::new(
@@ -2350,6 +2401,7 @@ fn record_inner(
         record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
     }
     let mut related_tests = None;
+    let mut flaky_tests = Vec::new();
     if matches!(step, "build" | "static-checks") {
         related_tests = record_related_tests(
             repo,
@@ -2359,7 +2411,7 @@ fn record_inner(
             &mut evidence,
             &mut notices,
         )?;
-        record_flaky(
+        flaky_tests = record_flaky(
             repo,
             st,
             step,
@@ -2438,6 +2490,8 @@ fn record_inner(
             notice,
             related_tests,
             review_pending,
+            flaky_tests,
+            unrelated_tests,
         });
     }
     if let Some(mutation) = mutation {
@@ -2483,6 +2537,8 @@ fn record_inner(
         notice,
         related_tests,
         review_pending,
+        flaky_tests,
+        unrelated_tests,
     })
 }
 

@@ -15113,13 +15113,15 @@ words (§7.1):
 #### The run record
 
 The **run record** is `.adlc/changes/<run>/run-record.json`. It holds what a clone without the run folder needs to
-know about a run. Only the core writes it, from run state and the run folder. It has six parts:
+know about a run. Only the core writes it, from run state and the run folder. It has eight parts:
 
 | Key | Holds |
 |---|---|
 | `decisions` | The answers, approvals, handovers, stops, resumptions, moves onto a newer base and re-pins of the run |
 | `followUps` | The review findings that the run does not fix |
 | `relatedTests` | The related-test plans that the run's checks ran (§11.1, "Related test selection"), and the step-tests records of the later steps that reused a plan (§11.1, "One selection per tree") |
+| `flakyTests` | The flaky passes of the run's checks |
+| `unrelatedTests` | The failures of passing builds that fail the same way on the run base |
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
 | `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
@@ -15130,7 +15132,8 @@ know about a run. Only the core writes it, from run state and the run folder. It
 
 The record is a JSON object `{"schema":"adlc.run-record/1","run":"<run>","decisions":[…]}`, with `followUps` when
 the run has findings that it does not fix (see "Follow-ups in the record"), `relatedTests` when a check ran a
-related-test plan (see "Related tests in the record"), `runFiles` once a record commit folds run
+related-test plan (see "Related tests in the record"), `flakyTests` and `unrelatedTests` when a check passed with
+tests that failed outside the change (see "Tests outside the change"), `runFiles` once a record commit folds run
 files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), and `reviewLevel` once a review
 check passed while the run was `light` (see "Review level in the record"). It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
@@ -15197,6 +15200,33 @@ Related tests in the record:
   `run-record.related-tests-keep-each-check-in-position-order` and `run-record.empty-related-tests-are-omitted` pin
   the order and the absence. `run_record_vectors_pass` in
   [`run_record_vectors.rs`](../crates/adlc-core/tests/it/run_record_vectors.rs) runs them.
+
+Tests outside the change:
+
+A passing check can hold tests that failed outside the change: a flaky pass (§6, "`build`: a failed test command") or
+a `build` that failed only in tests that fail the same way on the run base (§6, "Tests that fail the same way on the
+run base"). The run spends no try and asks the owner nothing for them. So the core records each one:
+
+| Where | What |
+|---|---|
+| `flakyTests` | One entry for each rerun of the `flaky-test` evidence: `step`, `tree`, `command`, `failed` (the failed test files) and `rerun` (the rerun command) |
+| `unrelatedTests` | One entry for each command of the `base-test-failures` evidence of a `build` statement: `step`, `tree`, `command`, `failed` (each test as `<name> in <target>`), `rerun` (the command that the core ran on the run base) and `base` (the run base commit) |
+| `log.jsonl` | One `flaky-pass` or `unrelated-failure` event for each new entry, with the same fields and `ts`. A repeat of the same statement adds no event |
+| The run report | A warning section "Tests outside the change" with one line for each distinct entry |
+| The ADLC block of the pull request | One line for each distinct flaky pass. A `build` that failed only on the run base has its own line ("`pull-request`: the ADLC block") |
+
+- Run state keeps the entries by the place of the open step, as `relatedTests` does. A later passing check of the
+  same step replaces its entries, and a check without such tests removes them. The core scrubs secrets from each
+  value. Test names and commands are untrusted text, and each line shows them as code spans.
+- Each list is in the order of the steps' places in the run. Each key is absent when its list is empty.
+- Both are optional keys of version 2, as `stats` is. A record with only one of them still has an entry, so the run
+  gets a record.
+- The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl)
+  `run-record.tests-outside-the-change-keep-position-order` and
+  `run-record.empty-tests-outside-the-change-are-omitted` pin the order and the absence.
+  `a_flaky_test_outside_the_change_passes_build_and_is_in_the_run_record` and
+  `a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_run_goes_on` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) pin the entries and the events.
 
 Review level in the record:
 
