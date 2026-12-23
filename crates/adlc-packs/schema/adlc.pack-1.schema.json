@@ -49,6 +49,7 @@
     "testSupport": { "$ref": "#/$defs/globs" },
     "ignoreLists": { "$ref": "#/$defs/globs" },
     "ignorePatternConfigs": { "$ref": "#/$defs/globs" },
+    "localCaches": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "compiled": { "type": "boolean" },
     "mutation": {

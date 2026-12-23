@@ -382,6 +382,10 @@ pub struct RefusalFacts {
     /// The checkout when the core refused. Turn ends never change it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
+    /// A digest of the local files that git ignores when the core refused, without dependency
+    /// and cache folders. `None` when the core could not read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<String>,
     /// What only the owner can do about the refusal.
     #[serde(rename = "ownerFix", default, skip_serializing_if = "Option::is_none")]
     pub owner_fix: Option<String>,

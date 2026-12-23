@@ -4,6 +4,7 @@
   "files": ["**/*.py"],
   "testFiles": ["**/test_*.py", "**/*_test.py"],
   "testSupport": ["**/conftest.py"],
+  "localCaches": ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", ".tox"],
   "testFocusSkipMarkers": [
     "mark.skip", "mark.skipif", "mark.xfail", "mark.only", "mark.focus",
     "pytest.skip", "pytest.xfail", "pytest.importorskip",

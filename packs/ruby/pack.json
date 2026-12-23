@@ -1,6 +1,7 @@
 {
   "schema": "adlc.pack/1",
   "id": "ruby",
+  "localCaches": [".bundle"],
   "files": ["**/*.rb"],
   "testFiles": ["spec/**/*.rb", "**/spec/**/*.rb", "test/**/*.rb", "**/test/**/*.rb", "**/*_spec.rb", "**/*_test.rb"],
   "testFocusSkipMarkers": [

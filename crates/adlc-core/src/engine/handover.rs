@@ -179,12 +179,26 @@ pub(crate) fn facts_now(
         cause: cause.map(str::to_owned),
         at: now,
         tree: adlc_packs::changes::checkout_fingerprint_in(top, Some(run_dir)),
+        ignored: ignored_digest(top, run_dir),
         owner_fix,
         tests,
         logs,
         command: longest.map(|run| run.command.clone()),
         command_ms: longest.map(|run| u64::try_from(run.took.as_millis()).unwrap_or(u64::MAX)),
     }
+}
+
+/// A digest of the local files that git ignores in the checkout at `top`, without the run
+/// files, the packs' dependency and cache folders, tool-owned folders and the entries of the
+/// run's ignore baseline. A test command can read such files, so the repeat guards compare it
+/// with the checkout (contract §7.2, "Rules for `done`: an unchanged repeat"). `None` when the
+/// core cannot read them: the guards then run the checks.
+pub(crate) fn ignored_digest(top: &Path, run_dir: &Path) -> Option<String> {
+    adlc_evidence::ignore_baseline::local_ignored_digest(
+        top,
+        Some(run_dir),
+        &adlc_packs::manifest::local_caches(),
+    )
 }
 
 /// The failed tests that the run folder's record names for `step` on the current HEAD.

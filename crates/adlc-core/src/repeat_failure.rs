@@ -30,6 +30,10 @@ pub struct Retried {
     /// The failed tests, sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<String>,
+    /// The digest of the local ignored files of the failure. `None` when the core could not
+    /// read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<String>,
 }
 
 /// The most files of failed tests that the commit search reads.
@@ -64,7 +68,16 @@ pub(crate) fn on_retry(st: &RunState, run_dir: &Path, step: &str) -> Option<Retr
         base: adlc_packs::changes::base(run_dir).ok()?,
         cause: cause.to_owned(),
         tests: sorted(&facts.tests),
+        ignored: facts.ignored.clone(),
     })
+}
+
+/// Whether the local ignored files at `top` are the same as when the core refused the failure
+/// that the owner retried. The checks of this `done` have not run yet, so their own output is
+/// the same as at that failure. A change, or a digest that the core cannot read, means that
+/// a new failure does not repeat the retried one.
+pub(crate) fn same_ignored(retried: &Retried, top: &Path, run_dir: &Path) -> bool {
+    retried.ignored.is_some() && retried.ignored == handover::ignored_digest(top, run_dir)
 }
 
 /// Whether the failure with `facts` at `step` repeats the failure that the owner retried: the

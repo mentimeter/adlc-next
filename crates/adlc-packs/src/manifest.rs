@@ -2,7 +2,7 @@
 use crate::PackError;
 use adlc_ticket::schema::Schema;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
@@ -523,6 +523,17 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
     // The signal rules read `testSupport` (contract §5, "Paths that change no behavior").
     if let Some(support) = value.get("testSupport") {
         globs("testSupport", support)?;
+    }
+    // The repeat guards of `done` skip these folders (contract §7.2, "Rules for `done`: an
+    // unchanged repeat").
+    if let Some(caches) = value.get("localCaches")
+        && strings(caches)
+            .iter()
+            .any(|name| matches!(name.as_str(), "." | "..") || name.contains(['/', '\\']))
+    {
+        return Err(error(
+            "/localCaches must list folder names, without `/`, `\\`, `.` or `..`.".into(),
+        ));
     }
     // The signal rules read the ignore lists too (contract §5, "Paths that change no behavior").
     for field in ["ignoreLists", "ignorePatternConfigs"] {
@@ -1670,6 +1681,24 @@ pub(crate) fn mutant_env() -> Vec<(&'static str, &'static str)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The names of the dependency and cache folders of every built-in pack (`localCaches`). The
+/// repeat guards of `done` leave such folders out of the local ignored files (contract §7.2,
+/// "Rules for `done`: an unchanged repeat").
+pub fn local_caches() -> BTreeSet<String> {
+    BUILT_IN
+        .iter()
+        .filter_map(|pack| serde_json::from_str::<Value>(pack.manifest).ok())
+        .flat_map(|manifest| {
+            manifest["localCaches"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 pub fn builtin() -> Result<&'static [Pack], PackError> {

@@ -1423,6 +1423,19 @@ impl Engine {
             before_publish();
             timing::phase("publish", || crate::publication::publish(repo, st))
         };
+        // A retried failure repeats only on the same local ignored files. Compare them before
+        // the checks write their own output (contract §7.2, "Rules for `done`: a repeat after a
+        // retry").
+        if let Some(retried) = st
+            .retried
+            .as_ref()
+            .filter(|retried| retried.step == open.id)
+        {
+            let run_dir = state::run_dir(&repo.common_dir, &st.run);
+            if !crate::repeat_failure::same_ignored(retried, &repo.top, &run_dir) {
+                st.retried = None;
+            }
+        }
         if let Some(refusal) = self.unchanged_repeat(st, repo, open.id, last_refusal) {
             return Err(refusal);
         }

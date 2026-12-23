@@ -17671,8 +17671,8 @@ run:
 #### Rules for `done`: an unchanged repeat
 
 Some causes depend only on the checkout: `test-command-timed-out`, `budget-exhausted`, `test-failed` and
-`check-failed`. The core saves the checkout, the cause and the time with each counted refusal. The checkout is HEAD
-and the Git-visible working tree.
+`check-failed`. The core saves the checkout, the cause and the time with each counted refusal. The checkout is HEAD,
+the Git-visible working tree and the [local ignored files](#local-ignored-files).
 
 - A later `done` at the same step on the same checkout runs no check. It adds no try. The core opens
   `handover-<step>` at once. Its text starts with "Nothing changed since the last try". It names the cause and the
@@ -17684,6 +17684,25 @@ and the Git-visible working tree.
   So this rule does not apply at a review-like step. It also does not apply at a proof step that checks a review fix.
 - Turn ends never change the saved checkout of the refusal.
 
+##### Local ignored files
+
+A test command can read local files that git ignores, such as a copy of a test file in an ignored folder. So the
+checkout of a repeat also holds a digest of these files
+([`ignore_baseline.rs`](../crates/adlc-evidence/src/ignore_baseline.rs), `local_ignored_digest`).
+
+- The digest holds each file that a `.gitignore` hides in the top-level repository: its path, kind, size, modification
+  time and mode. A nested repository counts by its `.git` entry and HEAD.
+- It leaves out these paths:
+  - run files under `.adlc/changes/`, and the run folder, which is under the Git folder;
+  - each folder whose name is in the `localCaches` list of a built-in pack, such as `node_modules` or `target`;
+  - each folder that holds a `.gitignore` that ignores the whole folder, such as a
+    [tool-owned folder](#folders-that-tools-own);
+  - each path that the run's [ignore baseline](#the-ignore-baseline) saved. The clean check counts a change to it.
+- The read has the limits of one baseline read, and at most 20,000 files. When the core cannot read the files, or a
+  limit passes, it saves no digest.
+- A saved refusal without a digest is never an unchanged repeat. The core runs the checks.
+- The Git-visible checkout of change detection and related-test selection does not hold the digest.
+
 #### Rules for `done`: a repeat after a retry
 
 The owner's `retry` runs the checks again: no answer skips a check. Only a change of the tree or the run base can
@@ -17691,10 +17710,13 @@ change a result that depends only on the checkout. So the core keeps the failure
 ([`repeat_failure.rs`](../crates/adlc-core/src/repeat_failure.rs)).
 
 - At `retry` to `handover-<step>`, the core saves the step's counted refusal in run state `retried`: the step, the
-  checkout, the run base, the cause and the failed tests. It saves one only for a cause of "an unchanged repeat"
-  above.
+  checkout, the digest of the local ignored files, the run base, the cause and the failed tests. It saves one only for
+  a cause of "an unchanged repeat" above.
 - A later counted refusal at the step **repeats** it when it has the same cause and the same failed tests, on the same
   checkout and the same run base.
+- Before a `done` at the step runs its checks, the core reads the local ignored files again. When their digest differs
+  from the saved one, or the core cannot read it, it clears `retried`. So that `done` runs its checks, and a failure
+  counts a try as usual.
 - A repeat adds no try. The core opens `handover-<step>` at once. Its text starts with "Nothing changed since the last
   retry". It says that the checks ran again on the same tree and base and failed the same way.
 - The core keeps the refusal as the saved counted refusal. So a later `done` on the same checkout is an unchanged
@@ -26183,6 +26205,9 @@ The manifest:
   text appended to existing test files for these markers.
 - `testSupport` is an optional list of globs for code that only tests run, such as mocks. The signal rules and
   mutation read the lists of the built-in packs (§5, "Paths that change no behavior").
+- `localCaches` is an optional list of folder names, such as `node_modules`. A name has no `/` or `\` and is not `.`
+  or `..`. The repeat guards of `done` leave folders with these names out of the
+  [local ignored files](#local-ignored-files).
 - `ignoreLists` and `ignorePatternConfigs` are optional lists of globs. `ignoreLists` names formatter and linter ignore
   files. `ignorePatternConfigs` names JSON configs whose top-level `ignorePatterns` list names skipped paths. The
   signal rules read the lists of the built-in packs (§5, "Paths that change no behavior").
