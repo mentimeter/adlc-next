@@ -1924,7 +1924,7 @@ mod opencode_data {
     }
 
     #[test]
-    fn a_live_refresh_shows_the_server_session_name_as_the_last_cell() {
+    fn a_live_refresh_shows_the_server_session_name_after_the_repository() {
         let (path, _, _) = fixture("dashboard-opencode-live-name");
         let mut snap = snapshot(&path, false);
         let open = snap.runs[0].session.open.clone();
@@ -1954,7 +1954,12 @@ mod opencode_data {
         };
         let screen = view.draw(200, 24, style);
         let header = screen.lines().find(|l| l.contains("Repo")).unwrap();
-        assert!(header.trim_end().ends_with("Session"), "{screen:?}");
+        let at = |text: &str, part: &str| {
+            text.find(part)
+                .unwrap_or_else(|| panic!("{part}: {screen:?}"))
+        };
+        assert!(at(header, "Repo") < at(header, "Session"), "{screen:?}");
+        assert!(at(header, "Session") < at(header, "Phase"), "{screen:?}");
         assert!(
             !screen.contains("Cost") && !screen.contains("1,200"),
             "{screen:?}"
@@ -1963,7 +1968,14 @@ mod opencode_data {
             .lines()
             .find(|l| l.contains("Synthetic live name"))
             .unwrap_or_else(|| panic!("{screen:?}"));
-        assert!(line.trim_end().ends_with("Synthetic live name"), "{line:?}");
+        // The selected row starts with a reverse-video mark. Drop it to compare columns.
+        let line = line.replace("\x1b[7m", "").replace("\x1b[27m", "");
+        let line = line.as_str();
+        assert_eq!(
+            at(line, "Synthetic live name"),
+            at(header, "Session"),
+            "{screen:?}"
+        );
     }
 
     #[test]

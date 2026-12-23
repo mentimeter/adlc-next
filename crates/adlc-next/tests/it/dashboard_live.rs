@@ -138,10 +138,15 @@ fn visible(line: &str) -> (String, Vec<usize>) {
 /// The first line of the row with number `n`. A row ends in its Session cell, which the
 /// fixture sets to `Request {n}`.
 fn row_line(screen: &str, n: usize) -> Option<&str> {
-    let end = format!("Request {n}");
-    screen
-        .lines()
-        .find(|line| visible(line).0.trim_end().ends_with(&end))
+    screen.lines().find(|line| names_request(line, n))
+}
+
+/// Whether `line` holds the cell `Request {n}`. Session sits before Phase, so the cell is not last.
+fn names_request(line: &str, n: usize) -> bool {
+    let n = n.to_string();
+    let plain = visible(line).0;
+    let words: Vec<_> = plain.split_whitespace().collect();
+    words.windows(2).any(|pair| pair == ["Request", &n])
 }
 
 /// Whether `screen` shows the row with number `n`.
@@ -197,7 +202,7 @@ fn selection_enter_and_multiple_digits_open_the_visible_row() {
     assert!(matches!(view.handle(Key::Char('o')), Action::Open(r) if r.n == 2));
     view.handle(Key::Char('1'));
     view.handle(Key::Char('2'));
-    assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.n == 12));
+    assert!(matches!(enter_and_answer(&mut view, "y"), Action::Open(r) if r.n == 12));
     view.handle(Key::Char('9'));
     view.handle(Key::Char('9'));
     assert!(matches!(view.handle(Key::Enter), Action::None));
@@ -221,7 +226,7 @@ fn typed_number_keeps_its_original_identity_across_refreshes() {
             .n,
         1
     );
-    assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.run == original_run));
+    assert!(matches!(enter_and_answer(&mut view, "y"), Action::Open(r) if r.run == original_run));
 
     // A removed run must not be replaced by the new occupant of its number.
     let mut view = View::new(snapshot(vec![original.clone(), other.clone()]), false);
@@ -237,7 +242,7 @@ fn typed_number_keeps_its_original_identity_across_refreshes() {
     refreshed.push(row(13, State::Waiting));
     view.refresh(snapshot(refreshed));
     view.handle(Key::Char('2'));
-    assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.run == original_run));
+    assert!(matches!(enter_and_answer(&mut view, "y"), Action::Open(r) if r.run == original_run));
 }
 
 #[test]
@@ -251,7 +256,7 @@ fn typed_number_distinguishes_the_same_run_id_in_different_repositories() {
     view.handle(Key::Char('1'));
     view.refresh(snapshot(vec![other_repo, original]));
     assert!(
-        matches!(view.handle(Key::Enter), Action::Open(r) if r.common_dir == std::path::Path::new("/example/.git"))
+        matches!(enter_and_answer(&mut view, "y"), Action::Open(r) if r.common_dir == std::path::Path::new("/example/.git"))
     );
 }
 
@@ -470,10 +475,7 @@ fn percentage_padding_ignores_rows_clipped_off_screen() {
         let header = lines.iter().find(|line| line.contains("Phase")).unwrap();
         let phase_col =
             adlc_core::dashboard::width::display_width(&header[..header.find("Phase").unwrap()]);
-        let selected = lines
-            .iter()
-            .find(|line| line.trim_end().ends_with("Request 1"))
-            .unwrap();
+        let selected = lines.iter().find(|line| names_request(line, 1)).unwrap();
         let start = selected
             .char_indices()
             .find(|(byte, _)| {
@@ -668,6 +670,13 @@ fn filters_search_all_and_quit() {
 
 fn type_text(view: &mut View, text: &str) -> Vec<Action> {
     text.chars().map(|ch| view.handle(Key::Char(ch))).collect()
+}
+
+/// Press Enter on the selected or numbered row, then answer the open question with `answer`.
+fn enter_and_answer(view: &mut View, answer: &str) -> Action {
+    assert!(matches!(view.handle(Key::Enter), Action::None));
+    type_text(view, answer);
+    view.handle(Key::Enter)
 }
 
 fn plain_style() -> Style {
@@ -901,7 +910,7 @@ fn marked_runs_stop_together_with_one_question() {
     type_text(&mut view, "y");
     assert_eq!(stopped(view.handle(Key::Enter)), [2]);
 
-    // Marked runs that are hidden or closed leave nothing to stop.
+    // Marked runs that the filter hides leave nothing to stop or remove.
     let mut view = sample();
     view.handle(Key::Char(' '));
     view.handle(Key::Char('/'));
@@ -910,7 +919,7 @@ fn marked_runs_stop_together_with_one_question() {
     view.handle(Key::Char('x'));
     let (prompt, _) = last_lines(&mut view);
     assert!(
-        prompt.starts_with("No visible marked run is open"),
+        prompt.starts_with("No visible marked run can be stopped or removed"),
         "{prompt:?}"
     );
 
@@ -963,27 +972,80 @@ fn marked_runs_stop_together_with_one_question() {
 }
 
 #[test]
-fn stop_is_not_offered_for_a_run_that_is_not_open() {
-    for (state, status, message) in [
-        (
-            State::Done,
-            RunStatus::Finished,
-            "Run #1 is not open, so there is nothing to stop.",
+fn stop_is_not_offered_for_a_run_that_is_not_open_and_x_removes_it_from_the_view() {
+    // A run that is still starting can be neither stopped nor removed.
+    let mut rows = vec![row(1, State::Starting)];
+    rows[0].status = RunStatus::Open;
+    let mut view = View::new(snapshot(rows), true);
+    view.handle(Key::Char('x'));
+    let screen = view.draw(200, 30, plain_style());
+    assert!(!screen.contains("y/n"), "{screen:?}");
+    assert!(
+        screen.contains(
+            "Run #1 is still starting and has no saved state, so there is nothing to stop yet."
         ),
-        (
-            State::Starting,
-            RunStatus::Open,
-            "Run #1 is still starting and has no saved state, so there is nothing to stop yet.",
-        ),
-    ] {
-        let mut rows = vec![row(1, state)];
-        rows[0].status = status;
-        let mut view = View::new(snapshot(rows), true);
-        view.handle(Key::Char('x'));
-        let screen = view.draw(200, 30, plain_style());
-        assert!(!screen.contains("y/n"), "{screen:?}");
-        assert!(screen.contains(message), "{state:?}: {screen:?}");
+        "{screen:?}"
+    );
+
+    // A finished run shows `x remove`, and x takes it out of the view at once, with no question.
+    let finished = |n| {
+        let mut run = row(n, State::Done);
+        run.status = RunStatus::Finished;
+        run
+    };
+    let mut view = View::new(snapshot(vec![finished(1), finished(2), finished(3)]), true);
+    view.handle(Key::Down);
+    let screen = view.draw(200, 30, plain_style());
+    assert!(screen.contains("x remove"), "{screen:?}");
+    assert!(!screen.contains("x stop"), "{screen:?}");
+    view.handle(Key::Char('x'));
+    let screen = view.draw(200, 30, plain_style());
+    assert!(!screen.contains("y/n"), "{screen:?}");
+    assert!(
+        screen.contains("Removed 1 finished run from the view."),
+        "{screen:?}"
+    );
+    assert!(
+        shows(&screen, 1) && !shows(&screen, 2) && shows(&screen, 3),
+        "{screen:?}"
+    );
+    assert!(screen.contains("Done (2)"), "{screen:?}");
+    // The run below takes the selection. A refresh does not bring the removed run back.
+    assert_eq!(view.selected().unwrap().n, 3);
+    view.refresh(snapshot(vec![finished(1), finished(2), finished(3)]));
+    assert!(!shows(&view.draw(200, 30, plain_style()), 2));
+    // The last run takes the one above it.
+    view.handle(Key::Char('x'));
+    assert_eq!(view.selected().unwrap().n, 1);
+
+    // Marked runs: finished ones go at once, open ones ask, and the footer says both.
+    let mut open = row(4, State::Working);
+    open.status = RunStatus::Open;
+    let mut view = View::new(snapshot(vec![finished(1), finished(2), open]), true);
+    for _ in 0..3 {
+        view.handle(Key::Char(' '));
     }
+    let screen = view.draw(200, 30, plain_style());
+    assert!(screen.contains("x stop/remove"), "{screen:?}");
+    view.handle(Key::Char('x'));
+    let screen = view.draw(200, 30, plain_style());
+    assert!(screen.contains("Stop #"), "{screen:?}");
+    assert!(!shows(&screen, 1) && !shows(&screen, 2), "{screen:?}");
+    assert!(shows(&screen, 4), "{screen:?}");
+    // Only finished marked runs: all go, with no question.
+    let mut view = View::new(snapshot(vec![finished(1), finished(2)]), true);
+    view.handle(Key::Char(' '));
+    view.handle(Key::Char(' '));
+    view.handle(Key::Char('x'));
+    let screen = view.draw(200, 30, plain_style());
+    assert!(
+        screen.contains("Removed 2 finished runs from the view."),
+        "{screen:?}"
+    );
+    assert!(
+        !screen.contains("y/n") && !shows(&screen, 1) && !shows(&screen, 2),
+        "{screen:?}"
+    );
 }
 
 #[test]
@@ -1039,10 +1101,7 @@ fn scrolled_groups_keep_their_title_and_header_and_never_end_on_one() {
         let screen = view.draw(100, height, plain_style());
         let lines: Vec<_> = screen.split("\r\n").collect();
         assert!(lines.len() <= height, "{height}: {screen:?}");
-        let selected = lines
-            .iter()
-            .position(|l| visible(l).0.trim_end().ends_with("Request 12"))
-            .unwrap();
+        let selected = lines.iter().position(|l| names_request(l, 12)).unwrap();
         let above = &lines[..selected];
         let title = above
             .iter()
@@ -1385,7 +1444,7 @@ fn selection_highlights_only_the_caret_for_collapsed_and_expanded_rows() {
             let lines: Vec<_> = screen.split("\r\n").collect();
             let selected = lines
                 .iter()
-                .position(|line| visible(line).0.trim_end().ends_with("Request 1"))
+                .position(|line| names_request(line, 1))
                 .unwrap();
             assert!(
                 lines[selected].starts_with(&format!("\x1b[7m{mark}\x1b[27m ")),
@@ -1458,11 +1517,30 @@ fn open_key_opens_expanded_or_not_and_enter_expands_first() {
     let mut view = sample();
     assert!(matches!(view.handle(Key::Char('o')), Action::Open(r) if r.n == 1));
     assert!(matches!(view.handle(Key::Enter), Action::None));
-    assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.n == 1));
+    // The second Enter asks first. Only y opens; `o` never asks.
+    assert!(matches!(enter_and_answer(&mut view, "n"), Action::None));
+    assert!(
+        view.message.contains("Did not open run #1"),
+        "{}",
+        view.message
+    );
+    assert!(matches!(enter_and_answer(&mut view, "yes"), Action::Open(r) if r.n == 1));
     assert!(matches!(view.handle(Key::Char('o')), Action::Open(r) if r.n == 1));
+    // An answer that is not yes or no asks again, and Escape cancels.
+    assert!(matches!(view.handle(Key::Enter), Action::None));
+    type_text(&mut view, "maybe");
+    assert!(matches!(view.handle(Key::Enter), Action::None));
+    let screen = view.draw(140, 30, plain_style());
+    assert!(
+        screen.contains("Type y or n, then press Enter. Open #1 "),
+        "{screen:?}"
+    );
+    view.handle(Key::Escape);
+    let screen = view.draw(140, 30, plain_style());
+    assert!(!screen.contains("y/n"), "{screen:?}");
     // A typed number opens that row with Enter or `o`, collapsed or not.
     view.handle(Key::Char('7'));
-    assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.n == 7));
+    assert!(matches!(enter_and_answer(&mut view, "y"), Action::Open(r) if r.n == 7));
     view.handle(Key::Char('8'));
     assert!(matches!(view.handle(Key::Char('o')), Action::Open(r) if r.n == 8));
     let mut view = View::new(snapshot(vec![]), false);
@@ -1633,19 +1711,20 @@ fn session_column_shows_the_session_name_and_search_matches_it() {
         .find(|l| l.contains("Dashboard rows"))
         .unwrap();
     assert!(!line.contains("Request 3"), "{screen:?}");
-    // Session comes after Phase, Started at, In step and Run time, and is the last column, in
-    // header and row.
+    // Session comes right after Repository and before Phase, Started at, In step and Run time,
+    // in header and row.
     let header = screen.lines().find(|l| l.contains("Session")).unwrap();
     assert!(!header.contains("Branch"), "{header:?}");
     let at = |text: &str, part: &str| {
         text.find(part)
             .unwrap_or_else(|| panic!("{part}: {text:?}"))
     };
+    assert!(at(header, "Repo") < at(header, "Session"), "{header:?}");
     for part in ["Phase", "Started at", "In step", "Run time"] {
-        assert!(at(header, part) < at(header, "Session"), "{header:?}");
+        assert!(at(header, "Session") < at(header, part), "{header:?}");
     }
     assert!(!header.contains("Cost"), "{header:?}");
-    assert!(header.trim_end().ends_with("Session"), "{header:?}");
+    assert!(header.trim_end().ends_with("Run time"), "{header:?}");
     assert_eq!(
         at(line, "Dashboard rows"),
         at(header, "Session"),

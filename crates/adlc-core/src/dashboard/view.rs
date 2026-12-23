@@ -22,9 +22,14 @@ enum Mode {
         rows: Vec<Row>,
         retry: bool,
     },
+    /// The second Enter on a row asks before it opens the session.
+    ConfirmOpen {
+        row: Box<Row>,
+        retry: bool,
+    },
 }
 
-/// A typed answer to the stop question, in any case. Anything else asks again.
+/// A typed answer to a yes or no question, in any case. Anything else asks again.
 fn stop_answer(text: &str) -> Option<bool> {
     match text.trim().to_lowercase().as_str() {
         "y" | "yes" => Some(true),
@@ -46,10 +51,31 @@ pub struct View {
     expanded: BTreeSet<(PathBuf, String)>,
     /// Rows the owner marked for one action on many runs.
     marked: BTreeSet<(PathBuf, String)>,
+    /// Finished runs the owner removed from the view. They return when the view restarts.
+    hidden: BTreeSet<(PathBuf, String)>,
     /// OpenCode session names by session id, for the Session column.
     titles: BTreeMap<String, String>,
     mode: Mode,
     pub message: String,
+}
+
+/// The runs one press of `x` acts on.
+#[derive(Default)]
+struct XTargets {
+    /// Open runs. The owner confirms before they stop.
+    stop: Vec<Row>,
+    /// Finished runs. They leave the view at once.
+    remove: Vec<(PathBuf, String)>,
+}
+
+impl XTargets {
+    fn add(&mut self, row: &Row) {
+        if row.status == RunStatus::Open {
+            self.stop.push(row.clone());
+        } else {
+            self.remove.push(identity(row));
+        }
+    }
 }
 
 fn identity(row: &Row) -> (PathBuf, String) {
@@ -70,6 +96,7 @@ impl View {
             selected,
             expanded: BTreeSet::new(),
             marked: BTreeSet::new(),
+            hidden: BTreeSet::new(),
             titles: BTreeMap::new(),
             mode: Mode::Normal,
             message: String::new(),
@@ -97,39 +124,67 @@ impl View {
         self.marked.contains(&identity(row))
     }
 
-    /// The runs that `x` asks about: the visible marked runs, or else the selected run.
-    fn stop_targets(&self) -> Result<Vec<Row>, String> {
+    /// What `x` does: the open runs it asks about, and the finished runs it removes from the
+    /// view. These are the visible marked runs, or else the selected run.
+    fn x_targets(&self) -> Result<XTargets, String> {
+        let mut targets = XTargets::default();
         if self.marked.is_empty() {
             let Some(row) = self.selected() else {
-                return Ok(vec![]);
+                return Ok(targets);
             };
-            return if row.state == State::Starting {
-                Err(format!(
+            if row.state == State::Starting {
+                return Err(format!(
                     "Run #{} is still starting and has no saved state, so there is nothing to stop yet. Wait until it shows another state.",
                     row.n
-                ))
-            } else if row.status == RunStatus::Open {
-                Ok(vec![row.clone()])
-            } else {
-                Err(format!(
-                    "Run #{} is not open, so there is nothing to stop.",
-                    row.n
-                ))
-            };
+                ));
+            }
+            targets.add(row);
+            return Ok(targets);
         }
-        let rows: Vec<Row> = self
-            .visible()
-            .into_iter()
-            .filter(|row| {
-                self.is_marked(row) && row.status == RunStatus::Open && row.state != State::Starting
-            })
-            .cloned()
-            .collect();
-        if rows.is_empty() {
-            Err("No visible marked run is open, so there is nothing to stop. Clear the filter or mark an open run.".into())
+        for row in self.visible() {
+            if self.is_marked(row) && row.state != State::Starting {
+                targets.add(row);
+            }
+        }
+        if targets.stop.is_empty() && targets.remove.is_empty() {
+            Err("No visible marked run can be stopped or removed. Clear the filter or mark another run.".into())
         } else {
-            Ok(rows)
+            Ok(targets)
         }
+    }
+
+    /// The key hint for `x`: it stops open runs and removes finished ones.
+    fn x_label(&self) -> &'static str {
+        match self.x_targets() {
+            Ok(targets) if targets.stop.is_empty() && !targets.remove.is_empty() => "x remove",
+            Ok(targets) if !targets.stop.is_empty() && !targets.remove.is_empty() => {
+                "x stop/remove"
+            }
+            _ => "x stop",
+        }
+    }
+
+    /// Take finished runs out of the view, and select the run next to the selected one.
+    fn remove_from_view(&mut self, ids: Vec<(PathBuf, String)>) {
+        let before: Vec<_> = self.visible().into_iter().map(identity).collect();
+        let at = before
+            .iter()
+            .position(|id| Some(id) == self.selected.as_ref());
+        for id in &ids {
+            self.marked.remove(id);
+        }
+        self.hidden.extend(ids);
+        if let Some(at) = at
+            && self.hidden.contains(&before[at])
+        {
+            let free = |id: &&(PathBuf, String)| !self.hidden.contains(*id);
+            self.selected = before[at + 1..]
+                .iter()
+                .find(free)
+                .or_else(|| before[..at].iter().rev().find(free))
+                .cloned();
+        }
+        self.ensure_selection();
     }
 
     pub fn refresh(&mut self, mut dashboard: Dashboard) {
@@ -154,6 +209,7 @@ impl View {
         let present: BTreeSet<_> = self.dashboard.runs.iter().map(identity).collect();
         self.expanded.retain(|id| present.contains(id));
         self.marked.retain(|id| present.contains(id));
+        self.hidden.retain(|id| present.contains(id));
         self.ensure_selection();
         if let Mode::ConfirmStop { rows, .. } = &mut self.mode {
             // Ask about the runs as they are now. Drop the runs that can no longer be stopped.
@@ -186,7 +242,8 @@ impl View {
             .runs
             .iter()
             .filter(|row| {
-                (!self.waiting_only || row.state == State::Waiting)
+                !self.hidden.contains(&identity(row))
+                    && (!self.waiting_only || row.state == State::Waiting)
                     && (query.is_empty()
                         || row.repo.to_lowercase().contains(&query)
                         || row
@@ -326,6 +383,22 @@ impl View {
                 }
                 return Action::None;
             }
+            Mode::ConfirmOpen { row, retry } => {
+                self.message.clear();
+                match key {
+                    Key::Escape => self.input.clear(),
+                    Key::Enter => match stop_answer(&std::mem::take(&mut self.input)) {
+                        Some(true) => return Action::Open(row),
+                        Some(false) => self.message = format!("Did not open run #{}.", row.n),
+                        None => self.mode = Mode::ConfirmOpen { row, retry: true },
+                    },
+                    _ => {
+                        self.edit_input(&key);
+                        self.mode = Mode::ConfirmOpen { row, retry };
+                    }
+                }
+                return Action::None;
+            }
         }
         self.message.clear();
         match key {
@@ -399,7 +472,15 @@ impl View {
                         })
                 };
                 if let Some(row) = row {
-                    return Action::Open(Box::new(row.clone()));
+                    let row = Box::new(row.clone());
+                    // Enter asks first, so a double press does not open a session by chance.
+                    // `o` opens at once.
+                    if key == Key::Enter {
+                        self.mode = Mode::ConfirmOpen { row, retry: false };
+                        self.input.clear();
+                        return Action::None;
+                    }
+                    return Action::Open(row);
                 }
                 self.message = "No matching row. Select a row and press o.".into();
             }
@@ -437,11 +518,23 @@ impl View {
                 self.clear_number();
             }
             Key::Char('x') => {
-                match self.stop_targets() {
-                    Ok(rows) if rows.is_empty() => {}
-                    Ok(rows) => {
-                        self.mode = Mode::ConfirmStop { rows, retry: false };
-                        self.input.clear();
+                match self.x_targets() {
+                    Ok(XTargets { stop, remove }) => {
+                        let removed = remove.len();
+                        if removed > 0 {
+                            self.remove_from_view(remove);
+                            self.message = match removed {
+                                1 => "Removed 1 finished run from the view.".into(),
+                                n => format!("Removed {n} finished runs from the view."),
+                            };
+                        }
+                        if !stop.is_empty() {
+                            self.mode = Mode::ConfirmStop {
+                                rows: stop,
+                                retry: false,
+                            };
+                            self.input.clear();
+                        }
                     }
                     Err(message) => self.message = message,
                 }
@@ -575,6 +668,23 @@ impl View {
             .collect();
         let prompt = match &self.mode {
             Mode::Search => format!("Search: {}", self.input),
+            Mode::ConfirmOpen { row, retry } => {
+                let again = if *retry {
+                    "Type y or n, then press Enter. "
+                } else {
+                    ""
+                };
+                let head = format!("{again}Open #{} ", row.n);
+                let target = width::clean(&format!(
+                    "in {} on {}",
+                    row.repo,
+                    row.branch.as_deref().unwrap_or("(detached)")
+                ));
+                let tail = format!("? y/n: {}", width::clean(&self.input));
+                let room =
+                    cols.saturating_sub(width::display_width(&head) + width::display_width(&tail));
+                format!("{head}{}{tail}", width::cut_middle(&target, room))
+            }
             Mode::ConfirmStop { rows, retry } => {
                 // Shorten the runs' names, never the typed answer.
                 let again = if *retry {
@@ -946,11 +1056,13 @@ impl View {
                     format!(", {} marked", self.marked.len())
                 };
                 format!(
-                    "{count}{marked} | o open | w wait | / find | Esc clear | a all | space mark | x stop | q quit"
+                    "{count}{marked} | o open | w wait | / find | Esc clear | a all | space mark | {} | q quit",
+                    self.x_label()
                 )
             } else {
                 format!(
-                    "{visible_count} runs | o open | w wait | / find | a all | space mark | x stop | q quit"
+                    "{visible_count} runs | o open | w wait | / find | a all | space mark | {} | q quit",
+                    self.x_label()
                 )
             };
             lines.push(width::cut_end_with(&width::clean(&footer), cols, ellipsis));

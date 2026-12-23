@@ -12302,7 +12302,8 @@ it scrolls, waiting runs stay at the top when space permits.
   1. A prompt line: a question, a typed row number, the last result, a warning or the active filter. It can be empty.
   2. The keys: `<N> runs | o open | w wait | / find | a all | space mark | x stop | q quit`. While a filter is active
      or a row is marked, the count reads `<N> of <M> runs` or `<N> runs, <K> marked`, and `Esc clear` follows
-     `/ find`.
+     `/ find`. The `x` key reads `x remove` when it would only remove finished runs, and `x stop/remove` when it would
+     do both.
 - A blank line always comes before the keys. An empty prompt line is that blank line. When the prompt has text and the
   screen has at least five rows, a blank line comes above the prompt and another below it.
 - A screen of two rows keeps only the keys. A screen of one row shows only the table. While a question is open, a screen
@@ -12342,16 +12343,16 @@ expanded content keep their normal styling.
 | Left | Collapses the selected row. |
 | `e` | Expands or collapses the selected row. |
 | `E` | Expands every visible row when any is collapsed. Otherwise it collapses them all. Filters limit it. |
-| Enter | Expands the selected row when it is collapsed. Opens its session when it is expanded. |
-| `o` | Opens the session of the selected row, expanded or not. |
-| A number, then Enter or `o` | Opens that numbered row. |
+| Enter | Expands the selected row when it is collapsed. When it is expanded, asks below the table whether to open its session. The owner types `y` or `yes` to open, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. |
+| `o` | Opens the session of the selected row, expanded or not, without a question. |
+| A number, then Enter or `o` | Opens that numbered row. Enter asks first, as above. `o` does not ask. |
 | `w` | Filters to runs waiting for a person. |
 | `/` | Filters the repository, branch, request and session name as the owner types. Enter keeps the filter. Escape clears it and the waiting filter. |
 | Up, down, left and right while typing a filter | Select a row, and expand or collapse it, as outside the filter. Letters, digits and Space stay text, so `j`, `k` and `e` do not act as keys. |
 | Space | Marks or unmarks the selected row, then selects the next visible row. |
 | Escape | Clears a typed row number. Without one, it clears the marks. Without marks, it clears the search and waiting filters. |
 | `a` | Shows all runs. |
-| `x` | Asks below the table to stop the visible marked open runs. Without marks, it asks about the selected open run. The owner types `y` or `yes` to stop, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. |
+| `x` | Acts on the visible marked runs. Without marks, it acts on the selected run. It asks below the table to stop each open run. The owner types `y` or `yes` to stop, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. It removes each run that is not open from the view at once, without a question. |
 | `q` or Ctrl-C | Exits and restores the terminal. |
 
 The stop question names the run's number, repository and branch. For two or more runs, it names their count and
@@ -12359,8 +12360,12 @@ numbers instead. It shortens them, never the typed answer, to fit. When a refres
 the new number. A run that closes or leaves the list drops out of the question. When no run is left, the question ends
 and nothing is stopped.
 
-Marks stay across refreshes and filters. A mark goes away when its run leaves the list. `x` never stops a marked run
-that a filter hides or that is not open. A confirmed stop clears all marks. An `n` answer keeps them.
+A removed run stays out of the live view until the view restarts. Removing a run changes no file: the run, its
+state and its session stay as they are. The selection moves to the next visible row, or to the row above when the
+removed run was last. A run that is still starting has no saved state, so `x` refuses it with a message.
+
+Marks stay across refreshes and filters. A mark goes away when its run leaves the list or is removed. `x` never acts
+on a marked run that a filter hides. A confirmed stop clears all marks. An `n` answer keeps them.
 
 A confirmed stop uses the core's stop path for each run in order, without leaving the view. The line below the table
 then names the stopped or kept run's branch. For many runs, it names the stopped branches and the first failure, or
@@ -12386,8 +12391,8 @@ Headers are capitalised. They are styled only on a capable terminal: bold in tab
 The Repo header reads `Repository` when the column has ten cells, else `Repo`.
 
 In the live view, the expand mark and a space, or the row's mark, come before the state symbol. Session replaces
-Request and is the last column, after the time columns (Started at, In step and Run time). Session shows the OpenCode
-session name. Without a known name, it shows the start of the request. It takes one line and is cut at the end with
+Request and sits in its place, right after Repo and before Phase, Started at, In step and Run time. Session shows the
+OpenCode session name. Without a known name, it shows the start of the request. It takes one line and is cut at the end with
 the shortening mark. The width rules for Request apply to Session.
 
 **Width.**
