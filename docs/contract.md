@@ -4158,8 +4158,9 @@ The core reads a **complete report** from each run, or none ([`report`](../crate
   list, summary and target line of the output agrees with these names.
 - A command that stops at its first failed target can skip the targets after it. Such a command gives a complete
   report of its own only when it names one package with `-p` and one integration test target with `--test`, and no
-  other target. For any other `cargo test` command without `--no-fail-fast` and without a `--` argument, the core runs
-  the command once more on the checked tree with `--no-fail-fast` after its `test` word. Its log is
+  other target. A command with one `--test` target and no `-p` hid no target either, but the core cannot tell its
+  package, so it verifies nothing. For any other `cargo test` command without `--no-fail-fast` and without a `--`
+  argument, the core runs the command once more on the checked tree with `--no-fail-fast` after its `test` word. Its log is
   `output/<step>/<id>-complete.log`. That run must give a complete report that holds each failed test of the first
   run. The core then compares it with a run of the same `--no-fail-fast` command on the run base, and the record names
   that command. `no_fail_fast` in [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the fail-fast

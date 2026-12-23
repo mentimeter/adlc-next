@@ -39,10 +39,14 @@ fn roots(dir: &Path) -> Vec<String> {
 /// Whether a fail-fast `cargo test` command still ran every test that it selects: it names
 /// one package with `-p` and one integration test target with `--test`, and no other target.
 fn one_target(command: &str) -> bool {
+    selection(command) == Some((1, 1))
+}
+
+/// The count of packages and of integration test targets that a `cargo test` command names,
+/// or `None` when it names another target or the whole workspace.
+fn selection(command: &str) -> Option<(usize, usize)> {
     let words = command::words(command);
-    let Some(at) = words.iter().position(|word| word == "test") else {
-        return false;
-    };
+    let at = words.iter().position(|word| word == "test")?;
     let (mut packages, mut targets) = (0, 0);
     let mut args = words[at + 1..].iter();
     while let Some(arg) = args.next() {
@@ -57,7 +61,7 @@ fn one_target(command: &str) -> bool {
                 args.next();
             }
             "--workspace" | "--all" | "--lib" | "--bins" | "--bin" | "--tests" | "--examples"
-            | "--example" | "--benches" | "--bench" | "--all-targets" | "--doc" => return false,
+            | "--example" | "--benches" | "--bench" | "--all-targets" | "--doc" => return None,
             arg if arg.starts_with("--test=") => targets += 1,
             arg if arg.starts_with("--package=") || (arg.starts_with("-p") && arg.len() > 2) => {
                 packages += 1;
@@ -65,7 +69,7 @@ fn one_target(command: &str) -> bool {
             _ => {}
         }
     }
-    packages == 1 && targets == 1
+    Some((packages, targets))
 }
 
 /// The output of each failed test, `---- <name> stdout ----` up to the next block or list,
@@ -174,7 +178,8 @@ pub fn report(command: &str, output: &str, roots: &[String]) -> Option<Vec<BaseF
 }
 
 /// `command` with `--no-fail-fast` after its `test` word, or `None` when it is no plain
-/// `cargo test` command, already has the flag, or has a `--` argument.
+/// `cargo test` command, already has the flag, has a `--` argument, or names one test
+/// target and at most one package. A stop at the first failed target hides nothing then.
 pub fn no_fail_fast(command: &str) -> Option<String> {
     let words = command::words(command);
     let at = words.iter().position(|word| word == "test")?;
@@ -182,6 +187,7 @@ pub fn no_fail_fast(command: &str) -> Option<String> {
         || words[at..]
             .iter()
             .any(|word| word == "--no-fail-fast" || word == "--")
+        || selection(command).is_some_and(|(packages, targets)| packages <= 1 && targets == 1)
     {
         return None;
     }
@@ -561,6 +567,16 @@ mod tests {
             ),
             ("cargo test --no-fail-fast -p a", None),
             ("cargo test -p a -- --exact x", None),
+            ("./cargo test --test new", None),
+            ("cargo test -p a --test it", None),
+            (
+                "cargo test -p a --test it --lib",
+                Some("cargo test --no-fail-fast -p a --test it --lib"),
+            ),
+            (
+                "cargo test -p a -p b --test it",
+                Some("cargo test --no-fail-fast -p a -p b --test it"),
+            ),
             ("pytest tests", None),
             ("cargo build", None),
         ];
