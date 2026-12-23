@@ -18,6 +18,7 @@ fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
         frozen: vec![],
         changed_checks: vec![],
         plan_warnings: vec![],
+        deferred_checks: vec![],
         signals: vec!["behavior-change".into()],
         config,
         provider: None,

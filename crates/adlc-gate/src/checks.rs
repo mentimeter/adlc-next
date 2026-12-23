@@ -1873,6 +1873,7 @@ pub(crate) fn check(
     )?;
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
     crate::capabilities::base_failures(reader, top, id, &statements, &mut findings);
+    crate::deferred::check(reader, top, id, &statements, &mut findings);
     let unproven = crate::unproven::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
     let practices =

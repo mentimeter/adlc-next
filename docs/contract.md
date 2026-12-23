@@ -4561,6 +4561,20 @@ test command runs until the plan is accepted. The done-when checks are the same 
   command changed the code, the refusal adds the changed paths.
 - The per-test proof, the flaky rerun and the changed-tree check read the same commands in any order.
 
+A batch exception applies to the Appendix checks: checks whose commands differ only in their test-name selector,
+with the same runner, working directory, project, environment and options, run once with one combined non-capturing
+regular expression. The batch runs at the place of its first check and each member takes its result at its own
+place. Each selector must match at least one executed test and every matching test must pass. A failing test fails
+every check whose selector matches it. The core falls back to the single commands when the runner gives no
+structured results or its selector semantics differ.
+
+Slow Appendix checks run at the end: `build` puts a check off only when its recorded time is above 20 seconds or it
+starts a browser runner, it is not the only proof of new work (`Not built yet:` or names a frozen test), and a later
+review step has a fixer. It runs at build when it failed recently, is flaky, names a file the build changed, or is
+reviewer evidence. Deferred checks run once on the final tree before `pull-request`, in a batch; a failure fails the
+build. Reviewer packets list deferred checks in `deferredChecks`. The gate fails when the latest passing build still
+defers checks.
+
 The pinning test is `build_records_the_test_and_each_check` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
 #### `build`: the named failed tests first on a retry
@@ -27325,7 +27339,9 @@ commands from its checked tree:
 5. When several entries each cover every remaining file, run `test.command`.
 6. When no entry covers every remaining file, and each remaining file has a covering entry, select entries one at a
    time. Each pick is the entry that covers the most files that are not covered yet. On a tie, the earlier entry
-   wins. Stop when every file is covered. Run the selected commands in config order, each once.
+   wins. Stop when every file is covered. Run the selected commands in config order, each once. Each selected
+   configured entry also selects the entries it names in `dependents`, transitively. Each entry is selected at
+   most once.
 7. When uncovered files remain and `test.command` does not already limit itself to affected packages or related tests
    (`--affected`, `--filter "[...]"`, `nx affected`, `vitest related` or `--findRelatedTests`), the core tries fixed
    safe templates in order:
@@ -28206,11 +28222,10 @@ The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_
 After a review fix, the core tests the diff of the fix. The diff includes changed tests and deleted paths. It
 excludes run data under `.adlc/changes/` (§5).
 
-- When any path is uncovered or `.adlc/config.json` changed, the core runs `test.command` once.
-- Otherwise, the core selects each covering scope. It then adds each scope that a selected scope names in
-  `dependents`, until no scope is added. Each scope is selected at most once, so the walk ends.
-- The core runs the command of each selected scope once, in config order.
-- Without `dependents`, the core runs only the covering scopes.
+- The review quick rerun uses the same selection function as build ("Scoped test commands") on the diff of the
+  fix, the frozen test files and the affected test files of the approved plan.
+- A selected command whose passing result is recorded for the same tree, config, command, folder, environment and
+  tests does not run again. A failure is never recorded.
 
 A fix that changes `.adlc/config.json` still refuses the check, because the review protects the config. The final build,
 the static checks and mutation then cover the fix.
@@ -28227,8 +28242,22 @@ planned order. The order holds for the commands of a kept selection ("One select
 - `a_review_retry_runs_the_commands_that_failed_first_and_every_command` in
   [`steps.rs`](../crates/adlc-packs/src/steps.rs) pins the order.
 
-This rerun keeps its own rule. It does not use the selection of "Scoped test commands".
 The retry of `build` after a failed test has its own rule (§6, "`build`: the named failed tests first on a retry").
+
+#### Check results evidence
+
+A passing `build` or `static-checks` statement records each passing check command and test command as
+`check-results` evidence: the schema `adlc.check-results/1`, the step, the git tree, the checked change snapshot,
+the frozen config digest, the binary version, the environment policy, the deferred checks, and for each run its id,
+command, working directory and the identities of the tests it ran. Only passing runs are stored; a failure is never
+stored.
+
+- A later check reads the record of the last passing `build` or `static-checks` statement.
+- It reuses a run only when the git tree, change snapshot, config digest, binary version, environment policy,
+  command and working directory all match.
+- A review quick rerun reuses a passing test command on the same tree. `build` reuses passing Appendix checks and,
+  when every selected test command passed on the same tree, its test run and proof.
+- A check that reruns records its fresh passing runs.
 
 **Tests that fail on the run base.** The core verifies a failed command of this rerun on the exact run base, as at
 `build` (§6, "Tests that fail the same way on the run base"). The failed tests must be outside the change from the run

@@ -7,6 +7,7 @@ mod capabilities;
 mod checks;
 pub mod cli;
 pub mod comment;
+mod deferred;
 mod exempt;
 mod flaky;
 pub mod git;

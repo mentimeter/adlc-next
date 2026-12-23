@@ -261,6 +261,13 @@ pub struct Packet {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub plan_warnings: Vec<String>,
+    /// The slow Appendix checks that build put off to the final tree (contract §6).
+    #[serde(
+        default,
+        rename = "deferredChecks",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub deferred_checks: Vec<String>,
     /// The targets that a practice's cheap judgment left out of its measurement, each with the
     /// judge's reason (contract §11.2, "A judgment per target"). The text is data. A reviewer
     /// can raise a finding that a target was dropped wrongly.
@@ -1102,6 +1109,7 @@ impl Packet {
             visual_changes: visual_changes(top, run),
             changed_checks: vec![],
             plan_warnings: vec![],
+            deferred_checks: vec![],
             dropped_targets: vec![],
             measurement_findings: vec![],
             large_files: crate::large_files::advisory(top, base, from, to),

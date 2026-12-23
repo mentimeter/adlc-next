@@ -3616,6 +3616,51 @@ pub(crate) fn build_after_review(steps: &[String], open: usize) -> bool {
         })
 }
 
+/// Whether the latest passing build statement put a slow check off to the final tree.
+fn deferred_checks_pending(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
+    let entries = adlc_evidence::checked_chain(&repo.top, &st.run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    for (_, bytes) in entries.into_iter().rev() {
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&bytes).map_err(failure)?;
+        if statement.predicate.step != "build" {
+            continue;
+        }
+        if statement.predicate.result != adlc_evidence::StepResult::Pass
+            && !adlc_evidence::built_with_base_failures(&statement)
+            && !adlc_evidence::built_with_continued_failure(&statement)
+        {
+            continue;
+        }
+        let Some(entry) = statement
+            .predicate
+            .evidence
+            .iter()
+            .find(|entry| entry.name == "check-results")
+        else {
+            return Ok(false);
+        };
+        let bytes = step_evidence_bytes(&repo.top, &st.run, entry).map_err(|()| {
+            Refusal::new(
+                "evidence",
+                "Cannot read the check-results record of the build.",
+                "Restore the original evidence ref, then call done.",
+            )
+        })?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+            Refusal::new(
+                "evidence",
+                "Cannot read the check-results record of the build.",
+                "Restore the original evidence ref, then call done.",
+            )
+        })?;
+        return Ok(value["deferred"]
+            .as_array()
+            .is_some_and(|deferred| !deferred.is_empty()));
+    }
+    Ok(false)
+}
+
 fn review_rebuild_needed(
     repo: &Repo,
     st: &RunState,
@@ -3638,6 +3683,9 @@ fn review_rebuild_needed(
         && !review.is_some_and(|review| review.phase == adlc_review::state::Phase::Passed)
     {
         return Ok(false);
+    }
+    if deferred_checks_pending(repo, st)? {
+        return Ok(true);
     }
     match (checked_tree(repo, st, true)?, head(&repo.top)?) {
         (Some(tree), Some(current)) => review_trees_differ(repo, st, &tree, &current),

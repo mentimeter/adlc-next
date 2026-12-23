@@ -556,10 +556,19 @@ fn greedy_cover(scopes: &[ScopedCommand], files: &[&String]) -> Vec<usize> {
     picked
 }
 
+/// The files that one selection considers: the changed files, the frozen test files and the
+/// affected test files of the approved plan.
+pub struct TestSelectionInput<'a> {
+    pub changed: &'a [String],
+    pub frozen: &'a [String],
+    pub affected: &'a [String],
+}
+
 /// Select test commands for the change, excluding run data. One entry that covers every
 /// file runs alone. When no entry covers every file but each file has a covering entry,
 /// entries are picked greedily: each pick covers the most files not yet covered, and the
-/// earlier entry wins a tie. The picks run in config order. Uncovered files try
+/// earlier entry wins a tie. The picks run in config order. Each selected configured entry
+/// also selects the entries it names in `dependents`, transitively. Uncovered files try
 /// core-derived workspace scopes and related-test fallbacks before falling back to
 /// `test.command`.
 pub fn select_test_command(
@@ -567,11 +576,40 @@ pub fn select_test_command(
     at: At<'_>,
     files: &[String],
 ) -> Result<Option<SelectedTest>, PackError> {
+    select_shared(
+        top,
+        at,
+        &TestSelectionInput {
+            changed: files,
+            frozen: &[],
+            affected: &[],
+        },
+    )
+}
+
+/// The one selection function that build, test-first, base-proof and the review quick rerun
+/// share (contract §11.1, "Scoped test commands" and "Quick test rerun after a fix").
+pub fn select_shared(
+    top: &Path,
+    at: At<'_>,
+    input: &TestSelectionInput<'_>,
+) -> Result<Option<SelectedTest>, PackError> {
     let Some(test) = test_config(top, at)? else {
         return Ok(None);
     };
-    let mut files: Vec<&String> = files
+    let mut combined: Vec<&String> = Vec::new();
+    for file in input
+        .changed
         .iter()
+        .chain(input.frozen)
+        .chain(input.affected)
+    {
+        if !combined.contains(&file) {
+            combined.push(file);
+        }
+    }
+    let mut files: Vec<&String> = combined
+        .into_iter()
         .filter(|file| !adlc_signals::ignored(file))
         .collect();
     let full = || SelectedTest {
@@ -605,7 +643,7 @@ pub fn select_test_command(
         .iter()
         .enumerate()
         .filter(|(_, scope)| files.iter().all(|file| covers(scope, file)));
-    let selected_scopes: Vec<SelectedScope> = match (covering.next(), covering.next()) {
+    let mut selected_scopes: Vec<SelectedScope> = match (covering.next(), covering.next()) {
         (Some((index, _)), None) => vec![SelectedScope {
             command: test.scopes[index].command.clone(),
             paths: test.scopes[index].paths.clone(),
@@ -679,6 +717,29 @@ pub fn select_test_command(
             }
         }
     };
+    let starts: Vec<usize> = selected_scopes
+        .iter()
+        .filter(|scope| !scope.derived)
+        .filter_map(|scope| {
+            test.scopes.iter().position(|candidate| {
+                candidate.command == scope.command && candidate.paths == scope.paths
+            })
+        })
+        .collect();
+    let selected = with_dependents(&test.scopes, starts);
+    for (index, scope) in test.scopes.iter().enumerate() {
+        if selected.get(index).copied().unwrap_or(false)
+            && !selected_scopes.iter().any(|chosen| {
+                !chosen.derived && chosen.command == scope.command && chosen.paths == scope.paths
+            })
+        {
+            selected_scopes.push(SelectedScope {
+                command: scope.command.clone(),
+                paths: scope.paths.clone(),
+                derived: false,
+            });
+        }
+    }
     let mut scopes = selected_scopes.into_iter();
     let first = scopes.next().expect("one selected entry");
     Ok(Some(SelectedTest {

@@ -1726,6 +1726,33 @@ fn record_unproven(
     Ok(())
 }
 
+/// Record the passing check results with their verified inputs, so a later step on the same
+/// tree and config reuses them (contract §6, "Check results evidence").
+fn record_check_results(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    tree: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+) -> Result<(), Refusal> {
+    let Some(bytes) = adlc_packs::steps::statement_check_results(
+        &state::run_dir(&repo.common_dir, &st.run),
+        step,
+        tree,
+    )
+    .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    else {
+        return Ok(());
+    };
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        "check-results",
+        &bytes,
+    )?);
+    Ok(())
+}
+
 /// The most frozen test files that the notice names.
 const UNPROVEN_NOTICE_FILES: usize = 10;
 
@@ -2484,6 +2511,7 @@ fn record_inner(
             &mut evidence,
             &mut notices,
         )?;
+        record_check_results(repo, st, step, &digest.git_tree, &mut evidence)?;
     }
     if let Some(bytes) = base_proof {
         evidence.push(structured_evidence(

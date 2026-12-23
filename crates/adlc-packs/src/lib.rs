@@ -4,6 +4,8 @@ pub mod base_failures;
 pub mod base_packs;
 pub mod base_proof;
 pub mod changes;
+mod check_batch;
+mod check_defer;
 mod check_files;
 pub mod check_tool;
 pub mod command;

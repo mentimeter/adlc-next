@@ -261,6 +261,8 @@ impl TypeScriptScenario {
             built_tree: None,
             retroactive: None,
             verification: Vec::new(),
+            reuse: None,
+            later_review: false,
         }
     }
     pub fn spec(&self, first: &str, second: &str) {

@@ -289,6 +289,8 @@ pub(crate) fn checks_since(
         built_tree: None,
         retroactive: None,
         verification: Vec::new(),
+        reuse: None,
+        later_review: false,
     };
     adlc_packs::steps::checks_since_approval(&ctx)
         .unwrap()

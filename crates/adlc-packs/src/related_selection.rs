@@ -701,6 +701,8 @@ mod tests {
                 built_tree: None,
                 retroactive: None,
                 verification: Vec::new(),
+                reuse: None,
+                later_review: false,
             };
             let plan = Plan {
                 tree: "a".repeat(40),

@@ -8,7 +8,7 @@ use crate::{
 };
 use adlc_ticket::{program::Lookup, spec, ticket};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::OnceLock,
     time::{Duration, Instant},
@@ -33,6 +33,178 @@ pub struct Retroactive {
     /// The approved spec marks extra work `Not built yet:`, so tests changed after `head` must
     /// fail at `head` (contract §6, "`base-proof`: Run C"). True when the core cannot tell.
     pub extra_work: bool,
+}
+
+/// The run file of the passing check results of the last `build` or `static-checks` check.
+pub const CHECK_RESULTS_FILE: &str = "check-results.json";
+
+/// One passing check command and the test identities that it ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckResultRun {
+    pub id: String,
+    pub command: String,
+    pub cwd: String,
+    pub tests: Vec<String>,
+}
+
+/// One slow Appendix check that the build put off to the final tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeferredCheck {
+    pub number: usize,
+    pub command: String,
+    pub reason: String,
+}
+
+/// A passing check result together with the verified inputs that it ran on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckResults {
+    pub tree: String,
+    pub config_digest: String,
+    pub binary_version: String,
+    pub env_policy: String,
+    pub snapshot: serde_json::Value,
+    pub runs: Vec<CheckResultRun>,
+    pub deferred: Vec<DeferredCheck>,
+}
+
+/// The environment policy of check commands: they inherit the core's environment.
+pub const ENV_POLICY: &str = "inherited";
+
+/// The digest of the run's frozen config, or an empty string when it cannot be read.
+pub fn config_digest(top: &Path, run_dir: &Path) -> String {
+    config::run_config_text(top, run_dir)
+        .ok()
+        .flatten()
+        .map(|text| adlc_evidence::sha256(text.as_bytes()))
+        .unwrap_or_default()
+}
+
+/// Whether a stored passing result still applies to the current tree and inputs.
+pub fn reuse_valid(ctx: &Ctx, reuse: &CheckResults) -> bool {
+    reuse.binary_version == crate::binary_version()
+        && reuse.env_policy == ENV_POLICY
+        && reuse.config_digest == config_digest(ctx.top, ctx.run_dir)
+        && adlc_evidence::subject(ctx.top, "HEAD", None)
+            .is_ok_and(|subject| subject.git_tree.eq_ignore_ascii_case(&reuse.tree))
+        && crate::changes::snapshot(ctx.top, ctx.run_dir)
+            .is_ok_and(|snapshot| snapshot == reuse.snapshot)
+}
+
+/// Saves the passing check runs with their verified inputs. Best effort: a write failure
+/// only costs a rerun.
+fn save_check_results(
+    ctx: &Ctx,
+    step: &str,
+    tree: &str,
+    snapshot: &serde_json::Value,
+    runs: &[CheckResultRun],
+    deferred: &[DeferredCheck],
+) {
+    let path = ctx.run_dir.join(CHECK_RESULTS_FILE);
+    let record = serde_json::json!({
+        "schema": "adlc.check-results/1",
+        "step": step,
+        "tree": tree,
+        "configDigest": config_digest(ctx.top, ctx.run_dir),
+        "binaryVersion": crate::binary_version(),
+        "envPolicy": ENV_POLICY,
+        "snapshot": snapshot,
+        "runs": runs.iter().map(|run| serde_json::json!({
+            "id": run.id,
+            "command": run.command,
+            "cwd": run.cwd,
+            "tests": run.tests,
+        })).collect::<Vec<_>>(),
+        "deferred": deferred.iter().map(|check| serde_json::json!({
+            "check": check.number,
+            "command": check.command,
+            "reason": check.reason,
+        })).collect::<Vec<_>>(),
+    });
+    if adlc_evidence::write_atomic(&path, format!("{record}\n").as_bytes()).is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The check-results record of `step` for `tree`, when the file holds a passing record for
+/// that step and tree. A failure is never stored.
+pub fn statement_check_results(
+    run_dir: &Path,
+    step: &str,
+    tree: &str,
+) -> Result<Option<Vec<u8>>, PackError> {
+    let path = run_dir.join(CHECK_RESULTS_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(PackError::new(
+                format!("Cannot read {CHECK_RESULTS_FILE}: {error}."),
+                format!("Call done to rerun {step}."),
+            ));
+        }
+    };
+    if parse_check_results(&bytes, step, tree).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
+/// Parses a stored check-results record for `tree`, which must also match `step`.
+pub fn parse_check_results(bytes: &[u8], step: &str, tree: &str) -> Option<CheckResults> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if value["schema"] != "adlc.check-results/1"
+        || value["step"] != step
+        || !value["tree"]
+            .as_str()
+            .is_some_and(|stored| stored.eq_ignore_ascii_case(tree))
+    {
+        return None;
+    }
+    let runs = value["runs"]
+        .as_array()?
+        .iter()
+        .map(|run| {
+            Some(CheckResultRun {
+                id: run["id"].as_str()?.to_owned(),
+                command: run["command"].as_str()?.to_owned(),
+                cwd: run["cwd"].as_str().unwrap_or(".").to_owned(),
+                tests: run["tests"]
+                    .as_array()
+                    .map(|tests| {
+                        tests
+                            .iter()
+                            .filter_map(|test| test.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let deferred = value["deferred"]
+        .as_array()
+        .map(|deferred| {
+            deferred
+                .iter()
+                .filter_map(|check| {
+                    Some(DeferredCheck {
+                        number: usize::try_from(check["check"].as_u64()?).ok()?,
+                        command: check["command"].as_str()?.to_owned(),
+                        reason: check["reason"].as_str().unwrap_or("slow").to_owned(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(CheckResults {
+        tree: value["tree"].as_str()?.to_owned(),
+        config_digest: value["configDigest"].as_str()?.to_owned(),
+        binary_version: value["binaryVersion"].as_str()?.to_owned(),
+        env_policy: value["envPolicy"].as_str()?.to_owned(),
+        snapshot: value.get("snapshot")?.clone(),
+        runs,
+        deferred,
+    })
 }
 pub struct Ctx<'a> {
     pub top: &'a Path,
@@ -59,6 +231,12 @@ pub struct Ctx<'a> {
     /// The proof file and registry globs of the practices of the run base's packs. Mutation
     /// does not mutate these files (contract §5, "Paths that change no behavior").
     pub verification: Vec<String>,
+    /// The verified passing results of the last passing build statement on this tree and
+    /// config. A failure is never here (contract §6, "Check results evidence").
+    pub reuse: Option<CheckResults>,
+    /// A review step with a fixer comes after this build, so slow checks that prove no new
+    /// work can run once on the final tree (contract §6, "`build`: slow checks at the end").
+    pub later_review: bool,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -339,6 +517,72 @@ pub(crate) fn selected_test(
 ) -> Result<config::SelectedTest, PackError> {
     config::select_test_command(top, config::At::Run(run_dir), files)?.ok_or_else(|| PackError::new(config::MISSING_TEST_COMMAND,
         "Set test.command in .adlc/config.json, for example cargo test --offline, then call done."))
+}
+
+/// The test files that the approved plan lists under `## Changed tests` and that still exist.
+fn affected_test_paths(ctx: &Ctx) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(change_dir(ctx).join("spec.md")) else {
+        return Vec::new();
+    };
+    let Ok(spec) = spec::parse(&text) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<String> = spec
+        .changed_test_paths()
+        .into_iter()
+        .filter(|path| ctx.top.join(path).is_file())
+        .map(str::to_owned)
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// The build selection shared with the review quick rerun: the changed files, the frozen
+/// test files and the affected tests of the approved plan (contract §11.1, "Scoped test
+/// commands").
+fn selected_for_build(
+    ctx: &Ctx,
+    changed: &[String],
+    frozen: &Record,
+) -> Result<config::SelectedTest, PackError> {
+    let frozen = frozen.existing_paths(ctx.top);
+    let affected = affected_test_paths(ctx);
+    config::select_shared(
+        ctx.top,
+        config::At::Run(ctx.run_dir),
+        &config::TestSelectionInput {
+            changed,
+            frozen: &frozen,
+            affected: &affected,
+        },
+    )?
+    .ok_or_else(|| {
+        PackError::new(
+            config::MISSING_TEST_COMMAND,
+            "Set test.command in .adlc/config.json, for example cargo test --offline, then call done.",
+        )
+    })
+}
+
+/// The review quick-rerun selection, with the same function as build (contract §11.1,
+/// "Quick test rerun after a fix").
+pub fn review_selected(
+    ctx: &Ctx,
+    changed: &[String],
+    at: config::At<'_>,
+) -> Result<Option<config::SelectedTest>, PackError> {
+    let frozen = Record::at(ctx)?.existing_paths(ctx.top);
+    let affected = affected_test_paths(ctx);
+    config::select_shared(
+        ctx.top,
+        at,
+        &config::TestSelectionInput {
+            changed,
+            frozen: &frozen,
+            affected: &affected,
+        },
+    )
 }
 
 pub fn test_first(ctx: &Ctx) -> Verdict {
@@ -1663,7 +1907,7 @@ impl CheckCommand {
 type WatchedRun = (command::Watched, Option<manifest::StopAt>);
 
 fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), PackError> {
-    run_checks_with(ctx, step, checks, None, None, None, None)
+    run_checks_with(ctx, step, checks, None, None, None, None, None, None)
 }
 
 /// What a check needs to verify its failed test commands on the run base (contract §6,
@@ -2733,6 +2977,109 @@ fn defines_function(top: &Path, files: &[String], function: &str) -> bool {
         })
 }
 
+/// Runs one batched group of Appendix checks and returns each member's result under its
+/// check number. An empty map means fall back to the single commands.
+fn run_check_batch(
+    ctx: &Ctx,
+    step: &str,
+    group: &crate::check_batch::Group,
+) -> Result<BTreeMap<usize, Result<command::Ran, PackError>>, PackError> {
+    let Some(first) = group.members.first() else {
+        return Ok(BTreeMap::new());
+    };
+    let id = format!("check-batch-{}", first.number);
+    let limits = limits(ctx, step, &id)?;
+    let folder = crate::test_results::Folder::create()?;
+    let results = folder.file(&id);
+    let ran = match run_test(
+        ctx,
+        &group.command,
+        &limits,
+        Some(&results),
+        Some(&group.ask),
+    ) {
+        Ok(ran) => ran,
+        Err(error) => {
+            return Ok(group
+                .members
+                .iter()
+                .map(|member| (member.number, Err(error.clone())))
+                .collect());
+        }
+    };
+    let text = std::fs::read_to_string(&results).ok();
+    let Some(outcomes) = crate::check_batch::decide(group, ran.exit, text.as_deref(), &ran.tail)
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let group_log = limits
+        .log
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut results_by_check = BTreeMap::new();
+    for outcome in outcomes {
+        let member = group
+            .members
+            .iter()
+            .find(|member| member.number == outcome.number);
+        let command = member.map_or("", |member| member.command.as_str());
+        let selector = member.map_or("", |member| member.selector.as_str());
+        let log = log_path(ctx, step, &format!("check-{}", outcome.number));
+        if let Some(parent) = log.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let summary = format!(
+            "Check {}\nCommand: {}\nSelector: {}\nBatched command: {}\nOutcome: {}\nMatched tests: {}\nFailed tests: {}\nFull batch log: {}\n",
+            outcome.number,
+            command,
+            selector,
+            group.command,
+            if outcome.passed { "passed" } else { "failed" },
+            outcome.matched.join(", "),
+            outcome.failed.join(", "),
+            group_log
+        );
+        let _ = std::fs::write(&log, summary.as_bytes());
+        let exit = if outcome.passed {
+            Exit::Code(0)
+        } else {
+            match ran.exit {
+                Exit::TimedOut => Exit::TimedOut,
+                Exit::Signal => Exit::Signal,
+                Exit::Code(_) => Exit::Code(1),
+            }
+        };
+        let tail = if outcome.passed {
+            format!(
+                "Check {} passed in the batched command `{}`. Matched tests: {}.",
+                outcome.number,
+                group.command,
+                outcome.matched.join(", ")
+            )
+        } else {
+            format!(
+                "Check {} failed in the batched command `{}`: {}\n{}",
+                outcome.number,
+                group.command,
+                outcome.why,
+                ran.tail.trim()
+            )
+        };
+        results_by_check.insert(
+            outcome.number,
+            Ok(command::Ran {
+                exit,
+                tail,
+                took: ran.took,
+                stderr: Some(summary),
+                late_output: ran.late_output,
+            }),
+        );
+    }
+    Ok(results_by_check)
+}
+
 fn run_checks_with(
     ctx: &Ctx,
     step: &str,
@@ -2741,7 +3088,12 @@ fn run_checks_with(
     selected_tree: Option<&str>,
     mut selected_counts: Option<&mut Vec<crate::related_results::Count>>,
     mut verify: Option<&mut VerifyBase>,
+    mut passed_runs: Option<&mut Vec<CheckResultRun>>,
+    batches: Option<&crate::check_batch::Batches>,
 ) -> Result<(), PackError> {
+    // Passing results are reused only on the same tree, config and environment. The core
+    // sets `ctx.reuse` from the last passing build statement; the checks verify the rest.
+    let reuse = ctx.reuse.as_ref().filter(|reuse| reuse_valid(ctx, reuse));
     // Whether every failed command is a test command whose failed tests all fail the same
     // way on the run base (contract §6, "Tests that fail the same way on the run base").
     let mut only_verified = verify.is_some();
@@ -2778,6 +3130,9 @@ fn run_checks_with(
     let mut failed_tests: Vec<crate::failed_tests::Failed> = Vec::new();
     // Whether a done-when check failed because its program is in a package folder only.
     let mut tool_in_package = false;
+    // Batched Appendix checks that already ran, and each member's result.
+    let mut batch_done: BTreeSet<usize> = BTreeSet::new();
+    let mut batch_results: BTreeMap<usize, Result<command::Ran, PackError>> = BTreeMap::new();
     for check in checks {
         let index = if matches!(check.source, CheckSource::Test { .. }) {
             let index = test_index;
@@ -2819,8 +3174,75 @@ fn run_checks_with(
                     ask: None
                 }
             );
+        let check_number = check
+            .id
+            .strip_prefix("check-")
+            .and_then(|number| number.parse::<usize>().ok());
+        let batch = batches.and_then(|batches| {
+            check_number.and_then(|number| {
+                batches
+                    .member
+                    .get(&number)
+                    .map(|&index| (index, &batches.groups[index]))
+            })
+        });
+        let reused = if batch.is_some() {
+            None
+        } else {
+            reuse.and_then(|reuse| {
+                reuse.runs.iter().find(|run| match check.source {
+                    CheckSource::Appendix => run.id == check.id && run.command == *command,
+                    CheckSource::Test { .. } if selected_tree.is_none() => {
+                        run.command == *command && run.cwd == "."
+                    }
+                    _ => false,
+                })
+            })
+        };
+        if let Some((group_index, group)) = batch
+            && reused.is_none()
+            && !batch_done.contains(&group_index)
+        {
+            batch_done.insert(group_index);
+            for (number, result) in run_check_batch(ctx, step, group)? {
+                batch_results.insert(number, result);
+            }
+        }
+        let batch_result = batch
+            .and_then(|(_, _)| check_number)
+            .and_then(|number| batch_results.remove(&number));
         let started = Instant::now();
-        let (result, watched) = if keep {
+        let (result, watched) = if let Some(batch_result) = batch_result {
+            match batch_result {
+                Ok(ran) => (Ok(ran), None),
+                Err(error) => (Err(error), None),
+            }
+        } else if let Some(run) = reused {
+            if let Ok(limits) = limits(ctx, step, &check.id) {
+                crate::trace::command(&limits, Duration::ZERO, Some(Exit::Code(0)));
+            }
+            if let Some(out) = passed_runs.as_deref_mut() {
+                out.push(CheckResultRun {
+                    id: check.id.clone(),
+                    command: command.clone(),
+                    cwd: run.cwd.clone(),
+                    tests: run.tests.clone(),
+                });
+            }
+            (
+                Ok(command::Ran {
+                    exit: Exit::Code(0),
+                    tail: format!(
+                        "Kept the passing result of `{command}` from tree `{}`.",
+                        reuse.expect("reused result has a source").tree
+                    ),
+                    took: Duration::ZERO,
+                    stderr: Some(String::new()),
+                    late_output: false,
+                }),
+                None,
+            )
+        } else if keep {
             check.run_watched(ctx, step)
         } else {
             (check.run(ctx, step), None)
@@ -2862,6 +3284,24 @@ fn run_checks_with(
             Ok(ran) if ran.passed() => {
                 if appendix {
                     check_results.push(format!("{label} (`{command}`) passed."));
+                }
+                if reused.is_none()
+                    && let Some(out) = passed_runs.as_deref_mut()
+                {
+                    let tests = match &watched {
+                        Some((watched, Some(_)))
+                            if !watched.failed && !watched.passed.is_empty() =>
+                        {
+                            watched.passed.iter().cloned().collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    out.push(CheckResultRun {
+                        id: check.id.clone(),
+                        command: command.clone(),
+                        cwd: ".".into(),
+                        tests,
+                    });
                 }
                 if let (Some(reruns), Some((watched, stop))) = (reruns.as_deref_mut(), watched) {
                     // As the mutation baseline keeps them: a run that named a failed test or
@@ -3502,7 +3942,17 @@ pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), Pa
         verifier: crate::base_failures::Verifier::new(),
         own,
     };
-    let result = run_checks_with(ctx, step, checks, None, None, None, Some(&mut verify));
+    let result = run_checks_with(
+        ctx,
+        step,
+        checks,
+        None,
+        None,
+        None,
+        Some(&mut verify),
+        None,
+        None,
+    );
     if matches!(&result, Err(error) if error.cause == Some(crate::base_failures::REVIEW_CAUSE)) {
         crate::trace::cause(crate::base_failures::REVIEW_CAUSE);
     }
@@ -5692,9 +6142,20 @@ fn build_checked<'a>(
             }
         })?
     } else {
-        let selected = selected_test(ctx.top, ctx.run_dir, &changed.paths)?;
+        let selected = selected_for_build(ctx, &changed.paths, &frozen)?;
         narrow_for_ci(ctx, selected, &changed.paths, &frozen)?
     };
+    let tests_reused = plan.is_none()
+        && ctx.reuse.as_ref().is_some_and(|reuse| {
+            reuse_valid(ctx, reuse)
+                && selected.commands().iter().all(|command| {
+                    reuse
+                        .runs
+                        .iter()
+                        .any(|run| run.command == *command && run.cwd == ".")
+                })
+        });
+    let _ = std::fs::remove_file(ctx.run_dir.join(CHECK_RESULTS_FILE));
     // The script behind a test command must be the script at the run base.
     let base = changes::base(ctx.run_dir)?;
     if plan.is_some() && generated.is_none() {
@@ -5790,8 +6251,35 @@ fn build_checked<'a>(
     // must not leave them without a result (contract §6, "`build`: the order of the
     // checks"). A failed check stops the test commands from starting.
     let tests = checks;
-    let mut checks: Vec<CheckCommand> = spec
-        .checks()
+    let spec_checks = spec.checks();
+    let done_lines = spec.done_when();
+    let frozen_paths = frozen.existing_paths(ctx.top);
+    let defer_inputs = crate::check_defer::Inputs {
+        later_review: ctx.later_review,
+        frozen: &frozen_paths,
+        build_changed: &changed.paths,
+        run_dir: ctx.run_dir,
+        flaky: &[],
+    };
+    let mut active_checks = Vec::new();
+    let mut deferred_checks = Vec::new();
+    for check in spec_checks {
+        let done = done_lines
+            .iter()
+            .find(|line| line.number == check.number)
+            .map(|line| line.text.as_str())
+            .unwrap_or_default();
+        match crate::check_defer::decide(&defer_inputs, &check, done) {
+            crate::check_defer::Decision::Defer(reason) => deferred_checks.push(DeferredCheck {
+                number: check.number,
+                command: check.command.clone(),
+                reason: reason.into(),
+            }),
+            crate::check_defer::Decision::Now(_) => active_checks.push(check),
+        }
+    }
+    let batches = crate::check_batch::plan(ctx.top, &base, packs, &active_checks);
+    let mut checks: Vec<CheckCommand> = active_checks
         .into_iter()
         .map(|c| CheckCommand {
             id: format!("check-{}", c.number),
@@ -5821,6 +6309,7 @@ fn build_checked<'a>(
     } else {
         Vec::new()
     };
+    let mut passed_runs: Vec<CheckResultRun> = Vec::new();
     let mut selected_counts =
         vec![crate::related_results::Count::Unknown; plan.map_or(0, |plan| plan.commands.len())];
     // Only `build` itself verifies its failed tests on the run base, also the commands of a
@@ -5844,6 +6333,8 @@ fn build_checked<'a>(
             plan.map(|plan| plan.tree.as_str()),
             plan.map(|_| &mut selected_counts),
             verify.as_mut(),
+            Some(&mut passed_runs),
+            Some(&batches),
         );
         // Wait for the static commands too, so none outlives this check.
         let passed = side.map_or_else(Vec::new, |side| match side.join() {
@@ -5923,6 +6414,9 @@ fn build_checked<'a>(
         };
         let proven = (|| -> Result<(), PackError> {
             if !on_base && result.is_err() {
+                return Ok(());
+            }
+            if tests_reused {
                 return Ok(());
             }
             if let Some(plan) = plan {
@@ -6016,8 +6510,22 @@ fn build_checked<'a>(
                 },
             );
         }
+        if on_base.is_none()
+            && let Ok(subject) = adlc_evidence::subject(ctx.top, "HEAD", None)
+        {
+            save_check_results(
+                ctx,
+                step,
+                &subject.git_tree,
+                &before,
+                &passed_runs,
+                &deferred_checks,
+            );
+        }
         save_flaky(ctx, step, reruns.flaky)?;
-        save_unproven(ctx, step, std::mem::take(&mut runner.unproven))?;
+        if !tests_reused {
+            save_unproven(ctx, step, std::mem::take(&mut runner.unproven))?;
+        }
         crate::static_overlap::save(ctx.top, ctx.run_dir, &before, &passed);
         if let Some(plan) = plan {
             let scope = selected

@@ -2107,6 +2107,8 @@ pub fn survivors(top: &Path, run: &str, folder: &str, state: &Path) -> Option<(S
         built_tree: None,
         retroactive: None,
         verification: Vec::new(),
+        reuse: None,
+        later_review: false,
     };
     let survivors = unexplained(&ctx, &result).ok()?;
     if survivors.is_empty() {
