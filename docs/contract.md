@@ -3508,8 +3508,17 @@ test file. Format checks and `testFirst` static checks run before the test comma
 fail fast instead of after a slow test run. It selects each command by the pack's static check resolution rule (§11.1).
 `{files}` expands to that pack's changed test files that still exist.
 
+After the pack format checks, `test-first` runs each repository check with `"kind": "format"` (§11.1, "Repository
+checks") from the run's config. `{files}` expands to the changed test files that its `paths` match and that still
+exist. Without `paths`, it expands to all of them. A check that matches no such file does not run.
+
 The core refuses the step when a check fails and its output names a changed test file. The next
-action names the command. It asks the builder to format the tests, commit and call done.
+action names the command. It asks the builder to format the tests, commit and call done. A check whose program is
+missing does not refuse `test-first`; `static-checks` reports it.
+
+The `test-first` brief asks the builder to format the test files only when a format check runs. That is a repository
+format check in `.adlc/config.json`, or a format check of a pack in use that has no `configuredBy`, has a marker at
+the repository root at `HEAD`, or that `.adlc/config.json` replaces.
 
 #### `test-first`: static checks
 
@@ -27591,6 +27600,7 @@ cannot add, remove or change its own checks.
 | `name` | Required. 1 to 64 ASCII letters, digits, `-` or `_`, unique in the list. The check's key is `repository/<name>`. |
 | `command` | Required. A nonempty command. It runs without a shell, as the static commands do. |
 | `paths` | Optional. A nonempty list of relative path globs, as in `test.scopes`. |
+| `kind` | Optional. The only value is `"format"`. It makes the entry a format check. |
 
 - The core refuses an unknown field, a wrong type, a repeated name, a bad glob and a command that the runner refuses.
   The plan step and `init` check the file in the working tree in the same way.
@@ -27602,9 +27612,11 @@ cannot add, remove or change its own checks.
 - A check that fails refuses `static-checks` as a pack check does, with the check's key, its command and its output
   tail. A check that also fails on the run base goes to the owner (§6, "Static checks that failed on the base").
 - A missing program is a setup error. The core does not preflight the tools of a repository check.
-- Repository checks do not run at `test-first`, beside build's tests or in mutation.
+- A format check also runs at `test-first` (§6, "`test-first`: format checks"). Other repository checks do not run
+  at `test-first`. No repository check runs beside build's tests or in mutation.
 
-The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` in
+The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` and
+`a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches` in
 [`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs) and
 `check_refuses_static_check_overrides_the_runner_refuses` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs).

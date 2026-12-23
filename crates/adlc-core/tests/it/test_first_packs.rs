@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 const SESSION: &str = "packs-in-use";
-const FORMAT: &str = "Format the test files with the pack's formatter";
+const FORMAT: &str = "Format the test files before committing";
 
 fn git(top: &Path, args: &[&str]) {
     let out = adlc_conformance::test_env::git()
@@ -32,21 +32,29 @@ fn ask(engine: &Engine, op: &str) -> Value {
     )
 }
 
-/// A committed repository that holds `files` and a test command.
+const CONFIG: &str = ".adlc/config.json";
+
+/// A committed repository that holds `files` and a test command. The keys of a
+/// `.adlc/config.json` entry in `files` join the config.
 fn repo(label: &str, files: &[(&str, &str)]) -> adlc_conformance::fixture::Scratch {
     let scratch = support::scratch_repo(label);
     let top = &scratch.path;
+    let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}});
     for (path, text) in files {
+        if *path == CONFIG {
+            let extra: Value = serde_json::from_str(text).unwrap();
+            config
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            continue;
+        }
         let path = top.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
     std::fs::create_dir(top.join(".adlc")).unwrap();
-    std::fs::write(
-        top.join(".adlc/config.json"),
-        json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(top.join(CONFIG), config.to_string()).unwrap();
     commit(top, ".");
     scratch
 }
@@ -81,32 +89,38 @@ fn texts(packet: &Value) -> [&str; 2] {
 }
 
 #[test]
-fn a_typescript_only_repository_gets_only_typescript_test_globs() {
-    let (plan, test_first) = packets(
-        "packs-in-use-typescript",
-        &[
+fn a_typescript_only_repository_gets_only_typescript_test_globs_and_its_format_check() {
+    // The `repositoryChecks` of the config, if any, and whether the test-first texts ask to
+    // format the test files.
+    let format = json!({"name":"format","kind":"format","command":"node fmt.mjs {files}"});
+    let plain = json!({"name":"owners","command":"node owners.mjs {files}"});
+    for (checks, formats) in [(None, false), (Some(format), true), (Some(plain), false)] {
+        let config = checks.map(|check| json!({"repositoryChecks": [check]}).to_string());
+        let mut files = vec![
             ("package.json", "{\"name\":\"synthetic\"}\n"),
             (
                 "src/sum.ts",
                 "export const sum = (a: number, b: number) => a + b;\n",
             ),
-        ],
-    );
-    let brief = plan["dispatch"]["brief"].as_str().unwrap();
-    assert!(!brief.contains(".rs`"), "{brief}");
-    let may_write: Vec<&str> = test_first["mayWrite"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|glob| glob.as_str().unwrap())
-        .collect();
-    assert!(may_write.contains(&"**/*.test.ts"), "{test_first}");
-    assert!(
-        may_write.iter().all(|glob| !glob.ends_with(".rs")),
-        "{test_first}"
-    );
-    for text in texts(&test_first) {
-        assert!(!text.contains(FORMAT), "{text}");
+        ];
+        files.extend(config.as_deref().map(|text| (CONFIG, text)));
+        let (plan, test_first) = packets("packs-in-use-typescript", &files);
+        let brief = plan["dispatch"]["brief"].as_str().unwrap();
+        assert!(!brief.contains(".rs`"), "{brief}");
+        let may_write: Vec<&str> = test_first["mayWrite"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|glob| glob.as_str().unwrap())
+            .collect();
+        assert!(may_write.contains(&"**/*.test.ts"), "{test_first}");
+        assert!(
+            may_write.iter().all(|glob| !glob.ends_with(".rs")),
+            "{test_first}"
+        );
+        for text in texts(&test_first) {
+            assert_eq!(text.contains(FORMAT), formats, "{config:?}: {text}");
+        }
     }
 }
 

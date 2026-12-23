@@ -14,18 +14,47 @@ fn typescript_only(top: &Path) {
 }
 
 #[test]
-fn a_typescript_only_repository_uses_only_typescript_globs_and_no_formatter() {
-    let scratch = support::scratch("test-first-typescript");
-    typescript_only(&scratch.path);
-    let ids: Vec<_> = steps::packs_in_use(&scratch.path)
-        .iter()
-        .map(|pack| pack.id.as_str())
-        .collect();
-    assert_eq!(ids, ["typescript"]);
-    let globs = steps::may_write_test_first_in_use(&scratch.path);
-    assert!(globs.iter().all(|glob| !glob.ends_with(".rs")), "{globs:?}");
-    assert!(globs.contains(&"**/*.test.ts".to_string()), "{globs:?}");
-    assert!(!steps::formatter_in_use(&scratch.path));
+fn a_typescript_only_repository_uses_only_typescript_globs_and_its_format_check() {
+    // A root file committed beside the TypeScript code, and whether a formatter is in use.
+    let rows: [(Option<(&str, &str)>, bool); 4] = [
+        (None, false),
+        (Some((".prettierrc.json", "{}\n")), false),
+        (
+            Some((
+                ".adlc/config.json",
+                "{\"repositoryChecks\":[{\"name\":\"format\",\"kind\":\"format\",\"command\":\"node fmt.mjs {files}\"}]}\n",
+            )),
+            true,
+        ),
+        (
+            Some((
+                ".adlc/config.json",
+                "{\"repositoryChecks\":[{\"name\":\"format\",\"command\":\"node fmt.mjs {files}\"}]}\n",
+            )),
+            false,
+        ),
+    ];
+    for (file, formatter) in rows {
+        let scratch = support::scratch("test-first-typescript");
+        if let Some((name, text)) = file {
+            std::fs::create_dir_all(scratch.path.join(name).parent().unwrap()).unwrap();
+            std::fs::write(scratch.path.join(name), text).unwrap();
+        }
+        typescript_only(&scratch.path);
+        let ids: Vec<_> = steps::packs_in_use(&scratch.path)
+            .iter()
+            .map(|pack| pack.id.as_str())
+            .collect();
+        assert_eq!(ids, ["typescript"], "{file:?}");
+        let globs = steps::may_write_test_first_in_use(&scratch.path);
+        assert!(globs.iter().all(|glob| !glob.ends_with(".rs")), "{globs:?}");
+        assert!(globs.contains(&"**/*.test.ts".to_string()), "{globs:?}");
+        assert_eq!(
+            steps::formatter_in_use(&scratch.path),
+            formatter,
+            "{file:?}"
+        );
+    }
 }
 
 #[test]
