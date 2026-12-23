@@ -26,6 +26,7 @@ fn context<'a>(
         may_write: vec!["**".into()],
         frozen: vec![],
         changed_checks: vec![],
+            plan_warnings: vec![],
         signals: vec!["behavior-change".into()],
         config,
         provider,

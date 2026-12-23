@@ -323,6 +323,8 @@ impl Engine {
             return Ok(None);
         }
         crate::run_record::refresh_follow_ups(st, dir, true);
+        st.plan_warnings =
+            crate::planning::plan_warnings_for(&repo.top, &st.run, st.folder(), dir);
         // The settings that can add time are kept with the stats (contract §7.2, "Run stats").
         if st.stats.is_none() || st.run_record.is_none() {
             crate::run_stats::log_slow_settings(repo, st, dir);

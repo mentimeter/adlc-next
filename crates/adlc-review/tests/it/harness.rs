@@ -16,6 +16,7 @@ fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
         may_write: vec!["src/**".into()],
         frozen: vec![],
         changed_checks: vec![],
+            plan_warnings: vec![],
         signals: vec!["behavior-change".into()],
         config,
         provider: None,
@@ -1699,6 +1700,12 @@ fn checks_changed_after_approval_reach_every_review_packet() {
         repo.write("src/a.rs", "changed\n");
         let mut ctx = context(&repo, &config);
         ctx.changed_checks = changed.clone();
+        let warnings = if changed.is_empty() {
+            vec![]
+        } else {
+            vec!["`src/a.rs`: No check (inferred)".to_string()]
+        };
+        ctx.plan_warnings = warnings.clone();
         assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
         for name in ["correctness", "tests"] {
             let text =
@@ -1709,8 +1716,10 @@ fn checks_changed_after_approval_reach_every_review_packet() {
             .unwrap();
             if changed.is_empty() {
                 assert!(data.get("changedChecks").is_none(), "{name}: {data}");
+                assert!(data.get("planWarnings").is_none(), "{name}: {data}");
             } else {
                 assert_eq!(data["changedChecks"], json!(changed), "{name}: {data}");
+                assert_eq!(data["planWarnings"], json!(warnings), "{name}: {data}");
             }
         }
     }

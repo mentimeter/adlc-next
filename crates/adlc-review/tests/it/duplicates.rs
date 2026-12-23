@@ -67,6 +67,7 @@ fn advance(repo: &Repo, provider: &TwoReviewers) -> adlc_review::Result<Action> 
         may_write: vec!["src/**".into()],
         frozen: vec![],
         changed_checks: vec![],
+            plan_warnings: vec![],
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(provider),

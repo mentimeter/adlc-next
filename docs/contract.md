@@ -126,8 +126,9 @@ published JSON Schema.
   `small`, `bounded` and `standard` as aliases for `quick`, `light` and `full`.
 - `decisions` holds each owner question with the recorded answer, word for word.
   - Each decision links its answer in one of three ways. Linking is best effort. A decision with no link has
-    `specSection: null` and no `noChange`. The core accepts it when a section above the `---` line changed after the
-    answer. Otherwise planning cannot finish, because the plan does not act on the answer yet.
+    `specSection: null` and no `noChange`. The core accepts it whether or not a section changed after the answer.
+    It records a plan warning: when exactly one section above the `---` line changed, the warning names that section
+    as the inferred link; otherwise it names `Done when` with `confirms: false`.
 
     | Link | Fields | Core check |
     |---|---|---|
@@ -154,6 +155,8 @@ published JSON Schema.
   - `confirms` without `specSection`, or with `noChange`, is refused.
   - The approval request names each accepted decision with no link under `Answers without a spec link`, with the
     sections above the `---` line that changed after the answer. The owner checks that the plan reflects the answer.
+  - The run record and each review packet carry the plan warnings: each inferred or missing `Check N` link and each
+    accepted answer without a spec link.
   - [`decision-links.jsonl`](../conformance/vectors/planning/decision-links.jsonl) holds the cases of each link.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
@@ -861,7 +864,8 @@ How the tool treats an approval with a schema 2 digest:
 - The list also names each repository file that an approved check runs and that changed after the approval (see
   below).
 - The review packet carries the list in its `changedChecks` field
-  ([`packet.rs`](../crates/adlc-review/src/packet.rs)). So the reviewers see each changed check.
+  ([`packet.rs`](../crates/adlc-review/src/packet.rs)). So the reviewers see each changed check. It also carries the
+  best-effort plan warnings in its `planWarnings` field.
 - The list never refuses a step. A run approved before `planCommit` existed lists nothing. So does a `planCommit`
   that names a missing commit or a commit without the run's `spec.md`, and approval state that the core cannot read.
 - The list has two groups
@@ -15228,6 +15232,7 @@ know about a run. Only the core writes it, from run state and the run folder. It
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
 | `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
+| `planWarnings` | The best-effort plan warnings: inferred or missing Check links and answers without a spec link |
 
 - `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once a
   record commit folds it (see "Folded run files").
@@ -15237,8 +15242,9 @@ The record is a JSON object `{"schema":"adlc.run-record/1","run":"<run>","decisi
 the run has findings that it does not fix (see "Follow-ups in the record"), `relatedTests` when a check ran a
 related-test plan (see "Related tests in the record"), `flakyTests` and `unrelatedTests` when a check passed with
 tests that failed outside the change (see "Tests outside the change"), `runFiles` once a record commit folds run
-files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), and `reviewLevel` once a review
-check passed while the run was `light` (see "Review level in the record"). It has one entry for each recorded answer,
+files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), `reviewLevel` once a review
+check passed while the run was `light` (see "Review level in the record"), and `planWarnings` when the plan has
+warnings. It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. A
 resumption adds the stop that it ended and a `resume` entry, before the first answer recorded after it. Each entry

@@ -509,6 +509,8 @@ pub const SPECS: &[Spec] = &[
             // For an `unlinked` outcome: the sections above the `---` line that changed since
             // the answer, which the approval request names.
             opt("changed", Ty::StrList),
+            // The plan warnings for this answer and the spec.
+            opt("warnings", Ty::StrList),
             // `first-done`: the baseline is saved only when it is missing, as for an agreed
             // decision that the planner wrote, and a `done` after the edit keeps it. Without
             // the field, the answer resets the baseline.
@@ -1316,6 +1318,9 @@ pub const SPECS: &[Spec] = &[
             // The record's `flakyTests` and `unrelatedTests` lists, in position order.
             opt("expectFlakyTests", Ty::List),
             opt("expectUnrelatedTests", Ty::List),
+            // The best-effort plan warnings, as run state keeps them for the record's
+            // `planWarnings` (contract §7.2, "The run record").
+            opt("planWarnings", Ty::StrList),
             // The run's `stats` section, as run state keeps it for the record. The record holds
             // it as it is, and the vector's `sha256` pins the bytes with it.
             opt("stats", Ty::Obj),

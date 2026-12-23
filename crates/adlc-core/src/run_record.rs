@@ -340,6 +340,9 @@ pub fn build(st: &RunState) -> Value {
             json!(st.run_files),
         );
     }
+    if !st.plan_warnings.is_empty() {
+        record.insert("planWarnings".into(), json!(st.plan_warnings));
+    }
     if let Some(stats) = &st.stats {
         record.insert("stats".into(), stats.clone());
     }

@@ -1461,6 +1461,24 @@ fn approval_notices(ctx: &CheckCtx) -> String {
         .unwrap_or_default()
 }
 
+/// The plan warnings for a run, read from its committed plan. Empty when the plan cannot be
+/// read, as for a run without a plan.
+pub(crate) fn plan_warnings_for(
+    top: &std::path::Path,
+    run: &str,
+    folder: &str,
+    state_dir: &std::path::Path,
+) -> Vec<String> {
+    plan::check_plan(top, run, folder, &Lookup::from_env(top))
+        .map(|plan| plan::plan_warnings(&plan, state_dir))
+        .unwrap_or_default()
+}
+
+/// The plan warnings of the checked plan, for the review packet.
+pub(crate) fn plan_warnings(ctx: &CheckCtx) -> Vec<String> {
+    plan_warnings_for(ctx.top, ctx.run, ctx.folder, ctx.state_dir)
+}
+
 /// The approval notice for owner answers that the planner did not link to the spec. Linking is
 /// best effort, so the core accepts such an answer once the spec changed after it, and names
 /// the sections above the `---` line that changed (contract §3, `decisions`).
