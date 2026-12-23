@@ -1359,6 +1359,19 @@ impl Engine {
                         .map_err(|error| state_io(&dir, &error))?,
                     );
                 }
+                // The run base's setup command runs once for this checkout before the first
+                // step that runs the project's commands (contract §12, "Repository
+                // `setup.command`").
+                if let Err(refusal) = crate::trusted_setup::ensure(repo, st, open.id) {
+                    return Err(self.flail(
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                    ));
+                }
                 let check = || {
                     crate::host_load::before_check(&dir);
                     timing::phase("check", || {

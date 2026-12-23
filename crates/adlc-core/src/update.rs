@@ -440,6 +440,7 @@ fn install_release(
     let folder = TempFolder::new()?;
     let fetched = fetch_release(release, &folder.0, &mut |line| println!("{line}"))?;
     let line = check_version(&fetched.binary, Some(version))?;
+    crate::update_preview::warn(&fetched.binary);
     swap(&fetched.binary, &installed.path)?;
     let code = finish(&installed.path, &line);
     drop(lock);
@@ -918,6 +919,7 @@ fn install_branch(
         &command,
         branch,
     )?;
+    crate::update_preview::warn(&binary);
     swap(&binary, &installed.path)?;
     let code = finish(&installed.path, &line);
     drop(lock);

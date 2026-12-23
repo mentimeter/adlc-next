@@ -5447,6 +5447,86 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_ru
     );
 }
 
+/// A `build` failure that the agent cannot fix within its automatic rounds asks the owner
+/// nothing: the core records `build` as failed and goes on through the safe steps, and the one
+/// message names the move command (contract §6, "Build failure: the core goes on").
+#[test]
+fn a_build_failure_at_the_round_limit_goes_on_with_no_owner_question() {
+    if fixture::isolated(
+        "run_passes_gate::a_build_failure_at_the_round_limit_goes_on_with_no_owner_question",
+    ) {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        json!({"command": "cargo test --offline --no-fail-fast"}),
+        Run::default_static_checks(),
+        |repo| {
+            repo.commit(
+                "tests/untouched_contract.rs",
+                "#[test]\nfn keeps_zero() { assert_eq!(synthetic_answer::answer(), 0); }\n",
+            );
+        },
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    // Each try changes the code, so no try is an unchanged repeat. The test outside the change
+    // fails each time, until the default round limit is reached.
+    let mut went_on = None;
+    for attempt in 0..20 {
+        run.repo.commit(
+            "src/lib.rs",
+            &format!("// Try {attempt}.\npub fn answer() -> u32 {{ 42 }}\n"),
+        );
+        let done = run.call(&["done"]);
+        assert_eq!(done["ok"], false, "{attempt}: {done}");
+        assert!(
+            run.state()["questions"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "{attempt}: {}",
+            run.state()
+        );
+        let next = done["refusal"]["next"].as_str().unwrap_or_default();
+        if next.contains("went on to step") {
+            went_on = Some(next.to_string());
+            break;
+        }
+    }
+    let next = went_on.expect("the core went on after the round limit");
+    for part in [
+        "`rounds.perCause`".to_string(),
+        "the gate stays red".to_string(),
+        format!("`adlc-next move --run {}`", run.id),
+        "asks you nothing".to_string(),
+    ] {
+        assert!(next.contains(&part), "{part}: {next}");
+    }
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    let build = run
+        .chain()
+        .into_iter()
+        .rfind(|(_, st)| st.predicate.step == "build")
+        .unwrap()
+        .1;
+    assert_eq!(build.predicate.result, StepResult::Fail);
+    assert!(adlc_evidence::built_with_continued_failure(&build));
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    let continued: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "build-continued")
+        .collect();
+    assert_eq!(continued.len(), 1, "{log}");
+    assert_eq!(continued[0]["by"], "core", "{log}");
+    assert!(!log.contains("\"unresolved\""), "{log}");
+}
+
 #[test]
 fn build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe_phases() {
     if fixture::isolated(

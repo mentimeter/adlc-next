@@ -4166,8 +4166,16 @@ The core reads a **complete report** from each run, or none ([`report`](../crate
 - The Cargo pack names each failed test by its target and its name (§11.1, "Rerun of failed tests by name"). The
   target names the package and the test binary, such as `-p shipping --test api` or `-p core --lib`. Each failure
   list, summary and target line of the output agrees with these names.
-- A command that stops at its first failed target can skip the targets after it. Such a command qualifies only when it
-  names one package with `-p` and one integration test target with `--test`, and no other target.
+- A command that stops at its first failed target can skip the targets after it. Such a command gives a complete
+  report of its own only when it names one package with `-p` and one integration test target with `--test`, and no
+  other target. A command with one `--test` target and no `-p` hid no target either, but the core cannot tell its
+  package, so it verifies nothing. For any other `cargo test` command without `--no-fail-fast` and without a `--`
+  argument, the core runs the command once more on the checked tree with `--no-fail-fast` after its `test` word. Its log is
+  `output/<step>/<id>-complete.log`. That run must give a complete report that holds each failed test of the first
+  run. The core then compares it with a run of the same `--no-fail-fast` command on the run base, and the record names
+  that command. `no_fail_fast` in [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the fail-fast
+  rows of `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
+  [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin it.
 - Each failed test has its output block, from `---- <name> stdout ----` to the next block or list, with at least one
   failure line. A test that the output names twice gives no report.
 
@@ -4251,8 +4259,7 @@ The pinning tests are `a_test_that_fails_the_same_way_on_the_base_records_a_fail
 #### Build failure: fix or continue
 
 When a build failure remains and reaches `handover-build` (on an unchanged repeat, a repeat after a retry, a builder's
-`--test-report`, tests that failed before the change, or exhausted tries after the automatic retry on a signal-driven
-run), the core does not leave the owner with only `retry` or `stop`
+`--test-report` or tests that failed before the change), the core does not leave the owner with only `retry` or `stop`
 ([`test_report.rs`](../crates/adlc-core/src/test_report.rs)).
 
 - **`fix` (explicit scope).** The handover names the explicit scope (the failing test names, their tracked files, or
@@ -4279,6 +4286,37 @@ run), the core does not leave the owner with only `retry` or `stop`
 The pinning test is `build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe_phases` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), and the `statements.build-failure-continued-*`
 vectors in [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin the statement.
+
+#### Build failure: the core goes on
+
+A failure at `build` that the agent cannot fix within its automatic rounds does not stop the run and asks the owner
+nothing. The core records the failure and goes on through the steps that are safe, so the owner gets a draft pull
+request with the failure at the top ([`engine.rs`](../crates/adlc-core/src/engine.rs)).
+
+The rule applies when all of these hold:
+
+- A counted refusal at `build` reaches a round limit (§7.2, "Rules for `done`: an unresolved end"). Only a cause that
+  gets automatic rounds counts. A handover that always waits for the owner still waits.
+- The run is signal-driven and has steps after `build`.
+- It is no eval run, and no human gate policy settles the handover.
+
+Then the core does what the owner's `continue` does ("Build failure: fix or continue"), with no question:
+
+- It checks that the checkout is clean, saves `built.json`, and records a `build` statement with result `fail` and one
+  `build-failure-continued` evidence entry. The summary says that the core chose to go on.
+- It logs `build-continued` with `by: "core"`, and opens the next step.
+- The refusal keeps the code and the message of the last check. Its next action tells the agent to show the owner one
+  message word for word, to wait for no reply, and to call `next`.
+- The message names the reached limit, says that the gate stays red and that the pull request stays a draft, and
+  names the move for a fix that reaches the default branch: `adlc-next move --run <id>`. It asks nothing.
+
+When the core cannot record the failure, such as on a checkout that is not clean, the run ends as "Rules for `done`:
+an unresolved end" says. Nothing gets weaker: `build` has no pass, the gate stays red (§10, "Continued build
+failures"), and `pull-request` keeps the pull request a draft.
+
+`a_build_failure_at_the_round_limit_goes_on_with_no_owner_question` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) pins the statement, the log event, the open
+step and the message.
 
 #### Static checks that failed on the base
 
@@ -10021,6 +10059,21 @@ machine, the owner can sign the install of a release for the machine that holds 
 on their own clone (§7.2, "Remote decisions from chat") or with `adlc-next update --remote` (§7.1, "Act on a run from
 another machine").
 
+**Open runs.** A newer build can take an open run back to a changed step, or refuse it (§13, "Moving a run to a
+newer step table" and "Going back to a changed step"). So before it replaces the binary, update asks the new build what
+it does with each open run of the repository in the working folder, and warns about it
+([`update_preview.rs`](../crates/adlc-core/src/update_preview.rs)).
+
+- Update runs the new build with the hidden verb `__open-runs`. The new build prints one entry for each open run:
+  `same`, `carry`, `back` with the step that opens again, or `refuse`. It reads the runs and changes nothing.
+- Update prints one line for each run that goes back a step or that the new build refuses. A `back` line says that the
+  checks of that step and of each later step run again, that the commits stay and that the owner is asked nothing. A
+  `refuse` line says to finish the run before the update, or to stop it and start a new run after it.
+- Update asks nothing more and goes on. A new build that does not know the verb, or that fails, gives no line.
+- `the_new_build_names_what_it_does_with_each_open_run` in [`cli.rs`](../crates/adlc-core/tests/it/cli.rs) and the
+  preview check of `step_table_vectors_pass` in
+  [`step_table_vectors.rs`](../crates/adlc-core/tests/it/step_table_vectors.rs) pin the answer and the lines.
+
 **Idle worktrees.** After a successful install, and before doctor, `adlc-next update` removes the idle managed
 worktrees (§7.1, "New work in a worktree") of the repository that holds its working folder.
 
@@ -12812,7 +12865,7 @@ cannot compute the SHA-256 of the agent's build.
 1. `DIGEST` is the re-pin digest from the refusal, `sha256:` and 64 lowercase hex digits. Each `--address` is
    `NAME=scheme://host[:port]` from the refusal: a proxy variable and its new address, without credentials, path or
    query. Any other form is a usage error, and nothing is written. The command does not read the agent's values, so
-   the owner reads the refusal first. It cannot accept an offer that changes `NO_PROXY` or `no_proxy`.
+   the owner reads the refusal first. A changed `NO_PROXY` or `no_proxy` needs no `--address`: the digest binds it.
 2. It shows the run, the repository, the re-pin question id, the new proxy addresses and the digest. It says that
    the old address is held only as a digest and cannot be shown, that the core offers a re-pin only for a new proxy
    scheme, host or port, and that the CA variables and the curl program stay pinned.
@@ -17341,8 +17394,8 @@ recognized blocker (§6, "Mutation: continue after a blocker").
 - The rule applies when a counted refusal uses up the tries at a step after planning at a round limit. Only a cause
   that gets automatic rounds ends the run. Every handover in
   the list "These handovers always wait for the owner" above still waits for the owner. At `build` on a signal-driven
-  run with remaining safe phases, the core opens `handover-build` with `fix`, `continue`, `retry` and `stop` instead
-  of ending without a choice (§6, "Build failure: fix or continue").
+  run with remaining safe phases, the core goes on with the failure recorded instead of ending the run (§6, "Build
+  failure: the core goes on").
 - A human gate policy that settles `handover` gets its one retry first (§12, "Repository `humanGates`"). The run ends
   when the tries run out after that retry. An eval run keeps its `handover` policy (§7.5).
 - The core opens no question. It first writes `unresolved` to the run log, with `by: "core"`, `step`, `code`,
@@ -21184,7 +21237,12 @@ itself. So the core pins them.
 | `ADLC_NEXT_NOTIFIER` | The program that shows owner notifications. | SHA-256 |
 
 The core holds a set variable as the SHA-256 of its value, or as `true` for a secret. It never holds a key or a token.
-An unset or empty variable is left out, so a variable that was unset at start must stay unset. The core ignores a
+An unset or empty variable is left out, so a variable that was unset at start must stay unset.
+
+`NO_PROXY` and `no_proxy` only name the hosts that skip a proxy. So when neither the pin nor the call holds
+`HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` or `all_proxy`, a change to them is no route change, and the run goes on. A
+harness restart often changes them. `a_changed_no_proxy_carries_without_a_proxy_and_joins_the_offer_with_one` in
+[`routes.rs`](../crates/adlc-core/src/routes.rs) pins this and the re-pin offer below. The core ignores a
 name outside this table in a run pin from an older core.
 
 A **secret** is a variable held as presence: a key or a token. A secret is a credential. It proves who calls, and the
@@ -21262,9 +21320,10 @@ a new start.
 **The offer.** A `route-changed` refusal of `next`, `done`, `answer` or `approve` offers a re-pin only when all of
 these hold:
 
-- every changed variable is `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` or `all_proxy`;
-- the pin and the call hold that variable in parts, so its scheme, host or port changed. A proxy that was added,
-  removed or held whole gets no offer;
+- every changed variable is `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, `all_proxy`, `NO_PROXY` or `no_proxy`;
+- the pin and the call hold each changed proxy variable in parts, so its scheme, host or port changed. A proxy that
+  was added, removed or held whole gets no offer. A changed `NO_PROXY` or `no_proxy` joins the offer only when the pin
+  and the call hold a proxy variable in parts;
 - the pin holds `curl-program`, so it comes from this core;
 - the run is open and real, not eval.
 
@@ -30041,6 +30100,31 @@ branch after `done` (§9.1, "The run branch at done").
 - Any other value adds `branchPush` with `ok: false` and the fix to each `done` reply, and pushes nothing.
 - Each push can start workflows that run on a push to the run branch. Teams that want no such runs from local
   sessions keep the default.
+
+#### Repository `setup.command`
+
+A run can stop because a tool or a dependency is not installed in a new checkout, such as a new cloud machine. A
+repository can name the command that sets the checkout up, so the core runs it and the run goes on
+([`trusted_setup.rs`](../crates/adlc-core/src/trusted_setup.rs)).
+
+- `setup` is an object with one key, `command`: a command of one line, at most 1000 bytes, such as
+  `{"setup": {"command": "pnpm install --frozen-lockfile"}}`. Any other shape refuses `config`.
+- The core reads it only from `.adlc/config.json` at the run base. A run cannot add or change it: a key that is only in
+  the run's own commits does not run.
+- The core runs the command before the checks of the first `done` at `base-proof`, `test-first`, `build`,
+  `static-checks` or `mutation`, in the checkout's top folder, with a time limit of 20 minutes. Its log is
+  `output/setup.log` in the run folder. The command runs as a check command does: no shell, one program and its
+  arguments.
+- It runs once for each checkout. The core records the SHA-256 of the command in the clone's `adlc-next/setup` folder,
+  in one file for each checkout path. A changed command runs again. A new clone or worktree runs it again.
+- The run log gets `setup-ran` with `by: "core"` and the digest of the command.
+- A failed command refuses `setup` with the end of its output and counts as a try. The next `done` runs it again.
+- A run base without the key, or one that the core cannot read, runs nothing.
+
+The command never makes a check pass. It only prepares the checkout, and every check runs as before.
+`the_setup_of_the_run_base_runs_once_for_each_checkout`, `a_failed_setup_refuses_and_runs_again` and
+`only_one_setup_command_of_one_line_is_read` in [`trusted_setup.rs`](../crates/adlc-core/src/trusted_setup.rs) pin
+the rules.
 
 #### Repository `signals`
 

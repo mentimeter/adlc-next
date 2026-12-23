@@ -116,6 +116,54 @@ fn missing_table_binding_is_unknown_not_a_planning_run() {
     }
 }
 
+/// `adlc-next update` asks the new build what it does with each open run before it replaces
+/// the old one. The answer changes no run (contract §7.1, "Update the core: `adlc-next update`").
+#[test]
+fn the_new_build_names_what_it_does_with_each_open_run() {
+    let repo = scratch_repo("cli-open-runs");
+    let (code, started) = run(&repo, &["start", "Export rows"]);
+    assert_eq!(code, 0, "{started}");
+    let id = started["run"].as_str().unwrap();
+    let dir = repo.join(".git/adlc-next/runs").join(id);
+    let open_runs = |table: &str| {
+        let out = support::command()
+            .arg("__open-runs")
+            .env("ADLC_NEXT_STEP_TABLE", table)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(
+        open_runs("stubs"),
+        json!([{"run": id, "result": "same", "step": null}])
+    );
+    assert_eq!(open_runs("builtin")[0]["result"], "refuse");
+    // A newer build changed what a passed step binds: the run goes back to it.
+    let path = dir.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["open"] = json!(1);
+    std::fs::write(&path, state.to_string()).unwrap();
+    let table = dir.join("step-table.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&table).unwrap()).unwrap();
+    saved["binds"]["stub-one"] = json!("different evidence");
+    std::fs::write(&table, saved.to_string()).unwrap();
+    let before = std::fs::read(&table).unwrap();
+    let answer = open_runs("stubs");
+    assert_eq!(
+        answer,
+        json!([{"run": id, "result": "back", "step": "stub-one"}])
+    );
+    assert_eq!(std::fs::read(&table).unwrap(), before);
+    let lines = adlc_core::update_preview::warning_lines(&answer);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains(id) && lines[0].contains("`stub-one`"),
+        "{lines:?}"
+    );
+}
+
 #[test]
 fn unknown_step_table_exits_2() {
     let repo = scratch_repo("cli-unknown-table");
