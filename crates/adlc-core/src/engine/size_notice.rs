@@ -46,12 +46,27 @@ fn step_name(step: &str) -> Option<&'static str> {
     }
 }
 
-/// A review's finding is data. Show one bounded sentence on one line, without Markdown
-/// controls that could change the shape of the notice.
-fn review_sentence(reason: &str) -> Option<String> {
-    let (_, finding) = reason.strip_prefix("review: ")?.split_once(' ')?;
+/// The words of each review tag in a notice (contract §5, "Review findings that raise the level").
+const TAG_WORDS: [(&str, &str); 3] = [
+    ("sensitive", "a security or privacy change"),
+    ("hard-to-undo", "a change that is hard to undo"),
+    ("contract", "a change to a public contract"),
+];
+
+/// Push `ch` to `out`, with Markdown controls escaped and control characters left out.
+fn push_escaped(out: &mut String, ch: char) {
+    if matches!(ch, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>') {
+        out.push('\\');
+    }
+    if !ch.is_control() {
+        out.push(ch);
+    }
+}
+
+/// One bounded, escaped sentence of review data on one line.
+fn first_sentence(text: &str) -> Option<String> {
     let mut sentence = String::new();
-    for word in finding.split_whitespace() {
+    for word in text.split_whitespace() {
         if !sentence.is_empty() {
             sentence.push(' ');
         }
@@ -59,12 +74,7 @@ fn review_sentence(reason: &str) -> Option<String> {
             if sentence.chars().count() >= 240 {
                 break;
             }
-            if matches!(ch, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>') {
-                sentence.push('\\');
-            }
-            if !ch.is_control() {
-                sentence.push(ch);
-            }
+            push_escaped(&mut sentence, ch);
         }
         if word.ends_with(['.', '!', '?']) || sentence.chars().count() >= 240 {
             break;
@@ -78,6 +88,30 @@ fn review_sentence(reason: &str) -> Option<String> {
         }
         Some(sentence)
     }
+}
+
+/// A review's finding is data. Show its id, its tag in words and one bounded sentence on one
+/// line, without Markdown controls that could change the shape of the notice. A reason without
+/// a tag, from an older core, shows only the sentence.
+fn review_sentence(reason: &str) -> Option<String> {
+    let (id, finding) = reason.strip_prefix("review: ")?.split_once(' ')?;
+    let Some((words, rest)) = TAG_WORDS.iter().find_map(|(tag, words)| {
+        finding
+            .strip_prefix('(')?
+            .strip_prefix(tag)?
+            .strip_prefix(") ")
+            .map(|rest| (*words, rest))
+    }) else {
+        return first_sentence(finding);
+    };
+    let mut name = String::new();
+    for ch in id.chars().take(80) {
+        push_escaped(&mut name, ch);
+    }
+    Some(match first_sentence(rest) {
+        Some(sentence) => format!("Review confirmed {name} as {words}: {sentence}"),
+        None => format!("Review confirmed {name} as {words}."),
+    })
 }
 
 /// Summarize known signal ids. A review signal names one sentence from its finding.

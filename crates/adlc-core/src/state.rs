@@ -2874,6 +2874,23 @@ pub(crate) mod tests {
                 "review: R1-correctness-1 The *contract* changed\nwithout a migration",
                 "The \\*contract\\* changed without a migration.",
             ),
+            (
+                "review: R1-correctness-2 (hard-to-undo) The column drop loses data. More.",
+                "Review confirmed R1-correctness-2 as a change that is hard to undo: The column drop loses data.",
+            ),
+            (
+                "review: R1-security-1 (sensitive) A token is *logged*",
+                "Review confirmed R1-security-1 as a security or privacy change: A token is \\*logged\\*.",
+            ),
+            (
+                "review: R1-correctness-1 (contract) A public behavior changed.",
+                "Review confirmed R1-correctness-1 as a change to a public contract: A public behavior changed.",
+            ),
+            (
+                "review: R1-my_focus-1 (sensitive) Text.",
+                "Review confirmed R1-my\\_focus-1 as a security or privacy change: Text.",
+            ),
+            ("review: R1-x-1 (other) Text.", "(other) Text."),
         ] {
             let mut state = sample();
             state.observed_size = Some("light".into());

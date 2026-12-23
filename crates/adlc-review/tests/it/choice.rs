@@ -20,6 +20,7 @@ fn advance(repo: &Repo, provider: &dyn Provider, reviewers: &[&str], signals: &[
         provider: Some(provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     })
     .unwrap()
 }
@@ -215,6 +216,7 @@ fn invalid_base_settings_refuse_before_any_provider_call() {
         provider: Some(&provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     })
     .unwrap_err();
     assert!(error.contains("review.reviewers.contract.files"), "{error}");

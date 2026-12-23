@@ -4912,24 +4912,26 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
 
     // Only verifier-confirmed tags raise the level. Leaving a finding for the owner changes
     // no production file, so the late planning requirements do not rerun the checked build.
-    for (tag, verdict, raised) in [
-        (Some("sensitive"), "confirmed", true),
-        (Some("contract"), "confirmed", true),
-        (Some("hard-to-undo"), "confirmed", true),
-        (Some("sensitive"), "dismissed", false),
-        (None, "confirmed", false),
+    for (tag, verdict, path, raised) in [
+        (Some("sensitive"), "confirmed", "src/lib.rs", true),
+        (Some("contract"), "confirmed", "src/lib.rs", false),
+        (Some("hard-to-undo"), "confirmed", "src/lib.rs", true),
+        (Some("sensitive"), "dismissed", "src/lib.rs", false),
+        (None, "confirmed", "src/lib.rs", false),
+        (Some("sensitive"), "confirmed", "tests/expected.rs", false),
     ] {
         at_review.restore(&run);
         let finding = json!({
-            "severity":"medium", "path":"src/lib.rs", "line":1,
+            "severity":"medium", "path":path, "line":1,
             "text":"The result needs another check.", "tag":tag
         });
         // Full runs choose correctness, security and tests. Script exactly those replies:
-        // the dismissed case appends a different-schema dismissal reply afterwards.
+        // the reviewers run in parallel, and the three identical findings merge into one.
+        // The dismissed case appends a different-schema dismissal reply afterwards.
         run.models = Stub::start(vec![
+            review_reply(json!([finding.clone()])),
+            review_reply(json!([finding.clone()])),
             review_reply(json!([finding])),
-            review_reply(json!([])),
-            review_reply(json!([])),
         ]);
         let before = run.chain();
         let approvals = before
@@ -5082,12 +5084,12 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
         .repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
     // The initial review, any review after the late test proof, and the second opinion
-    // each need their own replies. Only the first reviewer raises the tagged finding.
-    let mut replies = vec![review_reply(
-        json!([{"severity":"medium","path":"src/lib.rs","line":1,
-        "text":"The result needs another check.","tag":"sensitive"}]),
-    )];
-    replies.extend((0..11).map(|_| review_reply(json!([]))));
+    // each need their own replies. The three reviewers of the first round get the tagged
+    // finding, and their identical findings merge into one.
+    let tagged = json!([{"severity":"medium","path":"src/lib.rs","line":1,
+        "text":"The result needs another check.","tag":"sensitive"}]);
+    let mut replies: Vec<_> = (0..3).map(|_| review_reply(tagged.clone())).collect();
+    replies.extend((0..9).map(|_| review_reply(json!([]))));
     light.models = Stub::start(replies);
     for step in ["static-checks", "mutation", "review"] {
         let packet = light.call(&["done"]);
@@ -5099,6 +5101,15 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     let packet = light.call(&["done"]);
     assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
     let review = adlc_review::state::load(&light.dir()).unwrap().unwrap();
+    assert_eq!(review.round, 1);
+    assert_eq!(
+        review
+            .reviewers
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["correctness", "security", "tests"]
+    );
     let left: Vec<_> = review.confirmed.iter().map(|finding| {
         json!({"id":finding.id,"reason":"needs-owner","detail":"The owner must choose the behavior."})
     }).collect();

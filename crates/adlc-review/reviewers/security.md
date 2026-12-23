@@ -35,7 +35,8 @@ cases:
 
 Audit each entry in `lint.ignores` and report a reason that does not hold or a suppression that hides a real defect.
 
-For a finding about a security or privacy change, set `tag` to `sensitive`. For a public contract change or a change
-that is hard to undo, use `contract` or `hard-to-undo`; otherwise omit `tag`.
+Set `tag` only for the risk of the product change, never for a missing or weak test: `sensitive` for a security or
+privacy change, `contract` for a public contract change, or `hard-to-undo` for a change that is hard to reverse.
+Otherwise omit `tag`.
 
 Cite a changed path and new-side line. Return only the required findings JSON; do not invent finding ids.

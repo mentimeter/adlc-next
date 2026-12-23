@@ -169,10 +169,16 @@ pub struct Context<'a> {
     /// an error when the core cannot read it. The core checks the `approved` quote of each
     /// `design-change` witness against it. Without a reader, no witness counts.
     pub covered: Option<PlanReader<'a>>,
+    /// Whether a path is production code (contract §5, "Review findings that raise the level").
+    /// Only a confirmed tag on a production path raises the level. `None` counts every path as
+    /// production code.
+    pub production: Option<PathCheck<'a>>,
 }
 /// See [`Context::covered`]. The step calls it only when the verifier has work.
 pub type PlanReader<'a> =
     &'a dyn Fn() -> std::result::Result<Option<adlc_ticket::approval::Covered>, String>;
+/// See [`Context::production`].
+pub type PathCheck<'a> = &'a dyn Fn(&str) -> bool;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Pass,
@@ -2402,7 +2408,19 @@ fn record_review_tags(
         Vec::new()
     };
     for finding in findings {
-        let Some(tag) = finding.tag else { continue };
+        // Only a `sensitive` or `hard-to-undo` tag on production code, from a reviewer that may
+        // tag, raises the level. A `contract` tag waits for the `contract-change` signal
+        // (contract §5, "Review findings that raise the level").
+        let Some(tag) = finding.eligible_tag() else {
+            continue;
+        };
+        if tag == adlc_evidence::review_tags::ReviewTag::Contract
+            || ctx
+                .production
+                .is_some_and(|production| !production(&finding.path))
+        {
+            continue;
+        }
         // An overturned dismissal is sent to the fixer, but the verifier did not confirm it.
         if !decisions.iter().any(|d| {
             d.id == finding.id && d.verdict == Verdict::Confirmed && d.provider_check.is_none()

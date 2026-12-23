@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use support::{FixedReply, RUN, Repo, StandIn};
 
 fn advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> Action {
+    let production = |p: &str| support::production(p);
     step::advance_kind(
         &Context {
             top: &repo.top,
@@ -21,6 +22,7 @@ fn advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> Action {
             provider: Some(provider),
             autofix: Default::default(),
             covered: None,
+            production: Some(&production),
         },
         Kind::SecondOpinion,
     )
@@ -45,69 +47,95 @@ fn confirm(repo: &Repo, verdict: &str) {
 
 #[test]
 fn confirmed_second_opinion_fixes_once_and_passes_with_the_fix_review_mark() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "first change\n");
-    repo.write("src/b.rs", "unrelated initial change\n");
-    let finding = FixedReply(
-        json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
-    );
-    assert_eq!(advance(&repo, &finding), Action::Continue);
-    let handoff = step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
-        .unwrap()
-        .unwrap();
-    assert!(handoff.brief.contains("second-opinion-findings.json"));
-    assert!(handoff.brief.contains("second-opinion-verdicts.json"));
-    assert!(!handoff.brief.contains(" review-verdicts.json"));
-    assert_eq!(
-        step::may_write_kind(&repo.dir, RUN, Kind::SecondOpinion).unwrap(),
-        vec![format!(".adlc/changes/{RUN}/second-opinion-verdicts.json")]
-    );
-    assert_eq!(
-        step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
+    for (path, tag, recorded) in [
+        ("src/a.rs", None, None),
+        ("src/a.rs", Some("sensitive"), Some("sensitive")),
+        ("src/a.rs", Some("hard-to-undo"), Some("hard-to-undo")),
+        ("src/a.rs", Some("contract"), None),
+        ("src/tests/a.rs", Some("sensitive"), None),
+        ("src/Button.stories.tsx", Some("hard-to-undo"), None),
+    ] {
+        let repo = Repo::default();
+        repo.write(path, "first change\n");
+        repo.write("src/b.rs", "unrelated initial change\n");
+        let mut claim = json!({"severity":"high","path":path,"line":1,"text":"Synthetic bug"});
+        if let Some(tag) = tag {
+            claim["tag"] = json!(tag);
+        }
+        let finding = FixedReply(json!({"findings":[claim]}));
+        assert_eq!(advance(&repo, &finding), Action::Continue);
+        let handoff = step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
             .unwrap()
+            .unwrap();
+        assert!(handoff.brief.contains("second-opinion-findings.json"));
+        assert!(handoff.brief.contains("second-opinion-verdicts.json"));
+        assert!(!handoff.brief.contains(" review-verdicts.json"));
+        assert_eq!(
+            step::may_write_kind(&repo.dir, RUN, Kind::SecondOpinion).unwrap(),
+            vec![format!(".adlc/changes/{RUN}/second-opinion-verdicts.json")]
+        );
+        assert_eq!(
+            step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
+                .unwrap()
+                .unwrap()
+                .role,
+            "verifier"
+        );
+        confirm(&repo, "confirmed");
+        assert_eq!(advance(&repo, &finding), Action::Continue);
+        let fixer = step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
             .unwrap()
-            .role,
-        "verifier"
-    );
-    confirm(&repo, "confirmed");
-    assert_eq!(advance(&repo, &finding), Action::Continue);
-    let fixer = step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
-        .unwrap()
-        .unwrap();
-    assert!(fixer.brief.contains(&format!(
-        "Read findings from `{}`.",
-        repo.dir.join("second-opinion-findings.json").display()
-    )));
-    assert!(!fixer.brief.contains("second-opinion-verdicts.json"));
-    assert!(!fixer.brief.contains("Write verifier output"));
-    assert_eq!(
-        step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
+            .unwrap();
+        assert!(fixer.brief.contains(&format!(
+            "Read findings from `{}`.",
+            repo.dir.join("second-opinion-findings.json").display()
+        )));
+        assert!(!fixer.brief.contains("second-opinion-verdicts.json"));
+        assert!(!fixer.brief.contains("Write verifier output"));
+        assert_eq!(
+            step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
+                .unwrap()
+                .unwrap()
+                .role,
+            "fixer"
+        );
+        repo.write(path, "fixed change\n");
+        // The fix passes with no second reviewer round and no owner question.
+        let clean = StandIn::default();
+        assert_eq!(advance(&repo, &clean), Action::Pass);
+        assert!(clean.requests.lock().unwrap().is_empty());
+        let state = adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
             .unwrap()
+            .unwrap();
+        assert_eq!(state.round, 1);
+        // The review state is separate: the second opinion never writes it.
+        assert!(adlc_review::state::load(&repo.dir).unwrap().is_none());
+        let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
             .unwrap()
-            .role,
-        "fixer"
-    );
-    repo.write("src/a.rs", "fixed change\n");
-    // The fix passes with no second reviewer round and no owner question.
-    let clean = StandIn::default();
-    assert_eq!(advance(&repo, &clean), Action::Pass);
-    assert!(clean.requests.lock().unwrap().is_empty());
-    let state = adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
-        .unwrap()
-        .unwrap();
-    assert_eq!(state.round, 1);
-    // The review state is separate: the second opinion never writes it.
-    assert!(adlc_review::state::load(&repo.dir).unwrap().is_none());
-    let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
-        .unwrap()
-        .unwrap();
-    assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
-    assert!(
-        terminal
-            .missing_capabilities
-            .iter()
-            .any(|value| value == step::FIX_REVIEW)
-    );
+            .unwrap();
+        assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
+        let evidence = terminal.evidence.iter().find(|e| e.name == "review-tags");
+        match recorded {
+            Some(tag) => {
+                let reference = evidence.expect("the confirmed tag is recorded");
+                let bytes = adlc_evidence::read_evidence(&repo.top, RUN, reference)
+                    .unwrap()
+                    .unwrap();
+                let record: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    record,
+                    json!({"schema":"adlc.review-tags/1","findings":[{"id":"R1-second-opinion-1","tag":tag,"reason":"Synthetic bug"}]})
+                );
+            }
+            None => assert!(evidence.is_none(), "{path}: {tag:?}"),
+        }
+        assert!(
+            terminal
+                .missing_capabilities
+                .iter()
+                .any(|value| value == step::FIX_REVIEW)
+        );
+    }
 }
 
 #[test]
@@ -161,6 +189,7 @@ fn round_one_includes_reviews_confirmed_findings_and_fallback_is_reported() {
         provider: Some(&finding),
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Continue);
     support::confirm(&repo, "confirmed");
@@ -236,6 +265,7 @@ fn second_opinion_names_the_step_after_pass_and_during_review() {
         provider: Some(&provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     let error = step::advance_kind(&context, Kind::SecondOpinion).unwrap_err();
     assert!(error.contains("after second-opinion passed"), "{error}");
@@ -271,6 +301,7 @@ fn single_family_is_not_run_with_saved_reason_and_no_provider_call() {
         provider: Some(&provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     assert_eq!(
         step::advance_kind(&context, Kind::SecondOpinion).unwrap(),
@@ -308,6 +339,7 @@ fn second_opinion_on_a_third_virtual_alias_records_assumed_family() {
         provider: Some(&provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Pass);
     let review = step::terminal(&repo.dir).unwrap().unwrap();
@@ -372,6 +404,7 @@ fn without_a_provider_second_opinion_is_a_harness_reviewer_from_a_third_family()
             provider: None,
             autofix: Default::default(),
             covered: None,
+            production: None,
         };
         assert_eq!(
             step::advance_kind(&ctx, Kind::SecondOpinion).unwrap(),

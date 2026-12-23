@@ -56,6 +56,7 @@ pub struct Finding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<String>,
     /// A reviewer-proposed reason for raising the change's level. A verifier must confirm it.
+    /// The `tests` reviewer gives none. The verifier confirms the finding, not the tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<adlc_evidence::review_tags::ReviewTag>,
     /// The other reviewers' findings that make the same claim. Their ids and
@@ -91,6 +92,9 @@ pub fn risk_kind(text: &str) -> Option<String> {
     let kind = kind.trim_end_matches('-');
     (!kind.is_empty()).then(|| kind.to_owned())
 }
+/// The reviewer whose findings carry no tag: a tag describes the risk of the product change,
+/// never how well a change is tested (contract §6, "Review: findings that raise the level").
+pub const UNTAGGED_REVIEWER: &str = "tests";
 impl Finding {
     /// The finding's risk key: its path, its line and its risk kind. `None` without a kind.
     pub fn risk_key(&self) -> Option<(&str, u32, &str)> {
@@ -102,6 +106,13 @@ impl Finding {
     pub fn reviewers(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.reviewer.as_str())
             .chain(self.merged.iter().map(|s| s.reviewer.as_str()))
+    }
+    /// The tag, when a reviewer that may tag raised the finding.
+    pub fn eligible_tag(&self) -> Option<adlc_evidence::review_tags::ReviewTag> {
+        self.tag.filter(|_| {
+            self.reviewers()
+                .any(|reviewer| reviewer != UNTAGGED_REVIEWER)
+        })
     }
 }
 /// Finding text compared without letter case and with each run of white space as one space.
@@ -116,13 +127,24 @@ fn normalized(text: &str) -> String {
 pub(crate) fn same_claim(one: &Finding, other: &Finding) -> bool {
     one.path == other.path && normalized(&one.text) == normalized(&other.text)
 }
+/// The order in which a merged finding keeps a tag: `sensitive`, then `hard-to-undo`, then the rest.
+fn tag_rank(tag: adlc_evidence::review_tags::ReviewTag) -> u8 {
+    use adlc_evidence::review_tags::ReviewTag;
+    match tag {
+        ReviewTag::Sensitive => 0,
+        ReviewTag::HardToUndo => 1,
+        ReviewTag::Contract => 2,
+    }
+}
 /// Merge findings with the same path, line and normalized text into the first of them.
-/// The merged finding keeps the highest severity and lists every other source in `merged`.
-/// Order and all other findings stay as given.
+/// The merged finding keeps the highest severity, the first risk kind and one tag
+/// (`sensitive`, `hard-to-undo`, then `contract`) from sources that may tag. It lists every
+/// other source in `merged`. Order and all other findings stay as given.
 pub fn merge_duplicates(findings: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(findings.len());
     let mut keys: Vec<(String, u32, String)> = Vec::with_capacity(findings.len());
-    for finding in findings {
+    for mut finding in findings {
+        let tag = finding.eligible_tag();
         let key = (
             finding.path.clone(),
             finding.line,
@@ -135,8 +157,10 @@ pub fn merge_duplicates(findings: Vec<Finding>) -> Vec<Finding> {
                 if first.risk.is_none() {
                     first.risk = finding.risk;
                 }
-                if first.tag.is_none() {
-                    first.tag = finding.tag;
+                if let Some(tag) = tag
+                    && first.tag.is_none_or(|kept| tag_rank(tag) < tag_rank(kept))
+                {
+                    first.tag = Some(tag);
                 }
                 first.merged.push(Source {
                     id: finding.id,
@@ -146,6 +170,7 @@ pub fn merge_duplicates(findings: Vec<Finding>) -> Vec<Finding> {
             }
             None => {
                 keys.push(key);
+                finding.tag = tag;
                 out.push(finding);
             }
         }
@@ -180,11 +205,11 @@ pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec
         if f.text.trim().is_empty() || !packet.files.iter().any(|file| file.path == f.path && file.changed_lines.contains(&f.line)) {
             return Err("A finding does not cite a changed line or deletion anchor. Retry this reviewer with changed paths and their listed lines only.".into());
         }
-        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), risk: f.risk.as_deref().and_then(risk_kind), tag: f.tag, merged: vec![] })
+        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), risk: f.risk.as_deref().and_then(risk_kind), tag: f.tag.filter(|_| reviewer != UNTAGGED_REVIEWER), merged: vec![] })
     }).collect()
 }
 pub fn schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text","risk"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"},"risk":{"type":["string","null"],"description":RISK_RULE},"tag":{"type":["string","null"],"enum":["sensitive","contract","hard-to-undo",null],"description":"Use sensitive for a security or privacy change, contract for a public contract change, or hard-to-undo for a change that is hard to reverse. Omit the tag or use null when none applies."}}}}}})
+    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text","risk"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"},"risk":{"type":["string","null"],"description":RISK_RULE},"tag":{"type":["string","null"],"enum":["sensitive","contract","hard-to-undo",null],"description":"Set only for the risk of the product change, never for a missing or weak test: sensitive for a security or privacy change, contract for a public contract change, or hard-to-undo for a change that is hard to reverse. Otherwise omit the tag or use null."}}}}}})
 }
 /// The schema of a harness reviewer's answer: the findings schema with a required
 /// `complete` that must be true.
