@@ -1150,6 +1150,12 @@ impl Engine {
         if let Some(limit) = limit {
             announce(ReplyBudget::Work(limit));
         }
+        // Commit the pre-review answers that the review takes before the core records the
+        // checked HEAD. Otherwise the core's own commit inside the check moves HEAD and the
+        // clean-after guard refuses it.
+        if open.id == "review" {
+            crate::review_step::commit_pre_review_answers(&repo.top, &dir, st.folder());
+        }
         let checked_head = if clean_before_check(&self.table, open.id) {
             let result = timing::phase("clean-before", || {
                 if matches!(open.id, "test-first" | "mutation") {

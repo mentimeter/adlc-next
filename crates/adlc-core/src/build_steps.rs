@@ -32,6 +32,14 @@ macro_rules! done_checks_note {
     };
 }
 
+/// The builder sentence that every build brief carries: the core runs every check, so the
+/// builder commits and calls done instead of running the whole check set itself.
+macro_rules! run_checks_here {
+    () => {
+        "Commit the change, then call done. The core runs every Appendix check and the selected tests. Run a single check yourself only to diagnose a failure. "
+    };
+}
+
 /// The route for a file that a test needs and `test-first` may not write (contract §4,
 /// "New test files"). The joined briefs are at their word limit and take the short form.
 macro_rules! build_route {
@@ -69,7 +77,7 @@ const JOINED_TEST_BRIEF_AT_START: &str = joined_test_brief!(start);
 macro_rules! build_brief {
     ($config:literal) => {
         concat!(
-    "Build the approved change for run {run}. ", adlc_review::core_only!(), " Read .adlc/changes/{folder}/ticket.json and spec.md. ", $config, " A test that this run wrote at test-first may change when it is wrong; the pull request comment names it. If a test outside the change fails and the change does not cause it, do not edit it and do not retry: call done with a report that names the test and why, as `text` (`--test-report <report>` on the command line). The core then asks the owner. Change the implementation so the test command and every Check N in the Appendix pass. If `{premortemFile}` has items, commit .adlc/changes/{folder}/premortem-cover.json with one entry per item, in order: {\"schema\":\"adlc.premortem-cover/1\",\"items\":[{\"item\":1,\"status\":\"covered\",\"by\":\"<test or spec change>\"}]}, or status dismissed with a reason in place of by; done refuses without it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself. After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
+    "Build the approved change for run {run}. ", adlc_review::core_only!(), " Read .adlc/changes/{folder}/ticket.json and spec.md. ", $config, " A test that this run wrote at test-first may change when it is wrong; the pull request comment names it. If a test outside the change fails and the change does not cause it, do not edit it and do not retry: call done with a report that names the test and why, as `text` (`--test-report <report>` on the command line). The core then asks the owner. Change the implementation so the test command and every Check N in the Appendix pass. If `{premortemFile}` has items, commit .adlc/changes/{folder}/premortem-cover.json with one entry per item, in order: {\"schema\":\"adlc.premortem-cover/1\",\"items\":[{\"item\":1,\"status\":\"covered\",\"by\":\"<test or spec change>\"}]}, or status dismissed with a reason in place of by; done refuses without it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. ", run_checks_here!(), "After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
     done_checks_note!(), " ", blocker_note!(full)
         )
     };
@@ -127,13 +135,14 @@ macro_rules! existing_build_brief {
             "Call done. Only change code to make a failing check pass. ",
             adlc_review::core_only!(),
             " ",
+            run_checks_here!(),
             blocker_note!(full)
         )
     };
 }
 macro_rules! existing_request_build {
     () => {
-        " Read .adlc/changes/{folder}/spec.md and write the code for the Done-when lines the commits do not do yet, until the test command and every Check N pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done."
+        " Read .adlc/changes/{folder}/spec.md and write the code for the Done-when lines the commits do not do yet. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. "
     };
 }
 /// A retroactive run has no `test-first`, so its build brief names the premortem cover
@@ -506,12 +515,17 @@ fn save_base_proof(
 pub(crate) fn base_proof_step() -> Step {
     Step {
         id: "base-proof",
-        instruction: "The core checks the unchecked commits. When test proof is needed, it runs the base commit alone and with the branch's tests. Call done.",
+        instruction: "The core checks the unchecked commits. When test proof is needed, it runs the base commit alone and with the branch's tests. Write tests only in files that the selected test command collects. Commit the change, then call done; the core runs the proof itself.",
         may_write: steps::may_write_test_first(),
         why: "Retroactive mode is checked against its merge-base, without claiming tests were written first.",
         check: base_proof,
-        dispatch: None,
+        dispatch: Some(base_proof_builder),
     }
+}
+/// `base-proof` dispatches a test author only when Run C applies (the plan marks extra work
+/// `Not built yet:`), because then the agent writes the tests that must fail at HEAD.
+fn base_proof_builder(ctx: &CheckCtx) -> Option<Dispatch> {
+    plans_extra_work(ctx).then(|| test_builder(ctx)).flatten()
 }
 /// Whether the approved plan marks extra work `Not built yet:`, so `base-proof` runs Run C
 /// (contract §6, "`base-proof`: Run C"). Without a readable plan that an approval covers, the
@@ -824,21 +838,13 @@ pub fn prepare_without_test_first(ctx: &CheckCtx) -> Outcome {
 fn mutation(ctx: &CheckCtx) -> Outcome {
     // The mode that the run fixed (contract §6, "Mutation: off"). The engine fixes the mode of
     // a run that an older core started before any check, so a missing mode is not expected.
-    let mode = match ctx
-        .on_done
-        .then(|| crate::state::load_from_dir(ctx.state_dir, ctx.run))
-        .transpose()
-    {
-        Ok(None) => adlc_packs::mutation::Mode::On,
-        Ok(Some(st)) => match st.mutation_mode {
-            Some(choice) if choice.mode() == adlc_packs::config::MutationMode::Off => {
-                adlc_packs::mutation::Mode::Off {
-                    source: choice.source,
-                }
-            }
-            _ => adlc_packs::mutation::Mode::On,
-        },
-        Err(refusal) => return Outcome::Refused(refusal),
+    let mode = if ctx.on_done {
+        match mutation_mode(ctx) {
+            Ok(mode) => mode,
+            Err(refusal) => return Outcome::Refused(refusal),
+        }
+    } else {
+        adlc_packs::mutation::Mode::On
     };
     check_outcome(
         ctx,
@@ -921,7 +927,26 @@ pub(crate) fn mutation_not_run_question(reason: &str) -> Outcome {
         }],
     }
 }
+/// The mutation mode that the run fixed. A missing mode counts as on, as an older core left it.
+fn mutation_mode(ctx: &CheckCtx) -> Result<adlc_packs::mutation::Mode, crate::refusal::Refusal> {
+    let st = crate::state::load_from_dir(ctx.state_dir, ctx.run)?;
+    Ok(match st.mutation_mode {
+        Some(choice) if choice.mode() == adlc_packs::config::MutationMode::Off => {
+            adlc_packs::mutation::Mode::Off {
+                source: choice.source,
+            }
+        }
+        _ => adlc_packs::mutation::Mode::On,
+    })
+}
 fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
+    // With mutation off the core writes the preview and passes; no builder hardens tests.
+    if matches!(
+        mutation_mode(ctx),
+        Ok(adlc_packs::mutation::Mode::Off { .. })
+    ) {
+        return None;
+    }
     let input = adlc_packs::mutation::survivors(ctx.top, ctx.run, ctx.folder, ctx.state_dir).map(
         |(text, file)| DispatchInput {
             label: "survivors",
@@ -1610,6 +1635,20 @@ mod tests {
             );
         }
         assert!(!EXISTING_BUILD_BRIEF.contains(note));
+        for text in [
+            BUILD_BRIEF,
+            PLANNED_CONFIG_BUILD_BRIEF,
+            EXISTING_BUILD_BRIEF,
+            EXISTING_REQUEST_BUILD_BRIEF,
+            EXISTING_COVER_BUILD_BRIEF,
+            EXISTING_REQUEST_COVER_BUILD_BRIEF,
+        ] {
+            assert!(
+                text.contains(run_checks_here!()),
+                "every builder brief says the core runs the checks: {text}"
+            );
+        }
+        assert!(!EXISTING_REQUEST_BUILD_BRIEF.contains("every Check N pass"));
     }
 
     #[test]

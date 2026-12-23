@@ -411,12 +411,34 @@ fn import_line(code_line: &str) -> bool {
         || (line.starts_with('}') && words(line, "from").next().is_some())
 }
 
-/// The test files committed at `HEAD` that hold `term`.
+/// The test files committed at `HEAD` that hold `term`. The result is cached for the
+/// process per repository and `HEAD` commit, so a probe right after a check runs one grep
+/// per term instead of two.
 fn files_with(
     top: &Path,
     term: &str,
     is_test: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<String>, Refusal> {
+    use std::sync::{LazyLock, Mutex};
+    static CACHE: LazyLock<Mutex<std::collections::HashMap<String, (String, Vec<String>)>>> =
+        LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    let head = crate::git::git_input(top, &["rev-parse", "--verify", "HEAD"], &[])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default();
+    let key = format!("{}::{term}", top.display());
+    if !head.is_empty()
+        && let Ok(cache) = CACHE.lock()
+        && let Some((cached_head, files)) = cache.get(&key)
+        && *cached_head == head
+    {
+        return Ok(files
+            .iter()
+            .filter(|path| is_test(path))
+            .cloned()
+            .collect::<Vec<_>>());
+    }
     let args = [
         "-c",
         "core.quotePath=false",
@@ -439,14 +461,20 @@ fn files_with(
     if !output.status.success() {
         return Ok(Vec::new());
     }
-    Ok(output
+    let files: Vec<String> = output
         .stdout
         .split(|byte| *byte == 0)
         .filter_map(|entry| std::str::from_utf8(entry).ok())
         .filter_map(|entry| entry.strip_prefix("HEAD:"))
-        .filter(|path| !path.is_empty() && is_test(path))
+        .filter(|path| !path.is_empty())
         .map(str::to_string)
-        .collect())
+        .collect();
+    if !head.is_empty()
+        && let Ok(mut cache) = CACHE.lock()
+    {
+        cache.insert(key, (head, files.clone()));
+    }
+    Ok(files.into_iter().filter(|path| is_test(path)).collect())
 }
 
 /// Refuse a plan that neither lists nor keeps each test file that the search finds.
