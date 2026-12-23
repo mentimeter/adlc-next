@@ -4549,7 +4549,8 @@ exit 101
 fn fail_fast_rows() {
     let command = "./cargo test --offline -p shipping";
     // (case, fail.txt at the base, the change's files, whether the failure is verified)
-    let rows: [(&str, Option<&str>, &[(&str, &str)], bool); 2] = [
+    type Row<'a> = (&'a str, Option<&'a str>, &'a [(&'a str, &'a str)], bool);
+    let rows: [Row; 2] = [
         (
             "fail-fast, the same failure on the base",
             Some("boom"),
