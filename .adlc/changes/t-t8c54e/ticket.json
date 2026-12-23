@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [],
   "id": "T-01MAHA4AJ1CEJT725WDNT8C54E",
   "links": {
@@ -15,6 +14,7 @@
     },
     "text": "remove the Cost column from the `adlc-next dashboard`"
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/dashboard/render.rs",
     "docs/contract.md",
@@ -32,11 +32,20 @@
       "from": "request",
       "id": "removal",
       "reason": "harness judge: The request removes a dashboard feature, so tests covering the Cost column no longer apply."
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "The planner has open questions or low confidence"
     }
   ],
-  "size": "light",
+  "size": "full",
   "steps": [
     "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
     "build",
     "static-checks",
     "removal-check",
@@ -44,8 +53,8 @@
     "review"
   ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Remove the Cost column from the dashboard"
 }
