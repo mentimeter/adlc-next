@@ -15,7 +15,7 @@ One test in the evidence crate fails under plain `cargo test` when the person's 
 
 ## Out of scope
 
-- The other seven pull requests of the issue. Each one gets its own run.
+- Everything but PR 0 of the issue. This run ships PR 0 only; the other seven pull requests each get their own run.
 - Changes to the code under test or to any assertion of the test.
 
 ## Changed tests
