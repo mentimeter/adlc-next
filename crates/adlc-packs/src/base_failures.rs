@@ -389,7 +389,7 @@ impl Verifier {
             })
             .as_ref()?;
         let limits = crate::steps::limits(ctx, step, &format!("{id}-base")).ok()?;
-        let (base_ran, _) = base_proof::run_in_export(tree, command, &limits).ok()?;
+        let (base_ran, _) = base_proof::run_in_export(tree, command, &limits, &[]).ok()?;
         let base_exit = complete(&base_ran)?;
         let base_output = limits
             .log

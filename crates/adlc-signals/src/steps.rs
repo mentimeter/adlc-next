@@ -111,6 +111,104 @@ pub fn phase_label(step: &str) -> Option<String> {
     Some(format!("P{number} {}", phase_name(number)?))
 }
 
+/// The work of one step in a feedback round.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RoundStep {
+    pub id: String,
+    /// `round` for real work sized to the round, `record` for a statement with no model call.
+    pub work: String,
+    /// `round-scope`, `carried`, `pr-level` or `unexplained`.
+    pub reason: String,
+}
+
+/// The work of a feedback round: the scope size, its reviewers, whether the second opinion
+/// runs, and a reason for each held step (contract §6, "Round scope").
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RoundWork {
+    pub size: String,
+    pub reviewers: Vec<String>,
+    pub second_opinion: String,
+    pub steps: Vec<RoundStep>,
+    pub unexplained: Vec<String>,
+}
+
+/// Size a feedback round's work to the round's own change. The pull request keeps its level
+/// and every held step still records a statement on the new tree. The work inside the steps
+/// follows the signals of the round's change and the carried risks (contract §6, "Round
+/// scope").
+#[allow(clippy::too_many_arguments)]
+pub fn round_work(
+    held: &[String],
+    round: &SignalSet,
+    carried: &SignalSet,
+    carried_reviewers: &[String],
+    pr: &SignalSet,
+    bounded: bool,
+    available: &[&str],
+    prior_reviewers: &[String],
+    prior_real_second: bool,
+    fix_reviewers: &[String],
+) -> RoundWork {
+    let mut combined = round.clone();
+    combined.merge(carried.iter().cloned());
+    let scope = derive_bounded(&combined, available, bounded);
+    let pr_derived = derive_bounded(pr, available, false);
+    let carried_any = !carried.ids().is_empty() || !carried_reviewers.is_empty();
+    let pr_second = pr_derived.steps.iter().any(|step| step == "second-opinion");
+    let real_second = scope.size == "deep" || carried_any || (pr_second && !prior_real_second);
+    let mut reviewers: std::collections::BTreeSet<String> =
+        scope.reviewers.iter().cloned().collect();
+    reviewers.extend(fix_reviewers.iter().cloned());
+    reviewers.extend(carried_reviewers.iter().cloned());
+    for id in &pr_derived.reviewers {
+        if !prior_reviewers.iter().any(|prior| prior == id) {
+            reviewers.insert(id.clone());
+        }
+    }
+    if reviewers.is_empty() {
+        reviewers.insert("correctness".into());
+    }
+    let mut steps = Vec::new();
+    let mut unexplained = Vec::new();
+    for id in held {
+        let in_scope = scope.steps.iter().any(|step| step == id);
+        let in_pr = pr_derived.steps.iter().any(|step| step == id);
+        let reason = if id == "build" || in_scope {
+            "round-scope"
+        } else if in_pr {
+            "pr-level"
+        } else {
+            unexplained.push(id.clone());
+            "unexplained"
+        };
+        let (work, reason) = if id == "second-opinion" {
+            if !real_second {
+                ("record", "pr-level")
+            } else if scope.size == "deep" {
+                ("round", "round-scope")
+            } else if carried_any {
+                ("round", "carried")
+            } else {
+                ("round", "pr-level")
+            }
+        } else {
+            ("round", reason)
+        };
+        steps.push(RoundStep {
+            id: id.clone(),
+            work: work.into(),
+            reason: reason.into(),
+        });
+    }
+    RoundWork {
+        size: scope.size,
+        reviewers: reviewers.into_iter().collect(),
+        second_opinion: if real_second { "run" } else { "round-scoped" }.into(),
+        steps,
+        unexplained,
+    }
+}
+
 /// The steps of a round after `held`: `build`, then each later check that `held` has and that
 /// runs again after a build, in the fixed order, then the tail steps that `held` has. `table_has`
 /// and `keep` filter the steps.

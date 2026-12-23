@@ -2109,6 +2109,7 @@ pub fn survivors(top: &Path, run: &str, folder: &str, state: &Path) -> Option<(S
         verification: Vec::new(),
         reuse: None,
         later_review: false,
+        round_base: None,
     };
     let survivors = unexplained(&ctx, &result).ok()?;
     if survivors.is_empty() {

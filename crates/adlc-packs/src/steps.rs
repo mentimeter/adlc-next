@@ -289,6 +289,9 @@ pub struct Ctx<'a> {
     /// A review step with a fixer comes after this build, so slow checks that prove no new
     /// work can run once on the final tree (contract §6, "`build`: slow checks at the end").
     pub later_review: bool,
+    /// The feedback round's baseline for test selection and `ADLC_TEST_BASE`. `None` uses
+    /// the run base (contract §6, "Round scope").
+    pub round_base: Option<String>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -925,7 +928,7 @@ fn run_test_first_at_head(
     for (index, command) in selected.commands().into_iter().enumerate() {
         let id = command_id("test", index);
         let limits = limits(ctx, "test-first", &id)?;
-        let ran = command::run_test(ctx.top, command, &limits)
+        let ran = run_scoped_test(ctx, command, &limits)
             .map_err(|error| setup::program(error, None, "Test command", false))?;
         setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
         setup::fixture_not_run(&ran, &limits, &format!("The test command `{command}`"))?;
@@ -1855,11 +1858,21 @@ impl CheckCommand {
             .and_then(|packs| crate::mutation::stop_at(packs, &self.command))
             .cloned();
         let ran = limits(ctx, step, &self.id).and_then(|limits| {
-            let (ran, watched) = command::run_test_watched(
+            let base = test_scope_base(ctx)?;
+            let files = write_test_scope_files(ctx)?;
+            let env = [
+                (
+                    crate::test_results::BASE_ENV,
+                    std::ffi::OsStr::new(base.as_str()),
+                ),
+                (crate::test_results::FILES_ENV, files.as_os_str()),
+            ];
+            let (ran, watched) = command::run_test_watched_with_env(
                 ctx.top,
                 &self.command,
                 &limits,
                 stop.clone().map(command::Watch::Collect),
+                &env,
             )
             .map_err(|error| setup::program(error, None, &self.label, false))?;
             setup::failed_output(ctx.top, &ran, &limits, &self.label, false)?;
@@ -3914,6 +3927,57 @@ fn backticked(names: &[String]) -> String {
         .join(", ")
 }
 
+/// The tree-ish that a test script narrows from: the round baseline of a feedback round,
+/// else the run base.
+pub(crate) fn test_scope_base(ctx: &Ctx) -> Result<String, PackError> {
+    match &ctx.round_base {
+        Some(base) => Ok(base.clone()),
+        None => Ok(changes::base(ctx.run_dir).unwrap_or_else(|_| "HEAD".into())),
+    }
+}
+
+/// Write the run-folder file that names the frozen and test-first test files for a test
+/// script, one repository-relative path per line. Returns its path.
+pub(crate) fn write_test_scope_files(ctx: &Ctx) -> Result<PathBuf, PackError> {
+    let files = test_record::Record::at(ctx)
+        .map(|record| record.existing_paths(ctx.top))
+        .unwrap_or_default();
+    let path = ctx.run_dir.join("test-files.txt");
+    let mut text = files.join("\n");
+    if !files.is_empty() {
+        text.push('\n');
+    }
+    std::fs::write(&path, text).map_err(|e| {
+        PackError::new(
+            format!(
+                "Cannot write the test file list in {}: {e}.",
+                path.display()
+            ),
+            "Make the run folder writable, then call done again.",
+        )
+    })?;
+    Ok(std::path::absolute(&path).unwrap_or(path))
+}
+
+/// Run a test command with the selection environment: `ADLC_TEST_BASE` and
+/// `ADLC_TEST_FILES` (contract §11.1, "Broad tests in CI").
+pub(crate) fn run_scoped_test(
+    ctx: &Ctx,
+    command: &str,
+    limits: &Limits,
+) -> Result<command::Ran, PackError> {
+    let base = test_scope_base(ctx)?;
+    let files = write_test_scope_files(ctx)?;
+    let env = [
+        (
+            crate::test_results::BASE_ENV,
+            std::ffi::OsStr::new(base.as_str()),
+        ),
+        (crate::test_results::FILES_ENV, files.as_os_str()),
+    ];
+    command::run_test_with_env(ctx.top, command, limits, &env, &[]).map(|(ran, _)| ran)
+}
+
 /// Run a test command. With a results file, refuse one that already exists,
 /// then name the file to the command. With `ask`, the command is a runner that the core
 /// asks for its results: the arguments of `ask` follow the configured command.
@@ -3925,7 +3989,7 @@ fn run_test(
     ask: Option<&crate::test_runner::Ask>,
 ) -> Result<command::Ran, PackError> {
     let Some(results) = results else {
-        return command::run_test(ctx.top, command, limits);
+        return run_scoped_test(ctx, command, limits);
     };
     crate::test_results::prepare(results)?;
     // The command runs from its own folder, so name the file by its full path.
@@ -3943,11 +4007,20 @@ fn run_test(
         None => None,
     };
     let command = asked.as_deref().unwrap_or(command);
+    let base = test_scope_base(ctx)?;
+    let files = write_test_scope_files(ctx)?;
     command::run_test_with_env(
         ctx.top,
         command,
         limits,
-        &[(crate::test_results::RESULTS_ENV, results.as_os_str())],
+        &[
+            (crate::test_results::RESULTS_ENV, results.as_os_str()),
+            (
+                crate::test_results::BASE_ENV,
+                std::ffi::OsStr::new(base.as_str()),
+            ),
+            (crate::test_results::FILES_ENV, files.as_os_str()),
+        ],
         &[],
     )
     .map(|(ran, _)| ran)
@@ -6167,11 +6240,17 @@ fn build_checked<'a>(
 > {
     let before_base = changes::base(ctx.run_dir)?;
     let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &before_base)?;
+    // A feedback round selects tests from its own change. Without a round baseline, or
+    // without `broadTests: "ci"` in the config, this is the whole run's change.
+    let scope_paths = match &ctx.round_base {
+        Some(base) => changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, base)?.paths,
+        None => changed.paths.clone(),
+    };
     let frozen = Record::at_with(ctx, Some(&changed.paths))?;
     let generated =
         if plan.is_none() && config::related_selection(ctx.top, config::At::Run(ctx.run_dir))? {
             selected_scope(ctx.run_dir, None);
-            Some(deterministic_related_plan(ctx, &changed.paths, &frozen)?)
+            Some(deterministic_related_plan(ctx, &scope_paths, &frozen)?)
         } else {
             None
         };
@@ -6179,7 +6258,7 @@ fn build_checked<'a>(
     // A test that reaches a changed file through a path built at run time joins the plan,
     // or the record says that the plan may miss it ("Paths built at run time").
     let reach = match plan {
-        Some(plan) => Some(with_run_time_reach(ctx, plan, &changed.paths)?),
+        Some(plan) => Some(with_run_time_reach(ctx, plan, &scope_paths)?),
         None => None,
     };
     let plan = reach.as_ref().map(|(plan, _)| plan);
@@ -6195,8 +6274,8 @@ fn build_checked<'a>(
             }
         })?
     } else {
-        let selected = selected_for_build(ctx, &changed.paths, &frozen)?;
-        narrow_for_ci(ctx, selected, &changed.paths, &frozen)?
+        let selected = selected_for_build(ctx, &scope_paths, &frozen)?;
+        narrow_for_ci(ctx, selected, &scope_paths, &frozen)?
     };
     let tests_reused = plan.is_none()
         && ctx.reuse.as_ref().is_some_and(|reuse| {

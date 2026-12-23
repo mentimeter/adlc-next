@@ -347,24 +347,27 @@ pub(crate) fn run_in_export(
     tree: &tree::Tree,
     command: &str,
     limits: &command::Limits,
+    scope: &[(&'static str, std::ffi::OsString)],
 ) -> Result<(command::Ran, Option<String>), PackError> {
     let target = tree.cargo_target()?;
+    let mut env: Vec<(&str, &std::ffi::OsStr)> = vec![
+        ("CARGO_TARGET_DIR", target.as_os_str()),
+        ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+        (
+            "GIT_CONFIG_GLOBAL",
+            std::ffi::OsStr::new(if cfg!(windows) { "NUL" } else { "/dev/null" }),
+        ),
+        ("GIT_CONFIG_COUNT", std::ffi::OsStr::new("0")),
+        ("GIT_ATTR_NOSYSTEM", std::ffi::OsStr::new("1")),
+        ("GIT_NO_LAZY_FETCH", std::ffi::OsStr::new("1")),
+        ("GIT_NO_REPLACE_OBJECTS", std::ffi::OsStr::new("1")),
+    ];
+    env.extend(scope.iter().map(|(key, value)| (*key, value.as_os_str())));
     command::run_test_with_env(
         &tree.path(),
         command,
         limits,
-        &[
-            ("CARGO_TARGET_DIR", target.as_os_str()),
-            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
-            (
-                "GIT_CONFIG_GLOBAL",
-                std::ffi::OsStr::new(if cfg!(windows) { "NUL" } else { "/dev/null" }),
-            ),
-            ("GIT_CONFIG_COUNT", std::ffi::OsStr::new("0")),
-            ("GIT_ATTR_NOSYSTEM", std::ffi::OsStr::new("1")),
-            ("GIT_NO_LAZY_FETCH", std::ffi::OsStr::new("1")),
-            ("GIT_NO_REPLACE_OBJECTS", std::ffi::OsStr::new("1")),
-        ],
+        &env,
         &[
             "GIT_COMMON_DIR",
             "GIT_OBJECT_DIRECTORY",
@@ -390,7 +393,16 @@ fn run_one_in_tree(
     command: &str,
 ) -> Result<(RunResult, Option<String>), PackError> {
     let limits = steps::limits(ctx, step, id)?;
-    let (ran, first_stderr_line) = run_in_export(tree, command, &limits)?;
+    let base = steps::test_scope_base(ctx)?;
+    let files = steps::write_test_scope_files(ctx)?;
+    let scope = [
+        (
+            crate::test_results::BASE_ENV,
+            std::ffi::OsString::from(base),
+        ),
+        (crate::test_results::FILES_ENV, files.into_os_string()),
+    ];
+    let (ran, first_stderr_line) = run_in_export(tree, command, &limits, &scope)?;
     crate::setup::fixture_not_run(
         &ran,
         &limits,
@@ -897,7 +909,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             for (index, command) in narrowed_commands.iter().enumerate() {
                 let id = steps::command_id("head-precheck", index);
                 let limits = steps::limits(ctx, "base-proof", &id)?;
-                let ran = command::run_test(ctx.top, command, &limits)?;
+                let ran = steps::run_scoped_test(ctx, command, &limits)?;
                 if ran.exit != Exit::Code(0) {
                     passed = false;
                     break;

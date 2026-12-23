@@ -467,7 +467,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `review.autofix` | The team default of the [`review.autofix`](#personal-settings) level: `high`, `medium` or `low`. A personal value wins over it. The core reads it from the run base. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
-| `pullRequest.feedbackRounds` | The most feedback rounds that one run may take, from 1 to 20. The default is 5. See [a feedback round](contract.md#pull-request-a-feedback-round). |
+| `pullRequest.feedbackRounds` | The most feedback rounds that one run may take, from 1 to 20. The default is 10. See [a feedback round](contract.md#pull-request-a-feedback-round). |
 | `rounds.perCause` | The automatic agent rounds after planning for one cause, from 1 to 50. The default is 2. Each round gives the agent new tries in place of an owner question. The core reads it from the run base. See [the automatic retry](contract.md#rules-for-done-the-automatic-retry). |
 | `rounds.perRun` | The automatic agent rounds in one run, from 1 to 50. The default is 8. At the limit, the run ends with a report and no question. The core reads it from the run base. |
 | `rounds.maxCostUsd` | The run's cost in US dollars at which the core gives no more automatic rounds, a number above 0. There is no default. The core checks it only when the harness reports the whole cost; otherwise the end report says that the cost was not known. The core reads it from the run base. |

@@ -57,6 +57,7 @@ fn snapshot_edited(
         verification: Vec::new(),
         reuse: None,
         later_review: false,
+        round_base: None,
     };
     tests(&ctx, manifest::builtin().unwrap(), &Value::Null, previous).ok()
 }

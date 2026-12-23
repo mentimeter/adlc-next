@@ -122,7 +122,7 @@ pub fn round_limits(config: &Value) -> Result<RoundLimits, ConfigError> {
 }
 
 /// The feedback rounds a run may take when `pullRequest.feedbackRounds` is absent.
-pub const FEEDBACK_ROUNDS_DEFAULT: u8 = 5;
+pub const FEEDBACK_ROUNDS_DEFAULT: u8 = 10;
 /// The most feedback rounds that `pullRequest.feedbackRounds` may allow.
 pub const FEEDBACK_ROUNDS_MAX: u8 = 20;
 

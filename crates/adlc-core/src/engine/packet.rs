@@ -294,6 +294,11 @@ impl Engine {
         {
             instruction = text;
         }
+        if step == "review"
+            && let Some(line) = crate::round_scope::cost_line(&state_dir)
+        {
+            instruction.push_str(&format!(" Tell the owner: {line}"));
+        }
         let mut test_modules = Vec::new();
         if step == "mutation" {
             // List only the test globs of the packs this run's changes use.

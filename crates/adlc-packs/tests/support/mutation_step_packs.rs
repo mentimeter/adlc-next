@@ -209,6 +209,7 @@ impl Scenario {
             verification: Vec::new(),
             reuse: None,
             later_review: false,
+            round_base: None,
         }
     }
     fn check(&self, mixed: bool) -> Verdict {
@@ -3217,6 +3218,7 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
             verification: Vec::new(),
             reuse: None,
             later_review: false,
+            round_base: None,
         };
         // Both packages and the committed run folder changed.
         let before = json!({"files":[

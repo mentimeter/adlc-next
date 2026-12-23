@@ -80,6 +80,7 @@ impl Scenario {
             verification: Vec::new(),
             reuse: None,
             later_review: false,
+            round_base: None,
         }
     }
     fn change(&self) {

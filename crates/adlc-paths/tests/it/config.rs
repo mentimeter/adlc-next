@@ -205,14 +205,14 @@ fn the_scratch_helper_folder_is_removed_when_the_test_fails() {
 }
 
 #[test]
-fn feedback_rounds_default_to_five_and_take_one_to_twenty() {
+fn feedback_rounds_default_to_ten_and_take_one_to_twenty() {
     use adlc_paths::config::{FEEDBACK_ROUNDS_DEFAULT, pull_request_feedback_rounds};
     use serde_json::json;
-    assert_eq!(FEEDBACK_ROUNDS_DEFAULT, 5);
-    assert_eq!(pull_request_feedback_rounds(&json!({})), Ok(5));
+    assert_eq!(FEEDBACK_ROUNDS_DEFAULT, 10);
+    assert_eq!(pull_request_feedback_rounds(&json!({})), Ok(10));
     assert_eq!(
         pull_request_feedback_rounds(&serde_json::Value::Null),
-        Ok(5)
+        Ok(10)
     );
     for rounds in [1, 3, 20] {
         let config = json!({"pullRequest":{"feedbackRounds":rounds,"skipTokens":["[hold]"]}});

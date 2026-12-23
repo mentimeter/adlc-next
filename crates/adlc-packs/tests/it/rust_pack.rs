@@ -28,6 +28,7 @@ fn test_first_refuses_an_unformatted_rust_test_then_passes_through_static_checks
         verification: Vec::new(),
         reuse: None,
         later_review: false,
+        round_base: None,
     };
     let change = top.join(".adlc/changes").join(ctx.run);
     std::fs::create_dir_all(&change).unwrap();
@@ -108,6 +109,7 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
         verification: Vec::new(),
         reuse: None,
         later_review: false,
+        round_base: None,
     };
     let change = top.join(".adlc/changes").join(ctx.run);
     std::fs::create_dir_all(&change).unwrap();
@@ -177,6 +179,7 @@ fn rust_test_first_with_config(
         verification: Vec::new(),
         reuse: None,
         later_review: false,
+        round_base: None,
     };
     let change = top.join(".adlc/changes").join(ctx.run);
     std::fs::create_dir_all(&change).unwrap();

@@ -11,6 +11,12 @@ use std::path::{Path, PathBuf};
 
 /// The process setting that names the results file of one test command.
 pub const RESULTS_ENV: &str = "ADLC_NEXT_TEST_RESULTS";
+/// The tree-ish that a test script narrows its selection from: the round baseline in a
+/// feedback round, else the run base (contract §11.1, "Broad tests in CI").
+pub const BASE_ENV: &str = "ADLC_TEST_BASE";
+/// A run-folder file that names one repository-relative path per line: the frozen and
+/// test-first test files that a test script must always run.
+pub const FILES_ENV: &str = "ADLC_TEST_FILES";
 
 /// What the results say about one test case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

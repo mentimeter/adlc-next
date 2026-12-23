@@ -287,7 +287,7 @@ fn test_packs() -> Result<&'static [adlc_packs::manifest::Pack], Refusal> {
 }
 
 /// `wide-change` for a diff from `base`. Without a base, only the diff's own manifests count.
-fn wide_signal(
+pub(crate) fn wide_signal(
     top: &Path,
     base: Option<&str>,
     diff: &Diff,
@@ -1437,7 +1437,7 @@ fn stack_parent(top: &Path, base: &str, head: &str, run: &str) -> Result<Option<
     })
 }
 
-fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
+pub(crate) fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let config = base_config(top, base)?;
     let mut rules =
         RepoRules::from_config_json(config.as_deref().map(String::from_utf8_lossy).as_deref())

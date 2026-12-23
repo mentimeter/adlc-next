@@ -149,6 +149,7 @@ fn ctx<'a>(top: &'a Path, state: &'a Path) -> Ctx<'a> {
         verification: Vec::new(),
         reuse: None,
         later_review: false,
+        round_base: None,
     }
 }
 fn result(state: &Path) -> Value {

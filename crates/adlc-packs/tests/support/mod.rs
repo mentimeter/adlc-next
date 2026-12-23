@@ -263,6 +263,7 @@ impl TypeScriptScenario {
             verification: Vec::new(),
             reuse: None,
             later_review: false,
+            round_base: None,
         }
     }
     pub fn spec(&self, first: &str, second: &str) {
