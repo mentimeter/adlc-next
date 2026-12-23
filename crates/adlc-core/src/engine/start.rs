@@ -335,6 +335,9 @@ impl Engine {
         } else {
             None
         };
+        // A start on a branch that clashes with the branch mirror gets a free branch name first.
+        let (repo, rename_notice) = crate::branch_rename::prepare_start(repo)?;
+        let repo = &repo;
         let obj = handoff.as_ref().map_or(obj, |loaded| &loaded.obj);
         let host_possible =
             !phased && self.eval.is_none() && crate::named_issue::origin(&repo.top).is_some();
@@ -355,7 +358,17 @@ impl Engine {
             }
             other => announce(other),
         };
-        self.start_checked(repo, obj, session, &mut combined, phased, approved_work)
+        let result = self.start_checked(repo, obj, session, &mut combined, phased, approved_work);
+        let result = result.map(|mut reply| {
+            if let Some(notice) = &rename_notice {
+                let combined = reply["notice"]
+                    .as_str()
+                    .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+                reply["notice"] = json!(combined);
+            }
+            reply
+        });
+        result
             .inspect(|_| {
                 if let Some(loaded) = &handoff {
                     crate::handoff::mark_used(repo, &loaded.id);
@@ -569,17 +582,6 @@ impl Engine {
         };
         // Evidence can publish to the branch mirror refs/heads/adlc/*. A run branch there would
         // be pushed into that namespace.
-        if adlc_evidence::in_branch_mirror(branch) {
-            return Err(Refusal::new(
-                "publication-refused",
-                format!(
-                    "The run branch `{}` is inside the branch mirror refs/heads/adlc/*, which holds run evidence.",
-                    crate::remote_run::one_line(branch)
-                ),
-                "Rename the branch outside adlc/, for example with `git branch -m <new name>`, then call start again.",
-            )
-            .for_owner());
-        }
         // A run that does not load may be the open run of this branch. Do not
         // open a second run beside it.
         if state::find_run(&repo.common_dir, branch).is_none_or(|run| run.status != RunStatus::Open)
@@ -1036,7 +1038,7 @@ impl Engine {
                         crate::retroactive::relation::classify(
                             repo,
                             text,
-                            context.as_deref().filter(|_| go_ahead),
+                            context.as_deref(),
                             &work,
                             harness_judge.as_ref(),
                         )?

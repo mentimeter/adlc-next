@@ -148,7 +148,7 @@ fn start_context_vectors() {
             let refused = judge.ask(
                 &mut serve,
                 json!({"id":"long","op":"start","session":"long-chat",
-                    "request":case.str("request"),"context":context,"contextTokens":60000}),
+                    "request":case.str("request"),"context":context,"contextTokens":200000}),
                 REPLY,
             );
             assert_eq!(refused["refusal"]["code"], "long-chat", "{at}: {refused}");
@@ -282,10 +282,10 @@ fn long_chat_retries() {
     let repo = repo("long-chat-growing-context");
     let mut serve = open_chamber_serve(&repo);
     let mut start = json!({"id":"start","op":"start","session":"long-chat-retry",
-        "request":"Add a note","contextTokens":60000,"capabilities":{"judgeDispatch":true}});
+        "request":"Add a note","contextTokens":200000,"capabilities":{"judgeDispatch":true}});
     let first = serve.ask(&start.to_string(), REPLY).unwrap();
     let id = packet_id(&first).to_string();
-    start["contextTokens"] = json!(61000);
+    start["contextTokens"] = json!(201000);
     start["judgeReplies"] =
         json!({id: json!({"verdict":"fresh","reason":"A summary is enough."}).to_string()});
     let retry = serve.ask(&start.to_string(), REPLY).unwrap();
@@ -325,7 +325,7 @@ fn long_chat_fallback_cases() {
         let harness =
             json!({"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"});
         let mut start = json!({"id":"start","op":"start","session":label,
-            "request":"Add a note","contextTokens":60000,
+            "request":"Add a note","contextTokens":200000,
             "capabilities":capabilities,"harness":harness});
         let first = serve.ask(&start.to_string(), REPLY).unwrap();
         assert_eq!(
@@ -334,7 +334,7 @@ fn long_chat_fallback_cases() {
         );
         let primary = packet_id(&first).to_string();
         start["judgeReplies"][primary.as_str()] = json!(first_reply);
-        start["contextTokens"] = json!(61500);
+        start["contextTokens"] = json!(201500);
         let fallback_dispatch = serve.ask(&start.to_string(), REPLY).unwrap();
         assert_eq!(
             fallback_dispatch["refusal"]["dispatch"]["model"], "synthetic/cheap",
@@ -343,7 +343,7 @@ fn long_chat_fallback_cases() {
         let cheap = packet_id(&fallback_dispatch).to_string();
         assert_ne!(primary, cheap, "{fallback_dispatch}");
         start["judgeReplies"][cheap.as_str()] = json!(cheap_reply);
-        start["contextTokens"] = json!(62000);
+        start["contextTokens"] = json!(202000);
         let mut done = serve.ask(&start.to_string(), REPLY).unwrap();
         for _ in 0..8 {
             if done["refusal"]["code"] != "judge-dispatch" {

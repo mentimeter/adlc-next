@@ -230,24 +230,46 @@ pub fn model_in(bytes: &[u8], session: &str) -> Result<String, String> {
 }
 
 /// The chat size of the last main-thread assistant message with `message.usage` in a
-/// transcript's bytes ([`main_thread`]): its input, cache-read and cache-creation tokens. A
-/// doubtful transcript or count gives none.
+/// transcript's bytes ([`main_thread`]): its input, cache-read and cache-creation tokens,
+/// minus the setup size of the first message with usage under the same model. A doubtful
+/// transcript or count gives none.
 pub fn context_tokens_in(bytes: &[u8], session: &str) -> Option<u64> {
-    let mut usage = None;
+    let mut entries: Vec<(Option<String>, u64)> = Vec::new();
     main_thread(bytes, session, |_, entry| {
-        if entry["message"]["usage"].is_object() {
-            usage = Some(entry["message"]["usage"].clone());
+        let usage = &entry["message"]["usage"];
+        if usage.is_null() {
+            return Ok(());
         }
+        if !usage.is_object() {
+            return Err("the assistant message has a usage count that is not an object".into());
+        }
+        let count = |field: &str| match usage.get(field) {
+            None | Some(Value::Null) => Some(0),
+            Some(value) => value.as_u64(),
+        };
+        let input = usage["input_tokens"]
+            .as_u64()
+            .ok_or_else(|| "the assistant message has no input count".to_string())?;
+        let read = count("cache_read_input_tokens")
+            .ok_or_else(|| "the assistant message has an invalid cache read count".to_string())?;
+        let write = count("cache_creation_input_tokens").ok_or_else(|| {
+            "the assistant message has an invalid cache creation count".to_string()
+        })?;
+        let total = input
+            .checked_add(read)
+            .and_then(|total| total.checked_add(write))
+            .ok_or_else(|| "the assistant message has an invalid usage count".to_string())?;
+        entries.push((entry["message"]["model"].as_str().map(str::to_owned), total));
         Ok(())
     })
     .ok()?;
-    let usage = usage?;
-    let count = |field: &str| match usage.get(field) {
-        None | Some(Value::Null) => Some(0),
-        Some(value) => value.as_u64(),
-    };
-    usage["input_tokens"].as_u64()?;
-    count("input_tokens")?
-        .checked_add(count("cache_read_input_tokens")?)?
-        .checked_add(count("cache_creation_input_tokens")?)
+    let (last_model, last) = entries.last()?;
+    let setup = entries
+        .iter()
+        .find(|(model, _)| match (last_model, model) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        })
+        .map(|(_, total)| *total)?;
+    Some(last.saturating_sub(setup))
 }

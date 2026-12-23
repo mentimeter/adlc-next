@@ -142,6 +142,39 @@ fn signal_start_repo() -> Repo {
     repo
 }
 
+#[test]
+fn start_allows_a_non_clashing_adlc_branch_and_renames_a_mirror_clash() {
+    let repo = signal_start_repo();
+    git(
+        &repo.0,
+        &["switch", "--quiet", "-c", "adlc/repository-checks"],
+    );
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        git(&repo.0, &["branch", "--show-current"]).trim(),
+        "adlc/repository-checks"
+    );
+
+    let repo = signal_start_repo();
+    git(&repo.0, &["switch", "--quiet", "-c", "adlc/cert/x"]);
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        git(&repo.0, &["branch", "--show-current"]).trim(),
+        "adlc-run/cert/x"
+    );
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("renamed it to `adlc-run/cert/x`"),
+        "{reply}"
+    );
+}
+
 #[cfg(unix)]
 fn slow_push_marker(test: &str) -> Option<std::path::PathBuf> {
     use std::{os::unix::fs::PermissionsExt, process::Command};

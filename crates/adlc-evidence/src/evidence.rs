@@ -572,6 +572,31 @@ pub fn in_branch_mirror(branch: &str) -> bool {
     branch == "adlc" || branch.starts_with("adlc/")
 }
 
+/// The folders of `refs/adlc/*` refs that adlc-next can publish to the branch mirror.
+pub const MIRROR_KINDS: &[&str] = &[
+    "cert",
+    "countersign",
+    "evidence",
+    "grants",
+    "probe",
+    "remote",
+    "review-snapshots",
+    "reviewed",
+    "signer",
+];
+
+/// Whether `branch` clashes in Git with a branch-mirror ref, because Git cannot hold
+/// both `refs/heads/<branch>` and a mirrored evidence ref below the same name.
+pub fn mirror_clash(branch: &str) -> bool {
+    if branch == "adlc" {
+        return true;
+    }
+    branch
+        .strip_prefix("adlc/")
+        .and_then(|rest| rest.split('/').next())
+        .is_some_and(|kind| MIRROR_KINDS.contains(&kind))
+}
+
 /// Reads the run's existing publication refs and their local object ids, live. Callers
 /// compare two snapshots to find refs that another process created, so a kept ref answer
 /// ([`crate::reuse_ref`]) must not stand in.

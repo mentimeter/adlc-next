@@ -793,6 +793,31 @@ fn a_cached_mirror_result_does_not_apply_when_the_mirror_is_off() {
 }
 
 #[test]
+fn mirror_clash_cases() {
+    let cases = [
+        ("adlc", true),
+        ("adlc/cert/T-1", true),
+        ("adlc/evidence/x/T-1", true),
+        ("adlc/reviewed/T-1", true),
+        ("adlc/probe/key", true),
+        ("adlc/remote/T-1/name", true),
+        ("adlc/signer/T-1", true),
+        ("adlc/grants/id", true),
+        ("adlc/countersign/T-1/abc", true),
+        ("adlc/review-snapshots/x", true),
+        ("adlc/repository-checks", false),
+        ("adlc/work", false),
+        ("adlc/cert-ish", false),
+        ("feature/adlc/cert/T-1", false),
+        ("ADLC/cert/T-1", false),
+        ("adlc/", false),
+    ];
+    for (branch, expected) in cases {
+        assert_eq!(mirror_clash(branch), expected, "{branch}");
+    }
+}
+
+#[test]
 fn mirror_branch_vectors_pass() {
     use adlc_conformance::{schema, vectors};
     const FILE: &str = "evidence/mirror-branch.jsonl";
