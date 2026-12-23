@@ -1,0 +1,1 @@
+{"schema":"adlc.review-tags/1","findings":[{"id":"R1-tests-2","tag":"contract","reason":"This test checks the final header using a fixture with the session name already set."}]}
