@@ -22,6 +22,30 @@
       "source": "owner"
     }
   ],
+  "relatedTests": [
+    {
+      "commands": [
+        {
+          "command": "cargo test -p adlc-evidence --offline",
+          "count": 356,
+          "reason": "changed Rust packages and the tested packages that depend on them",
+          "tests": [
+            {
+              "name": null,
+              "path": "crates/adlc-evidence/src/memo.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        }
+      ],
+      "runTimePathGaps": null,
+      "source": "deterministic",
+      "step": "build",
+      "tree": "ef5e9416684057e1d4300ff1fb22f2ca1e804ef8",
+      "uncertainty": null
+    }
+  ],
   "run": "T-01MAJ4ZVFK4H45Z0F6D2NF5JK8",
   "runFiles": {
     "questions.json": [
