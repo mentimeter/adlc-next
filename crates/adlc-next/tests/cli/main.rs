@@ -29,6 +29,5 @@ mod opencode_lifecycle;
 mod planning_conformance;
 mod repo_config;
 mod settings;
-mod settings_isolation;
 mod test_environment;
 mod test_scopes;

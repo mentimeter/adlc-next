@@ -94,7 +94,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// How long doctor waits for the GitHub read of the current repository.
 const GITHUB_READ_LIMIT: Duration = Duration::from_secs(10);
 #[cfg(test)]
-#[path = "doctor_pack_tools_tests.rs"]
+#[path = "../tests/support/doctor_pack_tools.rs"]
 mod pack_tool_tests;
 
 #[cfg(test)]
