@@ -521,6 +521,87 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
     related_opt_in_cases();
     related_typescript_cases();
     run_time_path_cases();
+    turbo_affected_cases();
+}
+
+/// With `test.broadTests` set to `ci`, `build` narrows a `turbo run test --affected` command to
+/// the one workspace package of the changed tests (contract §11.1, "Related test selection").
+/// When a changed test is in no package other than the root, the command runs as configured.
+/// Each row: a name, another changed test file, and the arguments that turbo gets at build.
+#[cfg(unix)]
+fn turbo_affected_cases() {
+    let rows: [(&str, Option<&str>, &str); 2] = [
+        (
+            "one package",
+            None,
+            "run test --filter=@repo/web -- src/page.test.ts",
+        ),
+        (
+            "a test in the root package",
+            Some("tests/root.test.ts"),
+            "run test --affected",
+        ),
+    ];
+    for (name, other, expected) in rows {
+        let command = "./turbo run test --affected";
+        let s = Scenario::new(
+            &format!("turbo-affected-{}", name.replace(' ', "-")),
+            true,
+            command,
+        );
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test": {"command": command, "broadTests": "ci", "ciChecks": ["tests"]},
+                "staticChecks": {"rust/check": "true"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("turbo"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/runs\nif [ -f .git/fail ]; then printf '%s\\n' '@repo/web:test:  Tests  1 failed (1)'; exit 1; fi\nprintf '%s\\n' '@repo/web:test:  Test Files  1 passed (1)' '@repo/web:test:  Tests  1 passed (1)'\n",
+            0o755,
+        );
+        std::fs::write(s.top.join("pnpm-workspace.yaml"), "packages:\n  - apps/*\n").unwrap();
+        std::fs::create_dir_all(s.top.join("apps/web/src")).unwrap();
+        std::fs::write(
+            s.top.join("apps/web/package.json"),
+            r#"{"name":"@repo/web","scripts":{"test":"vitest run"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            s.top.join("apps/web/src/page.ts"),
+            "export const page = 1;\n",
+        )
+        .unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join(".git/fail"), "").unwrap();
+        std::fs::write(
+            s.top.join("apps/web/src/page.test.ts"),
+            "import { page } from './page';\ntest('pages', () => expect(page).toBe(2));\n",
+        )
+        .unwrap();
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{name}");
+        std::fs::remove_file(s.top.join(".git/fail")).unwrap();
+        support::commit(&s.top);
+        let mut ctx = s.ctx();
+        ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+        std::fs::write(
+            s.top.join("apps/web/src/page.ts"),
+            "export const page = 2;\n",
+        )
+        .unwrap();
+        if let Some(other) = other {
+            std::fs::create_dir_all(s.top.join(other).parent().unwrap()).unwrap();
+            std::fs::write(s.top.join(other), "test('roots', () => {});\n").unwrap();
+        }
+        let _ = std::fs::remove_file(s.top.join(".git/runs"));
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        let runs = std::fs::read_to_string(s.top.join(".git/runs")).unwrap();
+        assert_eq!(runs.lines().collect::<Vec<_>>(), [expected], "{name}");
+    }
 }
 
 /// A change to a TypeScript source file runs the tests that the runner relates to it, with no

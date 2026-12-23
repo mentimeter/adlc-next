@@ -27625,6 +27625,7 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 | cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset per target: `package(=<p>) & kind(=test) & binary(=<t>)`, and `test(/^<module>::/)` for test modules |
 | Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
 | Vitest, Jest | A pnpm script with more than one workspace filter | `pnpm --dir <folder>`, the narrowed script of the one filtered package that holds every changed test file |
+| Vitest, Jest | `turbo run <task>`, directly or through a root `package.json` script, such as a `--affected` run | `turbo run <task> --filter=<package> -- <files>` for the one workspace package that holds every changed test file |
 | Node test runner | `node --test` with known options | The changed test files |
 | RSpec | `rspec` or `bin/rspec`, directly or through `bundle exec` | The changed test files |
 | Rails | `rails test` or `bin/rails test`, directly or through `bundle exec` | The changed test files |
@@ -27646,6 +27647,24 @@ A test file runs only in its own package. So a pnpm command with several `--filt
 The narrowed command runs the script in that package's folder with `--dir`. Otherwise the command gets no narrowing,
 and "Runner-related changes" or an agent's plan selects the tests. Mutation still runs the selected command for such a
 script, with the reason `the test command names more than one workspace filter`.
+
+A `turbo run <task>` command can mark every package as affected, for example when one changed file is a dependency of
+the root package. So the pack narrows such a command to one package
+([`turbo_test_targets`](../crates/adlc-packs/src/test_targets.rs)) when all of these hold:
+
+- The command is `turbo run <task>`, directly or after `npx`, `pnpm`, `pnpm exec`, `yarn` or `bunx`. Or it runs a
+  script of the root `package.json` through npm, pnpm, Yarn or Bun, and the script is such a command, after only
+  `TURBO_*` variable assignments.
+- Its only options are `--affected`, `--continue`, `--output-logs=`, `--log-order=`, `--concurrency=` and `--ui=`.
+- Exactly one workspace package other than the root holds every changed test file
+  ([`one_package`](../crates/adlc-packs/src/mutation/workspace.rs)). Its `package.json` has a plain package name.
+- The `<task>` script of that package is a plain `vitest run` or `jest` command.
+
+The narrowed command leaves out `--affected` and the variable assignments, and keeps the other options. A script
+starts turbo through its package manager: `pnpm exec turbo`, `yarn turbo`, `npx --no-install turbo` or `bunx turbo`.
+The files are relative to the package folder, after `--runTestsByPath` for Jest. Files in more than one package get no
+narrowing: a file filter of one package can match no file in another, and the runner then fails. Any other case runs
+the configured command and logs the cause `test-narrow-fallback`.
 
 The pinning tests are `check_accepts_literal_quoted_characters` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs),
@@ -27782,7 +27801,8 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
 - `local`: `build` runs the selected test commands as configured ("Scoped test commands").
 - `ci`: `build` limits each selected Cargo, Vitest or Jest command to the test targets or test files of the changed
   tests: Cargo by "Cargo test targets at `test-first`", and Vitest (`vitest run`) or Jest (`jest`, directly or through a
-  plain `package.json` script) to the changed JS/TS test files. The changed tests are the changed test and test data
+  plain `package.json` script) to the changed JS/TS test files. A `turbo run` command narrows to one workspace package
+  ("Supported narrowing"). The changed tests are the changed test and test data
   files and the tests of test-first.
 - A command that the pack cannot limit runs as configured. Examples are a command of another pack, and a change to
   an inline test module or a test data file.
