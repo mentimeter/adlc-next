@@ -26,6 +26,11 @@ pub use group::{
 pub(crate) use group::{Record as GroupRecord, spawn as spawn_group};
 
 pub(crate) const LOG_BYTES: usize = 1024 * 1024;
+/// The line that a test command's log holds between its first [`LOG_BYTES`] and its last
+/// [`LOG_BYTES`], when the output was longer than both (contract §6, "The failed tests of a
+/// step"). A reader of the first part stops before it.
+pub const LOG_CUT_MARKER: &str =
+    "[adlc-next: the output between the first 1 MiB and the last 1 MiB is not in this log]";
 /// How long the output of an exited command may stay open before it counts as held by
 /// another process. The command's own exit closes its output, so a reader reaches the end
 /// at once. The time only covers a reader thread that the machine starts late.
@@ -187,8 +192,24 @@ struct Capture {
     watched: Watched,
     /// How far a Cargo test command got, read from both streams, when the caller asks.
     progress: Option<crate::test_targets::CargoProgress>,
+    /// For a test command: the last [`LOG_BYTES`] of the output after the first
+    /// [`LOG_BYTES`], which the log gets after [`LOG_CUT_MARKER`] when the command ends.
+    log_end: Option<VecDeque<u8>>,
 }
 impl Capture {
+    /// Writes the kept end of a long test output after the marker line.
+    fn end_log(&mut self) -> std::io::Result<()> {
+        let Some(end) = self.log_end.take().filter(|end| !end.is_empty()) else {
+            return Ok(());
+        };
+        if let Some(file) = &mut self.log {
+            let (first, second) = end.as_slices();
+            file.write_all(format!("\n{LOG_CUT_MARKER}\n").as_bytes())?;
+            file.write_all(first)?;
+            file.write_all(second)?;
+        }
+        Ok(())
+    }
     /// Take in bytes of one stream. Push its whole lines, and a part without a line end
     /// once it passes [`PARTIAL_LINE_BYTES`].
     fn take(&mut self, stream: usize, bytes: &[u8]) -> std::io::Result<()> {
@@ -271,6 +292,13 @@ impl Capture {
             file.write_all(&bytes[..count])?;
         }
         self.written += count;
+        if let Some(end) = &mut self.log_end {
+            let rest = &bytes[count..];
+            let keep = &rest[rest.len().saturating_sub(LOG_BYTES)..];
+            let discard = (end.len() + keep.len()).saturating_sub(LOG_BYTES);
+            end.drain(..discard);
+            end.extend(keep);
+        }
         if bytes.len() >= self.limit {
             self.tail.clear();
             self.tail.extend(&bytes[bytes.len() - self.limit..]);
@@ -782,6 +810,7 @@ fn execute(
         watch: WATCH.with(|watch| watch.borrow().clone()),
         watched: Watched::default(),
         progress: PROGRESS.with(|progress| progress.borrow().clone()),
+        log_end: (limits.kind == crate::trace::Kind::Test).then(VecDeque::new),
     }));
     // A heavy command waits for a slot (contract §7.2, "Heavy checks: slots"). Its time and
     // its time limit start after the wait.
@@ -984,6 +1013,9 @@ fn execute(
             .flush(stream)
             .map_err(|e| error(format!("Cannot capture command output: {e}.")))?;
     }
+    capture
+        .end_log()
+        .map_err(|e| error(format!("Cannot capture command output: {e}.")))?;
     let bytes: Vec<_> = capture.tail.iter().copied().collect();
     // Lossy decoding can expand a partial character; still honor the byte cap.
     let mut tail = String::from_utf8_lossy(&bytes).into_owned();
@@ -1085,6 +1117,7 @@ mod capture_tests {
             watch: None,
             watched: Watched::default(),
             progress: None,
+            log_end: None,
         };
         capture.take(1, b"     Running").unwrap();
         capture.take(0, b"test one ... ok\n").unwrap();

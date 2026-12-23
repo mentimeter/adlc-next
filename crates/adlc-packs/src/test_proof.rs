@@ -628,9 +628,12 @@ struct Log {
 
 impl Log {
     /// A log that cannot be read holds no line.
+    /// Only the first [`crate::command::LOG_BYTES`] count: a test log over that size keeps its
+    /// end after a marker line, and a line there proves nothing.
     fn read(path: &Path) -> Self {
         let bytes = std::fs::read(path).unwrap_or_default();
-        let mut log = Self::parse(&String::from_utf8_lossy(&bytes));
+        let first = &bytes[..bytes.len().min(crate::command::LOG_BYTES)];
+        let mut log = Self::parse(&String::from_utf8_lossy(first));
         log.whole = bytes.len() < crate::command::LOG_BYTES;
         log
     }
@@ -822,6 +825,23 @@ mod tests {
 
     fn script(command: &str) -> Option<(String, String, bool)> {
         script_of(command).map(|script| (script.file, script.name, script.bare))
+    }
+
+    #[test]
+    fn a_result_line_only_in_the_kept_end_of_a_log_proves_nothing() {
+        let scratch = adlc_conformance::fixture::Scratch::temp("proof-log");
+        let path = scratch.path.join("test.log");
+        let mut text = "test early ... ok\n".to_string();
+        text.push_str(&"x".repeat(crate::command::LOG_BYTES));
+        text.push_str(&format!(
+            "\n{}\ntest late ... ok\n",
+            crate::command::LOG_CUT_MARKER
+        ));
+        std::fs::write(&path, text).unwrap();
+        let log = Log::read(&path);
+        assert!(!log.whole);
+        assert!(log.tests.contains_key("early"));
+        assert!(!log.tests.contains_key("late"));
     }
 
     #[test]

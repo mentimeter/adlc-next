@@ -1299,6 +1299,13 @@ pub const SPECS: &[Spec] = &[
             opt("relatedTests", Ty::Obj),
             // Related-test checks in record order.
             opt("expectRelatedTests", Ty::List),
+            // Flaky passes and failures that fail the same way on the run base, keyed by step
+            // position in run state (§7.2, "Tests outside the change").
+            opt("flakyTests", Ty::Obj),
+            opt("unrelatedTests", Ty::Obj),
+            // The record's `flakyTests` and `unrelatedTests` lists, in position order.
+            opt("expectFlakyTests", Ty::List),
+            opt("expectUnrelatedTests", Ty::List),
             // The run's `stats` section, as run state keeps it for the record. The record holds
             // it as it is, and the vector's `sha256` pins the bytes with it.
             opt("stats", Ty::Obj),

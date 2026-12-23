@@ -2490,6 +2490,29 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
     // still requested exactly once across the whole request, not once per batch.
     fixture::assert_batch_trace_phases(&trace, &expected, 3);
     let events = trace_events(&trace);
+    // The core's own git starts of this `done`, without the children of git itself. The
+    // config scan and the remote list outlive the check boundary while no config file changes
+    // (contract §9.2, "Config reads within a request").
+    let own = events
+        .iter()
+        .filter(|event| event["event"] == "start")
+        .filter(|event| !event["sid"].as_str().unwrap_or_default().contains('/'))
+        .count();
+    assert!(own <= 49, "build: one done starts git {own} times");
+    assert_eq!(
+        starts(&events, |args| args.iter().any(|arg| arg
+            .as_str()
+            .is_some_and(|arg| arg.starts_with("^(filter")))),
+        1,
+        "build: the filter and hook scan outlives the check boundary"
+    );
+    assert_eq!(
+        starts(&events, |args| args
+            .last()
+            .is_some_and(|arg| arg == "remote")),
+        1,
+        "build: the remote list outlives the check boundary"
+    );
     assert_eq!(
         starts(&events, |args| args
             .iter()
@@ -5389,24 +5412,164 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     }
 }
 
-/// A test that fails the same way on the run base, before the change: build records a failing
-/// statement and the run goes on, also after a review fix. The gate stays red.
+/// A test that fails the same way on the run base, before the change: build records a passing
+/// statement with the record and the run goes on, also after a review fix. With mutation on, its
+/// baseline fails in the same test, so mutation fails and the gate stays red. With mutation off,
+/// the gate is green and names the test in a notice.
 #[cfg(unix)]
 #[test]
-fn a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_run_goes_on() {
+fn a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_run_goes_on() {
     if fixture::isolated(
-        "run_passes_gate::a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_run_goes_on",
+        "run_passes_gate::a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_run_goes_on",
     ) {
         return;
     }
-    let mut run = Run::open_with(
+    // (mutation mode, whether the gate passes)
+    for (mode, green) in [("on", false), ("off", true)] {
+        EXTRA_CONFIG.with(|extra| {
+            extra
+                .borrow_mut()
+                .insert("mutation".into(), json!({ "mode": mode }))
+        });
+        let mut run = Run::open_with(
+            true,
+            json!({"command":"cargo test --offline --no-fail-fast"}),
+            Run::default_static_checks(),
+            |repo| {
+                repo.commit(
+                    "tests/red_base.rs",
+                    "#[test]\nfn red_on_base() {\n    panic!(\"synthetic failure on the base\");\n}\n",
+                );
+            },
+        );
+        EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+        run.repo.commit(
+            "tests/expected.rs",
+            "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+        );
+        assert_eq!(run.call(&["done"])["step"], "build", "{mode}");
+        run.repo
+            .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+        // The build fails only in `red_on_base`, which fails the same way on the run base.
+        let latest = |run: &Run, step: &str| {
+            run.chain()
+                .into_iter()
+                .rfind(|(_, statement)| statement.predicate.step == step)
+                .unwrap()
+                .1
+        };
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "static-checks", "{mode}: {packet}");
+        let notice = packet["notice"].as_str().unwrap_or_default();
+        assert!(
+            notice.contains("only in tests that fail the same way on the run base"),
+            "{mode}: {packet}"
+        );
+        assert!(notice.contains("`red_on_base`"), "{mode}: {packet}");
+        let build = latest(&run, "build");
+        assert_eq!(build.predicate.result, StepResult::Pass, "{mode}");
+        assert!(adlc_evidence::built_with_base_failures(&build), "{mode}");
+        // The run record lists the failure in `unrelatedTests`, and the log has its event.
+        let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
+        let record = adlc_core::run_record::build(&state);
+        let unrelated = record["unrelatedTests"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(unrelated.len(), 1, "{mode}: {record}");
+        assert_eq!(unrelated[0]["step"], "build", "{mode}: {record}");
+        assert_eq!(
+            unrelated[0]["tree"], build.subject[0].digest.git_tree,
+            "{mode}: {record}"
+        );
+        assert!(
+            unrelated[0]["failed"][0]
+                .as_str()
+                .is_some_and(|name| name.starts_with("red_on_base in ")),
+            "{mode}: {record}"
+        );
+        let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+        assert_eq!(
+            log.matches("\"event\":\"unrelated-failure\"").count(),
+            1,
+            "{mode}: {log}"
+        );
+        assert_eq!(
+            run.call(&["status"])["flail"]["count"],
+            0,
+            "{mode}: no try is spent"
+        );
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "mutation", "{mode}: {packet}");
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "review", "{mode}: {packet}");
+        // With mutation on, its baseline fails in the same test, so it is incomplete: a failing
+        // statement with the same evidence, never a pass.
+        let mutation = latest(&run, "mutation");
+        assert_eq!(
+            adlc_evidence::failed_on_base(&mutation),
+            mode == "on",
+            "{mode}"
+        );
+        if mode == "on" {
+            assert_eq!(mutation.predicate.result, StepResult::Fail);
+        }
+        // A review fix: its quick rerun fails only in the same test, so the fix stays and build
+        // reopens. Build fails the same way again and the run goes on.
+        let first_build = build;
+        fix_review(&mut run);
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "static-checks", "{mode}: {packet}");
+        let build = latest(&run, "build");
+        assert_ne!(
+            build.subject[0].digest.git_commit, first_build.subject[0].digest.git_commit,
+            "{mode}: build after the fix records the fixed head"
+        );
+        assert_eq!(build.predicate.result, StepResult::Pass, "{mode}");
+        assert!(adlc_evidence::built_with_base_failures(&build), "{mode}");
+        let mut packet = Value::Null;
+        for _ in 0..6 {
+            packet = run.call(&["done"]);
+            if packet["step"].is_null() {
+                break;
+            }
+        }
+        // The run finishes: this harness holds the pull request, so the run ends at the
+        // certificate.
+        assert!(packet["step"].is_null(), "{mode}: {packet}");
+        assert_eq!(packet["ok"], true, "{mode}: {packet}");
+        let output = run.verify();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.success(), green, "{mode}: {text}");
+        assert!(
+            text.contains("Step `build` failed in 1 test that fails the same way on the run base")
+                && text.contains("`red_on_base`")
+                && text.contains("The step passes with this record."),
+            "{mode}: {text}"
+        );
+    }
+}
+
+/// A test outside the change that fails once and passes on one rerun of its file is a flaky
+/// pass: `build` passes with its `flaky-test` evidence, the run asks nothing, and the run record
+/// lists it in `flakyTests` with its log event (contract §7.2, "Tests outside the change").
+#[cfg(unix)]
+#[test]
+fn a_flaky_test_outside_the_change_passes_build_and_is_in_the_run_record() {
+    if fixture::isolated(
+        "run_passes_gate::a_flaky_test_outside_the_change_passes_build_and_is_in_the_run_record",
+    ) {
+        return;
+    }
+    let run = Run::open_with(
         true,
         json!({"command":"cargo test --offline --no-fail-fast"}),
         Run::default_static_checks(),
         |repo| {
+            // The test fails once after the run arms it, then passes.
             repo.commit(
-                "tests/red_base.rs",
-                "#[test]\nfn red_on_base() {\n    panic!(\"synthetic failure on the base\");\n}\n",
+                "tests/flips.rs",
+                "#[test]\nfn flips_once() {\n    let armed = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/target/flips-armed\");\n    if std::fs::remove_file(armed).is_ok() {\n        panic!(\"synthetic flaky failure\");\n    }\n}\n",
             );
         },
     );
@@ -5417,73 +5580,58 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_ru
     assert_eq!(run.call(&["done"])["step"], "build");
     run.repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    // The build fails only in `red_on_base`, which fails the same way on the run base.
-    let latest_build = |run: &Run| {
-        run.chain()
-            .into_iter()
-            .rfind(|(_, statement)| statement.predicate.step == "build")
-            .unwrap()
-            .1
-    };
+    std::fs::create_dir_all(run.repo.0.join("target")).unwrap();
+    std::fs::write(run.repo.0.join("target/flips-armed"), "").unwrap();
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "static-checks", "{packet}");
-    let notice = packet["notice"].as_str().unwrap_or_default();
+    assert!(packet["questions"].is_null(), "{packet}");
     assert!(
-        notice.contains("only in tests that fail the same way on the run base"),
+        packet["notice"]
+            .as_str()
+            .is_some_and(|notice| notice.contains("records a flaky pass")),
         "{packet}"
     );
-    assert!(notice.contains("`red_on_base`"), "{packet}");
-    let build = latest_build(&run);
-    assert_eq!(build.predicate.result, StepResult::Fail);
-    assert!(adlc_evidence::built_with_base_failures(&build));
+    let build = run
+        .chain()
+        .into_iter()
+        .rfind(|(_, statement)| statement.predicate.step == "build")
+        .unwrap()
+        .1;
+    assert_eq!(build.predicate.result, StepResult::Pass);
+    assert!(
+        build
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == adlc_evidence::FLAKY_EVIDENCE),
+        "{build:?}"
+    );
+    let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
+    let record = adlc_core::run_record::build(&state);
+    let flaky = record["flakyTests"].as_array().cloned().unwrap_or_default();
+    assert_eq!(flaky.len(), 1, "{record}");
+    assert_eq!(flaky[0]["step"], "build", "{record}");
+    assert_eq!(
+        flaky[0]["tree"], build.subject[0].digest.git_tree,
+        "{record}"
+    );
+    assert_eq!(
+        flaky[0]["command"], "cargo test --offline --no-fail-fast",
+        "{record}"
+    );
+    assert!(
+        flaky[0]["rerun"]
+            .as_str()
+            .is_some_and(|rerun| rerun.contains("--test flips")),
+        "{record}"
+    );
+    assert!(record.get("unrelatedTests").is_none(), "{record}");
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    assert_eq!(log.matches("\"event\":\"flaky-pass\"").count(), 1, "{log}");
     assert_eq!(
         run.call(&["status"])["flail"]["count"],
         0,
         "no try is spent"
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "mutation", "{packet}");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "review", "{packet}");
-    // Mutation ran its baseline, which fails in the same test, so it is incomplete: a failing
-    // statement with the same evidence, never a pass.
-    let mutation = run
-        .chain()
-        .into_iter()
-        .rfind(|(_, statement)| statement.predicate.step == "mutation")
-        .unwrap()
-        .1;
-    assert_eq!(mutation.predicate.result, StepResult::Fail);
-    assert!(adlc_evidence::failed_on_base(&mutation));
-    // A review fix: its quick rerun fails only in the same test, so the fix stays and build
-    // reopens. Build fails the same way again and the run goes on.
-    let first_build = build;
-    fix_review(&mut run);
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "static-checks", "{packet}");
-    let build = latest_build(&run);
-    assert_ne!(
-        build.subject[0].digest.git_commit, first_build.subject[0].digest.git_commit,
-        "build after the fix records the fixed head"
-    );
-    assert_eq!(build.predicate.result, StepResult::Fail);
-    assert!(adlc_evidence::built_with_base_failures(&build));
-    // The gate never reads a failing build as a pass.
-    let mut packet = Value::Null;
-    for _ in 0..6 {
-        packet = run.call(&["done"]);
-        if packet["step"].is_null() {
-            break;
-        }
-    }
-    // The run finishes: this harness holds the pull request, so the run ends at the certificate.
-    assert!(packet["step"].is_null(), "{packet}");
-    assert_eq!(packet["ok"], true, "{packet}");
-    let output = run.verify();
-    assert!(
-        !output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
     );
 }
 
@@ -5716,9 +5864,14 @@ fn build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe
     // First build done fails in `keeps_zero` (untouched test broken by the change).
     let first = run.call(&["done"]);
     assert_eq!(first["refusal"]["code"], "not-ready", "{first}");
-    // Second done on unchanged checkout triggers `unchanged-repeat` -> `handover-build`.
-    let repeat = run.call(&["done"]);
-    assert_eq!(repeat["refusal"]["code"], "not-ready", "{repeat}");
+    // A failed test at `build` runs again on a repeat on the same checkout, so no unchanged
+    // repeat asks the owner. The builder reports the failed test instead, and the core asks.
+    let repeat = run.call(&[
+        "done",
+        "--test-report",
+        "`keeps_zero` fails. It is outside the change, and I cannot tell why it fails.",
+    ]);
+    assert_eq!(repeat["waitingFor"], "owner", "{repeat}");
     let packet = run.call(&["next"]);
     let question = &packet["questions"][0];
     assert_eq!(question["id"], "handover-build", "{packet}");
@@ -5760,11 +5913,16 @@ fn build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe
         run.state()
     );
 
-    // Build fails again, opens handover again; now owner chooses `continue`.
+    // Build fails again, and the builder's report opens the handover again; now owner chooses
+    // `continue`.
     let again1 = run.call(&["done"]);
     assert_eq!(again1["refusal"]["code"], "not-ready", "{again1}");
-    let again2 = run.call(&["done"]);
-    assert_eq!(again2["refusal"]["code"], "not-ready", "{again2}");
+    let again2 = run.call(&[
+        "done",
+        "--test-report",
+        "`keeps_zero` still fails. It is outside the change.",
+    ]);
+    assert_eq!(again2["waitingFor"], "owner", "{again2}");
     let continued = run.serve(json!({
         "op": "answer",
         "question": "handover-build",

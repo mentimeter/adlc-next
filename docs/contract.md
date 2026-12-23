@@ -4041,6 +4041,14 @@ A failed test command in any step keeps its failed tests, so nobody has to run a
   once, at most 200 per command. The line is the `mutation.stopAt` of the pack that "Mutation: stopping at the first
   failed test" picks for the command. Output without a command, such as a CI log, reads only lines with a prefix. A name with a backtick or a control character is left
   out. Output with no such line names no test, and the refusal says so.
+- A Vitest failure header also names a failed test: `FAIL  [project]  <file> > <suite> > <test>`. The project, as
+  `[name]` or `|name|`, is optional. The core reads the header after colour codes and after a turbo task prefix such as
+  `web:test: `. The name is `<file> > <suite> > <test>`, and `<file>` must be a test file of the TypeScript pack. A
+  header without ` > ` names no test. A test of the run matches such a name by its file: the run file is the file, or
+  ends with `/<file>`.
+- The record reads the whole saved log of the command. A test command's log over 1 MiB keeps its first 1 MiB, a marker
+  line and its last 1 MiB, so the failure summary at the end of a long output stays in the log. Per-test proof at
+  `build` ("Per-test results at `build`") reads only the first 1 MiB: a result line after the marker proves nothing.
 - The refusal names the failed tests of each command and the record.
 - At the mutation baseline, when no failed test is a test of the run, the next action says that the failure is
   outside the change. It says to call done once more, as such a failure can be flaky, and to ask the owner when the
@@ -4219,8 +4227,9 @@ The pinning tests are `a_build_that_fails_only_in_tests_that_failed_at_test_firs
 #### Tests that fail the same way on the run base
 
 A test outside the change can already fail on the run base. The builder cannot fix such a test, and a retry fails the
-same way. So when the core **verifies** each failure on the exact run base, the step records `fail` and the run goes on
-to a draft pull request. The check still fails, and the gate stays red.
+same way. So when the core **verifies** each failure on the exact run base, `build` passes with a record of the failed
+tests, and the run goes on. The gate stays green and names the tests in a notice (§10, "Tests that fail on the run
+base"). Mutation keeps a failing statement ("Mutation: a baseline that fails on the run base").
 
 The core verifies a failed test command itself
 ([`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs)). It runs the same command once more on an export of
@@ -4287,9 +4296,8 @@ Then:
   first.
 - The tree counts as built and tested, so later steps read it as built. Build keeps no test run as the classic baseline
   of mutation ("Mutation: the build's test run as the classic baseline").
-- The core records a `build` statement with result `fail` and one `base-test-failures` evidence entry (§9.2). The
-  notice of the `done` reply names the tests and the run base commit. It says that the gate stays red and that the pull
-  request stays a draft.
+- The core records a `build` statement with result `pass` and one `base-test-failures` evidence entry (§9.2). The
+  notice of the `done` reply names the tests and the run base commit. It says that the gate names them in a notice.
 - No try is spent, and no owner question opens. The run goes on to the next step.
 
 This rule comes before "Tests that failed before the change". Every other failure keeps its usual path: a new failure,
@@ -4304,19 +4312,21 @@ run reach the pull request.
 Mutation runs as usual on such a tree. When its baseline fails only in the same failures, mutation is incomplete
 ("Mutation: a baseline that fails on the run base").
 
-While the latest `build` or `mutation` statement after the base boundary has a valid record:
+While the latest `build` statement after the base boundary has a valid record, the ADLC block of the pull request
+names its failed tests and the run base commit ("`pull-request`: the ADLC block"). The evidence ref holds the full
+record, with the end of both logs. The build record does not hold the pull request a draft.
 
-- The ADLC block of the pull request names each such step, its failed tests and the run base commit ("`pull-request`:
-  the ADLC block"). The evidence ref holds the full record, with the end of both logs.
-- The `pull-request` instruction keeps the pull request a draft, whatever the owner's `pullRequest.draft`, as an open
-  design change does ("Review: design changes"). The owner cannot keep such a failure by marking the pull request
-  ready: the check of the step refuses a ready pull request and names `gh pr ready <number> --undo`.
+While the latest `mutation` statement after the base boundary has a valid record, the `pull-request` instruction keeps
+the pull request a draft, whatever the owner's `pullRequest.draft`, as an open design change does ("Review: design
+changes"). The owner cannot keep such a failure by marking the pull request ready: the check of the step refuses a
+ready pull request and names `gh pr ready <number> --undo`.
 
-The record makes no check pass. No test is skipped, and no check is weakened. The gate stays red (§10, "Tests that fail
-on the run base"). A later statement of the step replaces the record, and a base move ends it.
+No test is skipped, and no check is weakened. The build record holds only failures that the core verified on the
+exact run base. A later statement of the step replaces the record, and a base move ends it.
 
-The pinning tests are `a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_run_goes_on` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), for build, mutation and a review fix,
+The pinning tests are `a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_run_goes_on` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), for build, mutation, a review fix and the
+gate,
 `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
 `a_report_names_each_failed_test_with_its_failure_lines_or_nothing` in
@@ -4512,7 +4522,7 @@ holds a second `--`, runs as configured. The check is `cargo_fewer_threads_sets_
 | Rerun | Result |
 |---|---|
 | Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test goes to the owner instead (see "`build`: a test command stopped at its time limit"). |
-| Fails, or not allowed, in only tests that fail the same way on the run base | The step records `fail`, spends no try and the run goes on (see "Tests that fail the same way on the run base"). |
+| Fails, or not allowed, in only tests that fail the same way on the run base | The step passes with the record, spends no try and the run goes on (see "Tests that fail the same way on the run base"). |
 | Fails, or not allowed, in only tests that failed at `test-first` | The refusal goes to the owner at once and spends no try (see "Tests that failed before the change"). |
 | Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
 | Passes | A flaky pass. The test command counts as passed, so it spends no try. |
@@ -4529,6 +4539,34 @@ A flaky pass is recorded, not hidden:
   whole command's run.
 - The `tests` reviewer's packet names it in `flakyTests` (see "`tests` reviewer: `flakyTests`").
 - The gate status comment names it (§10).
+
+A test command that is not a Cargo command, such as a Vitest, Jest or turbo command, gets one rerun when all of these
+hold:
+
+- It exited with a nonzero exit code, and no output came after the command ended.
+- The core names each failed test from the Vitest failure headers ("The failed tests of a step"). The Vitest summary
+  lines `Tests  <n> failed` count exactly as many failed tests. A Jest command names no test this way, so it gets no
+  rerun.
+- No failed test is in a test file of the run: a file of the tests of test-first or a test file that the change adds or
+  edits.
+
+The rerun command depends on the command:
+
+| Command | Rerun |
+|---|---|
+| A direct or plain-script `vitest run` or `jest` | Only the failed test files, narrowed as `test.broadTests: "ci"` narrows a command at `build`, when every file exists from the repository root. Else the whole command. |
+| Any other command, such as a turbo script | The whole command once more, as configured. The turbo cache keeps the passed tasks cheap. |
+
+A direct or plain-script `vitest run` or `jest` rerun also gets a worker limit, so a test that fails only under load
+has fewer tests beside it. The core adds `--maxWorkers=<n>` once, where `<n>` is half of the threads that the machine
+can run, and at least 1. A command or script that already sets a worker limit, such as `--maxWorkers`, `--runInBand` or
+`--no-file-parallelism`, runs as configured. A task runner gets no limit. The checks are the worker rows of
+`js_test_targets_narrows_vitest_and_jest_and_keeps_test_runner_plan` in
+[`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
+
+A whole-command rerun must pass as a whole, and its results prove the tests of test-first again. A pass is a flaky pass,
+with the failed test names in `failed`. The pinning test is `a_javascript_test_failure_outside_the_change_reruns_once`
+in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
 Only the test commands of `build` get a rerun, including identifiable Cargo failures in a related-test plan. The same
 build checks that `static-checks` runs on a moved tree get it too. `test-first`, `base-proof`, mutation, the quick test
@@ -5456,7 +5494,7 @@ runs, and mutation is **incomplete** ([`mutation_incomplete`](../crates/adlc-pac
 
 The rule applies when all of these hold:
 
-- The latest `build` statement after the base boundary failed with a valid `base-test-failures` record, and the record's
+- The latest `build` statement after the base boundary passed with a valid `base-test-failures` record, and the record's
   tree is the tree at `HEAD`.
 - The baseline command is, word for word, a command of that record.
 - The baseline gives a complete report, and each failed test, with its target, name and failure lines, is in the
@@ -8497,7 +8535,7 @@ the block starts with one line for it (§6, "Tests that fail the same way on the
 
 | Step | The line |
 |---|---|
-| `build` | `` ⚠️ Build failed, only in tests that fail the same way on the run base `<base>`: <tests>. `` Then it says that the core ran the same command there and compared the failures, and that the gate stays red until a fix on the base branch reaches this change. |
+| `build` | `` ⚠️ Build failed, only in tests that fail the same way on the run base `<base>`: <tests>. `` Then it says that the core ran the same command there and compared the failures, that the build passes with this record, and to fix those tests on the base branch. |
 
 `<base>` is the first 7 characters of the run base commit. `<tests>` names the first 10 failed tests as
 `` `<name>` in `<target>` ``, joined with `, `, then `and N more, listed below` for the others. A folded `<details>`
@@ -15066,13 +15104,15 @@ words (§7.1):
 #### The run record
 
 The **run record** is `.adlc/changes/<run>/run-record.json`. It holds what a clone without the run folder needs to
-know about a run. Only the core writes it, from run state and the run folder. It has six parts:
+know about a run. Only the core writes it, from run state and the run folder. It has eight parts:
 
 | Key | Holds |
 |---|---|
 | `decisions` | The answers, approvals, handovers, stops, resumptions, moves onto a newer base and re-pins of the run |
 | `followUps` | The review findings that the run does not fix |
 | `relatedTests` | The related-test plans that the run's checks ran (§11.1, "Related test selection"), and the step-tests records of the later steps that reused a plan (§11.1, "One selection per tree") |
+| `flakyTests` | The flaky passes of the run's checks |
+| `unrelatedTests` | The failures of passing builds that fail the same way on the run base |
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
 | `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
@@ -15083,7 +15123,8 @@ know about a run. Only the core writes it, from run state and the run folder. It
 
 The record is a JSON object `{"schema":"adlc.run-record/1","run":"<run>","decisions":[…]}`, with `followUps` when
 the run has findings that it does not fix (see "Follow-ups in the record"), `relatedTests` when a check ran a
-related-test plan (see "Related tests in the record"), `runFiles` once a record commit folds run
+related-test plan (see "Related tests in the record"), `flakyTests` and `unrelatedTests` when a check passed with
+tests that failed outside the change (see "Tests outside the change"), `runFiles` once a record commit folds run
 files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), and `reviewLevel` once a review
 check passed while the run was `light` (see "Review level in the record"). It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
@@ -15150,6 +15191,33 @@ Related tests in the record:
   `run-record.related-tests-keep-each-check-in-position-order` and `run-record.empty-related-tests-are-omitted` pin
   the order and the absence. `run_record_vectors_pass` in
   [`run_record_vectors.rs`](../crates/adlc-core/tests/it/run_record_vectors.rs) runs them.
+
+Tests outside the change:
+
+A passing check can hold tests that failed outside the change: a flaky pass (§6, "`build`: a failed test command") or
+a `build` that failed only in tests that fail the same way on the run base (§6, "Tests that fail the same way on the
+run base"). The run spends no try and asks the owner nothing for them. So the core records each one:
+
+| Where | What |
+|---|---|
+| `flakyTests` | One entry for each rerun of the `flaky-test` evidence: `step`, `tree`, `command`, `failed` (the failed test files) and `rerun` (the rerun command) |
+| `unrelatedTests` | One entry for each command of the `base-test-failures` evidence of a `build` statement: `step`, `tree`, `command`, `failed` (each test as `<name> in <target>`), `rerun` (the command that the core ran on the run base) and `base` (the run base commit) |
+| `log.jsonl` | One `flaky-pass` or `unrelated-failure` event for each new entry, with the same fields and `ts`. A repeat of the same statement adds no event |
+| The run report | A warning section "Tests outside the change" with one line for each distinct entry |
+| The ADLC block of the pull request | One line for each distinct flaky pass. A `build` that failed only on the run base has its own line ("`pull-request`: the ADLC block") |
+
+- Run state keeps the entries by the place of the open step, as `relatedTests` does. A later passing check of the
+  same step replaces its entries, and a check without such tests removes them. The core scrubs secrets from each
+  value. Test names and commands are untrusted text, and each line shows them as code spans.
+- Each list is in the order of the steps' places in the run. Each key is absent when its list is empty.
+- Both are optional keys of version 2, as `stats` is. A record with only one of them still has an entry, so the run
+  gets a record.
+- The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl)
+  `run-record.tests-outside-the-change-keep-position-order` and
+  `run-record.empty-tests-outside-the-change-are-omitted` pin the order and the absence.
+  `a_flaky_test_outside_the_change_passes_build_and_is_in_the_run_record` and
+  `a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_run_goes_on` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) pin the entries and the events.
 
 Review level in the record:
 
@@ -17662,18 +17730,41 @@ run:
 #### Rules for `done`: an unchanged repeat
 
 Some causes depend only on the checkout: `test-command-timed-out`, `budget-exhausted`, `test-failed` and
-`check-failed`. The core saves the checkout, the cause and the time with each counted refusal. The checkout is HEAD
-and the Git-visible working tree.
+`check-failed`. The core saves the checkout, the cause and the time with each counted refusal. The checkout is HEAD,
+the Git-visible working tree and the [local ignored files](#local-ignored-files).
 
 - A later `done` at the same step on the same checkout runs no check. It adds no try. The core opens
   `handover-<step>` at once. Its text starts with "Nothing changed since the last try". It names the cause and the
   time of the last try, then the default-branch commit and the move sentence of "a repeat after a retry" below.
 - A `done` on a changed checkout runs the checks as usual.
+- A `test-failed` refusal at `build` never repeats: its `done` runs the checks again. A failed test can be a flake or
+  fail on the run base too, so only the rerun rules of §6, "`build`: a failed test command", can tell. A failure after
+  that counts a try, and the stop decision of "the automatic retry" applies. The same holds for "a repeat after a
+  retry" below.
 - An owner's answer clears the saved refusal, so `done` after `retry` runs the checks as usual.
 - `mutation` keeps its progress between calls, so this rule does not apply there.
 - A review fix keeps all its tries, because its last try reverts the fix (§6, "Review: a fix that fails its checks").
   So this rule does not apply at a review-like step. It also does not apply at a proof step that checks a review fix.
 - Turn ends never change the saved checkout of the refusal.
+
+##### Local ignored files
+
+A test command can read local files that git ignores, such as a copy of a test file in an ignored folder. So the
+checkout of a repeat also holds a digest of these files
+([`ignore_baseline.rs`](../crates/adlc-evidence/src/ignore_baseline.rs), `local_ignored_digest`).
+
+- The digest holds each file that a `.gitignore` hides in the top-level repository: its path, kind, size, modification
+  time and mode. A nested repository counts by its `.git` entry and HEAD.
+- It leaves out these paths:
+  - run files under `.adlc/changes/`, and the run folder, which is under the Git folder;
+  - each folder whose name is in the `localCaches` list of a built-in pack, such as `node_modules` or `target`;
+  - each folder that holds a `.gitignore` that ignores the whole folder, such as a
+    [tool-owned folder](#folders-that-tools-own);
+  - each path that the run's [ignore baseline](#the-ignore-baseline) saved. The clean check counts a change to it.
+- The read has the limits of one baseline read, and at most 20,000 files. When the core cannot read the files, or a
+  limit passes, it saves no digest.
+- A saved refusal without a digest is never an unchanged repeat. The core runs the checks.
+- The Git-visible checkout of change detection and related-test selection does not hold the digest.
 
 #### Rules for `done`: a repeat after a retry
 
@@ -17682,10 +17773,13 @@ change a result that depends only on the checkout. So the core keeps the failure
 ([`repeat_failure.rs`](../crates/adlc-core/src/repeat_failure.rs)).
 
 - At `retry` to `handover-<step>`, the core saves the step's counted refusal in run state `retried`: the step, the
-  checkout, the run base, the cause and the failed tests. It saves one only for a cause of "an unchanged repeat"
-  above.
+  checkout, the digest of the local ignored files, the run base, the cause and the failed tests. It saves one only for
+  a cause of "an unchanged repeat" above.
 - A later counted refusal at the step **repeats** it when it has the same cause and the same failed tests, on the same
   checkout and the same run base.
+- Before a `done` at the step runs its checks, the core reads the local ignored files again. When their digest differs
+  from the saved one, or the core cannot read it, it clears `retried`. So that `done` runs its checks, and a failure
+  counts a try as usual.
 - A repeat adds no try. The core opens `handover-<step>` at once. Its text starts with "Nothing changed since the last
   retry". It says that the checks ran again on the same tree and base and failed the same way.
 - The core keeps the refusal as the saved counted refusal. So a later `done` on the same checkout is an unchanged
@@ -18423,6 +18517,20 @@ The readers apply these rules:
 - The list of remote names (`git remote`) follows the same rule. In one read phase, each repository gets at most one
   list, which every check for a remote named `origin` reuses. The helper is `reuse_remotes` in
   [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
+
+**Config reads within a request.** The scan and the remote list can outlive a check boundary
+([`config_stamp`](../crates/adlc-evidence/src/memo.rs)):
+
+- When the core reads one, it notes each config file that git reads for the repository: the shared `config`,
+  `config.worktree`, the global files and the system file. It keeps the size, the change time and the file id of each
+  file, or that the file is missing.
+- After a check boundary, the core uses the kept answer only when each file has the same note. Otherwise it reads
+  again.
+- A config file that includes another file (`[include]` or `[includeIf]`), or a `GIT_CONFIG` setting, keeps the old
+  rule: the answer ends with its read phase. So does a file that the core cannot read, and Windows.
+- `config_snapshots_last_until_the_next_check_boundary` in [`memo.rs`](../crates/adlc-evidence/src/memo.rs) and
+  `checked_done_reads_once_and_runs_the_check_without_live_batches` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) pin it.
 - The scan uses trusted git and runs no clone program.
 - Working-tree readers also disable config-defined hooks (`hook.<name>`), hook files and `core.fsmonitor`.
 - The clean check and the review snapshot pin the stat settings. They take `core.autocrlf` from the person's system or
@@ -23572,8 +23680,8 @@ Unknown or repeated fields, another schema, malformed values or a record that di
 The record has no timestamp, so a retry with the same inputs can reuse the statement.
 
 A step that failed only in tests that fail the same way on the run base (§6, "Tests that fail the same way on the run
-base") has one `base-test-failures` evidence entry. It appears only on a `build` or `mutation` statement with result
-`fail`, so it never rides on a pass. The chain check refuses another placement or a repeated entry as `bad-result`.
+base") has one `base-test-failures` evidence entry. It appears only on a `build` statement with result `pass` or a
+`mutation` statement with result `fail`. The chain check refuses another placement or a repeated entry as `bad-result`.
 The `statements.base-test-failures-*` vectors in
 [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin this.
 
@@ -25068,21 +25176,23 @@ When the team rule text differs between the base and head of the pull request, t
 
 #### Tests that fail on the run base
 
-A `build` or `mutation` statement with `base-test-failures` evidence (§6, "Tests that fail the same way on the run
-base") has result `fail`. The gate keeps it red:
+A statement with `base-test-failures` evidence (§6, "Tests that fail the same way on the run base") is a passing
+`build` or a failing `mutation`. The chain check refuses the evidence on any other statement (§9.2).
 
-- Such a statement never makes its step pass. The step passes only when a later statement of the step passes.
-- No waiver applies to it. A `not-run-waiver` binds only a `not-run` statement (§9.2).
-- So a run with such a statement as the latest of a required step fails the check under `enforce`, and gets the
-  comment under `warn`, as any required step without a pass does.
-- The chain check refuses the evidence on any other statement (§9.2). No record can make a check pass.
-- The status comment names each such step in one line: the step, the number of failed tests and the run base commit,
-  such as ``Step `build` failed in 1 test that fails the same way on the run base `c0ffee0`.``. The gate reads the
-  record for this line only, when its digest, shape, step and tree match the statement. A record that does not match
-  gives no line; the step still fails.
+- A passing `build` statement with the evidence passes only when the record matches it. The gate reads the blob, and
+  its digest, shape, step and tree must match the statement. Otherwise the gate reports a finding: the check fails
+  under `enforce` and gets the comment under `warn`.
+- A failing `mutation` statement with the evidence never makes its step pass, and no `not-run-waiver` applies to it
+  (§9.2). The step passes only when a later statement of the step passes.
+- The status comment names the latest such statement of each step in one line: the step, the number of failed tests,
+  the run base commit and the first 10 test names, such as
+  ``Step `build` failed in 1 test that fails the same way on the run base `c0ffee0`: `feed > orders posts`.``. The
+  line then names the evidence and says that the `build` step passes with the record, or that the `mutation` step
+  still fails the gate. A record that does not match gives no line.
 
-The `base failures` row of `not_run_step_without_a_waiver_fails_enforce_and_warns` in
-[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pins the red gate and the line.
+`a_passing_build_with_base_failures_needs_a_matching_record` and the `base failures` row of
+`not_run_step_without_a_waiver_fails_enforce_and_warns` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pin
+the finding and the lines.
 
 #### Continued build failures
 
@@ -26174,6 +26284,9 @@ The manifest:
   text appended to existing test files for these markers.
 - `testSupport` is an optional list of globs for code that only tests run, such as mocks. The signal rules and
   mutation read the lists of the built-in packs (§5, "Paths that change no behavior").
+- `localCaches` is an optional list of folder names, such as `node_modules`. A name has no `/` or `\` and is not `.`
+  or `..`. The repeat guards of `done` leave folders with these names out of the
+  [local ignored files](#local-ignored-files).
 - `ignoreLists` and `ignorePatternConfigs` are optional lists of globs. `ignoreLists` names formatter and linter ignore
   files. `ignorePatternConfigs` names JSON configs whose top-level `ignorePatterns` list names skipped paths. The
   signal rules read the lists of the built-in packs (§5, "Paths that change no behavior").
@@ -27517,6 +27630,7 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 | cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset per target: `package(=<p>) & kind(=test) & binary(=<t>)`, and `test(/^<module>::/)` for test modules |
 | Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
 | Vitest, Jest | A pnpm script with more than one workspace filter | `pnpm --dir <folder>`, the narrowed script of the one filtered package that holds every changed test file |
+| Vitest, Jest | `turbo run <task>`, directly or through a root `package.json` script, such as a `--affected` run | `turbo run <task> --filter=<package> -- <files>` for the one workspace package that holds every changed test file |
 | Node test runner | `node --test` with known options | The changed test files |
 | RSpec | `rspec` or `bin/rspec`, directly or through `bundle exec` | The changed test files |
 | Rails | `rails test` or `bin/rails test`, directly or through `bundle exec` | The changed test files |
@@ -27538,6 +27652,24 @@ A test file runs only in its own package. So a pnpm command with several `--filt
 The narrowed command runs the script in that package's folder with `--dir`. Otherwise the command gets no narrowing,
 and "Runner-related changes" or an agent's plan selects the tests. Mutation still runs the selected command for such a
 script, with the reason `the test command names more than one workspace filter`.
+
+A `turbo run <task>` command can mark every package as affected, for example when one changed file is a dependency of
+the root package. So the pack narrows such a command to one package
+([`turbo_test_targets`](../crates/adlc-packs/src/test_targets.rs)) when all of these hold:
+
+- The command is `turbo run <task>`, directly or after `npx`, `pnpm`, `pnpm exec`, `yarn` or `bunx`. Or it runs a
+  script of the root `package.json` through npm, pnpm, Yarn or Bun, and the script is such a command, after only
+  `TURBO_*` variable assignments.
+- Its only options are `--affected`, `--continue`, `--output-logs=`, `--log-order=`, `--concurrency=` and `--ui=`.
+- Exactly one workspace package other than the root holds every changed test file
+  ([`one_package`](../crates/adlc-packs/src/mutation/workspace.rs)). Its `package.json` has a plain package name.
+- The `<task>` script of that package is a plain `vitest run` or `jest` command.
+
+The narrowed command leaves out `--affected` and the variable assignments, and keeps the other options. A script
+starts turbo through its package manager: `pnpm exec turbo`, `yarn turbo`, `npx --no-install turbo` or `bunx turbo`.
+The files are relative to the package folder, after `--runTestsByPath` for Jest. Files in more than one package get no
+narrowing: a file filter of one package can match no file in another, and the runner then fails. Any other case runs
+the configured command and logs the cause `test-narrow-fallback`.
 
 The pinning tests are `check_accepts_literal_quoted_characters` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs),
@@ -27674,7 +27806,8 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
 - `local`: `build` runs the selected test commands as configured ("Scoped test commands").
 - `ci`: `build` limits each selected Cargo, Vitest or Jest command to the test targets or test files of the changed
   tests: Cargo by "Cargo test targets at `test-first`", and Vitest (`vitest run`) or Jest (`jest`, directly or through a
-  plain `package.json` script) to the changed JS/TS test files. The changed tests are the changed test and test data
+  plain `package.json` script) to the changed JS/TS test files. A `turbo run` command narrows to one workspace package
+  ("Supported narrowing"). The changed tests are the changed test and test data
   files and the tests of test-first.
 - A command that the pack cannot limit runs as configured. Examples are a command of another pack, and a change to
   an inline test module or a test data file.
@@ -27784,7 +27917,8 @@ matches the run's own tests by target name: `<crate>/tests/<name>.rs` and `<crat
 
 The whole output must agree with this list. See "Rerun: the whole output must agree".
 
-Other packs select no failed test files, so their failed test commands get no rerun.
+Other packs select no failed test files this way. A Vitest, Jest or turbo command gets the rerun of §6, "`build`: a
+failed test command", from its Vitest failure headers.
 
 The checks are `cargo_failed_targets_reads_the_complete_no_fail_fast_list` and
 `cargo_failed_targets_refuses_what_it_cannot_select` in

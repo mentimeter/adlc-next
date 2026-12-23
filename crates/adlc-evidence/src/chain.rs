@@ -421,7 +421,7 @@ pub fn check_statements(
         {
             return Err(invalid(
                 "bad-result",
-                "base-test-failures requires one reference on a failing build or mutation statement",
+                "base-test-failures requires one reference on a passing build or a failing mutation statement",
             ));
         }
         if st

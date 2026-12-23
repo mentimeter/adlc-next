@@ -1,6 +1,7 @@
 {
   "schema": "adlc.pack/1",
   "id": "rust",
+  "localCaches": ["target"],
   "files": ["**/*.rs"],
   "compiled": true,
   "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs", "**/tests.rs"],

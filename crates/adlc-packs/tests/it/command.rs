@@ -274,18 +274,56 @@ fn timeout_kills_the_process_group() {
 
 #[test]
 fn output_tail_and_log_are_bounded_and_preserve_the_end() {
+    const MIB: usize = 1024 * 1024;
     let top = support::scratch("output");
-    let log = top.join("output/run.log");
-    let limits = Limits {
-        tail_bytes: 32,
-        log: Some(log.clone()),
-        ..Limits::default()
-    };
-    let ran = run(&top, "seq 1 400000", &limits).unwrap();
-    assert!(ran.passed());
-    assert!(ran.tail.len() <= 32);
-    assert!(ran.tail.ends_with("400000\n"));
-    assert_eq!(std::fs::metadata(log).unwrap().len(), 1024 * 1024);
+    // (name, kind, command) The log of a test command over 1 MiB keeps its first 1 MiB, a marker
+    // line and its last 1 MiB. Other logs keep the first 1 MiB.
+    let rows = [
+        ("other", adlc_packs::command::Kind::Other, "seq 1 400000"),
+        ("test", adlc_packs::command::Kind::Test, "seq 1 400000"),
+        (
+            "test-short-end",
+            adlc_packs::command::Kind::Test,
+            "seq 1 200000",
+        ),
+        ("test-whole", adlc_packs::command::Kind::Test, "seq 1 1000"),
+    ];
+    for (name, kind, command) in rows {
+        let log = top.join(format!("output/{name}.log"));
+        let limits = Limits {
+            kind,
+            tail_bytes: 32,
+            log: Some(log.clone()),
+            ..Limits::default()
+        };
+        let ran = run(&top, command, &limits).unwrap();
+        assert!(ran.passed(), "{name}");
+        assert!(ran.tail.len() <= 32, "{name}");
+        let last = command.rsplit(' ').next().unwrap();
+        assert!(ran.tail.ends_with(&format!("{last}\n")), "{name}");
+        let saved = std::fs::read(&log).unwrap();
+        let marker = format!("\n{}\n", adlc_packs::command::LOG_CUT_MARKER);
+        let at = saved
+            .windows(marker.len())
+            .position(|window| window == marker.as_bytes());
+        match name {
+            "other" => assert_eq!((saved.len(), at), (MIB, None), "{name}"),
+            "test-whole" => assert_eq!(at, None, "{name}"),
+            _ => {
+                assert_eq!(at, Some(MIB), "{name}");
+                let end = &saved[MIB + marker.len()..];
+                assert!(end.len() <= MIB, "{name}");
+                assert!(end.ends_with(format!("\n{last}\n").as_bytes()), "{name}");
+                // The end starts where the first part stopped, or later.
+                let whole: Vec<u8> = (1..=last.parse::<u32>().unwrap())
+                    .flat_map(|n| format!("{n}\n").into_bytes())
+                    .collect();
+                assert_eq!(&saved[..MIB], &whole[..MIB], "{name}");
+                assert!(whole.ends_with(end), "{name}");
+                assert_eq!(end.len(), (whole.len() - MIB).min(MIB), "{name}");
+            }
+        }
+    }
 }
 
 #[test]

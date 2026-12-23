@@ -382,6 +382,10 @@ pub struct RefusalFacts {
     /// The checkout when the core refused. Turn ends never change it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
+    /// A digest of the local files that git ignores when the core refused, without dependency
+    /// and cache folders. `None` when the core could not read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<String>,
     /// What only the owner can do about the refusal.
     #[serde(rename = "ownerFix", default, skip_serializing_if = "Option::is_none")]
     pub owner_fix: Option<String>,
@@ -765,6 +769,22 @@ pub struct RunState {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub related_tests: BTreeMap<usize, Value>,
+    /// The flaky passes of passing checks, indexed by step position, as the run record lists
+    /// them in `flakyTests` (contract §7.2, "Tests outside the change").
+    #[serde(
+        default,
+        rename = "flakyTests",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub flaky_tests: BTreeMap<usize, Vec<Value>>,
+    /// The failures of passing builds that fail the same way on the run base, indexed by step
+    /// position, as the run record lists them in `unrelatedTests`.
+    #[serde(
+        default,
+        rename = "unrelatedTests",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub unrelated_tests: BTreeMap<usize, Vec<Value>>,
     /// The run's measurements up to its finish, as the run record keeps them in `stats`.
     /// The core takes them once, when the run first finishes (contract 7.2, "Run stats").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2403,6 +2423,8 @@ pub(crate) mod tests {
             run_files: Default::default(),
             follow_ups: Vec::new(),
             related_tests: BTreeMap::new(),
+            flaky_tests: BTreeMap::new(),
+            unrelated_tests: BTreeMap::new(),
             stats: None,
             review_level: None,
             team_review_skip: None,

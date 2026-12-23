@@ -32,7 +32,8 @@ pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) 
             })
             .collect();
         let narrowed = cargo_test_targets(top, command, &covered)
-            .or_else(|| js_test_targets(top, command, &covered));
+            .or_else(|| js_test_targets(top, command, &covered))
+            .or_else(|| turbo_test_targets(top, command, &covered));
         if narrowed.is_none() && !covered.is_empty() {
             // The narrow form was rejected; the broad command runs. Record why this pass is slow.
             crate::trace::cause("test-narrow-fallback");
@@ -57,18 +58,23 @@ pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) 
     }
 }
 
+/// The built-in pack whose related tests take a file, the pack of Vitest and Jest.
+pub(crate) fn file_test_pack() -> Option<&'static crate::manifest::Pack> {
+    crate::manifest::builtin().ok()?.iter().find(|pack| {
+        pack.mutation
+            .related
+            .iter()
+            .any(|rule| rule.args.iter().any(|arg| arg == "{file}"))
+    })
+}
+
 /// `command` limited to the changed JS/TS test `files` when it runs Vitest (`vitest run`)
 /// or Jest (`jest`) directly or through a plain `package.json` script, or `None`.
 pub fn js_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
     if files.is_empty() {
         return None;
     }
-    let file_pack = crate::manifest::builtin().ok()?.iter().find(|pack| {
-        pack.mutation
-            .related
-            .iter()
-            .any(|rule| rule.args.iter().any(|arg| arg == "{file}"))
-    })?;
+    let file_pack = file_test_pack()?;
     if !files.iter().all(|file| is_js_test_file(file_pack, file)) {
         return None;
     }
@@ -76,6 +82,261 @@ pub fn js_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<Stri
         return Some(narrowed);
     }
     script_js_test_targets(top, file_pack, command, files)
+}
+
+/// The `turbo run` options that a narrowed turbo command keeps. `--affected` is left out: the
+/// filter names the package.
+fn kept_turbo_option(word: &str) -> bool {
+    word == "--continue"
+        || ["--output-logs=", "--log-order=", "--concurrency=", "--ui="]
+            .iter()
+            .any(|prefix| word.starts_with(prefix))
+}
+
+/// The words of a `turbo run <task>` command, after any `TURBO_*` variable assignments: the
+/// words that start turbo, the task and the options that it keeps. `None` for any other
+/// command, for another variable, or for an option that the core does not know.
+fn turbo_run(text: &str, prefixes: bool) -> Option<(Vec<String>, String, Vec<String>)> {
+    // The leading assignments, such as `TURBO_SCM_BASE=${TURBO_SCM_BASE:-origin/main}`, only
+    // set the base of `--affected`. The narrowed command leaves them out.
+    let mut rest = text.trim_start();
+    while let Some((name, _)) = rest.split_once('=')
+        && !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    {
+        let (word, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        if !name.starts_with("TURBO_")
+            || word.contains([';', '&', '|', '<', '>', '`', '\\', '\'', '"'])
+            || word.contains("$(")
+        {
+            return None;
+        }
+        rest = after.trim_start();
+    }
+    let parsed = adlc_ticket::program::words(rest).ok()?;
+    if parsed
+        .iter()
+        .any(|word| word.assignment_ok && word.text.contains('='))
+    {
+        return None;
+    }
+    let words: Vec<String> = parsed.into_iter().map(|word| word.text).collect();
+    let words = words.iter().map(String::as_str);
+    let rest: Vec<&str> = words.collect();
+    let at = rest.iter().position(|word| {
+        Path::new(word)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "turbo")
+    })?;
+    let start = &rest[..at];
+    if !(start.is_empty()
+        || prefixes
+            && matches!(
+                start,
+                ["npx"] | ["pnpm"] | ["pnpm", "exec"] | ["yarn"] | ["bunx"]
+            ))
+    {
+        return None;
+    }
+    let [turbo, run, task, options @ ..] = &rest[at..] else {
+        return None;
+    };
+    if *run != "run" || task.starts_with('-') {
+        return None;
+    }
+    let mut kept = Vec::new();
+    for option in options {
+        if *option == "--affected" {
+        } else if kept_turbo_option(option) {
+            kept.push((*option).to_owned());
+        } else {
+            return None;
+        }
+    }
+    let mut program: Vec<String> = start.iter().map(|word| (*word).to_owned()).collect();
+    program.push((*turbo).to_owned());
+    Some((program, (*task).to_owned(), kept))
+}
+
+/// `command` limited to the changed JS/TS test `files` when it runs `turbo run <task>`, directly
+/// or through a root `package.json` script, such as a `--affected` run (contract §11.1,
+/// "Related test selection"). Each file must be in one workspace package, whose own `<task>`
+/// script runs Vitest or Jest plainly. The narrowed command runs that task of only that
+/// package, with the files: `turbo run <task> --filter=<package> -- <files>`. `None` when the
+/// core cannot prove the package or the runner form.
+pub fn turbo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let pack = file_test_pack()?;
+    if !files.iter().all(|file| is_js_test_file(pack, file)) {
+        return None;
+    }
+    let (program, task, kept) = match turbo_run(command, true) {
+        Some(found) => found,
+        None => {
+            // A root script that runs turbo. The narrowed command starts turbo through the
+            // same package manager.
+            let script = crate::test_proof::script_of(command)?;
+            if script.file != "package.json" || script.pass_through().is_none() {
+                return None;
+            }
+            let root = read_manifest(top, "package.json")?;
+            let text = root.get("scripts")?.get(&script.name)?.as_str()?;
+            let (_, task, kept) = turbo_run(text, false)?;
+            let start: &[&str] = match script.manager.as_str() {
+                "pnpm" => &["pnpm", "exec", "turbo"],
+                "yarn" => &["yarn", "turbo"],
+                "npm" => &["npx", "--no-install", "turbo"],
+                "bun" => &["bunx", "turbo"],
+                _ => return None,
+            };
+            (
+                start.iter().map(|word| (*word).to_owned()).collect(),
+                task,
+                kept,
+            )
+        }
+    };
+    let (folder, name) = crate::mutation::workspace::one_package(top, files)?;
+    let manifest = read_manifest(top, &format!("{folder}/package.json"))?;
+    let text = manifest.get("scripts")?.get(&task)?.as_str()?;
+    if !crate::test_runner::plain_script(text) {
+        return None;
+    }
+    let script_words = crate::test_runner::program_words(text)?;
+    let (runner, inner) = match_direct_js_runner(pack, &script_words)?;
+    let dir = match inner {
+        None => folder.clone(),
+        Some(inner) => format!("{folder}/{}", inner.trim_start_matches("./")),
+    };
+    let rendered = render_js_test_files(Some(&dir), files)?;
+    let mut narrowed: Vec<String> = Vec::new();
+    for word in program {
+        narrowed.push(crate::mutation::related::literal(&word)?);
+    }
+    narrowed.push("run".into());
+    narrowed.push(crate::mutation::related::literal(&task)?);
+    narrowed.push(format!("--filter={name}"));
+    for option in kept {
+        narrowed.push(crate::mutation::related::literal(&option)?);
+    }
+    narrowed.push("--".into());
+    if runner == JsTestRunner::Jest {
+        narrowed.push("--runTestsByPath".into());
+    }
+    narrowed.extend(rendered);
+    let narrowed = narrowed.join(" ");
+    crate::command::parse(&narrowed).ok()?;
+    Some(narrowed)
+}
+
+/// The `package.json` at `relative` from `top`, when it is a plain file that the core reads.
+fn read_manifest(top: &Path, relative: &str) -> Option<serde_json::Value> {
+    let bytes = match std::fs::symlink_metadata(top.join(relative)) {
+        Ok(meta) if meta.is_file() => std::fs::read(top.join(relative)).ok()?,
+        _ => return None,
+    };
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    serde_json::from_slice(bytes).ok()
+}
+
+/// Whether `word` sets the worker limit of a Vitest or Jest run, or runs its files in one
+/// worker.
+fn sets_js_workers(word: &str) -> bool {
+    matches!(
+        word,
+        "--maxWorkers" | "-w" | "--runInBand" | "-i" | "--no-file-parallelism" | "--maxThreads"
+    ) || ["--maxWorkers=", "--maxThreads=", "--fileParallelism="]
+        .iter()
+        .any(|prefix| word.starts_with(prefix))
+}
+
+/// `command` with `--maxWorkers=<workers>` once, for a direct or plain-script `vitest run` or
+/// `jest` command, such as the rerun of its failed test files (contract §6, "`build`: a failed
+/// test command"). A command or script that already sets a worker limit keeps its text. `None`
+/// for any other command, such as a task runner: it reruns as configured.
+pub fn js_fewer_workers(top: &Path, command: &str, workers: usize) -> Option<String> {
+    let pack = file_test_pack()?;
+    let limit = format!("--maxWorkers={workers}");
+    let words = crate::command::words(command);
+    let keeps = |runner: &[adlc_ticket::program::Word]| {
+        runner.iter().any(|word| sets_js_workers(&word.text))
+            || words.iter().any(|word| sets_js_workers(word))
+    };
+    let trimmed = command.trim_end();
+    if let Some(args) = crate::test_runner::program_words(command)
+        && match_direct_js_runner(pack, &args).is_some()
+    {
+        return Some(if keeps(&args) {
+            trimmed.to_owned()
+        } else {
+            format!("{trimmed} {limit}")
+        });
+    }
+    let script = crate::test_proof::script_of(command)?;
+    let bytes = match std::fs::symlink_metadata(top.join(&script.file)) {
+        Ok(meta) if meta.is_file() => std::fs::read(top.join(&script.file)).ok()?,
+        _ => return None,
+    };
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let manifest: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let text = manifest.get("scripts")?.get(&script.name)?.as_str()?;
+    if !crate::test_runner::plain_script(text) {
+        return None;
+    }
+    let script_words = crate::test_runner::program_words(text)?;
+    match_direct_js_runner(pack, &script_words)?;
+    if keeps(&script_words) {
+        return Some(trimmed.to_owned());
+    }
+    let mut out = trimmed.to_owned();
+    match script.pass_through() {
+        Some(separator) => {
+            for word in separator {
+                out.push(' ');
+                out.push_str(word);
+            }
+        }
+        // The command already passes words to the script. npm passes them only after `--`.
+        None if script.manager == "npm" && !words.iter().any(|word| word == "--") => {
+            return None;
+        }
+        None => {}
+    }
+    out.push(' ');
+    out.push_str(&limit);
+    crate::command::parse(&out).ok()?;
+    Some(out)
+}
+
+/// The rerun of the failed test `files` of a JavaScript test command, and whether it runs
+/// only those files (contract §6, "`build`: a failed test command"). A direct or plain-script
+/// `vitest run` or `jest` command runs only the files when the core can narrow it, with
+/// [`js_fewer_workers`]. Any other command, such as a task runner, runs once more as
+/// configured.
+pub fn js_failed_rerun(
+    top: &Path,
+    command: &str,
+    files: &[&str],
+    workers: usize,
+) -> (String, bool) {
+    let fewer = || js_fewer_workers(top, command, workers);
+    match js_test_targets(top, command, files) {
+        Some(narrowed) => {
+            let limited = js_fewer_workers(top, &narrowed, workers)
+                .or_else(|| fewer().and_then(|fewer| js_test_targets(top, &fewer, files)))
+                .unwrap_or(narrowed);
+            (limited, true)
+        }
+        None => (
+            fewer().unwrap_or_else(|| command.trim_end().to_owned()),
+            false,
+        ),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2434,6 +2695,160 @@ mod tests {
                     "{row}: must not duplicate `--` in `{full_cmd}`"
                 );
             }
+        }
+        // The worker limit of a whole or narrowed rerun (contract §6, "`build`: a failed test
+        // command"): added once to a direct or plain-script `vitest run` or `jest`, kept when
+        // the command or its script already sets one, and none for a task runner.
+        std::fs::write(
+            top.join("package.json"),
+            r#"{"scripts":{"test":"vitest run","jest":"jest --ci","serial":"vitest run --no-file-parallelism","all":"turbo run test --affected"}}"#,
+        )
+        .unwrap();
+        let workers = [
+            (
+                "direct vitest",
+                "vitest run",
+                Some("vitest run --maxWorkers=2"),
+            ),
+            ("direct jest", "npx jest", Some("npx jest --maxWorkers=2")),
+            ("npm script", "npm test", Some("npm test -- --maxWorkers=2")),
+            (
+                "narrowed npm script",
+                "npm test -- src/a.test.ts",
+                Some("npm test -- src/a.test.ts --maxWorkers=2"),
+            ),
+            ("pnpm script", "pnpm test", Some("pnpm test --maxWorkers=2")),
+            (
+                "jest script",
+                "pnpm run jest",
+                Some("pnpm run jest --maxWorkers=2"),
+            ),
+            (
+                "already set in the command",
+                "vitest run --maxWorkers=8",
+                Some("vitest run --maxWorkers=8"),
+            ),
+            (
+                "already serial",
+                "npx jest --runInBand",
+                Some("npx jest --runInBand"),
+            ),
+            (
+                "already set in the script",
+                "pnpm serial",
+                Some("pnpm serial"),
+            ),
+            ("task runner script", "pnpm run all", None),
+            ("task runner", "turbo run test", None),
+            ("cargo", "cargo test", None),
+        ];
+        for (row, command, expected) in workers {
+            assert_eq!(
+                js_fewer_workers(top, command, 2).as_deref(),
+                expected,
+                "{row}"
+            );
+        }
+        // The rerun of failed test files: narrowed when the core can, with the worker limit.
+        let reruns = [
+            (
+                "direct",
+                "pnpm exec vitest run",
+                "pnpm exec vitest run --maxWorkers=2 src/a.test.ts",
+                true,
+            ),
+            (
+                "script",
+                "npm test",
+                "npm test -- src/a.test.ts --maxWorkers=2",
+                true,
+            ),
+            ("task runner", "pnpm run all", "pnpm run all", false),
+        ];
+        for (row, command, expected, narrowed) in reruns {
+            assert_eq!(
+                js_failed_rerun(top, command, &["src/a.test.ts"], 2),
+                (expected.to_owned(), narrowed),
+                "{row}"
+            );
+        }
+        // A `turbo run` command, direct or through a root script, narrows to the one package that
+        // holds the changed test files. Any doubt keeps the configured command.
+        std::fs::write(
+            top.join("package.json"),
+            r#"{"scripts":{"all":"turbo run test --affected","affected":"TURBO_SCM_BASE=${TURBO_SCM_BASE:-origin/main} turbo run test --affected --continue","chained":"turbo run test --affected && echo done","other":"NODE_ENV=test turbo run test --affected","lint":"turbo run lint --affected"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            top.join("apps/api/package.json"),
+            r#"{"name":"@repo/api","scripts":{"test":"jest --ci","lint":"eslint ."}}"#,
+        )
+        .unwrap();
+        let web = ["apps/web/src/page.test.ts"];
+        let turbo = [
+            (
+                "direct turbo --affected",
+                "turbo run test --affected",
+                &web[..],
+                Some("turbo run test --filter=@repo/web -- src/page.test.ts"),
+            ),
+            (
+                "pnpm script with a turbo variable",
+                "pnpm run affected",
+                &web[..],
+                Some("pnpm exec turbo run test --filter=@repo/web --continue -- src/page.test.ts"),
+            ),
+            (
+                "npm script",
+                "npm run all",
+                &web[..],
+                Some("npx --no-install turbo run test --filter=@repo/web -- src/page.test.ts"),
+            ),
+            (
+                "jest package",
+                "turbo run test --affected",
+                &["apps/api/src/list.test.ts"][..],
+                Some("turbo run test --filter=@repo/api -- --runTestsByPath src/list.test.ts"),
+            ),
+            (
+                "files in two packages",
+                "turbo run test --affected",
+                &["apps/web/src/page.test.ts", "apps/api/src/list.test.ts"][..],
+                None,
+            ),
+            (
+                "a file in the root package",
+                "turbo run test --affected",
+                &["src/a.test.ts"][..],
+                None,
+            ),
+            (
+                "a filter already",
+                "turbo run test --affected --filter=@repo/web",
+                &web[..],
+                None,
+            ),
+            ("a chained script", "pnpm run chained", &web[..], None),
+            ("another variable", "pnpm run other", &web[..], None),
+            (
+                "a package task that runs no test runner",
+                "pnpm run lint",
+                &["apps/api/src/list.test.ts"][..],
+                None,
+            ),
+            (
+                "a task that the package lacks",
+                "pnpm run lint",
+                &web[..],
+                None,
+            ),
+        ];
+        for (row, command, changed, expected) in turbo {
+            assert_eq!(
+                turbo_test_targets(top, command, changed).as_deref(),
+                expected,
+                "{row}"
+            );
         }
     }
 

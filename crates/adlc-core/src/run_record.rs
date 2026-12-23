@@ -321,6 +321,19 @@ pub fn build(st: &RunState) -> Value {
             json!(st.related_tests.values().collect::<Vec<_>>()),
         );
     }
+    // A flaky pass and a failure that fails the same way on the run base, one entry each
+    // (contract §7.2, "Tests outside the change").
+    for (key, entries) in [
+        ("flakyTests", &st.flaky_tests),
+        ("unrelatedTests", &st.unrelated_tests),
+    ] {
+        if !entries.is_empty() {
+            record.insert(
+                key.into(),
+                json!(entries.values().flatten().collect::<Vec<_>>()),
+            );
+        }
+    }
     if !st.run_files.is_empty() {
         record.insert(
             adlc_evidence::run_data::FOLDED_KEY.into(),
@@ -334,6 +347,54 @@ pub fn build(st: &RunState) -> Value {
         record.insert("reviewLevel".into(), level.clone());
     }
     Value::Object(record)
+}
+
+/// A value of an entry as one code span. Test names and commands are untrusted text.
+fn code(value: &Value) -> String {
+    format!("`{}`", value.as_str().unwrap_or_default().replace('`', "'"))
+}
+
+/// The failed tests of an entry, each as a code span.
+fn failed_list(entry: &Value) -> String {
+    entry["failed"]
+        .as_array()
+        .map(|names| names.iter().map(code).collect::<Vec<_>>().join(", "))
+        .unwrap_or_default()
+}
+
+/// Lines without repeats, in their first order.
+fn distinct(lines: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    lines.filter(|line| seen.insert(line.clone())).collect()
+}
+
+/// One warning line for each distinct flaky pass, as the run record lists them in `flakyTests`
+/// (contract §7.2, "Tests outside the change").
+pub(crate) fn flaky_lines(st: &RunState) -> Vec<String> {
+    distinct(st.flaky_tests.values().flatten().map(|entry| {
+        format!(
+            "⚠️ Flaky pass at {}: {} failed in {}, then passed on one rerun ({}). Fix the flaky test in a separate change.",
+            code(&entry["step"]),
+            failed_list(entry),
+            code(&entry["command"]),
+            code(&entry["rerun"]),
+        )
+    }))
+}
+
+/// One warning line for each distinct failure that fails the same way on the run base, as the
+/// run record lists them in `unrelatedTests`.
+pub(crate) fn unrelated_lines(st: &RunState) -> Vec<String> {
+    distinct(st.unrelated_tests.values().flatten().map(|entry| {
+        let base = entry["base"].as_str().unwrap_or_default();
+        format!(
+            "⚠️ Failure outside the change at {}: {} failed in {} and fails the same way on the run base {}. Fix it on the base branch in a separate change.",
+            code(&entry["step"]),
+            failed_list(entry),
+            code(&entry["command"]),
+            code(&json!(base.get(..7).unwrap_or(base))),
+        )
+    }))
 }
 
 /// Takes the run's current review findings that it does not fix into `st`, for the record.
@@ -354,13 +415,19 @@ pub(crate) fn has_entries_without_stats(st: &RunState) -> bool {
 pub fn has_entries(st: &RunState) -> bool {
     let record = build(st);
     record.get("stats").is_some()
-        || ["decisions", "followUps", "relatedTests"]
-            .iter()
-            .any(|key| {
-                record[*key]
-                    .as_array()
-                    .is_some_and(|entries| !entries.is_empty())
-            })
+        || [
+            "decisions",
+            "followUps",
+            "relatedTests",
+            "flakyTests",
+            "unrelatedTests",
+        ]
+        .iter()
+        .any(|key| {
+            record[*key]
+                .as_array()
+                .is_some_and(|entries| !entries.is_empty())
+        })
 }
 
 /// The `followUps` that the committed record at `HEAD` holds for `run`, for a clone whose

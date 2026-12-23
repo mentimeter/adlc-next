@@ -367,6 +367,127 @@ pub fn in_tool_owned(folders: &BTreeSet<String>, path: &str) -> bool {
         .any(|folder| path.starts_with(folder.as_str()))
 }
 
+/// The most local ignored files that [`local_ignored_digest`] reads.
+const IGNORED_FILES: usize = 20_000;
+
+/// A digest of the local files that git ignores in the top-level repository at `top`, for the
+/// repeat guards of `done` (contract §7.2, "Rules for `done`: an unchanged repeat"). A test
+/// command can read such files, so a change to them can change the result of a check.
+///
+/// The digest leaves out:
+///
+/// - each folder whose name is in `caches`, such as a pack's dependency or cache folder;
+/// - each folder that ignores itself with its own ignore file, such as a tool-owned folder;
+/// - run files under `.adlc/changes/`;
+/// - each path that the ignore baseline of `run_dir` saved, because the clean check already
+///   counts a change to it.
+///
+/// It hashes each file's path, kind, size, modification time and mode, not its content. A
+/// nested repository counts by its `.git` entry and HEAD. It is `None` when a read fails or
+/// passes a limit of [`LIMITS`] or [`IGNORED_FILES`]: the caller then runs the check.
+pub fn local_ignored_digest(
+    top: &Path,
+    run_dir: Option<&Path>,
+    caches: &BTreeSet<String>,
+) -> Option<String> {
+    let reader = GitReader::open(top).ok()?;
+    // The reader passes `--literal-pathspecs`, so a folder name is never a pattern.
+    let listing = |extra: &[&str]| -> Option<Vec<String>> {
+        let mut args = vec![
+            "ls-files",
+            "--others",
+            "--ignored",
+            "-z",
+            "--exclude-per-directory=.gitignore",
+        ];
+        args.extend(extra);
+        let found = paths(&git(&reader, &args, None, LIMITS).ok()?).ok()?;
+        (found.len() <= LIMITS.entries).then_some(found)
+    };
+    let baseline = run_dir.and_then(saved);
+    let skip = |path: &str| {
+        is_run_file(path)
+            || path
+                .trim_end_matches('/')
+                .split('/')
+                .any(|part| caches.contains(part))
+            || baseline.as_ref().is_some_and(|baseline| {
+                baseline.hidden.contains_key(path) || baseline.local_ignored.contains_key(path)
+            })
+    };
+    let mut entries: Vec<String> = Vec::new();
+    let mut folders: Vec<String> = Vec::new();
+    for path in listing(&["--directory", "--no-empty-directory"])? {
+        if skip(&path) {
+            continue;
+        }
+        if !path.ends_with('/') {
+            entries.push(path);
+        } else if std::fs::symlink_metadata(top.join(&path).join(".git")).is_ok() {
+            // Git lists a nested repository as one `path/` entry.
+            entries.push(path);
+        } else if !ignores_whole_folder(top, &format!("{path}.gitignore")) {
+            folders.push(path);
+        }
+    }
+    for batch in batches(&folders, LIMITS.batch) {
+        let mut extra = vec!["--"];
+        extra.extend(batch.iter().map(String::as_str));
+        entries.extend(listing(&extra)?.into_iter().filter(|path| !skip(path)));
+        if entries.len() > IGNORED_FILES {
+            return None;
+        }
+    }
+    if entries.len() > IGNORED_FILES {
+        return None;
+    }
+    entries.sort();
+    entries.dedup();
+    let mut hash = Sha256::new();
+    for path in &entries {
+        hash.update(path.as_bytes());
+        hash.update([0]);
+        if path.ends_with('/') {
+            hash.update(nested_repo_digest(top, path).ok()?.as_bytes());
+        } else {
+            match std::fs::symlink_metadata(top.join(path)) {
+                Ok(meta) => hash.update(file_stamp(&meta)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    hash.update(b"gone");
+                }
+                Err(_) => return None,
+            }
+        }
+        hash.update([0]);
+    }
+    Some(crate::lower_hex(&hash.finalize()))
+}
+
+/// The kind, size, modification time and mode of a file, as bytes.
+fn file_stamp(meta: &std::fs::Metadata) -> Vec<u8> {
+    let kind: &[u8] = if meta.file_type().is_symlink() {
+        b"link"
+    } else if meta.is_file() {
+        b"file"
+    } else {
+        b"other"
+    };
+    let mut out = kind.to_vec();
+    out.extend(meta.len().to_le_bytes());
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    out.extend(modified.to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.extend(meta.permissions().mode().to_le_bytes());
+    }
+    out
+}
+
 /// New untracked ignore files that the owner may accept into a run's baseline, with the
 /// hash of each, and the hash of each file that they hide.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

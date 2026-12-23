@@ -521,6 +521,87 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
     related_opt_in_cases();
     related_typescript_cases();
     run_time_path_cases();
+    turbo_affected_cases();
+}
+
+/// With `test.broadTests` set to `ci`, `build` narrows a `turbo run test --affected` command to
+/// the one workspace package of the changed tests (contract §11.1, "Related test selection").
+/// When a changed test is in no package other than the root, the command runs as configured.
+/// Each row: a name, another changed test file, and the arguments that turbo gets at build.
+#[cfg(unix)]
+fn turbo_affected_cases() {
+    let rows: [(&str, Option<&str>, &str); 2] = [
+        (
+            "one package",
+            None,
+            "run test --filter=@repo/web -- src/page.test.ts",
+        ),
+        (
+            "a test in the root package",
+            Some("tests/root.test.ts"),
+            "run test --affected",
+        ),
+    ];
+    for (name, other, expected) in rows {
+        let command = "./turbo run test --affected";
+        let s = Scenario::new(
+            &format!("turbo-affected-{}", name.replace(' ', "-")),
+            true,
+            command,
+        );
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test": {"command": command, "broadTests": "ci", "ciChecks": ["tests"]},
+                "staticChecks": {"rust/check": "true"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("turbo"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/runs\nif [ -f .git/fail ]; then printf '%s\\n' '@repo/web:test:  Tests  1 failed (1)'; exit 1; fi\nprintf '%s\\n' '@repo/web:test:  Test Files  1 passed (1)' '@repo/web:test:  Tests  1 passed (1)'\n",
+            0o755,
+        );
+        std::fs::write(s.top.join("pnpm-workspace.yaml"), "packages:\n  - apps/*\n").unwrap();
+        std::fs::create_dir_all(s.top.join("apps/web/src")).unwrap();
+        std::fs::write(
+            s.top.join("apps/web/package.json"),
+            r#"{"name":"@repo/web","scripts":{"test":"vitest run"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            s.top.join("apps/web/src/page.ts"),
+            "export const page = 1;\n",
+        )
+        .unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join(".git/fail"), "").unwrap();
+        std::fs::write(
+            s.top.join("apps/web/src/page.test.ts"),
+            "import { page } from './page';\ntest('pages', () => expect(page).toBe(2));\n",
+        )
+        .unwrap();
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{name}");
+        std::fs::remove_file(s.top.join(".git/fail")).unwrap();
+        support::commit(&s.top);
+        let mut ctx = s.ctx();
+        ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+        std::fs::write(
+            s.top.join("apps/web/src/page.ts"),
+            "export const page = 2;\n",
+        )
+        .unwrap();
+        if let Some(other) = other {
+            std::fs::create_dir_all(s.top.join(other).parent().unwrap()).unwrap();
+            std::fs::write(s.top.join(other), "test('roots', () => {});\n").unwrap();
+        }
+        let _ = std::fs::remove_file(s.top.join(".git/runs"));
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        let runs = std::fs::read_to_string(s.top.join(".git/runs")).unwrap();
+        assert_eq!(runs.lines().collect::<Vec<_>>(), [expected], "{name}");
+    }
 }
 
 /// A change to a TypeScript source file runs the tests that the runner relates to it, with no
@@ -3536,6 +3617,127 @@ fn build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files() {
     );
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
     assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+/// A scenario past `test-first` whose test command is `command`, a fake JavaScript test
+/// program in the repository. Each call copies the scenario that the test binary prepared once
+/// for `command`.
+#[cfg(unix)]
+fn js_flaky_scenario(label: &str, command: &str) -> Scenario {
+    let program = command.split(' ').next().unwrap().trim_start_matches("./");
+    let name = format!("steps-js-flaky-{program}");
+    Scenario::prepared(&name, label, || {
+        let s = Scenario::new(label, true, command);
+        evidence_repo::write_executable(&s.top.join(program), "#!/bin/sh\nexit 1\n", 0o755);
+        s.red();
+        std::fs::write(s.top.join("src/flaky.rs"), "// Synthetic change.\n").unwrap();
+        s
+    })
+}
+
+/// A failed Vitest or turbo test command outside the change reruns once (contract §6,
+/// "`build`: a failed test command"). Each row: the name, the command, the failure lines of the
+/// first run, whether the second run passes, whether the run changes the failed test file,
+/// and the rerun command of a flaky pass, or `None` for a real failure.
+#[cfg(unix)]
+#[test]
+fn a_javascript_test_failure_outside_the_change_reruns_once() {
+    let workers = adlc_packs::test_targets::fewer_test_threads();
+    let vitest_fail = "' FAIL  src/other.test.ts > math > adds' ' Tests  1 failed | 3 passed (4)'";
+    let turbo_fail = "'web:test:  FAIL  [unit]  src/other.test.ts > math > adds' 'web:test:  Tests  1 failed | 3 passed (4)'";
+    let vitest_rerun = format!("./vitest run --maxWorkers={workers}");
+    type Row<'a> = (&'a str, &'a str, &'a str, bool, bool, Option<&'a str>);
+    let rows: [Row; 6] = [
+        (
+            "vitest-flaky",
+            "./vitest run",
+            vitest_fail,
+            true,
+            false,
+            Some(&vitest_rerun),
+        ),
+        (
+            "turbo-flaky",
+            "./turbo run test",
+            turbo_fail,
+            true,
+            false,
+            Some("./turbo run test"),
+        ),
+        ("run-test", "./vitest run", vitest_fail, true, true, None),
+        (
+            "unnamed",
+            "./vitest run",
+            "'Error: the suite did not start'",
+            true,
+            false,
+            None,
+        ),
+        (
+            "count-differs",
+            "./vitest run",
+            "' FAIL  src/other.test.ts > math > adds' ' Tests  2 failed | 2 passed (4)'",
+            true,
+            false,
+            None,
+        ),
+        (
+            "fails-again",
+            "./turbo run test",
+            turbo_fail,
+            false,
+            false,
+            None,
+        ),
+    ];
+    for (name, command, lines, second_passes, own, rerun) in rows {
+        let s = js_flaky_scenario(&format!("js-{name}"), command);
+        let program = command.split(' ').next().unwrap().trim_start_matches("./");
+        let second = if second_passes { "pass" } else { "fail" };
+        evidence_repo::write_executable(
+            &s.top.join(program),
+            &format!(
+                "#!/bin/sh\nn=$(cat .git/js-runs 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > .git/js-runs\nif [ $n -ge 2 ] && [ {second} = pass ]; then echo ' Tests  4 passed (4)'; exit 0; fi\nprintf '%s\\n' {lines}\nexit 1\n"
+            ),
+            0o755,
+        );
+        if own {
+            std::fs::write(s.top.join("src/other.test.ts"), "// Synthetic test.\n").unwrap();
+        }
+        let verdict = steps::build(&s.ctx());
+        let runs = std::fs::read_to_string(s.top.join(".git/js-runs")).unwrap_or_default();
+        match rerun {
+            Some(rerun) => {
+                assert_eq!(verdict, Verdict::Pass, "{name}");
+                let record: adlc_evidence::FlakyEvidence = serde_json::from_slice(
+                    &std::fs::read(s.state.join(steps::FLAKY_FILE)).unwrap(),
+                )
+                .unwrap();
+                let [flaky] = record.reruns.as_slice() else {
+                    panic!("{name}: one flaky command: {record:?}");
+                };
+                assert_eq!(flaky.command, command, "{name}");
+                assert_eq!(flaky.rerun, rerun, "{name}");
+                assert_eq!(flaky.failed, ["src/other.test.ts > math > adds"], "{name}");
+                assert!(
+                    steps::statement_flaky(&s.state, "build", &record.tree)
+                        .unwrap()
+                        .is_some(),
+                    "{name}"
+                );
+            }
+            None => {
+                assert!(
+                    matches!(verdict, Verdict::NotReady { .. }),
+                    "{name}: {verdict:?}"
+                );
+                assert!(!s.state.join(steps::FLAKY_FILE).exists(), "{name}");
+                // Only a named failure outside the change reruns.
+                let expected = if name == "fails-again" { "2" } else { "1" };
+                assert_eq!(runs.trim(), expected, "{name}");
+            }
+        }
+    }
 }
 
 #[cfg(unix)]

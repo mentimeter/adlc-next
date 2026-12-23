@@ -510,6 +510,39 @@ fn pnpm_folder(top: &Path, value: &str) -> Result<String, Why> {
 }
 
 /// The root package and the packages that the `pnpm-workspace.yaml` `packages` list selects.
+/// The one workspace package other than the root that holds each of `files`: its folder and
+/// the plain `name` of its `package.json`. `None` when the core cannot read the workspace, when
+/// a file is in no package other than the root, or when the files are in more than one
+/// package.
+pub(crate) fn one_package(top: &Path, files: &[&str]) -> Option<(String, String)> {
+    if cfg!(windows) || files.is_empty() {
+        return None;
+    }
+    let packages = if working(top, "pnpm-workspace.yaml").ok()?.is_some() {
+        pnpm_packages(top).ok()?
+    } else {
+        let (_, patterns) = root_workspaces(top).ok()?;
+        packages(top, &patterns, true).ok()?
+    };
+    let mut chosen: Option<&Package> = None;
+    for file in files {
+        let owner = packages
+            .iter()
+            .filter(|package| package.folder.is_empty() || inside(file, &package.folder))
+            .max_by_key(|package| package.folder.len())?;
+        if owner.folder.is_empty() || chosen.is_some_and(|chosen| chosen.folder != owner.folder) {
+            return None;
+        }
+        chosen = Some(owner);
+    }
+    let chosen = chosen?;
+    let name = chosen
+        .name
+        .clone()
+        .filter(|name| plain_package_name(name))?;
+    Some((chosen.folder.clone(), name))
+}
+
 fn pnpm_packages(top: &Path) -> Result<Vec<Package>, Why> {
     let text = pnpm_workspace_text(top)?;
     let patterns = pnpm_patterns(&text)?;

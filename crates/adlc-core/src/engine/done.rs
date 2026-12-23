@@ -238,6 +238,50 @@ fn scrubbed_step_tests(mut record: Value) -> Option<Value> {
     (record.to_string().len() <= 512 * 1024).then_some(record)
 }
 
+/// Keep the flaky passes and the failures that fail the same way on the run base of the
+/// statement just recorded at the open step, for the run record, and log each new entry
+/// (contract §7.2, "Tests outside the change"). A repeat of the same statement logs nothing.
+fn record_tests_outside_change(
+    dir: &Path,
+    st: &mut RunState,
+    flaky: Vec<Value>,
+    unrelated: Vec<Value>,
+) -> Result<(), Refusal> {
+    let scrub = |entries: Vec<Value>| -> Vec<Value> {
+        entries
+            .into_iter()
+            .filter_map(scrubbed_step_tests)
+            .collect()
+    };
+    let open = st.open;
+    for (entries, event, unrelated) in [
+        (scrub(flaky), "flaky-pass", false),
+        (scrub(unrelated), "unrelated-failure", true),
+    ] {
+        let map = if unrelated {
+            &mut st.unrelated_tests
+        } else {
+            &mut st.flaky_tests
+        };
+        if entries.is_empty() {
+            map.remove(&open);
+            continue;
+        }
+        if map.get(&open) == Some(&entries) {
+            continue;
+        }
+        for entry in &entries {
+            let mut line = json!({"ts": now_millis(), "event": event});
+            if let (Some(line), Some(fields)) = (line.as_object_mut(), entry.as_object()) {
+                line.extend(fields.clone());
+            }
+            state::append_log(dir, &line).map_err(|e| state_io(dir, &e))?;
+        }
+        map.insert(open, entries);
+    }
+    Ok(())
+}
+
 /// The description on `done` at `pull-request`, from the `text` field.
 fn description(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
     use crate::pull_request_step::guide::MAX_DESCRIPTION_BYTES;
@@ -1423,6 +1467,19 @@ impl Engine {
             before_publish();
             timing::phase("publish", || crate::publication::publish(repo, st))
         };
+        // A retried failure repeats only on the same local ignored files. Compare them before
+        // the checks write their own output (contract §7.2, "Rules for `done`: a repeat after a
+        // retry").
+        if let Some(retried) = st
+            .retried
+            .as_ref()
+            .filter(|retried| retried.step == open.id)
+        {
+            let run_dir = state::run_dir(&repo.common_dir, &st.run);
+            if !crate::repeat_failure::same_ignored(retried, &repo.top, &run_dir) {
+                st.retried = None;
+            }
+        }
         if let Some(refusal) = self.unchanged_repeat(st, repo, open.id, last_refusal) {
             return Err(refusal);
         }
@@ -2045,6 +2102,12 @@ impl Engine {
                     }) {
                         st.related_tests.insert(st.open, related_tests);
                     }
+                    record_tests_outside_change(
+                        &crate::state::run_dir(&repo.common_dir, &st.run),
+                        st,
+                        recorded.flaky_tests,
+                        recorded.unrelated_tests,
+                    )?;
                     recorded.notice.or_else(|| {
                         mutation.and_then(|totals| totals["notRun"].as_str()).map(|reason| {
                             format!("Mutation did not complete: {reason} The run continues without a mutation pass.")

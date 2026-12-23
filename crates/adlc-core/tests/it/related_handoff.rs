@@ -437,7 +437,10 @@ fn failed_selection_rows() {
         &'static str,
         &'static str,
     );
-    let rows: [Row; 6] = [
+    // A failed test command at `build` runs its checks again on a repeat on the same tree, so
+    // the agent's repeat asks for the selection again (contract §7.2, "Rules for `done`: an
+    // unchanged repeat").
+    let rows: [Row; 5] = [
         (
             "ask",
             "done",
@@ -459,14 +462,6 @@ fn failed_selection_rows() {
             "done",
             None,
             false,
-            "not-ready",
-            "Nothing changed since the last try at step `build`.",
-        ),
-        (
-            "owner retry",
-            "retry",
-            None,
-            false,
             "judge-dispatch",
             "Keep each command of this JSON list unchanged in the plan: [\"sh ./failing.sh tests/passing.rs\"]",
         ),
@@ -479,12 +474,12 @@ fn failed_selection_rows() {
             "leaves out `sh ./failing.sh tests/passing.rs`, which failed in the last check on this tree",
         ),
         (
-            "same failure after retry",
+            "same failure again",
             "done",
             Some(both),
             true,
             "not-ready",
-            "Nothing changed since the last retry at step `build`.",
+            "The core could not verify the custom command `sh ./failing.sh tests/passing.rs`",
         ),
     ];
     for (name, action, plan, runs, code, text) in rows {
@@ -520,8 +515,10 @@ fn failed_selection_rows() {
     }
     let repo = adlc_core::git::discover(&scenario.top).unwrap();
     let st = adlc_core::state::load(&repo.common_dir, &scenario.run).unwrap();
+    // Both failures counted a try, and no repeat asked the owner.
+    assert_eq!(st.flail.get("build").copied(), Some(2), "{:?}", st.flail);
     assert!(
-        st.questions.iter().any(|q| q.id == "handover-build"),
+        !st.questions.iter().any(|q| q.id == "handover-build"),
         "{:?}",
         st.questions
     );

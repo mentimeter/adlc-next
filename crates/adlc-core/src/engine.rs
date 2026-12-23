@@ -1972,9 +1972,21 @@ impl Engine {
             .cause
             .as_deref()
             .filter(|cause| handover::REPEAT_CAUSES.contains(cause))?;
+        // A failed test at `build` can be a flake or fail on the run base too. The checks run
+        // again, so the rerun rules and the stop decision apply (contract §6, "`build`: a
+        // failed test command").
+        if handover::reruns_on_repeat(step, cause) {
+            return None;
+        }
         let run_dir = state::run_dir(&repo.common_dir, &st.run);
         let current = adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))?;
         if facts.tree.as_deref() != Some(current.as_str()) {
+            return None;
+        }
+        // A test command can read local files that git ignores. A change to them, or a digest
+        // that the core could not read, runs the checks again.
+        let ignored = handover::ignored_digest(&repo.top, &run_dir);
+        if facts.ignored.is_none() || facts.ignored != ignored {
             return None;
         }
         adlc_packs::trace::cause("unchanged-repeat");
@@ -1991,7 +2003,7 @@ impl Engine {
             &format!("give the agent {FLAIL_LIMIT} more tries."),
         );
         let message = format!(
-            "Nothing changed since the last refused done at step `{step}`. HEAD and the working tree are the same. The core did not run the checks again.\n{}",
+            "Nothing changed since the last refused done at step `{step}`. HEAD, the working tree and the local ignored files are the same. The core did not run the checks again.\n{}",
             saved.message
         );
         st.nudges.remove(step);
@@ -2046,6 +2058,13 @@ impl Engine {
         }
         let run_dir = state::run_dir(&repo.common_dir, &st.run);
         let facts = failure.facts.as_ref()?;
+        if facts
+            .cause
+            .as_deref()
+            .is_some_and(|cause| handover::reruns_on_repeat(step, cause))
+        {
+            return None;
+        }
         let retried = st.retried.as_ref()?;
         if !crate::repeat_failure::repeats(retried, &run_dir, step, facts) {
             return None;
@@ -4979,6 +4998,12 @@ mod tests {
         }
     }
 
+    /// [`fails`], for a failed test command.
+    fn tests_fail(ctx: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause("test-failed");
+        fails(ctx)
+    }
+
     fn needs_setup(_: &CheckCtx) -> Outcome {
         Outcome::Setup {
             message: "Tool `compiler` is missing.".into(),
@@ -5029,7 +5054,7 @@ mod tests {
             u32,
         );
         // (name, step, plan-approval, check, replies, rounds that the core gave)
-        let rows: [Row; 10] = [
+        let rows: [Row; 11] = [
             ("tries-twice", "custom", true, fails, "ddddddddU", 2),
             ("no-approval", "custom", false, fails, "ddddddddU", 2),
             ("design-decision", "custom", true, fails, "dddddBrdddddU", 2),
@@ -5041,6 +5066,16 @@ mod tests {
                 build_fails_and_counts,
                 "dHrH",
                 0,
+            ),
+            // A failed test at `build` runs again on each repeat, so its tries count and the
+            // stop decision gives the rounds.
+            (
+                "test-failed-repeat",
+                "build",
+                true,
+                tests_fail,
+                "ddddddddU",
+                2,
             ),
             ("setup", "custom", true, needs_setup, "ddHrddH", 0),
             ("owner-fix", "custom", true, push_fails, "ddHrddH", 0),
@@ -5292,8 +5327,8 @@ mod tests {
         }
     }
 
-    /// A build whose test command fails at `done`, and that counts those runs in `checks-run`
-    /// of the run folder, outside the checkout.
+    /// A build whose check, which depends only on the checkout, fails at `done`, and that
+    /// counts those runs in `checks-run` of the run folder, outside the checkout.
     fn build_fails_and_counts(ctx: &CheckCtx) -> Outcome {
         let count = ctx.state_dir.join("checks-run");
         if !ctx.on_done {
@@ -5301,29 +5336,41 @@ mod tests {
         }
         let runs = std::fs::read_to_string(&count).map_or(0, |text| text.len());
         std::fs::write(&count, "x".repeat(runs + 1)).unwrap();
-        adlc_packs::trace::cause("test-failed");
+        adlc_packs::trace::cause("check-failed");
         Outcome::NotReady {
             message: "Test command (`./cargo test`) failed with exit code 101.".into(),
             next: "Dispatch the builder to fix every failed check, then call done.".into(),
         }
     }
 
+    /// [`build_fails_and_counts`], but only while the ignored folder `archive/` holds a file, as
+    /// a test command that also finds ignored copies of test files.
+    fn build_fails_while_archive_holds_a_file(ctx: &CheckCtx) -> Outcome {
+        let archived = std::fs::read_dir(ctx.top.join("archive"))
+            .is_ok_and(|mut entries| entries.next().is_some());
+        if ctx.on_done && !archived {
+            let count = ctx.state_dir.join("checks-run");
+            let runs = std::fs::read_to_string(&count).map_or(0, |text| text.len());
+            std::fs::write(&count, "x".repeat(runs + 1)).unwrap();
+            return Outcome::Pass;
+        }
+        build_fails_and_counts(ctx)
+    }
+
     #[test]
     fn an_unchanged_repeat_of_a_deterministic_failure_runs_no_check() {
         let top = temp_repo("unchanged-repeat");
-        crate::testutil::git(
-            &top,
-            &[
-                "commit",
-                "--quiet",
-                "--allow-empty",
-                "--no-gpg-sign",
-                "-m",
-                "Base",
-            ],
-        )
-        .unwrap();
-        let engine = custom_step(&top, "build", build_fails_and_counts);
+        std::fs::write(top.join(".gitignore"), "archive/\ntarget/\n").unwrap();
+        crate::testutil::git(&top, &["add", ".gitignore"]).unwrap();
+        crate::testutil::git(&top, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]).unwrap();
+        // An untracked ignore file before `start` goes into the run's ignore baseline.
+        std::fs::create_dir_all(top.join("local")).unwrap();
+        std::fs::write(top.join("local/.gitignore"), "*.tmp\n").unwrap();
+        std::fs::write(top.join("local/notes.tmp"), "synthetic\n").unwrap();
+        // A test command that walks the checkout finds this ignored copy of a test file.
+        std::fs::create_dir_all(top.join("archive")).unwrap();
+        std::fs::write(top.join("archive/old.test.ts"), "synthetic\n").unwrap();
+        let engine = custom_step(&top, "build", build_fails_while_archive_holds_a_file);
         let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
         let run = started["run"].as_str().unwrap().to_string();
         let repo = git::discover(&top).unwrap();
@@ -5333,8 +5380,12 @@ mod tests {
         // the handover text starts, when `done` opens one. The owner's retry clears the tries.
         // The check after a retry runs: an answer never skips it. When it fails the same way on
         // the same checkout and base, the handover opens at once.
+        //
+        // A change to the local files that git ignores runs the check again (contract §7.2,
+        // "Rules for `done`: an unchanged repeat"). A change only in a pack's dependency or
+        // cache folder, or in a folder that ignores itself, does not.
         type Row = (&'static str, bool, u32, Option<&'static str>);
-        let rows: [Row; 4] = [
+        let rows: [Row; 8] = [
             ("first", true, 1, None),
             (
                 "same-tree",
@@ -5351,9 +5402,45 @@ mod tests {
                 ),
             ),
             ("retry-changed-tree", true, 1, None),
+            (
+                "cache-only",
+                false,
+                1,
+                Some("Nothing changed since the last try"),
+            ),
+            ("retry-ignored-moved", true, 1, None),
+            ("ignored-edited", true, 2, None),
+            (
+                "ignored-same",
+                false,
+                2,
+                Some("Nothing changed since the last try"),
+            ),
         ];
         for (name, runs_check, tries, handover) in rows {
-            if matches!(name, "retry" | "retry-changed-tree") {
+            match name {
+                "cache-only" => {
+                    std::fs::create_dir_all(top.join("target/debug")).unwrap();
+                    std::fs::write(top.join("target/debug/app"), "synthetic\n").unwrap();
+                    std::fs::create_dir_all(top.join("archive/target")).unwrap();
+                    std::fs::write(top.join("archive/target/a.o"), "synthetic\n").unwrap();
+                    std::fs::create_dir_all(top.join(".tool")).unwrap();
+                    std::fs::write(top.join(".tool/.gitignore"), "*\n").unwrap();
+                    std::fs::write(top.join(".tool/cache"), "synthetic\n").unwrap();
+                }
+                "retry-ignored-moved" => {
+                    std::fs::rename(
+                        top.join("archive/old.test.ts"),
+                        top.join("archive/moved.test.ts"),
+                    )
+                    .unwrap();
+                }
+                "ignored-edited" => {
+                    std::fs::write(top.join("archive/moved.test.ts"), "synthetic edit\n").unwrap();
+                }
+                _ => {}
+            }
+            if matches!(name, "retry" | "retry-changed-tree" | "retry-ignored-moved") {
                 let reply = ask(
                     &engine,
                     "answer",
@@ -5399,6 +5486,25 @@ mod tests {
                 }
             }
         }
+        // The agent moves the ignored copy out of the checkout. The tracked tree is the same,
+        // but the core runs the check again, it passes, and no handover opens.
+        let reply = ask(
+            &engine,
+            "answer",
+            json!({"question":"handover-build","text":"retry"}),
+        );
+        assert_eq!(reply["ok"], true, "moved-out: {reply}");
+        std::fs::remove_dir_all(top.join("archive")).unwrap();
+        let before = runs();
+        let reply = ask(&engine, "done", json!({}));
+        assert!(reply.get("refusal").is_none(), "moved-out: {reply}");
+        assert!(runs() > before, "moved-out: {reply}");
+        let st = state::load(&repo.common_dir, &run).unwrap();
+        assert!(
+            !st.questions.iter().any(|q| q.id == "handover-build"),
+            "moved-out: {:?}",
+            st.questions
+        );
     }
 
     /// The handover-text vectors (contract §7.2, "Rules for `done`: the handover text").

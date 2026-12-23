@@ -612,6 +612,10 @@ pub(crate) fn body_with_footer(
     // The pull request says nothing about mutation, so no mutation line goes here.
     let mut incomplete = crate::statements::base_failure_lines(top, run);
     incomplete.extend(crate::statements::continued_failure_lines(top, run));
+    // Each flaky pass of the run (contract §7.2, "Tests outside the change").
+    if let Ok(state) = crate::state::load_from_dir(dir, run) {
+        incomplete.extend(crate::run_record::flaky_lines(&state));
+    }
     // Each leader answer, in the core's own block, so no author text can drop it (contract
     // §12, "Leader answers"). The line stays when the footer compacts.
     if let Some(line) = leader_decisions_line(dir) {
