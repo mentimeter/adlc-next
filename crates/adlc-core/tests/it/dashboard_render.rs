@@ -96,7 +96,6 @@ fn snapshot() -> Dashboard {
                     open: "s".into(),
                     gone: None,
                     busy: None,
-                    cost: None,
                     ..Session::default()
                 },
                 folder: None,
@@ -171,24 +170,15 @@ fn visible(line: &str) -> (String, Vec<usize>) {
     (out, moves)
 }
 
-// Rows without a known cost end in `N/A`; drop it to check the cells before it.
-fn without_cost(line: &str) -> String {
-    let trimmed = line.trim_end();
-    trimmed
-        .strip_suffix("N/A")
-        .map_or(trimmed, str::trim_end)
-        .to_owned()
-}
-
-// Rows of `snapshot` have no start time, so a shown Run time cell is `--`. Drop it and the cost
-// to check the cells before them.
+// Rows of `snapshot` have no start time, so a shown Run time cell is `--`. Drop it to check the
+// cells before it.
 fn without_run_time(line: &str, header: &str) -> String {
-    let line = without_cost(line);
+    let line = line.trim_end();
     if visible(header).0.contains("Run time") {
         let rest = line.strip_suffix("--").unwrap_or_else(|| panic!("{line}"));
         rest.trim_end().to_owned()
     } else {
-        line
+        line.to_owned()
     }
 }
 
@@ -258,17 +248,13 @@ fn progress_and_phase_start_at_same_columns() {
                 if !row {
                     continue;
                 }
-                // The Run time and cost cells each start with a move.
-                let cut = without_cost(&line);
-                if cut != line {
-                    moves.pop();
-                }
+                // The Run time cell starts with a move.
                 let stripped = without_run_time(&line, header);
-                if stripped != cut {
+                if stripped != line.trim_end() {
                     moves.pop();
                 }
                 let line = stripped;
-                // At these widths each row ends in its clock, then its cost.
+                // At these widths each row ends in its clock, then its Run time.
                 if line.ends_with("1m") || line.ends_with("--") {
                     let clock =
                         width::display_width(line.trim_end_matches("1m").trim_end_matches("--"));
@@ -995,26 +981,20 @@ fn unknown_schedule_has_blank_step_cell() {
     ] {
         let text = render::table(&view, 120, style);
         assert!(!text.contains("unknown step"));
-        let header = text.lines().next().unwrap();
         let rows: Vec<_> = text
             .lines()
             .filter(|line| {
                 let plain = visible(line).0;
-                let plain = if plain.ends_with("N/A") {
-                    without_run_time(&plain, header)
-                } else {
-                    plain
-                };
                 plain.ends_with("1m") || plain.ends_with("--")
             })
             .collect();
         assert_eq!(rows.len(), 6);
         for row in rows {
             let (line, moves) = visible(row);
-            assert!(line.ends_with("N/A"), "{line}");
+            assert!(!line.contains("N/A"), "{line}");
             if style.cursor_moves {
                 // One move for each column after the state symbol, Run time included.
-                assert_eq!(moves.len(), 9);
+                assert_eq!(moves.len(), 8);
             } else {
                 assert!(moves.is_empty());
             }
@@ -1602,78 +1582,33 @@ fn blank_line_before_nonempty_groups_but_not_footer() {
 }
 
 #[test]
-fn cost_cell_formats_dollars_or_not_available() {
-    for (cost, complete, text) in [
-        (Some(0.0), true, "$0.00"),
-        (Some(0.004), true, "$0.00"),
-        (Some(0.005), true, "$0.01"),
-        (Some(12.5), true, "$12.50"),
-        (Some(999.999), true, "$1,000.00"),
-        (Some(1200.43), true, "$1,200.43"),
-        (Some(1_234_567.891), true, "$1,234,567.89"),
-        (None, true, "N/A"),
-        (Some(-1.0), true, "N/A"),
-        (Some(f64::NAN), true, "N/A"),
-        (Some(f64::INFINITY), true, "N/A"),
-        (Some(999_999_999.99), true, "$999,999,999.99"),
-        (Some(1e9), true, "N/A"),
-        (Some(1e16), true, "N/A"),
-        (Some(2.41), false, "$2.41+"),
-        (Some(1200.43), false, "$1,200.43+"),
-        (None, false, "N/A"),
-        (Some(1e9), false, "N/A"),
-    ] {
-        assert_eq!(
-            render::cost_cell(cost, complete),
-            text,
-            "{cost:?} {complete}"
-        );
-    }
-}
-
-#[test]
-fn cost_is_the_last_right_aligned_column() {
-    let mut view = snapshot();
-    view.runs[0].session.cost = Some(1200.43);
-    view.runs[1].session.cost = Some(3.5);
+fn run_time_is_the_last_column() {
+    let view = snapshot();
     for style in [PLAIN, STYLED] {
         let text = render::table(&view, 160, style);
         let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
         let header = &lines[0];
-        assert!(header.ends_with("Cost"), "{header}");
-        let right = width::display_width(header);
-        for (state, cell) in [
-            (State::Waiting, "$1,200.43"),
-            (State::Stalled, "$3.50"),
-            (State::Failed, "N/A"),
-        ] {
-            let row = lines
+        assert!(header.trim_end().ends_with("Run time"), "{header}");
+        assert!(!text.contains("Cost"), "{text}");
+        let mut rows = 0;
+        for line in &lines[1..] {
+            if !view
+                .runs
                 .iter()
-                .find(|line| line.starts_with(render::state_symbol(state, style.emoji)))
-                .unwrap();
-            assert!(row.ends_with(&format!(" {cell}")), "{row}");
-            assert_eq!(width::display_width(row), right, "{row}\n{header}");
+                .any(|row| line.starts_with(render::state_symbol(row.state, style.emoji)))
+            {
+                continue;
+            }
+            rows += 1;
+            assert!(!line.contains('$') && !line.contains("N/A"), "{line}");
+            assert!(line.trim_end().ends_with("--"), "{line}");
+            assert!(
+                width::display_width(line.trim_end()) <= width::display_width(header.trim_end()),
+                "{line}"
+            );
         }
+        assert_eq!(rows, 6, "{text}");
     }
-}
-
-#[test]
-fn cost_gives_way_before_request_drops_below_its_header() {
-    let view = snapshot();
-    for cols in [80, 84, 85, 120] {
-        let text = render::table(&view, cols, PLAIN);
-        let header = text.lines().next().unwrap();
-        if header.contains("Cost") {
-            assert!(header.contains("Request"), "{cols}: {header}");
-        }
-        assert_eq!(
-            header.contains("Cost"),
-            text.lines().any(|line| line.ends_with("N/A")),
-            "{cols}: {text}"
-        );
-    }
-    assert!(!render::table(&view, 80, PLAIN).contains("Cost"));
-    assert!(render::table(&view, 120, PLAIN).contains("Cost"));
 }
 
 #[test]
@@ -1903,9 +1838,9 @@ fn in_step_and_run_time_widths_match_the_displayed_clocks() {
             let lines: Vec<_> = text.lines().map(visible).collect();
             let header = &lines[0].0;
             let col = |title: &str| width::display_width(&header[..header.find(title).unwrap()]);
-            let (clock_col, run_col, cost_col) = (col("In step"), col("Run time"), col("Cost"));
+            let (clock_col, run_col) = (col("In step"), col("Run time"));
             assert_eq!(run_col - clock_col - 1, expected.len().max(7), "{text}");
-            assert_eq!(cost_col - run_col - 1, run_time.len().max(8), "{text}");
+            assert!(header.trim_end().ends_with("Run time"), "{text}");
             let rows: Vec<_> = lines
                 .iter()
                 .filter(|(line, _)| line.starts_with(render::state_symbol(state, style.emoji)))
@@ -1913,7 +1848,7 @@ fn in_step_and_run_time_widths_match_the_displayed_clocks() {
             assert_eq!(rows.len(), 1, "{text}");
             let line = &rows[0].0;
             assert_eq!(cell(line, clock_col, run_col), expected, "{text}");
-            assert_eq!(cell(line, run_col, cost_col), run_time, "{text}");
+            assert_eq!(cell(line, run_col, usize::MAX), run_time, "{text}");
             assert!(line.contains("feature/full-branch"), "{text}");
             assert!(lines.iter().all(|(line, moves)| {
                 width::display_width(line) <= 160 && moves.iter().all(|col| *col <= 160)

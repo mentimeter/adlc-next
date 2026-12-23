@@ -1,0 +1,54 @@
+{
+  "decisions": [
+    {
+      "answer": "Remove cost everywhere",
+      "answeredAt": 1798025194742,
+      "askedAt": 1798025010342,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Keep cost in JSON",
+        "Remove cost everywhere"
+      ],
+      "question": "The dashboard's JSON output (`adlc-next dashboard --json`) also gives each run's session cost, in `session.cost` and `costPartial`. Scripts can read it. Should it stay when the Cost column goes?",
+      "reply": "remove from all dashboard views.",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798025517307,
+      "id": "approval-954e1b546682",
+      "kind": "approval",
+      "source": "owner"
+    },
+    {
+      "answer": "continue",
+      "answeredAt": 1798027974831,
+      "id": "handover-build",
+      "kind": "handover",
+      "source": "owner"
+    }
+  ],
+  "run": "T-01MAHA4AJ1CEJT725WDNT8C54E",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "Only the table and the live view lose the Cost column. Scripts that read session.cost and costPartial keep working.",
+            "label": "Keep cost in JSON"
+          },
+          {
+            "effect": "The JSON output also loses session.cost and costPartial, and the dashboard stops reading session costs. Scripts that read these fields break.",
+            "label": "Remove cost everywhere"
+          }
+        ],
+        "reason": "The request names the column only, and the JSON fields are documented output that others can rely on.",
+        "recommended": "Keep cost in JSON",
+        "text": "The dashboard's JSON output (`adlc-next dashboard --json`) also gives each run's session cost, in `session.cost` and `costPartial`. Scripts can read it. Should it stay when the Cost column goes?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}

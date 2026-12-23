@@ -117,11 +117,10 @@ pub fn terminal_columns(terminal: bool) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct Widths {
-    /// State, number, repo, branch, request, phase, started, in step, run time, cost.
-    pub cells: [usize; 10],
+    /// State, number, repo, branch, request, phase, started, in step, run time.
+    pub cells: [usize; 9],
 }
 
-const REQUEST_MIN: usize = "Request".len();
 /// The Started at header, and so the column's least width.
 const STARTED_MIN: usize = "Started at".len();
 /// The Run time header, and so the column's least width.
@@ -142,7 +141,6 @@ pub fn layout(cols: usize) -> Widths {
             STARTED_MIN,
             12,
             RUN_TIME_MIN,
-            4,
         ],
     )
 }
@@ -151,7 +149,7 @@ fn occupied(cells: &[usize]) -> usize {
     cells.iter().sum::<usize>() + cells.iter().filter(|w| **w > 0).count().saturating_sub(1)
 }
 
-fn layout_with(cols: usize, mut base: [usize; 10]) -> Widths {
+fn layout_with(cols: usize, mut base: [usize; 9]) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
     base[1] = base[1].max(3);
     base[3] = base[3].max(6);
@@ -159,20 +157,14 @@ fn layout_with(cols: usize, mut base: [usize; 10]) -> Widths {
     base[6] = base[6].max(STARTED_MIN);
     base[7] = base[7].max(7);
     base[8] = base[8].max(RUN_TIME_MIN);
-    base[9] = base[9].max(4);
-    let mut cells = fit(base, cols);
-    // Cost is optional, so it gives way before Request drops below its header width.
-    if cells[4] < REQUEST_MIN {
-        let mut without_cost = base;
-        without_cost[9] = 0;
-        cells = fit(without_cost, cols);
+    Widths {
+        cells: fit(base, cols),
     }
-    Widths { cells }
 }
 
 /// Keep the Repo header when it fits alongside state and Branch. State and
 /// Branch are never shortened or dropped.
-fn fit(mut cells: [usize; 10], cols: usize) -> [usize; 10] {
+fn fit(mut cells: [usize; 9], cols: usize) -> [usize; 9] {
     let repo_min = "Repo".len();
     let reserve_repo = if occupied(&[cells[0], repo_min, cells[3]]) <= cols {
         repo_min + 1
@@ -513,14 +505,6 @@ fn run_time_cell(row: &Row, now: u64) -> String {
     }
 }
 
-/// US dollars with thousands separators and cents, such as `$1,200.43`, then `+` when the
-/// amount is a lower bound (see [`crate::lower_bound`]). Unknown, negative, non-finite or
-/// implausibly large amounts show `N/A`.
-pub fn cost_cell(cost: Option<f64>, complete: bool) -> String {
-    cost.and_then(|cost| crate::lower_bound::usd(cost, complete))
-        .unwrap_or_else(|| "N/A".into())
-}
-
 fn known_step(row: &Row) -> bool {
     row.step.is_some() && !row.steps.is_empty() && row.progress.total > 0
 }
@@ -611,9 +595,9 @@ pub fn started_in(started: u64, now: u64, zone: &jiff::tz::TimeZone) -> String {
 }
 
 // ANSI is added after cutting/padding, never included in width calculations.
-/// The live view shows Session after the time columns, before Cost. Every other index
+/// The live view shows Session after the time columns, as its last column. Every other index
 /// keeps its place.
-const LIVE_ORDER: [usize; 10] = [0, 1, 2, 3, 5, 6, 7, 8, 4, 9];
+const LIVE_ORDER: [usize; 9] = [0, 1, 2, 3, 5, 6, 7, 8, 4];
 
 /// `items` in display order: the live order in the live view, else as given.
 fn ordered<T: Clone>(items: &[T], live: bool) -> Vec<T> {
@@ -827,20 +811,11 @@ fn table_inner(
         .map(|row| width::display_width(&run_time_cell(row, view.now)))
         .max()
         .unwrap_or(0);
-    let cost = view
-        .runs
-        .iter()
-        .map(|row| width::display_width(&cost_cell(row.session.cost, !row.session.cost_partial)))
-        .max()
-        .unwrap_or(4)
-        .max(4);
     // The live view puts the expand mark and a space before the state symbol.
     let state = if style.emoji { 2 } else { 1 } + if live { 2 } else { 0 };
     let widths = layout_with(
         cols,
-        [
-            state, number, 0, branch, 0, phase, started, clock, run_time, cost,
-        ],
+        [state, number, 0, branch, 0, phase, started, clock, run_time],
     )
     .cells;
     let mut output = String::new();
@@ -885,7 +860,6 @@ fn table_inner(
     ]
     .iter()
     .map(|s| (*s).into())
-    .chain([format!("{:>cost$}", "Cost")])
     .collect();
     let mut header_widths = widths;
     if occupied(&header_widths) > cols {
@@ -1028,12 +1002,8 @@ fn table_inner(
                 started_cell(row.times.started, view.now),
                 clock,
                 run_time_cell(row, view.now),
-                format!(
-                    "{:>cost$}",
-                    cost_cell(row.session.cost, !row.session.cost_partial)
-                ),
             ];
-            let mut codes = [None; 10];
+            let mut codes = [None; 9];
             if style.color && !done {
                 codes[7] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
                     Some("31")
@@ -1044,7 +1014,7 @@ fn table_inner(
                 };
             }
             let dim = row.state == State::Abandoned && (style.bold || style.color);
-            let mut links = [None; 10];
+            let mut links = [None; 9];
             links[3] = row.branch_url.as_deref();
             let line = fields(
                 &ordered(&values, live),

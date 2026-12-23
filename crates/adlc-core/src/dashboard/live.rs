@@ -473,7 +473,7 @@ mod unix {
             if let Some(receiver) = &loading {
                 match receiver.try_recv() {
                     Ok(result) => {
-                        // No server clears costs and names; a missed reply keeps the last known one.
+                        // No server clears names; a missed reply keeps the last known one.
                         match result {
                             Some(infos) => known.extend(infos),
                             None => known.clear(),
