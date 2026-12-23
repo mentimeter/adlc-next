@@ -110,10 +110,11 @@ pub fn tree_in(top: &Path, run_dir: Option<&Path>) -> Result<String> {
         }
     }
     let _remove = Remove(index.clone());
-    let head = command(top)?
-        .args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
-        .output()
-        .map_err(|_| "Cannot inspect HEAD for review. Check git and retry done.".to_string())?;
+    let head = adlc_evidence::git_output(
+        command(top)?.args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]),
+        &[],
+    )
+    .map_err(|_| "Cannot inspect HEAD for review. Check git and retry done.".to_string())?;
     let start = if head.status.success() {
         "HEAD"
     } else if head.status.code() == Some(1) {
@@ -191,10 +192,11 @@ pub fn working_commit(top: &Path) -> Result<String> {
 }
 
 fn command_head(top: &Path) -> Result<Option<String>> {
-    let found = command(top)?
-        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .output()
-        .map_err(|_| "Cannot inspect HEAD. Check git and retry.".to_string())?;
+    let found = adlc_evidence::git_output(
+        command(top)?.args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+        &[],
+    )
+    .map_err(|_| "Cannot inspect HEAD. Check git and retry.".to_string())?;
     Ok(found
         .status
         .success()
@@ -264,6 +266,54 @@ impl Plain {
     /// The diff from `from` to `to` as bytes, of one path or of every path. Git reads each
     /// file as text, so no attribute and no content turns a file into `Binary files differ`.
     pub(crate) fn diff(&self, from: &str, to: &str, path: Option<&str>) -> Result<Vec<u8>> {
+        self.diff_of(from, to, path.as_slice())
+    }
+
+    /// [`Plain::diff`] of each of `paths`, keyed by path, from one git start for each group
+    /// of paths that fits a short command line. A path whose part of the joint diff cannot be
+    /// found, such as a path that git quotes, gets a diff of its own. The joint diff writes
+    /// the same bytes for each path as a diff of that path alone.
+    pub(crate) fn diffs(
+        &self,
+        from: &str,
+        to: &str,
+        paths: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<u8>>> {
+        // Windows limits a command line to 32,767 characters.
+        const GROUP_BYTES: usize = 8 * 1024;
+        let mut found = std::collections::HashMap::new();
+        let mut rest = paths;
+        while !rest.is_empty() {
+            let mut bytes = 0;
+            let size = rest
+                .iter()
+                .take_while(|path| {
+                    bytes += path.len() + 1;
+                    bytes <= GROUP_BYTES
+                })
+                .count()
+                .max(1);
+            let (group, after) = rest.split_at(size);
+            rest = after;
+            let group: Vec<&str> = group.iter().map(String::as_str).collect();
+            if let [path] = group.as_slice() {
+                found.insert((*path).to_string(), self.diff_of(from, to, &group)?);
+                continue;
+            }
+            let joint = self.diff_of(from, to, &group)?;
+            let mut parts = split_diff(&joint);
+            for path in group {
+                let diff = match parts.remove(path) {
+                    Some(part) => part.to_vec(),
+                    None => self.diff_of(from, to, &[path])?,
+                };
+                found.insert(path.to_string(), diff);
+            }
+        }
+        Ok(found)
+    }
+
+    fn diff_of(&self, from: &str, to: &str, paths: &[&str]) -> Result<Vec<u8>> {
         object(from)?;
         object(to)?;
         output(
@@ -283,9 +333,52 @@ impl Plain {
                     to,
                     "--",
                 ])
-                .args(path),
+                .args(paths),
         )
     }
+}
+
+/// The parts of a diff of several paths, keyed by path. A part starts at its
+/// `diff --git a/<path> b/<path>` line; every other line of a part starts with a fixed
+/// prefix, such as a space, `+`, `-`, `@@` or a header word, so a part ends only where the
+/// next one starts. A type change writes two parts for one path, one after the other, and
+/// they stay together. A part whose header git quotes is left out.
+fn split_diff(joint: &[u8]) -> std::collections::HashMap<&str, &[u8]> {
+    const HEADER: &[u8] = b"diff --git ";
+    let starts: Vec<usize> = (0..joint.len())
+        .filter(|&at| (at == 0 || joint[at - 1] == b'\n') && joint[at..].starts_with(HEADER))
+        .chain([joint.len()])
+        .collect();
+    let mut parts = std::collections::HashMap::new();
+    let mut last: Option<(&str, usize)> = None;
+    for pair in starts.windows(2) {
+        let path = part_path(&joint[pair[0]..pair[1]]);
+        let start = match (last, path) {
+            (Some((before, start)), Some(path)) if before == path => start,
+            _ => pair[0],
+        };
+        last = path.map(|path| (path, start));
+        if let Some(path) = path {
+            parts.insert(path, &joint[start..pair[1]]);
+        }
+    }
+    parts
+}
+
+/// The path in the `diff --git a/<path> b/<path>` line that starts `part`.
+fn part_path(part: &[u8]) -> Option<&str> {
+    let line = part
+        .strip_prefix(b"diff --git ")?
+        .split(|b| *b == b'\n')
+        .next()?;
+    let named = line.strip_prefix(b"a/")?;
+    // `<path> b/<path>`: the path is the first half, less the ` b/` between them.
+    let width = named.len().checked_sub(3)? / 2;
+    let (path, rest) = named.split_at(width);
+    if rest.strip_prefix(b" b/")? != path {
+        return None;
+    }
+    std::str::from_utf8(path).ok()
 }
 
 pub fn unified_diff(top: &Path, from: &str, to: &str) -> Result<String> {
@@ -293,16 +386,16 @@ pub fn unified_diff(top: &Path, from: &str, to: &str) -> Result<String> {
         .map_err(|_| "Review input is not UTF-8. Use UTF-8 paths and text and retry done.".into())
 }
 pub fn paths(top: &Path, from: &str, to: &str) -> Result<Vec<String>> {
-    diff_paths(top, from, to, &[])
+    diff_paths(top, from, to, b"")
 }
 
 pub(crate) fn added_paths(top: &Path, base: &str, tree: &str) -> Result<Vec<String>> {
-    diff_paths(top, base, tree, &["--diff-filter=A"])
+    diff_paths(top, base, tree, b"A")
 }
 
 /// The paths that `tree` adds or edits, compared with `base`.
 pub(crate) fn added_or_edited_paths(top: &Path, base: &str, tree: &str) -> Result<Vec<String>> {
-    diff_paths(top, base, tree, &["--diff-filter=AM"])
+    diff_paths(top, base, tree, b"AM")
 }
 
 pub(crate) fn present_paths(top: &Path, tree: &str, paths: &[String]) -> Result<Vec<String>> {
@@ -335,10 +428,11 @@ pub(crate) fn present_paths(top: &Path, tree: &str, paths: &[String]) -> Result<
 
 /// The tree of `HEAD`, or `None` before the first commit.
 pub(crate) fn head_tree(top: &Path) -> Result<Option<String>> {
-    let head = command(top)?
-        .args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
-        .output()
-        .map_err(|_| "Cannot inspect HEAD for review. Check git and retry done.".to_string())?;
+    let head = adlc_evidence::git_output(
+        command(top)?.args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]),
+        &[],
+    )
+    .map_err(|_| "Cannot inspect HEAD for review. Check git and retry done.".to_string())?;
     match head.status.code() {
         Some(0) => String::from_utf8(head.stdout)
             .map(|tree| Some(tree.trim().to_string()))
@@ -368,23 +462,166 @@ pub(crate) fn indexed_paths(top: &Path, paths: &[String]) -> Result<Vec<String>>
         .collect()
 }
 
-fn diff_paths(top: &Path, from: &str, to: &str, options: &[&str]) -> Result<Vec<String>> {
+/// The paths that differ from `from` to `to`, in sorted order. `statuses` keeps only the
+/// changes of those kinds, such as `A` for an added path; empty keeps every change. The list
+/// comes from the raw diff of the two trees, which the request's object batch answers
+/// without a git start (see the contract's object reads within a request). A changed
+/// submodule entry is always listed.
+fn diff_paths(top: &Path, from: &str, to: &str, statuses: &[u8]) -> Result<Vec<String>> {
     object(from)?;
     object(to)?;
-    let bytes = output(
-        command(top)?
-            .args(["diff", "--name-only", "--no-renames", "-z"])
-            .args(options)
-            .args([from, to, "--"]),
+    let raw = read(
+        top,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            from,
+            to,
+            "--",
+        ],
     )?;
-    let mut paths = bytes
-        .split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            String::from_utf8(p.to_vec())
-                .map_err(|_| "A changed path is not UTF-8. Rename it and retry done.".to_string())
-        })
-        .collect::<Result<Vec<_>>>()?;
+    const UNREAD: &str = "Cannot read the review diff. Check git and retry done.";
+    let mut fields = raw.split(|b| *b == 0);
+    let mut paths = vec![];
+    while let Some(header) = fields.next().filter(|header| !header.is_empty()) {
+        let status = *header
+            .strip_prefix(b":")
+            .and_then(|header| header.rsplit(|b| *b == b' ').next())
+            .and_then(|status| status.first())
+            .ok_or_else(|| UNREAD.to_string())?;
+        let path = fields
+            .next()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| UNREAD.to_string())?;
+        if statuses.is_empty() || statuses.contains(&status) {
+            paths.push(String::from_utf8(path.to_vec()).map_err(|_| {
+                "A changed path is not UTF-8. Rename it and retry done.".to_string()
+            })?);
+        }
+    }
     paths.sort();
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adlc_conformance::fixture::Scratch;
+
+    fn git(top: &Path, args: &[&str]) -> Vec<u8> {
+        let out = adlc_conformance::test_env::git()
+            .args(args)
+            .current_dir(top)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out.stdout
+    }
+
+    fn names(bytes: Vec<u8>) -> Vec<String> {
+        let mut names: Vec<String> = bytes
+            .split(|b| *b == 0)
+            .filter(|name| !name.is_empty())
+            .map(|name| String::from_utf8(name.to_vec()).unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Each row is a path and its content before and after; `None` is no file. The path list
+    /// matches `git diff --name-only`, and the joint diff gives each path the bytes of a diff
+    /// of that path alone.
+    #[test]
+    fn a_joint_diff_gives_each_path_the_bytes_of_its_own_diff() {
+        type Row<'a> = (&'a str, Option<&'a [u8]>, Option<&'a [u8]>);
+        let rows: &[Row] = &[
+            ("src/a.rs", Some(b"one\ntwo\n"), Some(b"one\nthree\n")),
+            ("new.txt", None, Some(b"added\n")),
+            ("gone.txt", Some(b"removed\n"), None),
+            ("empty.txt", None, Some(b"")),
+            ("x b/x b/x", Some(b"old\n"), Some(b"new\n")),
+            ("with space.txt", Some(b"old\n"), Some(b"new\n")),
+            ("q\"uote.txt", Some(b"old\n"), Some(b"new\n")),
+            ("caf\u{e9}.txt", None, Some(b"new\n")),
+            ("bin.dat", Some(b"a\0b\n"), Some(b"a\0c\n")),
+            (
+                "diff --git a/x b/x",
+                Some(b"diff --git a/y b/y\n"),
+                Some(b"\ndiff --git a/z b/z\n"),
+            ),
+        ];
+        let top = Scratch::temp("adlc-review-joint-diff");
+        git(&top, &["init", "-q", "--initial-branch=master"]);
+        let place = |path: &str, bytes: Option<&[u8]>| {
+            let file = top.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            match bytes {
+                Some(bytes) => std::fs::write(&file, bytes).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&file);
+                }
+            }
+        };
+        for (path, before, _) in rows {
+            place(path, *before);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            place("link", Some(b"a file\n"));
+            place("run.sh", Some(b"echo\n"));
+            std::fs::set_permissions(top.join("run.sh"), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+        }
+        git(&top, &["add", "-A"]);
+        let base = String::from_utf8(git(&top, &["write-tree"])).unwrap();
+        let base = base.trim();
+        for (path, _, after) in rows {
+            place(path, *after);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::remove_file(top.join("link")).unwrap();
+            std::os::unix::fs::symlink("src/a.rs", top.join("link")).unwrap();
+            std::fs::set_permissions(top.join("run.sh"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        git(&top, &["add", "-A"]);
+        let after = String::from_utf8(git(&top, &["write-tree"])).unwrap();
+        let after = after.trim();
+        let listed = |filter: &str| {
+            let mut args = vec!["-c", "core.quotePath=false", "diff", "--name-only", "-z"];
+            args.extend([filter, base, after, "--"].iter().filter(|a| !a.is_empty()));
+            names(git(&top, &args))
+        };
+        let changed = paths(&top, base, after).unwrap();
+        assert_eq!(changed, listed(""));
+        assert_eq!(
+            added_paths(&top, base, after).unwrap(),
+            listed("--diff-filter=A")
+        );
+        assert_eq!(
+            added_or_edited_paths(&top, base, after).unwrap(),
+            listed("--diff-filter=AM")
+        );
+        let plain = Plain::open(&top).unwrap();
+        let joint = plain.diffs(base, after, &changed).unwrap();
+        assert_eq!(joint.len(), changed.len());
+        for path in &changed {
+            let alone = plain.diff(base, after, Some(path)).unwrap();
+            assert!(!alone.is_empty(), "{path}");
+            assert_eq!(
+                String::from_utf8_lossy(&joint[path]),
+                String::from_utf8_lossy(&alone),
+                "{path}"
+            );
+        }
+    }
 }

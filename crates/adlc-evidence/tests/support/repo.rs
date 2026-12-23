@@ -86,7 +86,7 @@ pub fn assert_batch_trace_phases(trace: &Path, expected: &[String], phases: usiz
             .iter()
             .map(|a| a.as_str().unwrap())
             .collect();
-        if args.ends_with(&["cat-file", "--batch"]) {
+        if args.ends_with(&["cat-file", "--batch-command"]) {
             batches += 1;
         }
         let oid = match args.as_slice() {
@@ -103,7 +103,7 @@ pub fn assert_batch_trace_phases(trace: &Path, expected: &[String], phases: usiz
     }
     assert_eq!(
         batches, phases,
-        "each read phase must start one cat-file --batch"
+        "each read phase must start one cat-file --batch-command"
     );
     assert_eq!(
         closed, batches,
