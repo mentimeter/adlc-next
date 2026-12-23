@@ -120,7 +120,8 @@ impl Run {
     /// must name every input of `build`.
     ///
     /// The run of `build` uses the step table `table` and queues the signal judge answers
-    /// `answers`, and no other judge reply. The copy's judge answers with those that the build
+    /// `answers`, and no other judge reply. A run of `build` with no key gives a copy with no
+    /// key. The copy's judge answers with those that the build
     /// did not use. Outside Unix, each call builds its own run: the copies are proven on Unix
     /// only.
     fn prepared(
@@ -138,13 +139,14 @@ impl Run {
             let (run, note) = build();
             assert_eq!(run.table, table);
             assert!(run.env.is_empty());
-            assert_eq!(run.key, ["test", "key"].join("-"));
+            assert!(run.key.is_empty() || run.key == ["test", "key"].join("-"));
             let judge = run.judge.borrow();
             assert_eq!(judge.target_packets() + judge.decision_packets(), 0);
             crate::template::copy(&run.repo, tree);
             json!({
                 "folder": run.repo.file_name().unwrap().to_str().unwrap(),
                 "judged": judge.signal_packets(),
+                "keyless": run.key.is_empty(),
                 "note": note,
             })
             .to_string()
@@ -166,7 +168,11 @@ impl Run {
                 answers.into_iter().skip(judged),
             )),
             env: vec![],
-            key: ["test", "key"].join("-"),
+            key: if note["keyless"] == true {
+                String::new()
+            } else {
+                ["test", "key"].join("-")
+            },
             table,
             _scratch: scratch,
         };
@@ -1894,30 +1900,61 @@ fn a_target_outside_the_approved_plan_asks_the_owner_before_the_measurement() {
     ];
     for (name, extra_file, owner, measured, skipped) in rows {
         let label = format!("signals-measure-outside-{}", name.replace(' ', "-"));
-        // Each row copies the same run at its plan approval.
-        let (r, note) = Run::prepared(
-            "measure-outside-approval",
-            &label,
-            "builtin",
-            docs_answers(1),
-            || {
-                let mut r = Run::with_judge(&label, docs_answers(0).remove(0));
-                r.judge = std::cell::RefCell::new(HarnessJudge::answering(docs_answers(1)));
-                r.table = "builtin";
-                commit_measure_pack(&r, PER_TARGET_SCRIPT, "bad\n");
-                // The plan names `docs/product.txt` only. A file under `docs/chat/` raises
-                // `batch:core`.
-                let file = r.repo.join("tools/sample-pack/pack.json");
-                let pack = std::fs::read_to_string(&file).unwrap().replace(
+        // The run at its plan approval.
+        let approval = || {
+            let mut r = Run::with_judge(&label, docs_answers(0).remove(0));
+            r.judge = std::cell::RefCell::new(HarnessJudge::answering(docs_answers(1)));
+            r.table = "builtin";
+            commit_measure_pack(&r, PER_TARGET_SCRIPT, "bad\n");
+            // The plan names `docs/product.txt` only. A file under `docs/chat/` raises
+            // `batch:core`.
+            let file = r.repo.join("tools/sample-pack/pack.json");
+            let pack = std::fs::read_to_string(&file).unwrap().replace(
                     r#""targets": [{"paths": ["docs/**"], "run": ["area:a"]}]"#,
                     r#""targets": [{"paths": ["docs/product.txt"], "run": ["area:a"]}, {"paths": ["docs/chat/**"], "run": ["batch:core"]}]"#,
                 );
-                std::fs::write(&file, pack).unwrap();
-                r.commit_all();
-                let (id, done) = start_measure_run(&r);
-                (r, json!({"id": id, "done": done}))
-            },
-        );
+            std::fs::write(&file, pack).unwrap();
+            r.commit_all();
+            let (id, done) = start_measure_run(&r);
+            (r, id, done)
+        };
+        // The build: the planned files, and the extra file when `extra_file` holds.
+        let at_build = |r: &Run, extra_file: bool| {
+            std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
+            std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
+            let _ = std::fs::remove_file(r.repo.join("evals/old.txt"));
+            if extra_file {
+                std::fs::create_dir_all(r.repo.join("docs/chat")).unwrap();
+                std::fs::write(r.repo.join("docs/chat/prompt.md"), "snapshot\n").unwrap();
+            }
+            r.commit_all();
+        };
+        // The rows with the extra file copy one run at `measure`; the other row copies the run
+        // at its plan approval. The test binary builds each run once, into a template.
+        let (r, note) = if *extra_file {
+            Run::prepared(
+                "measure-outside-extra-at-measure",
+                &label,
+                "builtin",
+                docs_answers(1),
+                || {
+                    let (r, id, done) = approval();
+                    let measure = advance_to_measure(&r, &id, done.clone(), &|| at_build(&r, true));
+                    (r, json!({"id": id, "done": done, "measure": measure}))
+                },
+            )
+        } else {
+            Run::prepared(
+                "measure-outside-approval",
+                &label,
+                "builtin",
+                docs_answers(1),
+                || {
+                    let (r, id, done) = approval();
+                    (r, json!({"id": id, "done": done}))
+                },
+            )
+        };
         let (id, done) = (
             note["id"].as_str().unwrap().to_owned(),
             note["done"].clone(),
@@ -1934,17 +1971,11 @@ fn a_target_outside_the_approved_plan_asks_the_owner_before_the_measurement() {
             "{name}: {request}"
         );
         assert!(!request.contains("`batch:core`"), "{name}: {request}");
-        let at_build = || {
-            std::fs::write(r.repo.join("docs/product.txt"), "good\n").unwrap();
-            std::fs::write(r.repo.join("evals/proof.txt"), "new proof\n").unwrap();
-            let _ = std::fs::remove_file(r.repo.join("evals/old.txt"));
-            if *extra_file {
-                std::fs::create_dir_all(r.repo.join("docs/chat")).unwrap();
-                std::fs::write(r.repo.join("docs/chat/prompt.md"), "snapshot\n").unwrap();
-            }
-            r.commit_all();
+        let done = if *extra_file {
+            note["measure"].clone()
+        } else {
+            advance_to_measure(&r, &id, done, &|| at_build(&r, false))
         };
-        let done = advance_to_measure(&r, &id, done, &at_build);
         assert_eq!(done["step"], "measure", "{name}: {done}");
         let mut done = r.call(&["done"]);
         if *extra_file {
@@ -2408,30 +2439,21 @@ fn a_report_only_practice_never_refuses_or_asks_and_its_statement_says_so() {
             "fail",
         ),
     ];
-    for (name, at, base_product, head_product, script, result) in rows {
-        let at_start = json!({"verdicts": [
-            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
-            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
-        ]});
-        let at_done = json!({"verdicts": [
-            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
-        ]});
-        let mut r = Run::with_judge(&format!("signals-report-{name}"), at_start.clone());
-        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
-        r.table = "builtin";
-        commit_measure_pack(&r, script, base_product);
-        let pack = r.repo.join("tools/sample-pack/pack.json");
-        let text = std::fs::read_to_string(&pack).unwrap().replace(
-            r#""timeoutSeconds": 60"#,
-            &format!(r#""timeoutSeconds": 60, "mode": "report", "at": "{at}""#),
-        );
-        std::fs::write(&pack, text).unwrap();
-        r.commit_all();
-        let (id, mut done) = start_measure_run(&r);
+    // Call `done` from the packet `done` until the run finishes, or until it is at `measure`
+    // when `until_measure` holds. No packet asks a measure question.
+    let drive = |r: &Run,
+                 name: &str,
+                 id: &str,
+                 head_product: &str,
+                 mut done: Value,
+                 until_measure: bool| {
         for _ in 0..24 {
+            if until_measure && done["step"] == "measure" {
+                break;
+            }
             match done["step"].as_str() {
-                Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
-                Some("build" | "minimal") => write_head(&r, head_product),
+                Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, id),
+                Some("build" | "minimal") => write_head(r, head_product),
                 Some("review") => {
                     for path in done["mayWrite"].as_array().into_iter().flatten() {
                         let path = path.as_str().unwrap();
@@ -2454,6 +2476,58 @@ fn a_report_only_practice_never_refuses_or_asks_and_its_statement_says_so() {
             }
             done = r.call(&["done"]);
         }
+        done
+    };
+    for (name, at, base_product, head_product, script, result) in rows {
+        let label = format!("signals-report-{name}");
+        let setup = || {
+            let mut r = Run::with_judge(&label, docs_answers(0).remove(0));
+            r.judge = std::cell::RefCell::new(HarnessJudge::answering(docs_answers(1)));
+            r.table = "builtin";
+            commit_measure_pack(&r, ROW_SCRIPT, base_product);
+            let pack = r.repo.join("tools/sample-pack/pack.json");
+            let text = std::fs::read_to_string(&pack).unwrap().replace(
+                r#""timeoutSeconds": 60"#,
+                &format!(r#""timeoutSeconds": 60, "mode": "report", "at": "{at}""#),
+            );
+            std::fs::write(&pack, text).unwrap();
+            r.commit_all();
+            r
+        };
+        let row_script = |r: &mut Run| {
+            let row = r.repo.join(".git/measure-row.sh");
+            std::fs::write(&row, script).unwrap();
+            r.env.push((
+                "ADLC_TEST_MEASURE_SCRIPT",
+                row.to_str().unwrap().replace('\\', "/"),
+            ));
+        };
+        let (r, id, done) = if *at == "after-review" {
+            // Rows with the same products copy one run at its `measure` packet: only `measure`
+            // runs the row's own script.
+            let template = format!(
+                "report-at-measure-{}-{}",
+                base_product.trim(),
+                head_product.trim()
+            );
+            let (mut r, note) =
+                Run::prepared(&template, &label, "builtin", docs_answers(1), || {
+                    let r = setup();
+                    let (id, done) = start_measure_run(&r);
+                    let done = drive(&r, name, &id, head_product, done, true);
+                    assert_eq!(done["step"], "measure", "{name}: {done}");
+                    (r, json!({"id": id, "done": done}))
+                });
+            row_script(&mut r);
+            let id = note["id"].as_str().unwrap().to_owned();
+            (r, id, note["done"].clone())
+        } else {
+            let mut r = setup();
+            row_script(&mut r);
+            let (id, done) = start_measure_run(&r);
+            (r, id, done)
+        };
+        let done = drive(&r, name, &id, head_product, done, false);
         assert!(
             done["step"].is_null(),
             "{name}: the run did not finish: {done}"
@@ -2851,6 +2925,16 @@ fn plan_run(label: &str) -> Run {
     r
 }
 
+/// A run of [`plan_run`] after `start`, and the packet of `start`. The test binary builds it
+/// once, into a template; each call copies it.
+fn plan_started(label: &str) -> (Run, Value) {
+    Run::prepared("plan-started", label, "builtin", docs_answers(2), || {
+        let r = plan_run(label);
+        let p = r.call(&["start", "Edit docs/product.txt"]);
+        (r, p)
+    })
+}
+
 /// The signal judge answers of a documentation run: one at `start`, then `done` of them, one
 /// for each later judgment of the diff.
 fn docs_answers(done: usize) -> Vec<Value> {
@@ -2934,8 +3018,7 @@ fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measur
     ];
     // A step gives up after three refusals, so each row has a run of its own.
     for (index, (name, section, records, part)) in rows.into_iter().enumerate() {
-        let r = plan_run(&format!("signals-plan-records-{index}"));
-        let p = r.call(&["start", "Edit docs/product.txt"]);
+        let (r, p) = plan_started(&format!("signals-plan-records-{index}"));
         assert_eq!(p["step"], "plan", "{name}: {p}");
         let id = p["run"].as_str().unwrap().to_owned();
         write_plan_with(&r, &id, section, records.as_deref());
@@ -2959,8 +3042,7 @@ fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measur
             );
         }
     }
-    let r = plan_run("signals-plan-records");
-    let p = r.call(&["start", "Edit docs/product.txt"]);
+    let (r, p) = plan_started("signals-plan-records");
     assert_eq!(p["step"], "plan", "{p}");
     let id = p["run"].as_str().unwrap().to_owned();
     let saved = r.saved(&id);
@@ -8616,63 +8698,75 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
             After::NoTestFirst,
         ),
     ] {
-        let mut r = Run::new(label);
-        r.key.clear();
-        r.table = "builtin";
-        r.configure_test_command();
-        for (path, body) in base {
-            std::fs::write(r.repo.join(path), body).unwrap();
-        }
-        r.commit_all();
-        let start = signing_fixture::git(&r.repo, &["rev-parse", "HEAD"]);
-        let start = start.trim();
-        if after == After::NoTestFirst {
-            // A local ref of origin's default branch: the statements bind the change to it, as
-            // the gate checks them.
-            signing_fixture::git(
-                &r.repo,
-                &["update-ref", "refs/remotes/origin/master", start],
-            );
-        }
-        let started = r.call(&["start", "Improve the list"]);
-        let id = started["run"].as_str().unwrap().to_string();
-        let id_folder = adlc_evidence::run_folder::name(&id, None);
-        support::planning::write_plan(&r.repo, &id);
-        std::fs::write(
-            r.repo.join(format!(".adlc/changes/{id_folder}/spec.md")),
-            support::planning::SPEC.replace("cargo test", "git --version"),
-        )
-        .unwrap();
-        let (ticket_path, mut ticket) = ticket_at(&r, &id);
-        ticket["signals"] = json!([]);
-        ticket["retractions"] = json!([
-            {"id": "behavior-change", "reason": "Only tests for code that exists change."},
-            {"id": "unclear-request", "reason": "The spec names one outcome."},
-            {"id": "outside-dependency", "reason": "The change reads only local files."}
-        ]);
-        std::fs::write(&ticket_path, ticket.to_string()).unwrap();
-        let approval = r.call(&["done"]);
-        assert_eq!(approval["step"], "plan-approval", "{label}: {approval}");
-        assert!(
-            approval.to_string().contains("Retracted signals"),
-            "{label}"
-        );
-        let saved = r.saved(&id);
-        assert!(ids(&saved).is_empty(), "{label}: {saved}");
-        for step in ["premortem", "test-first", "mutation"] {
+        // The rows with no base files copy one run at `build`: they differ only in the build's
+        // commit. The test binary builds that run once, into a template.
+        let at_build = || {
+            let mut r = Run::new(label);
+            r.key.clear();
+            r.table = "builtin";
+            r.configure_test_command();
+            for (path, body) in base {
+                std::fs::write(r.repo.join(path), body).unwrap();
+            }
+            r.commit_all();
+            let start = signing_fixture::git(&r.repo, &["rev-parse", "HEAD"]);
+            let start = start.trim();
+            if after == After::NoTestFirst {
+                // A local ref of origin's default branch: the statements bind the change to it, as
+                // the gate checks them.
+                signing_fixture::git(
+                    &r.repo,
+                    &["update-ref", "refs/remotes/origin/master", start],
+                );
+            }
+            let started = r.call(&["start", "Improve the list"]);
+            let id = started["run"].as_str().unwrap().to_string();
+            let id_folder = adlc_evidence::run_folder::name(&id, None);
+            support::planning::write_plan(&r.repo, &id);
+            std::fs::write(
+                r.repo.join(format!(".adlc/changes/{id_folder}/spec.md")),
+                support::planning::SPEC.replace("cargo test", "git --version"),
+            )
+            .unwrap();
+            let (ticket_path, mut ticket) = ticket_at(&r, &id);
+            ticket["signals"] = json!([]);
+            ticket["retractions"] = json!([
+                {"id": "behavior-change", "reason": "Only tests for code that exists change."},
+                {"id": "unclear-request", "reason": "The spec names one outcome."},
+                {"id": "outside-dependency", "reason": "The change reads only local files."}
+            ]);
+            std::fs::write(&ticket_path, ticket.to_string()).unwrap();
+            let approval = r.call(&["done"]);
+            assert_eq!(approval["step"], "plan-approval", "{label}: {approval}");
             assert!(
-                !saved["steps"].as_array().unwrap().contains(&json!(step)),
-                "{label}: {saved}"
+                approval.to_string().contains("Retracted signals"),
+                "{label}"
             );
-        }
-        assert_eq!(ticket_at(&r, &id).1["tests"]["required"], false, "{label}");
-        r.call(&[
-            "answer",
-            approval["questions"][0]["id"].as_str().unwrap(),
-            "approve",
-        ]);
-        let build = r.call(&["done"]);
-        assert_eq!(build["step"], "build", "{label}: {build}");
+            let saved = r.saved(&id);
+            assert!(ids(&saved).is_empty(), "{label}: {saved}");
+            for step in ["premortem", "test-first", "mutation"] {
+                assert!(
+                    !saved["steps"].as_array().unwrap().contains(&json!(step)),
+                    "{label}: {saved}"
+                );
+            }
+            assert_eq!(ticket_at(&r, &id).1["tests"]["required"], false, "{label}");
+            r.call(&[
+                "answer",
+                approval["questions"][0]["id"].as_str().unwrap(),
+                "approve",
+            ]);
+            let build = r.call(&["done"]);
+            assert_eq!(build["step"], "build", "{label}: {build}");
+            (r, json!({"id": id, "start": start}))
+        };
+        let (r, note) = if base.is_empty() {
+            Run::prepared("retract-at-build", label, "builtin", vec![], at_build)
+        } else {
+            at_build()
+        };
+        let id = note["id"].as_str().unwrap().to_owned();
+        let start = note["start"].as_str().unwrap();
         for (path, body) in commit {
             let file = r.repo.join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
