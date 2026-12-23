@@ -63,6 +63,11 @@ Commit the file before you start a run.
   or trust roots. A schema or a protected file that a test needs is not test data: the builder adds it at `build`.
   The run reads the list from the base branch only.
   [The contract](contract.md#test-data-files) has the exact rule.
+- `test.files` is optional. It lists globs of the repository's own test files that no language pack names, such as
+  `"files": ["**/*_test.ts"]`. `test-first` may write them, and they count as tests everywhere: at `test-first`, at
+  `build`, in mutation and in the plan check. A glob ends with an extension that a pack owns and names a test word,
+  so `**/*.ts` is refused. The run reads the list from the base branch only.
+  [The contract](contract.md#repository-test-files) has the exact rule.
 - `test.budgetSeconds` is optional. It is the time limit, in seconds, that the commands of one step check share,
   such as `build`. The value is a whole number from 300 to 3600. The default is 1500.
   The run reads it from the base branch only, so a change cannot raise its own limit.
@@ -82,6 +87,9 @@ Commit the file before you start a run.
   - When the change touches only Rust files, the core runs the changed packages and the tested packages that depend
     on them. These are the tests of the configured commands that link the change, run a program built from it, or name a
     changed file by its path.
+  - When the change touches TypeScript files, the core runs the tests that Vitest or Jest relates to them.
+  - When the change touches Python files of a `uv` workspace, the core runs pytest without the members that the
+    change cannot reach. When the change reaches every member, the whole command runs.
   - Otherwise an agent reads the change and returns a plan of test commands, each with a reason. This asks you
     nothing and spends no try.
   - `build` never falls back to the whole test suite. A failed selected test is a real failure, with no rerun.
@@ -93,7 +101,7 @@ Commit the file before you start a run.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 
-An open run picks up a change to these settings on the base branch, apart from `test.dataFiles`. Merge the change and
+An open run picks up a change to these settings on the base branch, apart from `test.dataFiles` and `test.files`. Merge the change and
 fetch, and the run's next check uses it, with no question and no new approval. Its reply says so.
 [The contract](contract.md#the-runs-config) has the exact rule.
 
@@ -204,7 +212,7 @@ tool setup and test runner forms then do not run, and mutation skips its files. 
 Declare the repository's own checks instead. For example:
 
 ```json
-{ "test": { "command": "deno test --allow-read" },
+{ "test": { "command": "deno test --allow-read", "files": ["**/*_test.ts", "**/*_test.tsx"] },
   "repositoryChecks": [
     { "name": "format", "kind": "format", "command": "deno fmt --check {files}", "paths": ["**/*.ts", "**/*.tsx"] },
     { "name": "lint", "kind": "lint", "command": "deno lint {files}", "paths": ["**/*.ts", "**/*.tsx"] },
@@ -213,7 +221,9 @@ Declare the repository's own checks instead. For example:
 
 - `adlc-next init` proposes format and lint checks from your CI workflows, as for any repository. It finds no test
   command in `deno.json`, so set `test.command` yourself.
-- `adlc-next doctor` and `init` print a `typescript: note:` line while the config has no format or lint check.
+- `test.files` names the Deno test files, such as `math_test.ts`. Without it, the core treats them as source.
+- `adlc-next doctor` and `init` print a `typescript: note:` line while the config has no format or lint check. The note
+  also names `test.files` while the config has no such globs.
 
 When a static check fails, the core runs it on the base branch too. When it fails there in the same way, the run
 asks you instead of the agent. The agent cannot fix a failure that the change did not cause. See

@@ -1425,21 +1425,22 @@ pub(crate) fn checked_plan(
             },
         );
         if has_outside {
-            let errors = plan
-                .spec
-                .check_outside_test_paths(|path| is_test(path) || data.covers(path));
+            let errors = plan.spec.check_outside_test_paths(|path| {
+                is_test(path) || data.covers(path) || data.is_test(path)
+            });
             if !errors.is_empty() {
                 return Err(problems(errors));
             }
         }
         if has_test_plan {
             let mut globs = test_file_globs();
-            for glob in data.globs() {
+            for glob in data.globs().iter().chain(data.test_globs()) {
                 globs.push_str(&format!(", `{glob}`"));
             }
-            let errors = plan
-                .spec
-                .check_test_plan_paths(|path| is_test(path) || data.covers(path), &globs);
+            let errors = plan.spec.check_test_plan_paths(
+                |path| is_test(path) || data.covers(path) || data.is_test(path),
+                &globs,
+            );
             if !errors.is_empty() {
                 return Err(problems(errors));
             }

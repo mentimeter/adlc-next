@@ -1,4 +1,6 @@
-//! Test data files: data that tests read, such as conformance vectors.
+//! Test data files: data that tests read, such as conformance vectors. The same config also
+//! names the repository's own test file globs in `test.files` (contract §6, "Repository test
+//! files").
 //!
 //! The repository config lists them in `test.dataFiles`. `test-first` may write them, they
 //! freeze with the tests, and the guard, mutation and the gate treat them as test files
@@ -17,6 +19,8 @@ use std::path::Path;
 
 /// The config key, for messages.
 pub const KEY: &str = "test.dataFiles";
+/// The config key of the repository's own test file globs, for messages.
+pub const TESTS_KEY: &str = "test.files";
 /// The most globs that `test.dataFiles` may hold.
 pub const MAX_GLOBS: usize = 32;
 /// The longest glob, in bytes.
@@ -49,6 +53,9 @@ const REFUSED_NAMES: &[&str] = &[
 pub struct TestData {
     globs: Vec<String>,
     rules: adlc_signals::RepoRules,
+    /// The globs of `test.files`: test files of a language pack that its own `testFiles`
+    /// globs do not name, such as `**/*_test.ts`.
+    tests: Vec<String>,
 }
 
 impl TestData {
@@ -69,8 +76,12 @@ impl TestData {
                 "Fix .adlc/config.json, then call done.",
             )
         })?;
+        let tests = test_files(&value)?;
         let Some(list) = value.get("test").and_then(|test| test.get("dataFiles")) else {
-            return Ok(Self::none());
+            return Ok(Self {
+                tests,
+                ..Self::none()
+            });
         };
         let next = format!(
             "Set {KEY} to a list of at most {MAX_GLOBS} globs such as `conformance/vectors/**/*.jsonl`, then call done."
@@ -102,7 +113,11 @@ impl TestData {
         }
         let rules = adlc_signals::RepoRules::from_config_json(Some(text))
             .map_err(|e| error(e.message, "Fix .adlc/config.json, then call done."))?;
-        Ok(Self { globs, rules })
+        Ok(Self {
+            globs,
+            rules,
+            tests,
+        })
     }
 
     /// The test data of the config at the commit `base`. A base without the config gives
@@ -131,6 +146,27 @@ impl TestData {
         &self.globs
     }
 
+    /// The globs of `test.files`, as the config lists them.
+    pub fn test_globs(&self) -> &[String] {
+        &self.tests
+    }
+
+    /// Whether `path` is a test file by `test.files`: a glob matches it, and a language pack
+    /// owns it.
+    pub fn is_test(&self, path: &str) -> bool {
+        adlc_paths::glob::any_match(&self.tests, path) && packs().iter().any(|pack| pack.owns(path))
+    }
+
+    /// `packs` with the globs of `test.files` among the test files of each pack that owns the
+    /// files they name. Without such globs, `packs` as they are.
+    pub fn with_tests<'a>(&self, packs: &'a [Pack]) -> std::borrow::Cow<'a, [Pack]> {
+        if self.tests.is_empty() {
+            std::borrow::Cow::Borrowed(packs)
+        } else {
+            std::borrow::Cow::Owned(crate::manifest::with_test_files(packs, &self.tests))
+        }
+    }
+
     /// Whether a glob matches `path`, whether or not the path is allowed.
     pub fn matches(&self, path: &str) -> bool {
         adlc_paths::glob::any_match(&self.globs, path)
@@ -152,6 +188,93 @@ impl TestData {
             .filter_map(|path| refused(path, &self.rules).map(|reason| (path, reason)))
             .collect()
     }
+}
+
+/// The most globs that `test.files` may hold.
+pub const MAX_TEST_GLOBS: usize = 16;
+
+/// Reads and checks `test.files` of the config `value`. A missing key gives no globs.
+fn test_files(value: &Value) -> Result<Vec<String>, PackError> {
+    let Some(list) = value.get("test").and_then(|test| test.get("files")) else {
+        return Ok(Vec::new());
+    };
+    let next = format!(
+        "Set {TESTS_KEY} to a list of at most {MAX_TEST_GLOBS} globs such as `**/*_test.ts`, then call done."
+    );
+    let list = list
+        .as_array()
+        .ok_or_else(|| error(format!("{TESTS_KEY} must be a list of globs."), &next))?;
+    if list.len() > MAX_TEST_GLOBS {
+        return Err(error(
+            format!(
+                "{TESTS_KEY} holds {} globs; the limit is {MAX_TEST_GLOBS}.",
+                list.len()
+            ),
+            &next,
+        ));
+    }
+    let mut globs = Vec::new();
+    for (index, glob) in list.iter().enumerate() {
+        let glob = glob
+            .as_str()
+            .ok_or_else(|| error(format!("{TESTS_KEY}[{index}] must be a string."), &next))?;
+        check_test_glob(glob).map_err(|reason| {
+            error(
+                format!("{TESTS_KEY}[{index}] `{glob}` {reason}"),
+                "Write each glob as a file name with a test word and the extension of a language pack, such as `**/*_test.ts`, then call done.",
+            )
+        })?;
+        globs.push(glob.to_owned());
+    }
+    Ok(globs)
+}
+
+/// Checks one `test.files` glob. The error is the rest of a sentence that starts with the glob.
+pub fn check_test_glob(glob: &str) -> Result<(), String> {
+    if glob.is_empty() || glob.len() > MAX_GLOB_LEN {
+        return Err(format!("must hold 1 to {MAX_GLOB_LEN} bytes."));
+    }
+    if glob
+        .chars()
+        .any(|c| c.is_control() || c == '\\' || c == ':')
+    {
+        return Err("must use `/` separators and no control character, `\\` or `:`.".into());
+    }
+    let parts: Vec<&str> = glob.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == ".." || part.starts_with('.'))
+    {
+        return Err(
+            "must be a relative path with no empty part and no part that starts with `.`.".into(),
+        );
+    }
+    let name = parts[parts.len() - 1];
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return Err("must end with a file extension such as `*_test.ts`.".into());
+    };
+    if extension.is_empty()
+        || !extension
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return Err("must end with a literal file extension such as `*_test.ts`.".into());
+    }
+    // A name of only wildcards would make every source file of the pack a test.
+    if !stem.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return Err(
+            "must name a test word in the file name, such as `*_test.ts`, not only `*`.".into(),
+        );
+    }
+    if !packs()
+        .iter()
+        .any(|pack| pack.owns(&format!("x.{extension}")))
+    {
+        return Err(format!(
+            "ends with `.{extension}`, which no language pack owns."
+        ));
+    }
+    Ok(())
 }
 
 fn error(message: String, next: &str) -> PackError {
@@ -287,7 +410,7 @@ fn refused(path: &str, rules: &adlc_signals::RepoRules) -> Option<&'static str> 
     None
 }
 
-/// Whether `path` is a pack test file or covered test data.
+/// Whether `path` is a pack test file, a test file by `test.files`, or covered test data.
 pub fn is_test_or_data(packs: &[Pack], data: &TestData, path: &str) -> bool {
-    packs.iter().any(|pack| pack.is_test(path)) || data.covers(path)
+    packs.iter().any(|pack| pack.is_test(path)) || data.is_test(path) || data.covers(path)
 }

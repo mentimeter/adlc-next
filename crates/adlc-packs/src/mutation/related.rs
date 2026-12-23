@@ -165,6 +165,24 @@ fn form<'a, 'b>(
     })
 }
 
+/// The related form that `selected` runs directly for the pack that owns `file`, when that
+/// form makes `build`'s command by leaving out packages (contract §11.1, "Left-out packages").
+/// A prefix that runs the command in another folder gives none.
+pub(crate) fn leave_out_form<'a>(
+    packs: &'a [Pack],
+    selected: &str,
+    file: &str,
+) -> Option<&'a manifest::RelatedForm> {
+    let words = words(selected).ok()?;
+    let program = words.iter().position(|word| !word.assignment_ok)?;
+    let pack = packs.iter().find(|pack| pack.owns(file))?;
+    let (_, rule, bound, _) = form(pack, &words[program..])?;
+    (bound.is_none()
+        && rule.leave_out.is_some()
+        && rule.build.as_ref().is_some_and(|build| build.leave_out))
+    .then_some(rule)
+}
+
 /// A package name that is safe as one word: ASCII letters, digits, `-` and `_`, not starting
 /// with `-`.
 fn plain_name(value: &str) -> bool {
@@ -492,7 +510,11 @@ fn plan_subject(
     // A leaveOut form names no file in its command, so it has no file word and no build form.
     let by_file = placeholder == "{file}" && rule.leave_out.is_none();
     Ok(Planned {
-        build: rule.build.clone().filter(|_| by_file),
+        // A build form with leaveOut makes its command from the selected one, not per file.
+        build: rule
+            .build
+            .clone()
+            .filter(|build| by_file && !build.leave_out),
         file_word: if by_file {
             Some(literal(&value).ok_or(UNSAFE_WORD)?)
         } else {
@@ -653,19 +675,24 @@ fn script_plan(
             command.push_str(&literal(word).ok_or(UNSAFE_WORD)?);
         }
         // The build form follows the same words, so it must start as the form's arguments do.
-        let build = rule.build.as_ref().and_then(|build| {
-            Some(manifest::RelatedBuild {
-                // The script's own options already stand, so the form does not repeat them.
-                args: build
-                    .args
-                    .strip_prefix(&rule.ends_with[1..])?
-                    .iter()
-                    .filter(|word| !options.contains(word))
-                    .cloned()
-                    .collect(),
-                build_files: build.build_files.clone(),
-            })
-        });
+        let build = rule
+            .build
+            .as_ref()
+            .filter(|build| !build.leave_out)
+            .and_then(|build| {
+                Some(manifest::RelatedBuild {
+                    // The script's own options already stand, so the form does not repeat them.
+                    args: build
+                        .args
+                        .strip_prefix(&rule.ends_with[1..])?
+                        .iter()
+                        .filter(|word| !options.contains(word))
+                        .cloned()
+                        .collect(),
+                    build_files: build.build_files.clone(),
+                    leave_out: false,
+                })
+            });
         return Ok(Planned {
             build,
             file_word: Some(literal(&value).ok_or(UNSAFE_WORD)?),

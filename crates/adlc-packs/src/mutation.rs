@@ -188,6 +188,7 @@ pub(crate) mod carry;
 pub(crate) mod coverage;
 pub use coverage::{Tools as CoverageTools, tools as coverage_tools};
 pub(crate) mod incremental;
+pub(crate) mod kept_related;
 pub(crate) mod kept_switch;
 pub(crate) mod leave_out;
 pub mod lint_worker;
@@ -3284,7 +3285,10 @@ fn check_inner(
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
     builtin: bool,
 ) -> Result<Checked, PackError> {
-    check_inner_mode(ctx, packs, read, builtin, &Mode::On, false)
+    // The repository's own test file globs make more files tests (contract §6, "Repository
+    // test files").
+    let packs = crate::test_data::TestData::of_run(ctx.top, ctx.run_dir).with_tests(packs);
+    check_inner_mode(ctx, &packs, read, builtin, &Mode::On, false)
 }
 
 fn check_inner_mode(
@@ -4061,6 +4065,71 @@ fn mutation_checked(
             },
             verify_related,
         )?;
+        // A part of a kept related selection that a build form made gives each of its files
+        // the related plan of the configured command it came from (contract, "Mutation:
+        // related tests", "A kept command of a build form").
+        if let Some(kept) = &selection {
+            let files = before["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|file| file["path"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
+            let candidates = kept_related::candidates(ctx, &files)?;
+            let mut sources: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+            for mutant in generated.mutants.iter().filter(|m| m.outcome == "pending") {
+                if prepared.related.contains_key(&mutant.file) {
+                    continue;
+                }
+                if let Some(source) = kept.commands.iter().find_map(|part| {
+                    kept_related::source(
+                        ctx.top,
+                        &base,
+                        packs,
+                        &part.command,
+                        &candidates,
+                        &mutant.file,
+                    )
+                }) {
+                    sources.entry(source).or_default().insert(&mutant.file);
+                }
+            }
+            for (source, files) in sources {
+                let mutants = generated
+                    .mutants
+                    .iter()
+                    .filter(|m| files.contains(m.file.as_str()))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let (mut found, _) = related::prepare_plans(
+                    ctx.top,
+                    Some(&base),
+                    packs,
+                    source,
+                    &mutants,
+                    ctx.deadline,
+                    related::Baselines {
+                        key: &key,
+                        records: &mut related_baselines,
+                    },
+                    verify_related,
+                )?;
+                // Only a file whose related baseline passed leaves the kept command.
+                for (file, related) in found.related {
+                    if let Some(plan) = found.plans.remove(&file) {
+                        if let Some(coverage) = found.coverage.remove(&file) {
+                            prepared.coverage.insert(file.clone(), coverage);
+                        }
+                        if let Some(switch) = found.switch.remove(&file) {
+                            prepared.switch.insert(file.clone(), switch);
+                        }
+                        prepared.plans.insert(file.clone(), plan);
+                        prepared.related.insert(file, related);
+                        related_unavailable = None;
+                    }
+                }
+            }
+        }
         // A kept related selection matches no related form. Its parts can still give the
         // files of their package a switched build (contract, "Mutation: switched build").
         if selection.is_some() {

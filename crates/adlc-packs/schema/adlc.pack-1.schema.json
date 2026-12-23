@@ -185,9 +185,10 @@
               "build": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["args"],
+                "oneOf": [{ "required": ["args"] }, { "required": ["leaveOut"] }],
                 "properties": {
                   "args": { "$ref": "#/$defs/words" },
+                  "leaveOut": { "const": true },
                   "buildFiles": { "$ref": "#/$defs/words" }
                 }
               },

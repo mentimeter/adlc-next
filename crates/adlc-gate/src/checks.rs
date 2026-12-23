@@ -749,7 +749,9 @@ pub(crate) fn check(
     };
     signals.merge(planned.iter().map(|(_, signal)| signal.clone()));
     // Test data of the base config freezes and grows as a test does (contract §6).
-    let is_test = |path: &str| is_test(path) || policy.test_data.covers(path);
+    let is_test = |path: &str| {
+        is_test(path) || policy.test_data.covers(path) || policy.test_data.is_test(path)
+    };
     let recorded = ticket["signals"]
         .as_array()
         .into_iter()
@@ -3798,7 +3800,9 @@ fn test_first_tests(
         .iter()
         .filter(|f| step == "base-proof" || f.status != Status::Deleted)
         .filter(|f| {
-            globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)) || data.covers(&f.path)
+            globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path))
+                || data.covers(&f.path)
+                || data.is_test(&f.path)
         })
         .map(|f| f.path.clone())
         .collect();
