@@ -18631,22 +18631,29 @@ Rules for kept answers:
 - These reads stay live, because their decision must see a ref that another process may move during the request:
   - the check that `HEAD` is still the run's branch commit, before a push;
   - the check that a fetched ref still names the object that `ls-remote` listed;
-  - the snapshots of a run's evidence refs that a failed `start` or `done` compares, to find and remove the refs that
-    it created.
+  - the two snapshots of a run's evidence refs that a failed `start` compares, to find and remove the refs that it
+    created ([`local_refs_live`](../crates/adlc-evidence/src/evidence.rs)). A git process that the request starts,
+    such as a stuck read, can create a ref without a ref change of the request's own.
 
-One process for the ref reads of a read phase:
+One process for the ref reads between check boundaries:
 
-- In one read phase, the ref reads of the hardened reader share one `git cat-file --batch-check` process for each
-  repository ([`batched_rev`](../crates/adlc-evidence/src/refs.rs)). The process starts at the first such read and
-  ends with the read phase. Git reads the ref again for each name, so a live read through it sees a ref that another
-  process moved.
-- A ref update through the request's ref writer (see "Trusted git for evidence writes") ends the read phase for the
-  kept answers, but the `cat-file --batch-check` process stays open. Its next read sees the update.
+- The ref reads of the hardened reader share one `git cat-file --batch-check` process for each repository
+  ([`batched_rev`](../crates/adlc-evidence/src/refs.rs)). The process starts at the first such read. It ends at the
+  next check boundary or at the end of the request, so a person's check never inherits it.
+- Git reads the ref again for each name. So a read through the process sees a ref that another process moved, and a
+  ref that the request itself changed.
+- A ref change by the request's thread ends the read phase for the kept answers, but the process stays open. This
+  holds for a git command that can change refs and for an update through the request's ref writer (see "Trusted git
+  for evidence writes"). The next read through the process sees the change.
 - The process answers a name only with an object id. For any other answer, the reader runs `rev-parse --verify` as
   before. This keeps the answer for a missing ref, an unborn `HEAD` and a ref that names a missing object, because the
   process says `missing` for all three.
-- The live snapshot of a run's evidence refs reads all of its refs with one `git for-each-ref`. Each name takes the
-  first ref in git's lookup order, as `rev-parse --verify` does.
+- A snapshot of a run's evidence refs reads all of its refs with one `git for-each-ref`. Each name takes the first
+  ref in git's lookup order, as `rev-parse --verify` does.
+- The other snapshots of a run's evidence refs decide publication: whether a step changed the refs, and whether origin
+  has them. Such a snapshot lasts its read phase, as other kept answers do. So the snapshots between two ref changes of
+  the request share one `for-each-ref`. A ref change by the request's thread, a check boundary and the end of the
+  request read again ([`resolve_live_refs`](../crates/adlc-evidence/src/git.rs)).
 
 Limits:
 
@@ -24191,6 +24198,10 @@ What counts as a change:
   delete the file or its folder.
 - The core matches ignore file names case-insensitively. An untracked ignore file under any case is a change.
 - The core does not read ignore files inside ignored directories.
+- One `git ls-files --others` lists the untracked changes and the untracked ignore files
+  ([`untracked`](../crates/adlc-evidence/src/git.rs)). A command-line rule keeps each ignore file in the listing.
+  When a listed path is inside a folder named `.gitignore`, the core lists the two kinds apart instead, so such a
+  folder that git ignores stays hidden.
 - Submodule changes count, whatever the configured ignore settings.
 
 The core tests exercise this working-tree rule. The statement vectors check the stored bytes without a repository.
@@ -24889,7 +24900,8 @@ global config reaches the write.
 Limits:
 
 - A build runs project code that can write `.git/config`. So before a signed write, trusted git refuses these keys in
-  clone-local or worktree config, including included config files:
+  clone-local or worktree config, including included config files. The check uses the same read of the keys as the
+  write. Inside a request, that read lasts until the next check boundary, so a check reads the keys again:
   - `gpg.program` and `gpg.<format>.program`, when the value is a path.
   - `gpg.ssh.defaultKeyCommand`, with any value.
 - The error names the key and the next actions of clone-local config: move it to global config, optionally under

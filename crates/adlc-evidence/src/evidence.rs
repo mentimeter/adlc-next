@@ -631,11 +631,24 @@ pub fn mirror_clash(branch: &str) -> bool {
 pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Error> {
     let names = refs(ticket)?;
     let oids = git::resolve_live_refs(repo, &names)?;
-    Ok(names
+    Ok(found_refs(names, oids))
+}
+
+/// [`local_refs`] with a new read on every call, also inside a request. A failed `start`
+/// compares two such snapshots to find the refs that it created: a git process that the
+/// request started, such as a stuck read, can create a ref without a ref change of its own.
+pub fn local_refs_live(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Error> {
+    let names = refs(ticket)?;
+    let oids = git::read_live_refs(repo, &names)?;
+    Ok(found_refs(names, oids))
+}
+
+fn found_refs(names: Vec<String>, oids: Vec<Option<String>>) -> Vec<(String, String)> {
+    names
         .into_iter()
         .zip(oids)
         .filter_map(|(reference, oid)| Some((reference, oid?)))
-        .collect())
+        .collect()
 }
 
 /// Removes refs created since the snapshot, only while they still have the observed object ids.

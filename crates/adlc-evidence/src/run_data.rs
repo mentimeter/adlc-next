@@ -285,6 +285,31 @@ fn raw(repo: &Path, base: &str, head: &str, exclusions: &[String]) -> Result<Ent
     Ok(entries)
 }
 
+/// The entries of `git diff --raw -z --patch` at the start of `bytes`, and the bytes after
+/// them: the empty field before the patch, and the patch.
+fn raw_entries(bytes: &[u8]) -> Result<(Entries, &[u8]), Error> {
+    let mut entries = BTreeMap::new();
+    let mut rest = bytes;
+    while let Some(first) = rest.first() {
+        if *first != b':' {
+            break;
+        }
+        let mut fields = rest.splitn(3, |b| *b == 0);
+        let header = fields.next().ok_or_else(invalid)?;
+        let path = fields
+            .next()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(invalid)?;
+        if header.split(|b| *b == b' ').count() != 5
+            || entries.insert(path.to_vec(), header.to_vec()).is_some()
+        {
+            return Err(invalid());
+        }
+        rest = fields.next().ok_or_else(invalid)?;
+    }
+    Ok((entries, rest))
+}
+
 /// The single verified folder of `run` in `commit`: the one folder that `in_tree` finds, or
 /// the legacy run id folder when the tree has none (for commits that remove a legacy folder or
 /// predate its `ticket.json`, provided no foreign `ticket.json` sits there). Two or more folders
@@ -392,9 +417,6 @@ fn build_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Er
     };
     // With no exclusions, the check would repeat the same raw diff of the same
     // commits. The kept entries are then exactly that diff.
-    if !exclusions.is_empty() {
-        confirm(&raw(repo, &base, head, &exclusions)?, &kept)?;
-    }
     let mut args = vec![
         "-c",
         "core.quotePath=true",
@@ -420,7 +442,29 @@ fn build_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Er
         "--",
     ];
     args.extend(exclusions.iter().map(String::as_str));
-    git::run(repo, &args, &[])
+    if exclusions.is_empty() {
+        return git::run(repo, &args, &[]);
+    }
+    // One git process prints the raw entries that the exclusions keep, an empty field, and
+    // then the patch. The check sees what git removes, in the same output as the patch.
+    let mut both = args.clone();
+    let paths = both
+        .iter()
+        .position(|arg| *arg == "--")
+        .expect("pathspec start");
+    both.splice(paths..paths, ["--raw", "-z", "--no-abbrev", "--patch"]);
+    let bytes = git::run(repo, &both, &[])?;
+    let (after, rest) = raw_entries(&bytes)?;
+    confirm(&after, &kept)?;
+    match rest.split_first() {
+        None if after.is_empty() => Ok(Vec::new()),
+        Some((0, patch)) if !after.is_empty() => Ok(patch.to_vec()),
+        // Another shape: read the check and the patch apart.
+        _ => {
+            confirm(&raw(repo, &base, head, &exclusions)?, &kept)?;
+            git::run(repo, &args, &[])
+        }
+    }
 }
 
 #[cfg(test)]

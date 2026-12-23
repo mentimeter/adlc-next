@@ -1926,16 +1926,44 @@ fn record_inner(
             ),
         ));
     }
+    // Git printed `head` for a `^{commit}` resolution: later reads can reuse it.
+    let head = adlc_evidence::reuse_commit(&repo.top, &head, || Ok::<_, Refusal>(head.clone()))?;
     let origin = crate::publication::has_origin(repo)?;
     let base = match adlc_evidence::default_base(&repo.top).map_err(failure)? {
         adlc_evidence::DefaultBase::Found(reference) => {
             let reference = format!("{reference}^{{commit}}");
-            Some(match adlc_evidence::batched_rev(&repo.top, &reference) {
+            let commit = match adlc_evidence::batched_rev(&repo.top, &reference) {
                 Some(commit) => commit,
                 None => git(&repo.top, &["rev-parse", "--verify", &reference])?,
-            })
+            };
+            Some(adlc_evidence::reuse_commit(&repo.top, &commit, || {
+                Ok::<_, Refusal>(commit.clone())
+            })?)
         }
         _ => None,
+    };
+    // The subject's diff reads the same merge base, so it reuses this answer.
+    let merge_base = |base: &str| {
+        adlc_evidence::reuse_merge_base(&repo.top, base, &head, || {
+            let output = adlc_evidence::git_read_command(&repo.top)
+                .map_err(|error| Err(failure(error)))?
+                .env("GIT_NO_REPLACE_OBJECTS", "1")
+                .args(["merge-base", base, &head])
+                .output()
+                .map_err(|error| {
+                    Err(Refusal::new(
+                        "evidence",
+                        format!("Cannot run git: {error}."),
+                        "Fix the cause that the message names, then retry done.",
+                    ))
+                })?;
+            if !output.status.success() {
+                return Err(Ok(output));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout)
+                .trim_end()
+                .to_string())
+        })
     };
     if origin && base.is_none() {
         return Err(Refusal::new(
@@ -1945,23 +1973,17 @@ fn record_inner(
         ));
     }
     let base = if !origin {
-        base.filter(|base| git(&repo.top, &["merge-base", base, &head]).is_ok())
+        base.filter(|base| merge_base(base).is_ok())
     } else if let Some(base) = base {
-        let output = adlc_evidence::git_read_command(&repo.top)
-            .map_err(failure)?
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .args(["merge-base", &base, &head])
-            .output()
-            .map_err(|error| {
-                Refusal::new(
-                    "evidence",
-                    format!("Cannot run git: {error}."),
-                    "Fix the cause that the message names, then retry done.",
-                )
-            })?;
-        if output.status.success() {
-            Some(base)
-        } else if output.status.code() == Some(1) {
+        let output = match merge_base(&base) {
+            Ok(_) => None,
+            Err(Err(refusal)) => return Err(refusal),
+            Err(Ok(output)) => Some(output),
+        };
+        if output
+            .as_ref()
+            .is_some_and(|output| output.status.code() == Some(1))
+        {
             let shallow = git(&repo.top, &["rev-parse", "--is-shallow-repository"])?;
             let (message, next) = match shallow.as_str() {
                 "true" => (
@@ -1983,7 +2005,7 @@ fn record_inner(
                 }
             };
             return Err(Refusal::new("evidence", message, next));
-        } else {
+        } else if let Some(output) = output {
             return Err(Refusal::new(
                 "evidence",
                 format!(
@@ -1993,6 +2015,8 @@ fn record_inner(
                 ),
                 "Fix the git error above, then retry done.",
             ));
+        } else {
+            Some(base)
         }
     } else {
         None
