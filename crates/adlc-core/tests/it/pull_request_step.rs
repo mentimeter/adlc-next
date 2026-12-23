@@ -175,7 +175,8 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
     .unwrap();
     let kept = packet(&st);
     assert!(
-        kept.contains("gh pr edit 7") && kept.contains("Leave it as a draft"),
+        kept.contains("gh pr edit 7 --title \"…\" --body-file <body file>")
+            && kept.contains("Leave it as a draft"),
         "{kept}"
     );
     assert!(!kept.contains("gh pr ready"), "{kept}");
@@ -183,6 +184,10 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
     std::fs::remove_file(&path).unwrap();
     let before = packet(&st);
     assert!(before.contains("gh pr ready 7"), "{before}");
+    assert!(
+        before.contains("gh pr edit 7 --title \"…\" --body-file <body file>"),
+        "{before}"
+    );
     std::fs::write(&path, r#"{"pullRequest":{"draft":false}}"#).unwrap();
     assert_eq!(packet(&st), before);
     // The early draft before review is edited and marked ready the same way.

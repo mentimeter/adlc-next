@@ -9,6 +9,7 @@
     "schema": {"const": "adlc.ticket/1"},
     "id": {"type": "string", "pattern": "^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$"},
     "title": {"type": "string", "minLength": 1},
+    "pullRequestTitle": {"type": "string", "minLength": 1},
     "request": {
       "type": "object", "additionalProperties": false, "required": ["text", "source"],
       "properties": {

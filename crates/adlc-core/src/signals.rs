@@ -2115,6 +2115,7 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
     let mut ticket = json!({
         "id": st.run,
         "title": "<title>",
+        "pullRequestTitle": "<repo title format, else lowercase type(scope): summary>",
         "request": {"text": "<request text>", "source": {"kind": "text", "ref": null}},
         "scope": ["<path>"],
         "signals": [],

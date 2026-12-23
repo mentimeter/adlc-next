@@ -393,8 +393,9 @@ fn open(
         }
         (pull, true)
     } else {
-        let title =
-            planning::plan_title(&repo.top, &st.run).unwrap_or_else(|| "Plan review".into());
+        let title = planning::pull_request_title(&repo.top, &st.run)
+            .or_else(|| planning::plan_title(&repo.top, &st.run))
+            .unwrap_or_else(|| "Plan review".into());
         let pull = host.create_plan_draft(branch, &base, &title, &body)?;
         review.draft = Some(pull.clone());
         (pull, false)
