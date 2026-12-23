@@ -36,6 +36,7 @@ fn diff_of(v: &Value) -> Diff {
                 old_link: ["old", "both"].contains(&f["link"].as_str().unwrap_or("")),
                 new_link: ["new", "both"].contains(&f["link"].as_str().unwrap_or("")),
                 generated: f["generated"] == true,
+                same_bytes: false,
             })
             .collect(),
         base_links: v["baseLinks"]
@@ -538,6 +539,7 @@ pub fn steps_reply(v: &Value) -> Value {
                     old_link: false,
                     new_link: false,
                     generated: false,
+                    same_bytes: false,
                 })
                 .collect(),
             ..Default::default()

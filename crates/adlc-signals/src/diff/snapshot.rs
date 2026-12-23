@@ -179,6 +179,7 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
             old_link: false,
             new_link: false,
             generated: false,
+            same_bytes: false,
         });
     }
     Ok(Some(DiffSnapshot {

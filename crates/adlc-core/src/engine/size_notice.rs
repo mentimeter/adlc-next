@@ -143,6 +143,7 @@ fn why(signals: &adlc_signals::SignalSet, previous: &[String]) -> String {
             SignalId::TeamRuleChange => "a team rule change",
             SignalId::OwnershipChange => "an ownership change",
             SignalId::UnclearRequest => "an unclear request",
+            SignalId::OwnerDecision => "an owner decision",
             SignalId::Retroactive => "a retroactive change",
             SignalId::ExistingTestChange => "an existing test change",
             SignalId::OutsideDependency => "an outside dependency",

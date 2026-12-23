@@ -104,6 +104,7 @@ fn rule_signal_is_never_asked_or_dropped() {
                 old_link: false,
                 new_link: false,
                 generated: false,
+                same_bytes: false,
             },
             FileChange {
                 path: "copy.rs".into(),
@@ -116,6 +117,7 @@ fn rule_signal_is_never_asked_or_dropped() {
                 old_link: false,
                 new_link: false,
                 generated: false,
+                same_bytes: false,
             },
         ],
     };

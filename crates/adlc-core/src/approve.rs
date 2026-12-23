@@ -1718,6 +1718,7 @@ const EXPRESS_BLOCKERS: &[&str] = &[
     "instruction-change",
     "ownership-change",
     "unclear-request",
+    "owner-decision",
     "retroactive",
     "existing-test-change",
     "gate-policy-change",
@@ -1791,7 +1792,8 @@ fn leader_approvable(repo: &Repo, st: &state::RunState) -> Result<(), Refusal> {
             signals.push(signal.into());
         }
     }
-    let gates = approval_gates(&signals).ok_or_else(|| {
+    let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
+    let gates = approval_gates(&signals, &covered).ok_or_else(|| {
         crate::leader_answer::not_allowed("approve a plan whose signals cannot be read")
     })?;
     if !adlc_signals::gates::leader_may_approve(&gates) {
@@ -1894,13 +1896,31 @@ pub(crate) fn express_status(repo: &Repo, st: &state::RunState) -> Option<Value>
     None
 }
 
-/// The plan approval gates of a run. `None` when a signal is not known.
-pub(crate) fn approval_gates(signals: &[String]) -> Option<Vec<String>> {
+/// The plan approval gates of a run: those of its signals, and those of the sections of its
+/// covered plan. `None` when a signal is not known.
+pub(crate) fn approval_gates(signals: &[String], covered: &Covered) -> Option<Vec<String>> {
+    approval_gates_of(
+        signals,
+        covered.changed_tests.is_some(),
+        covered.outside_states.is_some(),
+    )
+}
+
+/// Like [`approval_gates`], for a plan that has the named sections.
+pub(crate) fn approval_gates_of(
+    signals: &[String],
+    changed_tests: bool,
+    outside_states: bool,
+) -> Option<Vec<String>> {
     let ids = signals
         .iter()
         .map(|signal| adlc_signals::SignalId::parse(signal))
         .collect::<Option<Vec<_>>>()?;
-    Some(adlc_signals::gates::approval_gates(&ids))
+    Some(adlc_signals::gates::approval_gates(
+        &ids,
+        changed_tests,
+        outside_states,
+    ))
 }
 
 /// The covered plan that the human gate policy may approve (contract §6). Every
@@ -1946,12 +1966,15 @@ pub(crate) fn github_approvable(
     if st.retroactive.is_none() {
         return Ok(None);
     }
-    let Some((covered, gates, _)) = approvable_plan(repo, st, table)? else {
+    let Some((covered, _, signals)) = approvable_plan(repo, st, table)? else {
         return Ok(None);
     };
+    // The retroactive approval compares the signal gates only, not the plan's section gates.
+    let gates = approval_gates_of(&signals, false, false);
     Ok(
-        (gates == [adlc_signals::gates::RETROACTIVE] && covered.retroactive.is_some())
-            .then_some(covered),
+        (gates.as_deref() == Some(&[adlc_signals::gates::RETROACTIVE.to_string()][..])
+            && covered.retroactive.is_some())
+        .then_some(covered),
     )
 }
 
@@ -1991,10 +2014,10 @@ fn approvable_plan(
             signals.push(signal.into());
         }
     }
-    let Some(gates) = approval_gates(&signals) else {
+    let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
+    let Some(gates) = approval_gates(&signals, &covered) else {
         return Ok(None);
     };
-    let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
     let settings = crate::settings::Settings::load()?;
     if settings.team_review(repo, st)?.team {
         return Ok(None);

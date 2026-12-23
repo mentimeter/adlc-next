@@ -470,6 +470,12 @@ fn bounded_ticket_scope(
             adlc_signals::manifests(top, base, diff)
         },
         |path| scope_tree_file(top, base, head, path),
+        |path| {
+            matches!(
+                scope_tree_mode(top, base, path),
+                Ok(Some(mode)) if matches!(mode.as_str(), "100644" | "100755")
+            )
+        },
     )
 }
 
@@ -563,7 +569,7 @@ fn bounded_history(
             else {
                 return false;
             };
-            let Ok(mut diff) = adlc_signals::diff_between(top, base, commit) else {
+            let Ok(mut diff) = adlc_signals::diff_between_renames(top, base, commit) else {
                 return false;
             };
             adlc_signals::mark_generated(top, base, &mut diff);
@@ -616,7 +622,7 @@ fn ceiling_history(
             else {
                 return false;
             };
-            let Ok(diff) = adlc_signals::diff_between(top, base, commit) else {
+            let Ok(diff) = adlc_signals::diff_between_renames(top, base, commit) else {
                 return false;
             };
             let paths = diff.files.iter().flat_map(|file| {
@@ -666,7 +672,7 @@ fn historical_deep(
             .digest
             .git_commit
             .as_str();
-        let mut diff = adlc_signals::diff_between(top, base, commit).ok()?;
+        let mut diff = adlc_signals::diff_between_renames(top, base, commit).ok()?;
         adlc_signals::mark_generated(top, base, &mut diff);
         let manifests = adlc_signals::manifests(top, base, &diff);
         let outcome = adlc_signals::diff_rules(&diff, &policy.rules);
@@ -866,16 +872,50 @@ pub(crate) fn check(
     let wide_test = |path: &str| packs.iter().any(|p| p.is_test(path));
     let diff_bounded =
         adlc_signals::steps::bounded_diff(diff, &policy.rules, &wide_test, manifests.as_ref());
-    let plan_ungated = git::file(top, head, &format!(".adlc/changes/{folder}/spec.md"))
+    // adlc-lint-ignore run-data-reference -- the gate reads the committed plan at the head
+    let covered = git::file(top, head, &format!(".adlc/changes/{folder}/spec.md"))
         .ok()
         .flatten()
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .and_then(|text| adlc_ticket::spec::parse(&text).ok())
-        .is_some_and(|spec| {
-            let covered = adlc_ticket::approval::covered_ticket(&spec, ticket);
-            covered.changed_tests.is_none() && covered.outside_states.is_none()
-        });
-    let bounded = plan_ungated
+        .map(|spec| adlc_ticket::approval::covered_ticket(&spec, ticket));
+    let plan_read = covered.is_some();
+    let practice_plan = git::file(top, head, &format!(".adlc/changes/{folder}/practices.json"))
+        .ok()
+        .flatten()
+        .is_some();
+    let (changed_tests, outside_states) = covered.as_ref().map_or((false, false), |covered| {
+        (
+            covered.changed_tests.is_some(),
+            covered.outside_states.is_some(),
+        )
+    });
+    // A light run holds `questions` and `plan-approval` only for a low-risk cause: an owner
+    // decision, `## Changed tests` or `## Outside states` (contract §5, "Run levels").
+    // `test-first` never belongs to a light run.
+    let owner_decision = signals.contains(SignalId::OwnerDecision);
+    let plan_asks = owner_decision || changed_tests || outside_states;
+    let light_forbids = |step: &str| match step {
+        "test-first" => true,
+        "questions" => !owner_decision,
+        "plan-approval" => !plan_asks,
+        _ => false,
+    };
+    let light_plan = plan_read
+        && !practice_plan
+        && !statements
+            .iter()
+            .any(|s| light_forbids(s.predicate.step.as_str()))
+        && !ticket["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(light_forbids)
+        && ticket["decisions"]
+            .as_array()
+            .is_some_and(|decisions| decisions.is_empty() || owner_decision);
+    let bounded = light_plan
         && diff_bounded
         && merge.as_ref().is_some_and(|base| {
             bounded_ticket_scope(top, base, head, ticket, &policy.rules, &wide_test)
@@ -883,21 +923,7 @@ pub(crate) fn check(
                     bounded_history(top, bases, &statements, policy, &wide_test)
                 })
         })
-        && adlc_signals::steps::bounded_signals(&signals)
-        && !statements
-            .iter()
-            .any(|s| matches!(s.predicate.step.as_str(), "plan-approval" | "test-first"))
-        && !ticket["steps"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|step| {
-                matches!(
-                    step.as_str(),
-                    Some("questions" | "plan-approval" | "test-first")
-                )
-            })
-        && ticket["decisions"].as_array().is_some_and(Vec::is_empty);
+        && adlc_signals::steps::bounded_signals(&signals);
     // A ceiling of the trusted base keeps a large change light when every changed path
     // matches it and no gated signal fired (contract §5, "Level ceilings").
     let ceiling_paths: Vec<&str> = diff
@@ -912,7 +938,7 @@ pub(crate) fn check(
             .rules
             .level_ceiling(ceiling_paths.iter().copied())
             .filter(|_| {
-                plan_ungated
+                light_plan
                     && !ceiling_paths.is_empty()
                     && adlc_signals::steps::ceiling_signals(&signals)
                     && policy
@@ -925,20 +951,6 @@ pub(crate) fn check(
                     && bases
                         .as_ref()
                         .is_some_and(|bases| ceiling_history(top, bases, &statements, policy))
-                    && !statements.iter().any(|s| {
-                        matches!(s.predicate.step.as_str(), "plan-approval" | "test-first")
-                    })
-                    && !ticket["steps"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|step| {
-                            matches!(
-                                step.as_str(),
-                                Some("questions" | "plan-approval" | "test-first")
-                            )
-                        })
-                    && ticket["decisions"].as_array().is_some_and(Vec::is_empty)
             })
     };
     // Under a ceiling, the level comes from the signals without `wide-change`.
@@ -948,13 +960,16 @@ pub(crate) fn check(
         signals.clone()
     };
     let bounded = bounded || ceiling.is_some();
-    let required = required_steps_for_size(
+    let mut required = required_steps_for_size(
         &level_signals,
         ticket,
         existing,
         bounded,
         recorded_size.as_deref(),
     )?;
+    if (changed_tests || outside_states) && !required.iter().any(|step| step == "plan-approval") {
+        required.push("plan-approval".into());
+    }
     let verification = match (&policy.signing.signer, &policy.signing.domain) {
         _ if eval => Verify::Unsigned,
         (Signer::Git, Some(domain)) => Verify::Host(host, domain),
@@ -979,7 +994,7 @@ pub(crate) fn check(
         }
     }
     let ids: Vec<SignalId> = signals.iter().map(|signal| signal.id).collect();
-    let approval_gates = adlc_signals::gates::approval_gates(&ids);
+    let approval_gates = adlc_signals::gates::approval_gates(&ids, changed_tests, outside_states);
     let mut violations = vec![];
     if size_present && recorded_size.is_none() {
         violations.push("The closing run-size evidence is missing, malformed or unreadable; publish the original closing statement and evidence.".into());
@@ -1120,7 +1135,7 @@ pub(crate) fn check(
         crate::github_approval::check(
             ticket,
             policy.human_gates.as_ref(),
-            &approval_gates,
+            &adlc_signals::gates::approval_gates(&ids, false, false),
             &changed,
             &clock.host(),
         )
@@ -1376,6 +1391,8 @@ pub(crate) fn check(
                 .skip(moved)
                 .rev()
                 .find(|(_, statement)| statement.predicate.step == "plan-approval");
+            // A person's approval before the build counts, also when a later signal raised a
+            // light plan to this size: the approval covers the same plan.
             let person = approval.is_some_and(|(index, statement)| {
                 statement.predicate.result == StepResult::Pass
                     && report
@@ -1391,14 +1408,6 @@ pub(crate) fn check(
                             && adlc_evidence::approver(top, &entries[index].0).is_ok_and(
                                 |approver| approver == Some(adlc_evidence::Approver::Github),
                             )))
-                    && (ticket["size"]
-                        .as_str()
-                        .and_then(adlc_ticket::canonical_size)
-                        != Some("light")
-                        || review_raised
-                        || statements[..index]
-                            .iter()
-                            .any(|s| s.predicate.step == "build"))
             });
             if !person {
                 violations.push("This size needs a person to approve the plan; obtain the approval and publish its certificate.".into());

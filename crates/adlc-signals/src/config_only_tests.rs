@@ -16,6 +16,7 @@ fn change(path: &str, status: Status) -> FileChange {
         old_link: false,
         new_link: false,
         generated: false,
+        same_bytes: false,
     }
 }
 

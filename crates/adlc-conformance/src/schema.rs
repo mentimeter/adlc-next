@@ -5465,6 +5465,7 @@ const SIGNAL_IDS: &[&str] = &[
     "team-rule-change",
     "ownership-change",
     "unclear-request",
+    "owner-decision",
     "retroactive",
     "existing-test-change",
     "outside-dependency",

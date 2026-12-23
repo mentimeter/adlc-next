@@ -1948,6 +1948,7 @@ mod tests {
             (SignalId::TeamRuleChange, true),
             (SignalId::OwnershipChange, false),
             (SignalId::UnclearRequest, true),
+            (SignalId::OwnerDecision, true),
             (SignalId::Retroactive, true),
             (SignalId::ExistingTestChange, true),
             (SignalId::OutsideDependency, true),
