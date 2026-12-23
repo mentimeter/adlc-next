@@ -1596,6 +1596,44 @@ fn advance_to_measure(r: &Run, id: &str, mut done: Value, at_build: &dyn Fn()) -
     panic!("the run did not reach measure: {done}; {}", r.saved(id));
 }
 
+/// The committed measurement script of [`measure_row_run`]. It runs the script that
+/// `ADLC_TEST_MEASURE_SCRIPT` names, on both sides.
+const ROW_SCRIPT: &str = ". \"$ADLC_TEST_MEASURE_SCRIPT\"\n";
+
+/// A run on the measure pack at its `measure` packet, and its id. The product is `base_product`
+/// at the base and `head_product` at the head, and the measurement runs `script`.
+///
+/// The committed script only runs `script` from a file outside the work tree. So the run up to
+/// `measure` is the same for each `script`: the test binary builds it once for each pair of
+/// products, into a template, and each call copies it and writes its own `script`.
+fn measure_row_run(
+    label: &str,
+    base_product: &str,
+    head_product: &str,
+    script: &str,
+) -> (Run, String) {
+    let name = format!(
+        "measure-row-{}-{}",
+        base_product.trim(),
+        head_product.trim()
+    );
+    let (mut r, note) = Run::prepared(&name, label, "builtin", docs_answers(1), || {
+        let mut r = Run::with_judge(label, docs_answers(0).remove(0));
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering(docs_answers(1)));
+        r.table = "builtin";
+        commit_measure_pack(&r, ROW_SCRIPT, base_product);
+        let id = run_to_measure(&r, head_product);
+        (r, json!(id))
+    });
+    let row = r.repo.join(".git/measure-row.sh");
+    std::fs::write(&row, script).unwrap();
+    r.env.push((
+        "ADLC_TEST_MEASURE_SCRIPT",
+        row.to_str().unwrap().replace('\\', "/"),
+    ));
+    (r, note.as_str().unwrap().to_owned())
+}
+
 fn measure_statements(r: &Run, id: &str) -> Vec<Value> {
     r.chain(id)
         .into_iter()
@@ -1663,18 +1701,12 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
         } else {
             script
         };
-        let at_start = json!({"verdicts": [
-            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
-            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
-        ]});
-        let at_done = json!({"verdicts": [
-            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
-        ]});
-        let mut r = Run::with_judge(&format!("signals-measure-{name}"), at_start.clone());
-        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
-        r.table = "builtin";
-        commit_measure_pack(&r, script, base_product);
-        let id = run_to_measure(&r, head_product);
+        let (r, id) = measure_row_run(
+            &format!("signals-measure-{name}"),
+            base_product,
+            head_product,
+            script,
+        );
         let saved = r.saved(&id);
         assert!(
             saved["steps"]
@@ -2551,45 +2583,46 @@ fn a_cheap_judgment_drops_targets_with_a_reason_and_doubt_keeps_them() {
         ("not-json", Some("Drop the stub.".to_owned()), false),
     ];
     for (name, answer, dropped) in rows {
-        let at_start = json!({"verdicts": [
-            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
-            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
-        ]});
-        let at_done = json!({"verdicts": [
-            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
-        ]});
-        let mut r = Run::with_judge(&format!("signals-judgment-{name}"), at_start.clone());
-        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
+        // Each row starts from the same started run; only the judge's reply differs. The
+        // judgment comes after `start`, so the test binary builds the started run once.
+        let label = format!("signals-judgment-{name}");
+        let (r, note) = Run::prepared("cheap-judgment", &label, "builtin", docs_answers(1), || {
+            let mut r = Run::with_judge(&label, docs_answers(0).remove(0));
+            r.judge = std::cell::RefCell::new(HarnessJudge::answering(docs_answers(1)));
+            r.table = "builtin";
+            commit_static_pack(
+                &r,
+                r#"grep -q good "$t""#,
+                "x\n",
+                r#"{"existing": {"maxNewFailed": 0}}"#,
+                "overlay",
+            );
+            // The base has a stub that fails the proof. Only a judgment can leave it out.
+            let pack = r.repo.join("tools/sample-pack");
+            let manifest = std::fs::read_to_string(pack.join("pack.json"))
+                .unwrap()
+                .replace(
+                    r#""run": ["{files}"]"#,
+                    r#""run": ["{files}"], "judge": "planner#needs-proof""#,
+                )
+                .replace(
+                    r#""existing": {"maxNewFailed": 0}"#,
+                    r#""head": {"minPassRate": 100}"#.replace('\\', "").as_str(),
+                )
+                .replace(r#""base": "overlay""#, r#""base": "none""#);
+            std::fs::write(pack.join("pack.json"), manifest).unwrap();
+            std::fs::write(
+                pack.join("planner.md"),
+                "# Sample\n\n## Needs proof\n\nDoes this changed file need the measurement? A stub does not.\n",
+            )
+            .unwrap();
+            r.commit_all();
+            let (id, done) = start_measure_run(&r);
+            (r, json!({"id": id, "done": done}))
+        });
         r.judge.borrow_mut().push_target_reply(answer);
-        r.table = "builtin";
-        commit_static_pack(
-            &r,
-            r#"grep -q good "$t""#,
-            "x\n",
-            r#"{"existing": {"maxNewFailed": 0}}"#,
-            "overlay",
-        );
-        // The base has a stub that fails the proof. Only a judgment can leave it out.
-        let pack = r.repo.join("tools/sample-pack");
-        let manifest = std::fs::read_to_string(pack.join("pack.json"))
-            .unwrap()
-            .replace(
-                r#""run": ["{files}"]"#,
-                r#""run": ["{files}"], "judge": "planner#needs-proof""#,
-            )
-            .replace(
-                r#""existing": {"maxNewFailed": 0}"#,
-                r#""head": {"minPassRate": 100}"#.replace('\\', "").as_str(),
-            )
-            .replace(r#""base": "overlay""#, r#""base": "none""#);
-        std::fs::write(pack.join("pack.json"), manifest).unwrap();
-        std::fs::write(
-            pack.join("planner.md"),
-            "# Sample\n\n## Needs proof\n\nDoes this changed file need the measurement? A stub does not.\n",
-        )
-        .unwrap();
-        r.commit_all();
-        let (id, mut done) = start_measure_run(&r);
+        let id = note["id"].as_str().unwrap().to_owned();
+        let mut done = note["done"].clone();
         let mut refused = None;
         for _ in 0..16 {
             match done["step"].as_str() {
@@ -3174,19 +3207,56 @@ done
 printf '%s]}' "$out" > "$ADLC_INVENTORY_OUT"
 "#;
 
-/// A run on the plan pack whose practice also has a registry folder and an inventory command.
-fn inventory_run(label: &str, script: &str) -> Run {
-    let r = plan_run(label);
-    let pack = r.repo.join("tools/sample-pack/pack.json");
-    let text = std::fs::read_to_string(&pack).unwrap().replace(
-        r#""files": {"paths": ["evals/**"]},"#,
-        r#""files": {"paths": ["evals/**"], "registries": ["evals/batches/**"],
+/// The committed inventory script of [`inventory_at_build`]. It runs the script that
+/// `ADLC_TEST_INVENTORY_SCRIPT` names, on both sides.
+const ROW_INVENTORY_SCRIPT: &str = ". \"$ADLC_TEST_INVENTORY_SCRIPT\"\n";
+
+/// A run on the plan pack whose practice also has a registry folder and an inventory command,
+/// at its `build` packet after [`plan_to_build`], and its id. `on_base` is a file of the run
+/// base. The inventory command runs `script`.
+///
+/// The core runs the inventory command at `done` of `build` and later, and the committed command
+/// only runs `script` from a file outside the work tree. So the run up to `build` is the same for
+/// each `script`: the test binary builds it once for each `on_base`, into a template, and each
+/// call copies it and writes its own `script`.
+fn inventory_at_build(label: &str, script: &str, on_base: Option<(&str, &str)>) -> (Run, String) {
+    let name = match on_base {
+        None => "inventory-at-build".to_owned(),
+        Some((path, text)) => {
+            use std::hash::{Hash, Hasher};
+            // The test binary's build time keys the template too, so this hash need not be
+            // stable across Rust versions.
+            let mut hasher = std::hash::DefaultHasher::new();
+            (path, text).hash(&mut hasher);
+            format!("inventory-at-build-{:016x}", hasher.finish())
+        }
+    };
+    let (mut r, note) = Run::prepared(&name, label, "builtin", docs_answers(2), || {
+        let r = plan_run(label);
+        let pack = r.repo.join("tools/sample-pack/pack.json");
+        let text = std::fs::read_to_string(&pack).unwrap().replace(
+            r#""files": {"paths": ["evals/**"]},"#,
+            r#""files": {"paths": ["evals/**"], "registries": ["evals/batches/**"],
                        "inventory": ["sh", "tools/inventory.sh"]},"#,
-    );
-    std::fs::write(&pack, text).unwrap();
-    std::fs::write(r.repo.join("tools/inventory.sh"), script).unwrap();
-    r.commit_all();
-    r
+        );
+        std::fs::write(&pack, text).unwrap();
+        std::fs::write(r.repo.join("tools/inventory.sh"), ROW_INVENTORY_SCRIPT).unwrap();
+        r.commit_all();
+        if let Some((path, text)) = on_base {
+            std::fs::create_dir_all(r.repo.join(path).parent().unwrap()).unwrap();
+            std::fs::write(r.repo.join(path), text).unwrap();
+            r.commit_all();
+        }
+        let id = plan_to_build(&r);
+        (r, json!(id))
+    });
+    let row = r.repo.join(".git/inventory-row.sh");
+    std::fs::write(&row, script).unwrap();
+    r.env.push((
+        "ADLC_TEST_INVENTORY_SCRIPT",
+        row.to_str().unwrap().replace('\\', "/"),
+    ));
+    (r, note.as_str().unwrap().to_owned())
 }
 
 /// Plan and approve a run on the plan pack, and stop at its `build` packet.
@@ -3337,16 +3407,7 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
                 EVIDENCE_SECTION,
                 &evidence_records(),
             ),
-            Some(script) => {
-                let r = inventory_run(&label, script);
-                if let Some((path, text)) = on_base {
-                    std::fs::create_dir_all(r.repo.join(path).parent().unwrap()).unwrap();
-                    std::fs::write(r.repo.join(path), text).unwrap();
-                    r.commit_all();
-                }
-                let id = plan_to_build(&r);
-                (r, id)
-            }
+            Some(script) => inventory_at_build(&label, script, on_base),
         };
         assert!(inventory.is_some() || on_base.is_none(), "{name}");
         planned_build(&r);
