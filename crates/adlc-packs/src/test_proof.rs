@@ -829,9 +829,8 @@ mod tests {
 
     #[test]
     fn a_result_line_only_in_the_kept_end_of_a_log_proves_nothing() {
-        let dir = std::env::temp_dir().join(format!("adlc-proof-log-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("test.log");
+        let scratch = adlc_conformance::fixture::Scratch::temp("proof-log");
+        let path = scratch.path.join("test.log");
         let mut text = "test early ... ok\n".to_string();
         text.push_str(&"x".repeat(crate::command::LOG_BYTES));
         text.push_str(&format!(
@@ -840,7 +839,6 @@ mod tests {
         ));
         std::fs::write(&path, text).unwrap();
         let log = Log::read(&path);
-        std::fs::remove_dir_all(&dir).unwrap();
         assert!(!log.whole);
         assert!(log.tests.contains_key("early"));
         assert!(!log.tests.contains_key("late"));

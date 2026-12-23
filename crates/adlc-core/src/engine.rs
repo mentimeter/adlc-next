@@ -5360,7 +5360,7 @@ mod tests {
     #[test]
     fn an_unchanged_repeat_of_a_deterministic_failure_runs_no_check() {
         let top = temp_repo("unchanged-repeat");
-        std::fs::write(top.join(".gitignore"), "archive/\nnode_modules/\n").unwrap();
+        std::fs::write(top.join(".gitignore"), "archive/\ntarget/\n").unwrap();
         crate::testutil::git(&top, &["add", ".gitignore"]).unwrap();
         crate::testutil::git(&top, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]).unwrap();
         // An untracked ignore file before `start` goes into the run's ignore baseline.
@@ -5420,10 +5420,10 @@ mod tests {
         for (name, runs_check, tries, handover) in rows {
             match name {
                 "cache-only" => {
-                    std::fs::create_dir_all(top.join("node_modules/pkg")).unwrap();
-                    std::fs::write(top.join("node_modules/pkg/index.js"), "synthetic\n").unwrap();
-                    std::fs::create_dir_all(top.join("archive/node_modules")).unwrap();
-                    std::fs::write(top.join("archive/node_modules/a.js"), "synthetic\n").unwrap();
+                    std::fs::create_dir_all(top.join("target/debug")).unwrap();
+                    std::fs::write(top.join("target/debug/app"), "synthetic\n").unwrap();
+                    std::fs::create_dir_all(top.join("archive/target")).unwrap();
+                    std::fs::write(top.join("archive/target/a.o"), "synthetic\n").unwrap();
                     std::fs::create_dir_all(top.join(".tool")).unwrap();
                     std::fs::write(top.join(".tool/.gitignore"), "*\n").unwrap();
                     std::fs::write(top.join(".tool/cache"), "synthetic\n").unwrap();

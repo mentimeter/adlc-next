@@ -92,7 +92,7 @@ fn without_task_prefix(line: &str) -> &str {
 
 /// The failed test that a Vitest failure header names: `FAIL  [project]  <file> > <suite> >
 /// <test>`, with an optional project as `[name]` or `|name|`. The name is `<file> > <suite> >
-/// <test>`. The file must be a test file of the TypeScript pack, so a line of another runner
+/// <test>`. The file must be a test file of the pack of Vitest, so a line of another runner
 /// names none (contract §6, "The failed tests of a step").
 pub(crate) fn vitest_name(line: &str) -> Option<&str> {
     let rest = without_task_prefix(line.trim_start())
@@ -109,11 +109,8 @@ pub(crate) fn vitest_name(line: &str) -> Option<&str> {
     };
     let name = rest.trim_end();
     let (file, _) = name.split_once(" > ")?;
-    let typescript = crate::manifest::builtin()
-        .ok()?
-        .iter()
-        .find(|pack| pack.id == "typescript")?;
-    typescript.is_test(file.trim()).then_some(name)
+    let pack = crate::test_targets::file_test_pack()?;
+    pack.is_test(file.trim()).then_some(name)
 }
 
 /// The failed tests that the Vitest summaries of `output` count: the sum of each

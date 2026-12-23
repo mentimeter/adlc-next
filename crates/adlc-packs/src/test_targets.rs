@@ -58,18 +58,23 @@ pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) 
     }
 }
 
+/// The built-in pack whose related tests take a file, the pack of Vitest and Jest.
+pub(crate) fn file_test_pack() -> Option<&'static crate::manifest::Pack> {
+    crate::manifest::builtin().ok()?.iter().find(|pack| {
+        pack.mutation
+            .related
+            .iter()
+            .any(|rule| rule.args.iter().any(|arg| arg == "{file}"))
+    })
+}
+
 /// `command` limited to the changed JS/TS test `files` when it runs Vitest (`vitest run`)
 /// or Jest (`jest`) directly or through a plain `package.json` script, or `None`.
 pub fn js_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
     if files.is_empty() {
         return None;
     }
-    let file_pack = crate::manifest::builtin().ok()?.iter().find(|pack| {
-        pack.mutation
-            .related
-            .iter()
-            .any(|rule| rule.args.iter().any(|arg| arg == "{file}"))
-    })?;
+    let file_pack = file_test_pack()?;
     if !files.iter().all(|file| is_js_test_file(file_pack, file)) {
         return None;
     }
@@ -166,10 +171,7 @@ pub fn turbo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
     if files.is_empty() {
         return None;
     }
-    let pack = crate::manifest::builtin()
-        .ok()?
-        .iter()
-        .find(|pack| pack.id == "typescript")?;
+    let pack = file_test_pack()?;
     if !files.iter().all(|file| is_js_test_file(pack, file)) {
         return None;
     }
@@ -258,10 +260,7 @@ fn sets_js_workers(word: &str) -> bool {
 /// test command"). A command or script that already sets a worker limit keeps its text. `None`
 /// for any other command, such as a task runner: it reruns as configured.
 pub fn js_fewer_workers(top: &Path, command: &str, workers: usize) -> Option<String> {
-    let pack = crate::manifest::builtin()
-        .ok()?
-        .iter()
-        .find(|pack| pack.id == "typescript")?;
+    let pack = file_test_pack()?;
     let limit = format!("--maxWorkers={workers}");
     let words = crate::command::words(command);
     let keeps = |runner: &[adlc_ticket::program::Word]| {
