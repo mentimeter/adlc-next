@@ -1566,10 +1566,15 @@ Rules for the request scan:
     blank line. When the line ends with `:`, a blank line before its list does not end the part;
   - in the other lines, each sentence that holds `out of scope`. A sentence ends at `.`, `!` or `?` before a space, or
     at the end of the line.
-- A CODEOWNERS mention alone raises no `ownership-change`. The request scan looks for a change word in the same
-  sentence. A configured trust-root path still raises its signal.
+- A path that a sentence only names is not an edit. A sentence without a change word raises no `trust-root-change`,
+  `instruction-change`, `team-rule-change`, `gate-policy-change` or `ownership-change` for the paths that it names.
+- A change word is one of the verbs in [`ownership.rs`](../crates/adlc-signals/src/rules/ownership.rs), such as `add`,
+  `edit`, `update` or `remove`, in any letter case. A word in a Markdown link target or in a URL is not a change word.
+- A word inside a path or a code span still counts as a change word, so such a sentence can still raise the signal.
+- `sensitive-code` needs no change word. A sentence that only names a sensitive-code path still raises it.
 - The judge still reads the whole request.
-- The diff check after the build still raises the signal when the build changes a path that the scan leaves out.
+- The diff check after the build still raises the signal when the build changes a path that the scan leaves out or
+  that a sentence only names. The scope scan raises it at `plan` when the plan's `scope` lists the path.
 
 Rules for every text scan, of the request and of the spec:
 
@@ -1582,6 +1587,9 @@ Rules for the spec scan:
 - Otherwise the scan leaves out the body of `## Out of scope`. A path that the spec names only there raises no
   signal. The diff check after the build still raises the signal when the build changes that file.
 - The scan uses only request path rules, without a judge. It ignores paths under `.adlc/changes/`.
+- The scan reads the covered text one sentence at a time, as the request scan does. A sentence ends at `.`, `!` or
+  `?` before a space, or at the end of the line. A sentence without a change word raises no `trust-root-change`,
+  `instruction-change`, `team-rule-change`, `gate-policy-change` or `ownership-change` ("Rules for the request scan").
 - Path matches record `from: request`.
 - The vectors in `conformance/vectors/signals/rules.jsonl` with `phase: "spec"` pin these rules.
 
@@ -1590,6 +1598,7 @@ Rules for the scope scan:
 - The scan runs the request path rules, without a judge, over the `scope` entries of `ticket.json`. So a plan that
   lists `AGENTS.md` raises `trust-root-change` at `plan`. The first plan approval then records it, and a build that
   edits that file is no late signal.
+- A `scope` entry is a planned edit, so it needs no change word.
 - The scan skips an entry that is empty, `.`, `./`, absolute, has a `..` part, or is under `.adlc/changes/`.
 - A **folder or glob entry** ends in `/`, names a folder in the working tree or in the run base, or holds a glob
   character (`*`, `?`, `[` or `{`). The scan expands it to the files that the run base tracks under it. A glob

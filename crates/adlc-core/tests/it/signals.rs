@@ -5093,7 +5093,7 @@ fn spec_paths_ignore_appendix_and_run_folder() {
         .replace("\n---\n", "\n--- \n")
         .replace(
             "Add a text writer.",
-            "Read `AGENTS.md`, `.adlc/config.json` and `auth/README.md`. No check: read only.",
+            "Edit `AGENTS.md`, `.adlc/config.json` and `auth/README.md`. No check: read only.",
         );
     std::fs::write(
         r.repo.join(format!(".adlc/changes/{id_folder}/spec.md")),
@@ -5157,7 +5157,7 @@ fn spec_paths_scan_all_text_when_the_spec_has_no_valid_boundary() {
         let spec = support::planning::SPEC
             .replace("\n---\n", divider)
             .replace("## Appendix", "## Unknown heading")
-            .replace("Add a text writer.", "Read `AGENTS.md`.");
+            .replace("Add a text writer.", "Edit `AGENTS.md`.");
         assert!(adlc_ticket::spec::parse(&spec).is_err());
         std::fs::write(
             r.repo.join(format!(".adlc/changes/{id_folder}/spec.md")),

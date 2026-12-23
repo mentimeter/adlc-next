@@ -1,7 +1,8 @@
 //! Prove that added CODEOWNERS lines cover only paths absent from the base.
 use super::*;
 
-/// A path mention alone is not a request to change the ownership file.
+/// A path mention alone is not a request to change the ownership file. A reference after
+/// `owner:` that names CODEOWNERS is not one either.
 pub(super) fn request_change(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     if let Some((before, reference)) = lower.split_once("owner:")
@@ -10,65 +11,96 @@ pub(super) fn request_change(text: &str) -> bool {
     {
         return false;
     }
-    text.split(|c: char| !c.is_alphabetic()).any(|word| {
-        matches!(
-            word.to_ascii_lowercase().as_str(),
-            "add"
-                | "adds"
-                | "adding"
-                | "change"
-                | "changes"
-                | "changing"
-                | "create"
-                | "creates"
-                | "creating"
-                | "delete"
-                | "deletes"
-                | "deleting"
-                | "edit"
-                | "edits"
-                | "editing"
-                | "modify"
-                | "modifies"
-                | "modifying"
-                | "remove"
-                | "removes"
-                | "removing"
-                | "replace"
-                | "replaces"
-                | "replacing"
-                | "update"
-                | "updates"
-                | "updating"
-                | "fix"
-                | "fixes"
-                | "fixing"
-                | "adjust"
-                | "adjusts"
-                | "adjusting"
-                | "alter"
-                | "alters"
-                | "altering"
-                | "amend"
-                | "amends"
-                | "amending"
-                | "append"
-                | "appends"
-                | "appending"
-                | "move"
-                | "moves"
-                | "moving"
-                | "rename"
-                | "renames"
-                | "renaming"
-                | "rewrite"
-                | "rewrites"
-                | "rewriting"
-                | "revise"
-                | "revises"
-                | "revising"
-        )
+    change_word(text)
+}
+
+/// Whether `text` holds a change word outside link targets and URLs (contract §5, "Rules for the
+/// request scan"). A link names a place, so the words of its target are not an action.
+pub(super) fn change_word(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        outside_links(word)
+            .split(|c: char| !c.is_alphabetic())
+            .any(is_change_word)
     })
+}
+
+fn is_change_word(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "add"
+            | "adds"
+            | "adding"
+            | "change"
+            | "changes"
+            | "changing"
+            | "create"
+            | "creates"
+            | "creating"
+            | "delete"
+            | "deletes"
+            | "deleting"
+            | "edit"
+            | "edits"
+            | "editing"
+            | "modify"
+            | "modifies"
+            | "modifying"
+            | "remove"
+            | "removes"
+            | "removing"
+            | "replace"
+            | "replaces"
+            | "replacing"
+            | "update"
+            | "updates"
+            | "updating"
+            | "fix"
+            | "fixes"
+            | "fixing"
+            | "adjust"
+            | "adjusts"
+            | "adjusting"
+            | "alter"
+            | "alters"
+            | "altering"
+            | "amend"
+            | "amends"
+            | "amending"
+            | "append"
+            | "appends"
+            | "appending"
+            | "move"
+            | "moves"
+            | "moving"
+            | "rename"
+            | "renames"
+            | "renaming"
+            | "rewrite"
+            | "rewrites"
+            | "rewriting"
+            | "revise"
+            | "revises"
+            | "revising"
+    )
+}
+
+/// The parts of a whitespace word outside a Markdown link target and a URL.
+fn outside_links(word: &str) -> String {
+    let mut pieces = word.split("](");
+    let mut kept = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        kept.push(' ');
+        kept.push_str(piece.split_once(')').map_or("", |(_, after)| after));
+    }
+    if let Some(at) = kept.find("://") {
+        let scheme = kept[..at]
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        kept.truncate(scheme);
+    }
+    kept
 }
 
 /// Unknown content, pattern syntax or base paths keep the ownership signal.
