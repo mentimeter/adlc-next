@@ -15,6 +15,13 @@
       "noChange": true,
       "question": "Scope",
       "specSection": null
+    },
+    {
+      "answer": "Drop the artifact line",
+      "by": "owner",
+      "id": "D3",
+      "question": "After the two-line message, the finished reply still adds other lines when they apply, such as unfixed review findings and a line about the pull request artifacts. Your example shows only the two lines. Should those other lines stay?",
+      "specSection": "Done when"
     }
   ],
   "id": "T-01MAJ6VA7MSGV0NS58FA4BN1JS",
