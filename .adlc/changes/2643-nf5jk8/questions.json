@@ -1,0 +1,23 @@
+[
+  {
+    "id": "D1",
+    "text": "Issue 2643 lists eight pull requests. Which must this run ship?",
+    "options": [
+      {
+        "label": "PR 0 only",
+        "effect": "This run adds the guard to the one test in crates/adlc-evidence/src/memo.rs. The other seven pull requests get their own runs."
+      },
+      {
+        "label": "PR 0 and PR 1",
+        "effect": "This run also changes the git config that test commands get in crates/adlc-packs, with a new setting and contract text. The run grows to a full change."
+      },
+      {
+        "label": "All eight pull requests",
+        "effect": "This run takes on the whole issue in one pull request, against the issue's rule of one change per pull request."
+      }
+    ],
+    "recommended": "PR 0 only",
+    "reason": "The request names PR 0 alone, and the issue keeps one change per pull request.",
+    "scopeOnly": true
+  }
+]

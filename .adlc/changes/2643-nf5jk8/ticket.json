@@ -1,0 +1,42 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [],
+  "id": "T-01MAJ4ZVFK4H45Z0F6D2NF5JK8",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2643",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "test(evidence): keep the global git config out of the config snapshot test",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2643"
+    },
+    "text": "Build PR 0 of https://github.com/mentimeter/adlc-next/issues/2643: test(evidence): keep the global git config out of the config snapshot test.\n\nUse daily balance as the builder model.\n\nThe plan for PR 0 is in the issue, section \"PR 0\". Summary:\n- In crates/adlc-evidence/src/memo.rs, test config_snapshots_last_until_the_next_check_boundary: add `if adlc_conformance::test_env::in_git_isolated_child() { return; }` at the start of the test function, as in crates/adlc-paths/tests/it/planning_commit.rs.\n- Keep every assertion unchanged. Do not make an assertion depend on the environment.\n- Done when: the test passes under cargo nextest, and under plain cargo test with a global git config that has an includeIf section (scratch HOME). The assertions stay as they are.\n- Pull request body: \"Part of #2643\"."
+  },
+  "scope": [
+    "crates/adlc-evidence/src/memo.rs"
+  ],
+  "signals": [],
+  "retractions": [
+    {
+      "id": "behavior-change",
+      "reason": "The guard does not skip the test. in_git_isolated_child reruns the same test body in a child process with the global git config hidden, and the parent passes only when the child passed. No product code changes."
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Keep the global git config out of the config snapshot test"
+}
