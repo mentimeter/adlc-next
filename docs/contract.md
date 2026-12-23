@@ -4241,8 +4241,7 @@ The pinning tests are `a_test_that_fails_the_same_way_on_the_base_records_a_fail
 #### Build failure: fix or continue
 
 When a build failure remains and reaches `handover-build` (on an unchanged repeat, a repeat after a retry, a builder's
-`--test-report`, tests that failed before the change, or exhausted tries after the automatic retry on a signal-driven
-run), the core does not leave the owner with only `retry` or `stop`
+`--test-report` or tests that failed before the change), the core does not leave the owner with only `retry` or `stop`
 ([`test_report.rs`](../crates/adlc-core/src/test_report.rs)).
 
 - **`fix` (explicit scope).** The handover names the explicit scope (the failing test names, their tracked files, or
@@ -4269,6 +4268,37 @@ run), the core does not leave the owner with only `retry` or `stop`
 The pinning test is `build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe_phases` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), and the `statements.build-failure-continued-*`
 vectors in [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin the statement.
+
+#### Build failure: the core goes on
+
+A failure at `build` that the agent cannot fix within its automatic rounds does not stop the run and asks the owner
+nothing. The core records the failure and goes on through the steps that are safe, so the owner gets a draft pull
+request with the failure at the top ([`engine.rs`](../crates/adlc-core/src/engine.rs)).
+
+The rule applies when all of these hold:
+
+- A counted refusal at `build` reaches a round limit (§7.2, "Rules for `done`: an unresolved end"). Only a cause that
+  gets automatic rounds counts. A handover that always waits for the owner still waits.
+- The run is signal-driven and has steps after `build`.
+- It is no eval run, and no human gate policy settles the handover.
+
+Then the core does what the owner's `continue` does ("Build failure: fix or continue"), with no question:
+
+- It checks that the checkout is clean, saves `built.json`, and records a `build` statement with result `fail` and one
+  `build-failure-continued` evidence entry. The summary says that the core chose to go on.
+- It logs `build-continued` with `by: "core"`, and opens the next step.
+- The refusal keeps the code and the message of the last check. Its next action tells the agent to show the owner one
+  message word for word, to wait for no reply, and to call `next`.
+- The message names the reached limit, says that the gate stays red and that the pull request stays a draft, and
+  names the move for a fix that reaches the default branch: `adlc-next move --run <id>`. It asks nothing.
+
+When the core cannot record the failure, such as on a checkout that is not clean, the run ends as "Rules for `done`:
+an unresolved end" says. Nothing gets weaker: `build` has no pass, the gate stays red (§10, "Continued build
+failures"), and `pull-request` keeps the pull request a draft.
+
+`a_build_failure_at_the_round_limit_goes_on_with_no_owner_question` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) pins the statement, the log event, the open
+step and the message.
 
 #### Static checks that failed on the base
 
@@ -17315,8 +17345,8 @@ recognized blocker (§6, "Mutation: continue after a blocker").
 - The rule applies when a counted refusal uses up the tries at a step after planning at a round limit. Only a cause
   that gets automatic rounds ends the run. Every handover in
   the list "These handovers always wait for the owner" above still waits for the owner. At `build` on a signal-driven
-  run with remaining safe phases, the core opens `handover-build` with `fix`, `continue`, `retry` and `stop` instead
-  of ending without a choice (§6, "Build failure: fix or continue").
+  run with remaining safe phases, the core goes on with the failure recorded instead of ending the run (§6, "Build
+  failure: the core goes on").
 - A human gate policy that settles `handover` gets its one retry first (§12, "Repository `humanGates`"). The run ends
   when the tries run out after that retry. An eval run keeps its `handover` policy (§7.5).
 - The core opens no question. It first writes `unresolved` to the run log, with `by: "core"`, `step`, `code`,

@@ -283,19 +283,15 @@ pub(crate) fn decorate_build_handover(
 }
 
 /// Builds a [`adlc_evidence::ContinuedFailure`] record for `build` when the owner chooses
-/// `continue` on `handover-build`.
+/// `continue` on `handover-build`, or when the core goes on at a round limit. `decider` names
+/// who chose it, such as "the owner": a leader's or the core's choice is never the owner's
+/// (contract §12, "Leader answers").
 pub(crate) fn build_continued_failure_record(
     repo: &Repo,
     st: &RunState,
     owner_reply: Option<&str>,
-    by: state::AnswerBy,
+    decider: &str,
 ) -> Result<adlc_evidence::ContinuedFailure, Refusal> {
-    // A leader's `continue` is never the owner's (contract §12, "Leader answers").
-    let decider = if by == state::AnswerBy::Leader {
-        "the leader chat"
-    } else {
-        "the owner"
-    };
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let subject = adlc_evidence::subject(&repo.top, "HEAD", None)
         .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
@@ -355,6 +351,30 @@ pub(crate) fn build_continued_failure_record(
         summary,
         owner_reply,
     })
+}
+
+/// The one message for the owner when the core carries a `build` failure through the remaining
+/// safe steps at a round limit (contract §6, "Build failure: the core goes on"). It asks
+/// nothing and names the move command for a fix that reaches the default branch.
+pub(crate) fn continued_message(
+    run: &str,
+    limit: Option<crate::stop_point::Limit>,
+    notice: Option<&str>,
+) -> String {
+    let mut text = String::from("Step `build` failed, and the agent could not fix it.");
+    if let Some(limit) = limit {
+        text.push(' ');
+        text.push_str(&crate::stop_point::limit_sentence(limit));
+    }
+    text.push_str(" So the core recorded `build` as failed and goes on through the remaining safe steps. No check passed: the gate stays red, and the pull request stays a draft with the failure at the top.");
+    if let Some(notice) = notice.map(str::trim).filter(|notice| !notice.is_empty()) {
+        text.push_str("\n\n");
+        text.push_str(notice);
+    }
+    text.push_str(&format!(
+        "\n\nWhen a fix for the failure is on the default branch, move the run onto it: run `adlc-next move --run {run}` in a terminal. The core asks you nothing now."
+    ));
+    text
 }
 
 /// The owner's question for the builder's report that a test outside the change fails. The
