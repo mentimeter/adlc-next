@@ -66,7 +66,8 @@ const appliesDiff = /\bpatch\b/;
 // the owner's review of this list.
 const allowedNetworkLines = [
   // actions/rust-setup: downloads the pinned cargo-nextest release. The next lines check its sha256.
-  `curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --output "$archive" ` +
+  `curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 ` +
+    `--retry 5 --retry-delay 5 --retry-all-errors --output "$archive" ` +
     `"https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-\${NEXTEST_VERSION}/\${archive}"`,
 ];
 const namesNetworkTool = /\b(?:gh|curl)\b/;
@@ -668,7 +669,8 @@ test("self-test: a privileged script may not fetch or check out pull request cod
   for (const line of allowedNetworkLines) checkPrivilegedAllowlists(run(`  ${line}\n`));
   checkPrivilegedAllowlists(run(`if [ -n "$archive" ]; then\n  ${allowedNetworkLines[0]}\nfi`));
   checkPrivilegedAllowlists(
-    run('curl --fail --silent --show-error --location --proto \'=https\' --tlsv1.2 \\\n  --output "$archive" \\\n' +
+    run('curl --fail --silent --show-error --location --proto \'=https\' --tlsv1.2 \\\n' +
+      '  --retry 5 --retry-delay 5 --retry-all-errors \\\n  --output "$archive" \\\n' +
       '  "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/${archive}"'),
   );
   checkPrivilegedAllowlists(run('case "$OS" in\n  Linux) t=x ;;\n  *)\n    exit 1 ;;\nesac'));
