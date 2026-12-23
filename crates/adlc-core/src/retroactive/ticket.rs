@@ -46,7 +46,7 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
         .collect();
     let written = adlc_ticket::set_run_fields(
         &path,
-        &json!(signals.signals),
+        &crate::signals::ticket_signals(&signals.signals),
         &steps,
         &signals.derived.size,
         signals

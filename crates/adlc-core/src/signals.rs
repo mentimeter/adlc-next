@@ -1968,6 +1968,21 @@ fn derive_run_steps(
     Ok(derived)
 }
 
+/// The run's signals as `ticket.json` holds them. The ticket schema has no `measure`,
+/// `static_only` or `plan` field: the core reads them from the pack at the run base. Every
+/// writer of the ticket's signals uses this, so no path can copy them into the ticket.
+pub(crate) fn ticket_signals(signals: &SignalSet) -> Value {
+    let mut value = json!(signals);
+    for signal in value.as_array_mut().into_iter().flatten() {
+        if let Some(signal) = signal.as_object_mut() {
+            signal.remove("measure");
+            signal.remove("static_only");
+            signal.remove("plan");
+        }
+    }
+    value
+}
+
 fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Value {
     let tests = (run.derived.size != "light" && run.signals.contains(SignalId::BehaviorChange))
         || baseline.is_some_and(|fields| fields["tests"]["required"] == true);
@@ -1979,7 +1994,7 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
         .collect();
     let mut fields = json!({
         "id": st.run,
-        "signals": run.signals,
+        "signals": ticket_signals(&run.signals),
         "steps": steps,
         "size": run.derived.size,
         "tests": {
@@ -1987,15 +2002,6 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
             "skipReason": if tests { Value::Null } else if run.derived.size == "light" { json!("light change") } else { json!("No behavior-change signal") }
         }
     });
-    // The ticket schema has no `measure` or `plan` flag. The core reads them from the pack at the
-    // run base.
-    for signal in fields["signals"].as_array_mut().into_iter().flatten() {
-        if let Some(signal) = signal.as_object_mut() {
-            signal.remove("measure");
-            signal.remove("static_only");
-            signal.remove("plan");
-        }
-    }
     if run.judge.as_deref() == Some(UNAVAILABLE_JUDGE) {
         fields["judge"] = json!(UNAVAILABLE_JUDGE);
     }
