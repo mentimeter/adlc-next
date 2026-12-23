@@ -5332,7 +5332,14 @@ fn with_run_time_reach(
             None => missed.push(reach),
         }
     }
-    let gaps = (!missed.is_empty() || found.cap_reached || found.scan_error).then(|| {
+    // A test that the scan could not read may reach any changed file. The plan misses nothing
+    // from it when a command runs it.
+    let unread = found
+        .unread
+        .iter()
+        .any(|test| !crate::related_reach::selects(ctx.top, &plan, test));
+    let incomplete = found.cap_reached || unread;
+    let gaps = (!missed.is_empty() || incomplete || found.scan_error).then(|| {
         serde_json::json!({
             "count": missed.len(),
             "missed": missed
@@ -5340,7 +5347,7 @@ fn with_run_time_reach(
                 .take(MAX_RUN_TIME_MISSED)
                 .map(|reach| serde_json::json!({"test": reach.test, "changed": reach.changed}))
                 .collect::<Vec<_>>(),
-            "capReached": found.cap_reached,
+            "capReached": incomplete,
             "scanError": found.scan_error,
         })
     });

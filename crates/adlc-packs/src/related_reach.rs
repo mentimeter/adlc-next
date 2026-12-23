@@ -9,8 +9,9 @@
 use crate::{changes, manifest::Pack};
 use std::{io::Read, path::Path};
 
-/// The most bytes of a test file that the rules read. The scan of a longer file is incomplete.
-const FILE_BYTES: u64 = 256 * 1024;
+/// The most bytes of a test file that the rules read. A longer file is unread (see
+/// [`Found::unread`]).
+const FILE_BYTES: u64 = 1024 * 1024;
 /// The most candidate test files that the rules read for one selection.
 const MAX_CANDIDATES: usize = 2_000;
 /// The most changed files that the scan looks for. More make the scan incomplete.
@@ -81,6 +82,10 @@ pub struct Found {
     pub reaches: Vec<Reach>,
     /// The scan stopped at a limit, so it may miss a test.
     pub cap_reached: bool,
+    /// The candidate files that the rules could not read, such as a file longer than the
+    /// limit, in path order. Each may reach a changed file. A selection that runs such a test
+    /// misses nothing from it; otherwise the scan is incomplete.
+    pub unread: Vec<String>,
     /// Git could not search the repository, so the scan may miss a test.
     pub scan_error: bool,
 }
@@ -199,8 +204,12 @@ const SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 /// that it may read is one entry, in path order.
 pub fn readers(top: &Path, source: &dyn Fn(&str) -> bool, changed: &[String]) -> Found {
     let mut found = Found::default();
-    let Some(files) = search_with(top, changed, &|_| false, source, SOURCE_BYTES, &mut found)
-    else {
+    let files = search_with(top, changed, &|_| false, source, SOURCE_BYTES, &mut found);
+    // A reader that the rules could not read may read any changed file.
+    if !found.unread.is_empty() {
+        found.cap_reached = true;
+    }
+    let Some(files) = files else {
         return found;
     };
     for (file, text) in &files {
@@ -305,7 +314,7 @@ fn search_with(
     for path in candidates {
         match read_bounded(&top.join(path), bytes) {
             Some(text) => files.push((path.to_string(), text)),
-            None => found.cap_reached = true,
+            None => found.unread.push(path.to_string()),
         }
     }
     Some(files)
@@ -384,6 +393,9 @@ fn stem_of(file: &str) -> Option<&str> {
 /// - A quoted text names the file name of `changed` as one part of a path.
 /// - A quoted text that looks like a path (it holds `/` or `.`) names the file name without its
 ///   extensions as one part. Common entry names, such as `index` or `mod`, do not count alone.
+/// - A quoted relative path, which starts with `./` or `../`, counts for the two rules above only
+///   when it resolves to `changed` (see [`resolves_to`]). So a test that imports its own
+///   package's file of the same name does not reach `changed`.
 /// - The test builds paths at run time (see [`SIGNS`] and [`LOADERS`]), and the folder of the
 ///   test holds `changed`, or a quoted text names a folder that holds `changed`:
 ///   - a quoted path with `/` names one of its folder names as a part;
@@ -396,14 +408,24 @@ pub fn reaches(test: &str, text: &str, changed: &str, compiled: bool) -> bool {
     }
     let file = changed.rsplit('/').next().unwrap_or(changed);
     let quoted = quoted(text);
+    let test_dir = test.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let changed_dir = changed.rsplit_once('/').map_or("", |(dir, _)| dir);
+    // A relative path names the file only where it resolves to it.
+    let relative_names = |text: &str| -> Option<bool> {
+        let text = text.replace('\\', "/");
+        is_relative(&text).then(|| resolves_to(test_dir, &text, changed))
+    };
     if compiled {
-        return quoted
-            .iter()
-            .any(|text| text.split(['/', '\\']).any(|part| part == file));
+        return quoted.iter().any(|text| {
+            relative_names(text).unwrap_or_else(|| text.split(['/', '\\']).any(|part| part == file))
+        });
     }
     let stem = stem_of(file);
     let builds = builds_paths(text);
     let names_file = quoted.iter().any(|text| {
+        if let Some(names) = relative_names(text) {
+            return names;
+        }
         let path_like = text.contains(['/', '\\', '.']);
         text.split(['/', '\\']).any(|part| {
             part == file
@@ -419,8 +441,6 @@ pub fn reaches(test: &str, text: &str, changed: &str, compiled: bool) -> bool {
     if !builds {
         return false;
     }
-    let test_dir = test.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let changed_dir = changed.rsplit_once('/').map_or("", |(dir, _)| dir);
     if holds(test_dir, changed_dir) {
         return true;
     }
@@ -430,9 +450,7 @@ pub fn reaches(test: &str, text: &str, changed: &str, compiled: bool) -> bool {
         .collect();
     quoted.iter().any(|text| {
         let text = text.replace('\\', "/");
-        let relative =
-            text == "." || text == ".." || text.starts_with("./") || text.starts_with("../");
-        if relative {
+        if is_relative(&text) {
             return resolve(test_dir, &text).is_some_and(|named| holds(&named, changed_dir));
         }
         if text.contains('/') {
@@ -458,6 +476,37 @@ pub fn reaches(test: &str, text: &str, changed: &str, compiled: bool) -> bool {
             dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
         }
     })
+}
+
+/// Whether the quoted path `text`, with `/`, is relative: `.`, `..`, or a path that starts with
+/// `./` or `../`.
+fn is_relative(text: &str) -> bool {
+    text == "." || text == ".." || text.starts_with("./") || text.starts_with("../")
+}
+
+/// Whether the relative path `text` names the file `changed`. It does when it resolves to
+/// `changed`, to `changed` with other extensions or none, or, for an entry file such as
+/// `index.ts`, to the folder of `changed`. The path resolves from the folder `dir` of the test,
+/// or from a folder above it up to the repository root, because a test can read a path from
+/// its own folder or from the folder that it runs in.
+fn resolves_to(dir: &str, text: &str, changed: &str) -> bool {
+    let (changed_dir, file) = changed.rsplit_once('/').unwrap_or(("", changed));
+    let stem = file.split_once('.').map_or(file, |(stem, _)| stem);
+    let mut dir = dir;
+    loop {
+        if let Some(named) = resolve(dir, text) {
+            let (named_dir, last) = named.rsplit_once('/').unwrap_or(("", named.as_str()));
+            let same_file = named_dir == changed_dir
+                && (last == file || last.split_once('.').map_or(last, |(stem, _)| stem) == stem);
+            if same_file || (named == changed_dir && ENTRY_NAMES.contains(&stem)) {
+                return true;
+            }
+        }
+        if dir.is_empty() {
+            return false;
+        }
+        dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
+    }
 }
 
 /// Whether `text` builds a path or reads a file at run time.
@@ -701,6 +750,41 @@ mod tests {
                 true,
             ),
             (
+                "ts: an import of a file of the same name in another package",
+                "apps/b/test/delta.test.ts",
+                "import * as mod from \"../src/delta.ts\";",
+                "apps/a/src/delta.ts",
+                false,
+            ),
+            (
+                "ts: an import of the changed file",
+                "apps/a/test/delta.test.ts",
+                "import * as mod from \"../src/delta.ts\";",
+                "apps/a/src/delta.ts",
+                true,
+            ),
+            (
+                "ts: an import with another extension than the changed file",
+                "apps/a/test/delta.test.ts",
+                "import { delta } from \"../src/delta.js\";",
+                "apps/a/src/delta.ts",
+                true,
+            ),
+            (
+                "ts: an import of the folder of a changed entry file",
+                "src/app.test.ts",
+                "import { pages } from \"./pages\";",
+                "src/pages/index.ts",
+                true,
+            ),
+            (
+                "ts: a read relative to the folder that the test runs in",
+                "apps/a/test/source.test.ts",
+                "const text = readFileSync(\"./src/delta.ts\", \"utf8\");",
+                "apps/a/src/delta.ts",
+                true,
+            ),
+            (
                 "the changed file itself",
                 "tests/data.rs",
                 "std::fs::read(\"tests/data.rs\");",
@@ -740,6 +824,13 @@ mod tests {
                 "let text = std::fs::read_to_string(\"../src/worktree.rs\");",
                 "crates/core/src/worktree.rs",
                 true,
+            ),
+            (
+                "rust source: a relative path to a file of the same name in another crate",
+                "crates/other/tests/docs.rs",
+                "const SOURCE: &str = include_str!(\"../src/worktree.rs\");",
+                "crates/core/src/worktree.rs",
+                false,
             ),
             (
                 "rust source: include_str! of the file",
@@ -812,14 +903,28 @@ mod tests {
         // No test names the file or builds a path in a folder that holds it.
         let found = scan(top, packs, &["docs/guide.md".into()]);
         assert_eq!(found, Found::default());
-        // A test file over the read limit makes the scan incomplete.
+        // A test file over the read limit is unread. The selection decides whether that makes
+        // the scan incomplete. A reader of a data file over the limit makes it incomplete.
         std::fs::write(
             top.join("web/big.test.ts"),
             format!("readFileSync(x);\n{}", " ".repeat(FILE_BYTES as usize)),
         )
         .unwrap();
         let found = scan(top, packs, &["docs/guide.md".into()]);
-        assert!(found.cap_reached && found.reaches.is_empty());
+        assert_eq!(found.unread, ["web/big.test.ts"]);
+        assert!(!found.cap_reached && found.reaches.is_empty());
+        std::fs::write(
+            top.join("web/huge.ts"),
+            format!("readFileSync(x);\n{}", " ".repeat(SOURCE_BYTES as usize)),
+        )
+        .unwrap();
+        let found = readers(
+            top,
+            &|path| path.ends_with(".ts"),
+            &["docs/guide.md".into()],
+        );
+        assert!(found.cap_reached);
+        std::fs::remove_file(top.join("web/huge.ts")).unwrap();
         // Outside a repository Git cannot search.
         let outside = adlc_conformance::fixture::outside_git_scratch("related-reach-outside");
         let found = scan(&outside.path, packs, &["docs/guide.md".into()]);

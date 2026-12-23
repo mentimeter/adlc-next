@@ -27408,13 +27408,20 @@ of the repository.
 - The core looks for each changed file other than run data and a test file that a command of the plan lists.
 - A candidate is a test file of a pack, or a file of a pack's `testModules` rule whose text holds the rule's attribute,
   such as a Rust file with `#[cfg(test)]`. Git finds the candidates that hold a sign or a name below. The core reads at
-  most 2,000 candidates and 256 KiB of each.
+  most 2,000 candidates and 1 MiB of each.
+- A candidate that the core cannot read, such as a longer file, may reach any changed file. When a command of the plan
+  runs it, the plan misses nothing from it. Otherwise the scan is incomplete (`capReached`).
 - A test builds a path at run time when its text holds a sign such as `__dirname`, `import.meta`, `path.join(`, `fs.`,
   `new URL(`, `std::fs`, `include_str!`, `#[path` or `CARGO_MANIFEST_DIR`, or calls `require(`, `import(`,
   `jest.mock(` or `vi.mock(` with an argument other than one plain quoted text.
 - A test may reach a changed file when a quoted text in it names the file name as a part of a path. It also may when a
   quoted text that holds `/` or `.` names the file name without its extensions as a part of a path. `index`, `mod`,
   `lib` and `main` do not count alone.
+- A quoted relative path starts with `./` or `../`. For the two rules above, it counts only when it resolves to the
+  changed file, or to the changed file with other extensions or none. For a changed file named `index`, `mod`, `lib`
+  or `main`, the path of its folder also counts. The path resolves from the test's folder or from a folder above it,
+  up to the repository root. So a test that imports a file of the same name in its own package does not reach the
+  changed file.
 - A test that builds a path at run time also may reach a changed file in these cases:
   - its own folder holds the file;
   - a quoted text with `/` names a folder of the file's path as a part;
@@ -27423,7 +27430,7 @@ of the repository.
   - a quoted relative path resolves from the test's folder to a folder that holds the file.
 - A pack with `compiled` set to `true`, such as the Rust pack, compiles its source files into a program. No test loads
   such a file at run time. So for a changed file that the pack owns and that is not a test file, only the first rule
-  counts: a quoted text names its file name.
+  counts: a quoted text names its file name. A quoted relative path still counts only where it resolves to the file.
 
 A command of the plan runs such a test when it lists the test, when one of its words is the test's path or a folder
 path that holds the test, or when it is a plain `cargo test` that runs the whole package that owns the test. For each
