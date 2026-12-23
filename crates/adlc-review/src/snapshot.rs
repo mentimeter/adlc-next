@@ -514,21 +514,15 @@ mod tests {
     use super::*;
     use adlc_conformance::fixture::Scratch;
 
-    fn git(top: &Path, args: &[&str]) -> Vec<u8> {
-        let out = adlc_conformance::test_env::git()
-            .args(args)
-            .current_dir(top)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        out.stdout
+    fn git(top: &Path, args: &[&str]) -> String {
+        adlc_conformance::test_env::git_in(top, args).unwrap()
     }
 
-    fn names(bytes: Vec<u8>) -> Vec<String> {
-        let mut names: Vec<String> = bytes
-            .split(|b| *b == 0)
+    fn names(listing: String) -> Vec<String> {
+        let mut names: Vec<String> = listing
+            .split('\0')
             .filter(|name| !name.is_empty())
-            .map(|name| String::from_utf8(name.to_vec()).unwrap())
+            .map(str::to_owned)
             .collect();
         names.sort();
         names
@@ -580,7 +574,7 @@ mod tests {
                 .unwrap();
         }
         git(&top, &["add", "-A"]);
-        let base = String::from_utf8(git(&top, &["write-tree"])).unwrap();
+        let base = git(&top, &["write-tree"]);
         let base = base.trim();
         for (path, _, after) in rows {
             place(path, *after);
@@ -594,7 +588,7 @@ mod tests {
                 .unwrap();
         }
         git(&top, &["add", "-A"]);
-        let after = String::from_utf8(git(&top, &["write-tree"])).unwrap();
+        let after = git(&top, &["write-tree"]);
         let after = after.trim();
         let listed = |filter: &str| {
             let mut args = vec!["-c", "core.quotePath=false", "diff", "--name-only", "-z"];

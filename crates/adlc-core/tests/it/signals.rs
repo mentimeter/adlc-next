@@ -5903,7 +5903,7 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     let saved = r.saved(id);
     let ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for value in [&saved, &ticket] {
-        for signal in ["sensitive-code", "unclear-request"] {
+        for signal in ["sensitive-code", "owner-decision"] {
             assert!(
                 value["signals"]
                     .as_array()
@@ -9057,8 +9057,8 @@ fn the_planner_cannot_retract_a_rule_signal() {
 }
 
 #[test]
-fn open_questions_keep_unclear_request() {
-    if signing_fixture::isolated("signals::open_questions_keep_unclear_request") {
+fn open_questions_raise_owner_decision() {
+    if signing_fixture::isolated("signals::open_questions_raise_owner_decision") {
         return;
     }
     let mut r = Run::new("signals-retract-questions");
@@ -9079,13 +9079,8 @@ fn open_questions_keep_unclear_request() {
     ticket["retractions"] = json!([{"id": "unclear-request", "reason": "Clear."}]);
     std::fs::write(&path, ticket.to_string()).unwrap();
     let done = r.call(&["done"]);
-    assert_eq!(done["refusal"]["code"], "retraction", "{done}");
-    assert!(
-        done["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("raised again"),
-        "{done}"
-    );
-    assert!(ids(&r.saved(&id)).contains(&"unclear-request"));
+    assert!(done.get("refusal").is_none(), "{done}");
+    let saved = r.saved(&id);
+    assert!(ids(&saved).contains(&"owner-decision"), "{saved}");
+    assert!(!ids(&saved).contains(&"unclear-request"), "{saved}");
 }

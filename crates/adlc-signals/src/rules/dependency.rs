@@ -387,6 +387,7 @@ mod tests {
             old_link: false,
             new_link: false,
             generated: false,
+            same_bytes: false,
         }
     }
 

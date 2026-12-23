@@ -27,8 +27,8 @@ pub use diff::read_diff;
 pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 pub use diff::{UNREADABLE_PREFIX_BYTES, mostly_unreadable};
 pub use diff::{
-    WorkingFileError, diff_between, diff_between_matching, generated_or_vendored, generated_paths,
-    manifests, mark_generated,
+    WorkingFileError, diff_between, diff_between_matching, diff_between_renames,
+    generated_or_vendored, generated_paths, manifests, mark_generated,
 };
 pub use rules::class_only::class_only;
 pub use rules::non_production::{non_production, test_support};
@@ -52,6 +52,7 @@ pub enum SignalId {
     TeamRuleChange,
     OwnershipChange,
     UnclearRequest,
+    OwnerDecision,
     Retroactive,
     ExistingTestChange,
     OutsideDependency,
@@ -65,7 +66,7 @@ pub enum SignalId {
     TestSetupChange,
 }
 impl SignalId {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
@@ -73,6 +74,7 @@ impl SignalId {
         Self::TeamRuleChange,
         Self::OwnershipChange,
         Self::UnclearRequest,
+        Self::OwnerDecision,
         Self::Retroactive,
         Self::ExistingTestChange,
         Self::OutsideDependency,
@@ -94,6 +96,7 @@ impl SignalId {
             Self::TeamRuleChange => "team-rule-change",
             Self::OwnershipChange => "ownership-change",
             Self::UnclearRequest => "unclear-request",
+            Self::OwnerDecision => "owner-decision",
             Self::Retroactive => "retroactive",
             Self::ExistingTestChange => "existing-test-change",
             Self::OutsideDependency => "outside-dependency",
@@ -929,6 +932,8 @@ pub struct FileChange {
     pub new_link: bool,
     /// The run's base marks the path `linguist-generated`. A `.gitattributes` file never is.
     pub generated: bool,
+    /// The bytes on both sides of the change are exactly equal. A pure move needs this.
+    pub same_bytes: bool,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Diff {

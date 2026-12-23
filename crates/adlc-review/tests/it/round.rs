@@ -1895,6 +1895,23 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ("steps.trust-root", &[]),
     ("steps.unclear", &[]),
     (
+        "steps.owner-decision-keeps-light",
+        &["correctness", "tests"],
+    ),
+    ("steps.owner-decision-alone-is-full", &[]),
+    (
+        "steps.owner-decision-with-sensitive-code-is-deep",
+        &["correctness", "security", "tests"],
+    ),
+    (
+        "steps.owner-decision-with-wide-change-grows",
+        &["correctness", "spec-diff", "tests"],
+    ),
+    (
+        "steps.owner-decision-with-unclear-request-is-full",
+        &["correctness", "tests"],
+    ),
+    (
         "steps.all-four-order",
         &["correctness", "security", "tests"],
     ),

@@ -14,6 +14,7 @@ fn change(path: &str, status: Status, old: Option<&str>, new: Option<&str>) -> F
         old_link: false,
         new_link: false,
         generated: false,
+        same_bytes: false,
     }
 }
 
