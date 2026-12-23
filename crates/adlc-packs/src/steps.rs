@@ -5065,8 +5065,6 @@ pub(crate) fn select_related_again(ctx: &Ctx) -> Result<crate::related_plan::Pla
 
 /// The reason of a command that the core selects for changed Rust source files.
 const PACKAGE_REASON: &str = "changed Rust packages and the tested packages that depend on them";
-/// The reason of a command that the core selects with the build form of a pack's related form.
-const RELATED_REASON: &str = "changed files and the tests that the runner relates to them";
 
 /// For each selected configured command, the one command that runs every test of it that can
 /// reach the changed Rust files `files`: their packages and the tested packages that depend on
@@ -5128,8 +5126,8 @@ fn package_test_commands(
                 };
                 // The core derives a scope from `test.command`, so a derived scope relates its
                 // files through that command (contract §11, "Scoped test commands").
-                let command = match related(base) {
-                    Ok(command) => command,
+                let (command, reason) = match related(base) {
+                    Ok(found) => found,
                     Err(_) if derived.contains(&base) => {
                         let configured =
                             config::test_command(ctx.top, config::At::Run(ctx.run_dir))?
@@ -5138,7 +5136,7 @@ fn package_test_commands(
                     }
                     Err(_) => return Err(related_tests_needed()),
                 };
-                (Some(command), RELATED_REASON)
+                (Some(command), reason)
             }
         };
         let tests: Vec<_> = covered

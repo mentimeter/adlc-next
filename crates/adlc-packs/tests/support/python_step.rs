@@ -450,21 +450,43 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
     }
     // The test fails until a file outside the change exists, so the change holds only the test.
     let test = "from pathlib import Path\n\n\ndef test_refund_is_ready() -> None:\n    assert Path(\".git/refund-ready\").exists()\n";
-    for (command, narrowed) in [
+    // Each row: the test command, whether build also adds a source file of billing, and the
+    // command that build selects with its reason, or `None` when an agent picks the tests.
+    let rows: [(&str, bool, Option<(&str, &str)>); 5] = [
         (
             "python3 -m pytest",
-            Some("python3 -m pytest ./packages/billing/tests/test_refund.py"),
+            false,
+            Some((
+                "python3 -m pytest ./packages/billing/tests/test_refund.py",
+                "changed tests only",
+            )),
         ),
         (
             "python3 -m pytest -q --strict-markers",
-            Some("python3 -m pytest -q --strict-markers ./packages/billing/tests/test_refund.py"),
+            false,
+            Some((
+                "python3 -m pytest -q --strict-markers ./packages/billing/tests/test_refund.py",
+                "changed tests only",
+            )),
+        ),
+        // A source change leaves out the member that it cannot reach (contract §11.1,
+        // "Left-out packages").
+        (
+            "python3 -m pytest",
+            true,
+            Some((
+                "python3 -m pytest --ignore=packages/shipping",
+                "changed files and the workspace packages that can reach them",
+            )),
         ),
         // A path or an option that the pack does not list gives no narrowed form, so an
         // agent picks the tests.
-        ("python3 -m pytest packages", None),
-        ("python3 -m pytest --maxfail=2", None),
-    ] {
-        let s = Scenario::new(&format!("pytest-related-{}", command.len()), true, command);
+        ("python3 -m pytest packages", false, None),
+        ("python3 -m pytest --maxfail=2", false, None),
+    ];
+    for (command, source, expected) in rows {
+        let label = format!("pytest-related-{}-{source}", command.len());
+        let s = Scenario::new(&label, true, command);
         copy_tree(&workspace(), &s.top);
         std::fs::write(s.top.join(".gitignore"), "/target\n__pycache__/\n.venv/\n").unwrap();
         std::fs::write(
@@ -475,31 +497,37 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
         std::fs::write(s.top.join(TEST), test).unwrap();
-        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{command}");
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{label}");
         support::commit(&s.top);
         let mut ctx = s.ctx();
         let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
         ctx.frozen_at = Some(frozen_at);
         std::fs::write(s.top.join(".git/refund-ready"), "").unwrap();
+        if source {
+            std::fs::write(
+                s.top.join("packages/billing/src/billing/refund.py"),
+                "def refund(amount: int) -> int:\n    return amount\n",
+            )
+            .unwrap();
+            support::commit(&s.top);
+        }
         let verdict = steps::build(&ctx);
-        let Some(narrowed) = narrowed else {
+        let Some((narrowed, reason)) = expected else {
             assert!(
                 matches!(&verdict, Verdict::Refused { code, .. } if *code == "related-tests-needed"),
-                "{command}: {verdict:?}"
+                "{label}: {verdict:?}"
             );
             continue;
         };
-        assert_eq!(verdict, Verdict::Pass, "{command}");
+        assert_eq!(verdict, Verdict::Pass, "{label}");
         let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
         let record = steps::statement_related_tests(&s.state, "build", &tree)
             .unwrap()
-            .unwrap_or_else(|| panic!("{command}: no related record"));
-        assert_eq!(record["source"], "deterministic", "{command}");
+            .unwrap_or_else(|| panic!("{label}: no related record"));
+        assert_eq!(record["source"], "deterministic", "{label}");
         assert_eq!(record["commands"][0]["command"], narrowed, "{record}");
-        assert_eq!(
-            record["commands"][0]["reason"], "changed tests only",
-            "{record}"
-        );
-        assert_eq!(record["commands"][0]["verified"], true, "{record}");
+        assert_eq!(record["commands"][0]["reason"], reason, "{record}");
+        // Only a narrowed command of the changed tests proves its tests by its form.
+        assert_eq!(record["commands"][0]["verified"], !source, "{record}");
     }
 }

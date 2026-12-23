@@ -4956,6 +4956,22 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "packs/left-out-build.jsonl",
+        id_prefix: "left-out-build.",
+        fields: &[
+            // The text of each file of the repository's run base, by path.
+            req("files", Ty::Obj),
+            req("selected", Ty::NonEmptyStr),
+            // The changed files that the selected command covers.
+            req("changed", Ty::StrList),
+            // The command that `build` selects, or `null` when it asks an agent.
+            req("command", Ty::NonEmptyStrOrNull),
+            // The reason of the command, or a part of why `build` asks an agent.
+            req("reason", Ty::NonEmptyStr),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "mutator/kill-evidence.jsonl",
         id_prefix: "kill-evidence.",
         fields: &[

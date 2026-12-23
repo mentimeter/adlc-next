@@ -482,6 +482,41 @@ fn related_python_vectors_hold() {
         );
         assert_eq!(why, case.value["reason"].as_str(), "{}", case.at());
     }
+    // The same workspaces give `build` one command that leaves out the packages that no
+    // changed file reaches (contract §11.1, "Left-out packages").
+    const BUILD: &str = "packs/left-out-build.jsonl";
+    for case in adlc_conformance::vectors::load(BUILD).unwrap() {
+        adlc_conformance::schema::check_vector(BUILD, &case.value)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let files = case.value["files"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str().unwrap()))
+            .collect::<Vec<_>>();
+        let (scratch, base) = repo("left-out-build", &files);
+        let changed: Vec<String> = case.value["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|path| path.as_str().unwrap().to_owned())
+            .collect();
+        let found = crate::related_build::build_command(
+            &scratch.path,
+            &base,
+            manifest::builtin().unwrap(),
+            case.str("selected"),
+            &changed,
+        );
+        let reason = case.str("reason");
+        match (case.value["command"].as_str(), found) {
+            (Some(expected), Ok((command, why))) => {
+                assert_eq!((command.as_str(), why), (expected, reason), "{}", case.at());
+            }
+            (None, Err(why)) => assert!(why.contains(reason), "{}: {why}", case.at()),
+            (expected, found) => panic!("{}: {found:?}, not {expected:?}", case.at()),
+        }
+    }
 }
 
 /// Pending mutants of a Python source file at `file`.
@@ -1361,7 +1396,7 @@ fn build_relates_typescript_changes_through_the_pack_or_says_why() {
             &files,
         );
         match (expected, found) {
-            (Ok(expected), Ok(found)) => assert_eq!(&found, expected, "{selected} {files:?}"),
+            (Ok(expected), Ok((found, _))) => assert_eq!(&found, expected, "{selected} {files:?}"),
             (Err(part), Err(why)) => assert!(why.contains(part), "{selected} {files:?}: {why}"),
             (expected, found) => panic!("{selected} {files:?}: {found:?}, not {expected:?}"),
         }
