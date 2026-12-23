@@ -734,12 +734,67 @@ fn links_allowed_hosts_takes_distinct_host_names() {
             json!({"links":{"allowedHosts":[],"hosts":[]}}),
             Err("unknown key links.hosts"),
         ),
+        (
+            "beside public hosts",
+            json!({"links":{"allowedHosts":["figma.com"],"publicHosts":["github.com"]}}),
+            Ok(vec!["figma.com"]),
+        ),
     ] {
         let found = links_allowed_hosts(&config);
         match expected {
             Ok(hosts) => assert_eq!(
                 found,
                 Ok(hosts.iter().map(|h| h.to_string()).collect()),
+                "{name}"
+            ),
+            Err(wanted) => {
+                let message = found.unwrap_err().message;
+                assert!(
+                    message.starts_with(FILE) && message.contains(wanted),
+                    "{name}: {message}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn links_public_hosts_is_absent_until_a_repository_opts_in() {
+    use adlc_paths::config::links_public_hosts;
+    use serde_json::json;
+    for (name, config, expected) in [
+        ("absent", json!({}), Ok(None)),
+        (
+            "only allowed hosts",
+            json!({"links":{"allowedHosts":["figma.com"]}}),
+            Ok(None),
+        ),
+        (
+            "empty list",
+            json!({"links":{"publicHosts":[]}}),
+            Ok(Some(vec![])),
+        ),
+        (
+            "hosts in lower case",
+            json!({"links":{"publicHosts":["GitHub.com","docs.rs"]}}),
+            Ok(Some(vec!["github.com", "docs.rs"])),
+        ),
+        (
+            "scheme",
+            json!({"links":{"publicHosts":["https://github.com"]}}),
+            Err("links.publicHosts"),
+        ),
+        (
+            "unknown key",
+            json!({"links":{"publicHosts":[],"hosts":[]}}),
+            Err("unknown key links.hosts"),
+        ),
+    ] {
+        let found = links_public_hosts(&config);
+        match expected {
+            Ok(hosts) => assert_eq!(
+                found,
+                Ok(hosts.map(|hosts| hosts.iter().map(|h| h.to_string()).collect())),
                 "{name}"
             ),
             Err(wanted) => {

@@ -291,30 +291,46 @@ pub fn pull_request_artifacts(config: &Value) -> Result<Option<ArtifactsLevel>, 
         .and_then(ArtifactsLevel::parse))
 }
 
-/// The most hosts in `links.allowedHosts`.
+/// The most hosts in `links.allowedHosts`, and in `links.publicHosts`.
 pub const LINKS_ALLOWED_HOSTS_MAX: usize = 50;
 
 /// `links.allowedHosts`: the hosts whose links the planner reads without an owner question,
 /// besides the core's known hosts. Each host is in lower case. The personal settings file
 /// holds a record with the same shape.
 pub fn links_allowed_hosts(config: &Value) -> Result<Vec<String>, ConfigError> {
+    Ok(links_hosts(config, "allowedHosts")?.unwrap_or_default())
+}
+
+/// `links.publicHosts`: the hosts whose links text that the core commits may hold. `None` when
+/// the repository did not opt in. Each other link becomes `[private link]`. Each host is in
+/// lower case, and an empty list makes every link private.
+pub fn links_public_hosts(config: &Value) -> Result<Option<Vec<String>>, ConfigError> {
+    links_hosts(config, "publicHosts")
+}
+
+/// One host list of the `links` section, or `None` when the key is absent. It also refuses
+/// the section's unknown keys.
+fn links_hosts(config: &Value, key: &str) -> Result<Option<Vec<String>>, ConfigError> {
     let Some(section) = config.get("links") else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let fields = section
         .as_object()
         .ok_or_else(|| error(format!("{FILE}: set links to an object, or remove it.")))?;
-    if let Some(key) = fields.keys().find(|key| *key != "allowedHosts") {
+    if let Some(other) = fields
+        .keys()
+        .find(|name| !matches!(name.as_str(), "allowedHosts" | "publicHosts"))
+    {
         return Err(error(format!(
-            "{FILE}: unknown key links.{key}. Remove it; use only allowedHosts."
+            "{FILE}: unknown key links.{other}. Remove it; use only allowedHosts and publicHosts."
         )));
     }
-    let Some(value) = fields.get("allowedHosts") else {
-        return Ok(Vec::new());
+    let Some(value) = fields.get(key) else {
+        return Ok(None);
     };
     let invalid = || {
         error(format!(
-            "{FILE}: set links.allowedHosts to a list of at most {LINKS_ALLOWED_HOSTS_MAX} distinct host names, such as \"docs.example.com\", without a scheme, a port or a path, or remove it."
+            "{FILE}: set links.{key} to a list of at most {LINKS_ALLOWED_HOSTS_MAX} distinct host names, such as \"docs.example.com\", without a scheme, a port or a path, or remove it."
         ))
     };
     let mut hosts: Vec<String> = Vec::new();
@@ -333,7 +349,7 @@ pub fn links_allowed_hosts(config: &Value) -> Result<Vec<String>, ConfigError> {
         }
         hosts.push(host);
     }
-    Ok(hosts)
+    Ok(Some(hosts))
 }
 
 /// A DNS name in lower case: labels of 1 to 63 letters, digits and inner hyphens, joined by dots,

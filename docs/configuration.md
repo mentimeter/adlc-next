@@ -478,6 +478,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `gate.exemptPaths` | Relative path globs, such as `docs/**`. The gate passes a pull request without a run when every changed path matches. A path under `.adlc/`, a trust root and the signals of [exempt paths](contract.md#exempt-paths) keep the normal rules. The gate reads it only from the run base or the organisation policy. |
 | `policy` | The path of the organisation policy file, in this repository. |
 | `links.allowedHosts` | Hosts, such as `"docs.example.com"`, whose links in an outside issue body the planner reads without an owner question. At most 50 distinct host names, without a scheme, a port or a path. Each matches only that exact host. The core reads it from the run base, so a branch cannot add a host. See [links in outside text](contract.md#links-in-outside-text). |
+| `links.publicHosts` | Hosts, such as `"github.com"`, whose links the run record may hold. Each other link in the record becomes `[private link]`, so a link to a private host does not reach a public branch. At most 50 distinct host names; each matches only that exact host. Without the key, the record keeps every link. The core reads it from the run base. See [links that may not be committed](contract.md#links-that-may-not-be-committed). |
 | `harnessOwned` | Path patterns that every step may write, such as `[".harness/notes/**"]`. Use it for a harness's own files and for agent notes. Add the folders to `.gitignore` too. See [agent notes](contract.md#agent-notes). |
 
 ## Personal settings

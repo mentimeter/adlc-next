@@ -15473,9 +15473,41 @@ Agent writes:
 - Before the core writes the record, a copy in the working tree or at HEAD is an agent write. At `done` for every step,
   the core refuses it with `run-record-forged`. The next action is to remove the file, commit the removal and call
   `done` again.
-- After the core writes the record, a copy in the working tree or at HEAD must hold the written bytes. Any other copy
-  refuses `run-record-forged`. The next action is to restore the file from the core's commit, commit the result
-  and call `done` again. A removed copy is not refused.
+- After the core writes the record, only the core repairs it. At `done` for every step, before it records the checked
+  HEAD, the core puts its last written bytes back
+  ([`restore`](../crates/adlc-core/src/run_record.rs)):
+
+  | The copy that changed | What the core does | Logged `outcome` |
+  |---|---|---|
+  | The working tree or the index, while HEAD holds the written bytes | Writes the bytes and the index entry again | `restored` |
+  | HEAD, on the tip of the run branch, not certified | Commits the bytes on top of HEAD, with message `chore(adlc): restore the run record`, and puts them in the working tree and the index. The commit changes nothing else, and run state `runRecord` names it | `written`, with `commit` |
+
+  - The log event is `run-record` with `moment: restore` and the step.
+  - A removed copy is not restored and not refused.
+  - The core does not restore a copy at a certified HEAD, at a detached HEAD, or when its own bytes no longer match
+    `runRecord`. A failed restore logs `outcome: failed` and the reason.
+  - When a copy still differs after this, `done` refuses `run-record-forged`. The next action is to restore the file
+    from the core's commit, commit the result and call `done` again.
+
+#### Links that may not be committed
+
+A repository can keep links to its private hosts out of the run record. It lists its public hosts in
+`links.publicHosts` of `.adlc/config.json` (§12). The core reads the list from the run base, never from the working
+tree.
+
+- With the list, each `http` or `https` link in the record whose host is not on the list becomes `[private link]`.
+  This covers every text of the record, the folded run files included.
+- The core reads the host as for links in outside text ("Links in outside text"). A host matches only exactly, so a
+  subdomain needs its own entry. A link with no DNS host name, such as an IP address, is never public.
+- Punctuation at the end of a link stays.
+- An empty list makes every link private. Without the key, the record keeps every link.
+- `runRecord.sha256` is the digest of the bytes with the links replaced.
+- When the core cannot read the run base's config, the write refuses `run-record-write`, so the record never goes out
+  with a link that the setting hides.
+
+The pinning tests are `the_record_hides_links_to_hosts_that_the_run_base_does_not_list` and
+`the_core_restores_a_changed_record_without_a_refusal` in [`run_record.rs`](../crates/adlc-core/src/run_record.rs),
+and `redact_keeps_only_links_to_public_hosts` in [`public.rs`](../crates/adlc-core/src/links/public.rs).
 
 The shapes are in [`run_record.rs`](../crates/adlc-core/src/run_record.rs). The vectors in
 `conformance/vectors/run-state/run-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
@@ -17316,6 +17348,11 @@ A **refusal** always names the next action and its audience:
 - An owner `retry` lets the agent continue; `stop` ends the run. A replacement builder starts a new fallback wait when
   the prior builder returned, even if dispatch tracking failed.
 - `audience: owner` means the refusal is for the owner. The agent relays it when it receives it.
+- A refusal for the owner, and a refusal whose cause the agent cannot fix, also holds `relay`. It tells the agent to
+  show the owner the code and the next action word for word, before its own explanation, and to suggest no other
+  command in their place. The refusals that the agent cannot fix are `table-mismatch` and `run-saved-names`
+  ([`refusal.rs`](../crates/adlc-core/src/refusal.rs)). The
+  [step-table vectors](../conformance/vectors/run-state/step-table.jsonl) pin `relay` on `table-mismatch`.
 - Refusals from the settings command are for the owner. The terminal's cancelled plan approval and terminal or
   dashboard stop refusals are also for the owner.
 - A team-review refusal returned by the approval chat or the agent's `approve` action is for the owner. Other refusals
@@ -30256,6 +30293,20 @@ branch after `done` (§9.1, "The run branch at done").
 - Any other value adds `branchPush` with `ok: false` and the fix to each `done` reply, and pushes nothing.
 - Each push can start workflows that run on a push to the run branch. Teams that want no such runs from local
   sessions keep the default.
+
+#### Repository `links.publicHosts`
+
+`.adlc/config.json` may hold `{"links":{"publicHosts":["github.com", ...]}}`. It lists the hosts whose links the run
+record may hold (§7.2, "Links that may not be committed"). Each other link in the record becomes `[private link]`.
+
+- It takes at most 50 distinct DNS host names, without a scheme, a port or a path, as `links.allowedHosts` does. Each
+  matches only that exact host.
+- Absent means the record keeps every link. An empty list makes every link private.
+- The core reads it from `.adlc/config.json` at the run base, never from the working tree.
+- Any other key under `links` than `allowedHosts` and `publicHosts`, or another shape, refuses `config`.
+- [`links_public_hosts`](../crates/adlc-paths/src/config.rs) reads it, and the table test
+  `links_public_hosts_is_absent_until_a_repository_opts_in` in
+  [`config.rs`](../crates/adlc-paths/tests/it/config.rs) pins its shape.
 
 #### Repository `setup.command`
 
