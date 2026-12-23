@@ -2376,6 +2376,10 @@ within fixed bounds ("Level limits" above).
 A diff with more than 2,000 counted lines or more than 40 counted files also raises the separate `wide-change-deep`
 signal, alongside `wide-change`. It adds `premortem` and makes size `deep`.
 
+A **move** is a rename whose old and new paths both count. For `wide-change-deep`, a move counts as one modified file
+at its new path. Its lines are only the lines that differ between the two sides. So a move without edits does not make
+the size `deep`. A move still counts both sides for `wide-change`, so `spec-diff` still reviews it.
+
 The core counts this way:
 
 - Only production code counts. Tests and test support, fixtures, stories, snapshots, docs, translations, lockfiles,
@@ -2388,7 +2392,7 @@ The core counts this way:
   adds none (see "Binary files").
 - A module is the nearest folder that holds a `package.json` or `Cargo.toml`, in the run base or the diff. When only
   the root holds one, the module is the root. Otherwise, the module is the path's first folder.
-- A rename counts both sides.
+- A rename counts both sides, except for a move in the `wide-change-deep` count (see above).
 - If the core cannot read the manifests, it adds `wide-change`.
 
 #### `test-setup-change`
