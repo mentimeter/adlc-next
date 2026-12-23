@@ -483,7 +483,9 @@ jobs:
       - name: Install gitleaks
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          # A release download can fail for a short time with a 5xx answer, so curl tries again.
           curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            --retry 5 --retry-delay 5 --retry-all-errors \
             --output "$RUNNER_TEMP/$archive" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
