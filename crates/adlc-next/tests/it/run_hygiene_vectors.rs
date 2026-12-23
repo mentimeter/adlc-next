@@ -400,6 +400,33 @@ fn check_line_vectors_run_at_planning_stages() {
             assert!(spec.contains(written));
             spec = spec.replace(written, &format!("### Changes\n{changes}\n"));
         }
+        if let Some(test_plan) = case.value.get("testPlan").and_then(Value::as_str) {
+            let written = "One test per outcome.";
+            assert!(spec.contains(written));
+            spec = spec.replace(written, test_plan);
+        }
+        if let Some(expected) = case.value.get("inferred").and_then(Value::as_object) {
+            let parsed = adlc_ticket::spec::parse(&spec)
+                .unwrap_or_else(|problems| panic!("{}: {problems:?}", case.at()));
+            let inferred: serde_json::Map<String, Value> = parsed
+                .inferred_check_links()
+                .into_iter()
+                .map(|link| {
+                    (
+                        link.file,
+                        link.check.map_or(Value::Null, |number| json!(number)),
+                    )
+                })
+                .collect();
+            if &inferred != expected {
+                failures.push(format!(
+                    "{} inferred: expected {}, got {}",
+                    case.at(),
+                    Value::Object(expected.clone()),
+                    Value::Object(inferred)
+                ));
+            }
+        }
         fs::write(dir.join("spec.md"), spec).unwrap();
         if let Some(signals) = case.value.get("signals").and_then(Value::as_array) {
             let path = dir.join("ticket.json");

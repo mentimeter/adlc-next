@@ -654,6 +654,11 @@ pub const SPECS: &[Spec] = &[
             // The file under `### Changes` that no check covers, or that git ignores, or the
             // evidence path that the plan names.
             opt("path", Ty::NonEmptyStr),
+            // The inferred Check for each `### Changes` file without a check link: file path to
+            // Check number, or `null` when no Check or more than one matches.
+            opt("inferred", Ty::Obj),
+            // The text under `### Test plan` in place of the fixture sentence.
+            opt("testPlan", Ty::Str),
             // Why the line that starts like the missing outcome's check line is prose.
             opt(
                 "near",

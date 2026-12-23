@@ -446,6 +446,14 @@ A file is covered when one of these is true:
 The planner brief asks for `Check N` or `No check: <reason>` on each entry.
 [`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases of both rules.
 
+The core infers a link for each file under `### Changes` whose entry names neither `Check N` nor
+`No check:`. It first looks for the Checks whose command has a word naming the file or its folder. When
+exactly one matches, that Check is the inferred link. Otherwise it looks at `### Test plan` lines that
+hold the file in a code span and name a Check, and takes that Check when exactly one matches. When no
+Check or more than one matches, the link is `No check (inferred)`. The core records the inference as a
+plan warning and never changes the spec or refuses the plan; reviewers see the warning in their packet
+([`Spec::inferred_check_links`](../crates/adlc-ticket/src/spec.rs)).
+
 #### Changed files that git ignores
 
 At the same steps, the core refuses a file under `### Changes` that git ignores and does not track. Git would leave
