@@ -215,6 +215,18 @@ fn check_refuses_static_check_overrides_the_runner_refuses() {
             "repositoryChecks[0].command",
             "'*'",
         ),
+        (
+            "a kind other than format",
+            json!([owners(json!({"kind":"lint"}))]),
+            "repositoryChecks[0].kind",
+            "\"format\"",
+        ),
+        (
+            "a kind that is no string",
+            json!([owners(json!({"kind":1}))]),
+            "repositoryChecks[0].kind",
+            "\"format\"",
+        ),
     ];
     for (row, checks, field, reason) in rows {
         let text = json!({"repositoryChecks": checks}).to_string();
@@ -248,8 +260,16 @@ fn check_accepts_static_check_overrides_the_runner_accepts() {
         "rust/clippy":"cargo clippy -- \"-D warnings\""
     },"repositoryChecks":[
         {"name":"owners","command":"./check-owners {files}","paths":["docs/**",".github/CODEOWNERS"]},
-        {"name":"links_2","command":"node scripts/links.js"}
+        {"name":"links_2","command":"node scripts/links.js"},
+        {"name":"format","kind":"format","command":"npx prettier --check {files}","paths":["**/*.ts"]}
     ]})
     .to_string();
     assert!(check_test_settings(&text).is_ok());
+    // Only the entry with `"kind": "format"` is a format check.
+    let formats: Vec<bool> = adlc_packs::config::repository_checks_from(&text)
+        .unwrap()
+        .iter()
+        .map(|check| check.format)
+        .collect();
+    assert_eq!(formats, [false, false, true]);
 }

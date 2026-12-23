@@ -1,6 +1,6 @@
-//! Repository checks at static checks, and static checks that fail the same way on the run
-//! base (contract §11.1, "Repository checks", and §6, "Static checks that failed on the
-//! base").
+//! Repository checks at static checks and, for a format check, at test-first, and static
+//! checks that fail the same way on the run base (contract §11.1, "Repository checks", and §6,
+//! "Static checks that failed on the base").
 //!
 //! The fixtures are synthetic: the check is a short script that fails when a file holds
 //! the word `bad`.
@@ -106,6 +106,113 @@ fn repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner() 
                 );
             }
             (expect, verdict) => panic!("{name}: expected {expect}, got {verdict:?}"),
+        }
+    }
+}
+
+/// One row: the name, the `kind` and `paths` of the repository check `format`, the text of
+/// the new test file, whether the check runs at test-first, and whether test-first refuses.
+type TestFirstRow = (
+    &'static str,
+    Option<&'static str>,
+    Option<serde_json::Value>,
+    &'static str,
+    bool,
+    bool,
+);
+
+#[cfg(unix)]
+#[test]
+fn a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches() {
+    let formatted = "#[test]\nfn missing() {}\n";
+    let unformatted = "#[test]\nfn missing() {}\n// UNFORMATTED\n";
+    let rows: [TestFirstRow; 6] = [
+        (
+            "a formatted test passes",
+            Some("format"),
+            None,
+            formatted,
+            true,
+            false,
+        ),
+        (
+            "an unformatted test refuses",
+            Some("format"),
+            None,
+            unformatted,
+            true,
+            true,
+        ),
+        (
+            "matching paths run the check",
+            Some("format"),
+            Some(json!(["tests/**"])),
+            unformatted,
+            true,
+            true,
+        ),
+        (
+            "other paths skip the check",
+            Some("format"),
+            Some(json!(["src/**"])),
+            unformatted,
+            false,
+            false,
+        ),
+        (
+            "a check without kind does not run",
+            None,
+            None,
+            unformatted,
+            false,
+            false,
+        ),
+        (
+            "a check without kind skips matching paths too",
+            None,
+            Some(json!(["tests/**"])),
+            unformatted,
+            false,
+            false,
+        ),
+    ];
+    for (name, kind, paths, test, runs, refuses) in rows {
+        let s = Scenario::new(
+            &format!("repository-format-{}", name.replace(' ', "-")),
+            true,
+            "test -f missing",
+        );
+        // The stand-in formatter names each file argument that holds `UNFORMATTED`.
+        s.script("status=0\nfor file in \"$@\"; do\n  if grep -q UNFORMATTED \"$file\"; then\n    echo \"$file\"\n    status=1\n  fi\ndone\nexit $status");
+        let mut check = json!({"name":"format","command":"./check {files}"});
+        if let Some(kind) = kind {
+            check["kind"] = json!(kind);
+        }
+        if let Some(paths) = paths {
+            check["paths"] = paths;
+        }
+        let config = json!({
+            "test":{"command":"test -f missing"},
+            "staticChecks":{"rust/format":"git --version","rust/clippy":"git --version"},
+            "repositoryChecks":[check],
+        });
+        std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
+        crate::support::commit_config(&s.top);
+        write(&s, "tests/new.rs", test);
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::test_first(&s.ctx()));
+        let ran = trace
+            .commands
+            .iter()
+            .any(|command| command["id"] == "repository-format");
+        assert_eq!(ran, runs, "{name}: {:?}", trace.commands);
+        match verdict {
+            Verdict::NotReady { message, .. } if refuses => assert!(
+                message.contains("Static check `repository/format`")
+                    && message.contains("Unformatted test files: `tests/new.rs`."),
+                "{name}: {message}"
+            ),
+            Verdict::Pass if !refuses => {}
+            verdict => panic!("{name}: expected refuses={refuses}, got {verdict:?}"),
         }
     }
 }

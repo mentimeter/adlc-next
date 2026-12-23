@@ -139,6 +139,19 @@ the pack checks:
 - A run reads the list from the base branch. An open run picks up a change to the list at its next check
   ([the run's config](contract.md#the-runs-config)).
 
+A format check is a repository check with `"kind": "format"`. Use it to run the repository's formatter, whatever
+the tool is:
+
+```json
+{ "repositoryChecks": [
+    { "name": "format", "kind": "format", "command": "npx prettier --check {files}", "paths": ["**/*.ts"] } ] }
+```
+
+- `kind` is optional. `"format"` is the only value.
+- A format check also runs at `test-first`, on the changed test files that `paths` matches. A test file that its
+  output names is refused as unformatted.
+- With a format check, the `test-first` brief asks the agent to format the test files before it commits them.
+
 When a static check fails, the core runs it on the base branch too. When it fails there in the same way, the run
 asks you instead of the agent. The agent cannot fix a failure that the change did not cause. See
 [the contract](contract.md#static-checks-that-failed-on-the-base).
