@@ -3939,9 +3939,20 @@ pub(crate) fn test_scope_base(ctx: &Ctx) -> Result<String, PackError> {
 /// Write the run-folder file that names the frozen and test-first test files for a test
 /// script, one repository-relative path per line. Returns its path.
 pub(crate) fn write_test_scope_files(ctx: &Ctx) -> Result<PathBuf, PackError> {
-    let files = test_record::Record::at(ctx)
-        .map(|record| record.existing_paths(ctx.top))
-        .unwrap_or_default();
+    // Without a test-first or base-proof statement there are no frozen files to name. Do
+    // not read the working tree snapshot for this list: a build reads it only before and
+    // after its checks (contract §6, "`build`: the snapshot").
+    let files = match ctx.frozen_at {
+        None => Vec::new(),
+        Some(_) => test_record::Record::paths_at(ctx)
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .filter(|path| ctx.top.join(path).is_file())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
     let path = ctx.run_dir.join("test-files.txt");
     let mut text = files.join("\n");
     if !files.is_empty() {
