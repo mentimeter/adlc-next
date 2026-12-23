@@ -4156,8 +4156,15 @@ The core reads a **complete report** from each run, or none ([`report`](../crate
 - The Cargo pack names each failed test by its target and its name (§11.1, "Rerun of failed tests by name"). The
   target names the package and the test binary, such as `-p shipping --test api` or `-p core --lib`. Each failure
   list, summary and target line of the output agrees with these names.
-- A command that stops at its first failed target can skip the targets after it. Such a command qualifies only when it
-  names one package with `-p` and one integration test target with `--test`, and no other target.
+- A command that stops at its first failed target can skip the targets after it. Such a command gives a complete
+  report of its own only when it names one package with `-p` and one integration test target with `--test`, and no
+  other target. For any other `cargo test` command without `--no-fail-fast` and without a `--` argument, the core runs
+  the command once more on the checked tree with `--no-fail-fast` after its `test` word. Its log is
+  `output/<step>/<id>-complete.log`. That run must give a complete report that holds each failed test of the first
+  run. The core then compares it with a run of the same `--no-fail-fast` command on the run base, and the record names
+  that command. `no_fail_fast` in [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the fail-fast
+  rows of `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
+  [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin it.
 - Each failed test has its output block, from `---- <name> stdout ----` to the next block or list, with at least one
   failure line. A test that the output names twice gives no report.
 

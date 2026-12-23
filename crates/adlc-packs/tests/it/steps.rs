@@ -4529,6 +4529,87 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
     }
     // A review rerun of a kept related selection verifies its failed commands the same way.
     kept_selection_rerun_rows();
+    fail_fast_rows();
+}
+
+/// [`BASE_FAILURE_CARGO`] for a command that stops at its first failed target. With
+/// `--no-fail-fast`, the output ends with Cargo's list of failed targets.
+#[cfg(unix)]
+const FAIL_FAST_CARGO: &str = r#"#!/bin/sh
+[ -f fail.txt ] || { printf '%s\n' 'running 1 test' 'test lock::free ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
+printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" "$(cat fail.txt)" '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'
+case "$*" in *--no-fail-fast*) printf '%s\n' 'error: 1 target failed:' '    `-p shipping --test passing`' ;; esac
+exit 101
+"#;
+
+/// A command that stops at its first failed target can skip later targets, so its own report
+/// is not complete. The core runs it once more with `--no-fail-fast` on the tree and on the
+/// base, and verifies the failure from those complete reports.
+#[cfg(unix)]
+fn fail_fast_rows() {
+    let command = "./cargo test --offline -p shipping";
+    // (case, fail.txt at the base, the change's files, whether the failure is verified)
+    let rows: [(&str, Option<&str>, &[(&str, &str)], bool); 2] = [
+        (
+            "fail-fast, the same failure on the base",
+            Some("boom"),
+            &[("src/flaky.rs", "// Synthetic change.\n")],
+            true,
+        ),
+        (
+            "fail-fast, a base that passes",
+            None,
+            &[("fail.txt", "boom\n")],
+            false,
+        ),
+    ];
+    for (name, base, change, verified) in rows {
+        let s = Scenario::new(
+            &format!("on-base-{}", name.replace([' ', ','], "-")),
+            false,
+            command,
+        );
+        evidence_repo::write_executable(&s.top.join("cargo"), FAIL_FAST_CARGO, 0o755);
+        if let Some(text) = base {
+            std::fs::write(s.top.join("fail.txt"), format!("{text}\n")).unwrap();
+        }
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        for (path, text) in change {
+            std::fs::write(s.top.join(path), text).unwrap();
+        }
+        support::commit(&s.top);
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+        assert!(
+            matches!(verdict, Verdict::NotReady { .. }),
+            "{name}: {verdict:?}"
+        );
+        assert_eq!(
+            trace
+                .causes
+                .contains(&adlc_packs::base_failures::BUILD_CAUSE),
+            verified,
+            "{name}: {:?}",
+            trace.causes
+        );
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let record = adlc_packs::base_failures::statement_record(&s.state, "build", &tree);
+        assert_eq!(record.is_some(), verified, "{name}");
+        if let Some(record) = record {
+            let [command_record] = record.commands.as_slice() else {
+                panic!("{name}: one command: {record:?}");
+            };
+            assert_eq!(
+                command_record.command,
+                "./cargo test --no-fail-fast --offline -p shipping"
+            );
+        }
+    }
 }
 
 /// A fake `cargo`, committed at the run base, modelled on a review rerun of a kept related
