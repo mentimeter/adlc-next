@@ -80,6 +80,14 @@ The owner wants `adlc-next dashboard` to stop showing session cost. The table an
 - Unchanged: these tests call other `render` functions that this change does not touch.
   - `crates/adlc-gate/tests/it/gate_practices.rs`
   - `crates/adlc-packs/tests/it/reconcile_vectors.rs`
+- Unchanged: these tests use the harness `claude_code` module, not the dashboard's Claude Code reader.
+  - `crates/adlc-conformance/tests/it/core.rs`
+  - `crates/adlc-core/src/claude_code/tests.rs`
+  - `crates/adlc-core/tests/it/build_steps.rs`
+  - `crates/adlc-core/tests/it/claude_code_setup.rs`
+- Unchanged: these tests match only by a similar test name; they cover run usage, which this change does not touch.
+  - `crates/adlc-core/tests/it/run_usage.rs`
+  - `crates/adlc-core/tests/it/run_usage_extra.rs`
 
 ### Checks
 
