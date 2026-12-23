@@ -175,6 +175,7 @@ test("forwards confirmation and completed rendered page results without deciding
     const schema = await fake.drive({ kind: "tool-schema" });
     const description = await fake.drive({ kind: "tool-description" });
     assert.match(description, /Use only for owner \/adlc-next requests or runs already open in this session/);
+    assert.match(description, /or for child runs that this chat leads/);
     assert.match(description, /Relay owner questions\/refusals verbatim/);
     assert.match(description, /fix agent ones privately/);
     assert.match(description, /call confirm with kind stop; ask nothing first/);

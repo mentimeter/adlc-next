@@ -427,6 +427,65 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/leader-wait.jsonl",
+        id_prefix: "leader-wait.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&["status-question", "status-approval", "turn-ended"]),
+            ),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let expect = &v["expect"];
+            match v["scenario"].as_str() {
+                Some("status-question") => check_fields(
+                    expect,
+                    &[
+                        req("ask", Ty::OneOf(&["planner"])),
+                        req("present", Ty::StrList),
+                        req("absent", Ty::StrList),
+                        req("instructionIncludes", Ty::StrList),
+                        req("answerBy", Ty::OneOf(&["owner"])),
+                        req("answerText", Ty::NonEmptyStr),
+                        req("adopts", Ty::Bool),
+                        req("logSource", Ty::NonEmptyStr),
+                        opt("approvalSource", Ty::NonEmptyStr),
+                        opt("actor", Ty::NonEmptyStr),
+                    ],
+                    "expect",
+                ),
+                Some("status-approval") => check_fields(
+                    expect,
+                    &[
+                        req("ask", Ty::OneOf(&["approval"])),
+                        req("present", Ty::StrList),
+                        req("absent", Ty::StrList),
+                        req("instructionIncludes", Ty::StrList),
+                        req("answerBy", Ty::OneOf(&["owner"])),
+                        req("answerText", Ty::NonEmptyStr),
+                        req("adopts", Ty::Bool),
+                        opt("logSource", Ty::NonEmptyStr),
+                        req("approvalSource", Ty::NonEmptyStr),
+                        req("actor", Ty::NonEmptyStr),
+                    ],
+                    "expect",
+                ),
+                Some("turn-ended") => check_fields(
+                    expect,
+                    &[
+                        req("noticeSession", Ty::NonEmptyStr),
+                        req("noticeIncludes", Ty::StrList),
+                        req("duplicateNotice", Ty::Bool),
+                        req("repeatNotice", Ty::Bool),
+                    ],
+                    "expect",
+                ),
+                _ => Err("unknown leader-wait scenario".into()),
+            }
+        },
+    },
+    Spec {
         file: "planning/settle-question.jsonl",
         id_prefix: "settle-question.",
         fields: &[

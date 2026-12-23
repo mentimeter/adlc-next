@@ -1138,9 +1138,26 @@ fn typed_judge(
 }
 
 /// The reply when a typed answer signs nothing.
-fn typed_not_signed(quoted: &str, reason: &str, question: &str) -> Value {
+fn typed_not_signed(
+    quoted: &str,
+    reason: &str,
+    question: &str,
+    holder: Option<&str>,
+    run: &str,
+) -> Value {
+    let change = match holder {
+        Some(_) => format!("submit `change` with answer for question {question} and run {run}"),
+        None => format!("submit `change` with answer for question {question}"),
+    };
+    let again = match holder {
+        Some(_) => format!(
+            "Call adlc_next with action status and run {run} to show the approval prompt again."
+        ),
+        None => "Then call the question tool again with the packet's approvalPrompt args exactly."
+            .to_string(),
+    };
     json!({"ok": true, "text": format!(
-        "The owner wrote `{quoted}` in the approval prompt; {reason}, so nothing was signed. Reply to what they wrote. If it asks for a change, submit `change` with answer for question {question}, then submit their original words exactly for the follow-up question. Then call the question tool again with the packet's approvalPrompt args exactly. Tell the owner to click `Approve` or type `approve` inside the prompt when ready."
+        "The owner wrote `{quoted}` in the approval prompt; {reason}, so nothing was signed. Reply to what they wrote. If it asks for a change, {change}, then submit their original words exactly for the follow-up question. {again} Tell the owner to click `Approve` or type `approve` inside the prompt when ready."
     )})
 }
 
@@ -1156,11 +1173,15 @@ fn ask_typed(
     cleaned: &str,
     quoted: &str,
 ) -> Value {
+    let holder = crate::engine::leader_wait::is_leader(repo, st, confirm.session)
+        .then_some(st.session.as_str());
     if st.capabilities.get("judgeDispatch") != Some(&true) {
         return typed_not_signed(
             quoted,
             "this harness cannot run the judge subagent",
             question,
+            holder,
+            &st.run,
         );
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -1219,10 +1240,17 @@ fn ask_typed(
             ..
         }) => {
             let id = crate::signals::harness_judge::packet_id(&packet);
+            let done = match holder {
+                Some(_) => format!(
+                    "call adlc_next with action done, run {}, and `judgeReplies` set to",
+                    st.run
+                ),
+                None => "call adlc_next with action done and `judgeReplies` set to".to_string(),
+            };
             json!({
                 "ok": true,
                 "text": format!(
-                    "The owner wrote `{quoted}` in the approval prompt. Only the judge can tell whether these words clearly approve the plan, so nothing is signed yet. Dispatch this to a subagent once: {dispatch}. Then call adlc_next with action done and `judgeReplies` set to {{\"{id}\": \"<the subagent's reply text>\"}}. If the subagent fails, times out or refuses, pass empty text for {id}; the core then signs nothing. Do not ask the owner again before that done."
+                    "The owner wrote `{quoted}` in the approval prompt. Only the judge can tell whether these words clearly approve the plan, so nothing is signed yet. Dispatch this to a subagent once: {dispatch}. Then {done} {{\"{id}\": \"<the subagent's reply text>\"}}. If the subagent fails, times out or refuses, pass empty text for {id}; the core then signs nothing. Do not ask the owner again before that done."
                 ),
                 "dispatch": dispatch,
                 "packet": id,
@@ -1230,11 +1258,17 @@ fn ask_typed(
         }
         Err(refusal) => {
             let _ = std::fs::remove_file(dir.join(TYPED_PENDING));
-            typed_not_signed(quoted, &refusal.message, question)
+            typed_not_signed(quoted, &refusal.message, question, holder, &st.run)
         }
         Ok(_) => {
             let _ = std::fs::remove_file(dir.join(TYPED_PENDING));
-            typed_not_signed(quoted, "the judge packet could not be handed off", question)
+            typed_not_signed(
+                quoted,
+                "the judge packet could not be handed off",
+                question,
+                holder,
+                &st.run,
+            )
         }
     }
 }
@@ -1320,6 +1354,8 @@ pub(crate) fn settle_typed(
     }
     let quoted = chat_quote(&words);
     let packet = typed_packet(&words);
+    let holder =
+        crate::engine::leader_wait::is_leader(repo, st, &session).then(|| st.session.clone());
     let reason = match typed_judge(repo, st, replies.clone()).ask(
         &packet,
         "judge",
@@ -1357,25 +1393,45 @@ pub(crate) fn settle_typed(
                     &mut confirm,
                 );
                 let _ = std::fs::remove_file(&path);
-                return Some(Ok(signed_reply(result, true, note)));
+                return Some(Ok(signed_reply(result, true, note, holder.as_deref())));
             }
         },
     };
     let _ = std::fs::remove_file(&path);
-    Some(Ok(typed_not_signed(&quoted, reason, &question)))
+    Some(Ok(typed_not_signed(
+        &quoted,
+        reason,
+        &question,
+        holder.as_deref(),
+        &st.run,
+    )))
 }
 
-/// The reply to a chat approval that went to the signature.
-fn signed_reply(result: Result<Signed, Refusal>, typed: bool, note: Option<String>) -> Value {
+/// The reply to a chat approval that went to the signature. With a `holder` different from
+/// the prompt's chat, the holder continues the run after the leader chat's owner click.
+fn signed_reply(
+    result: Result<Signed, Refusal>,
+    typed: bool,
+    note: Option<String>,
+    holder: Option<&str>,
+) -> Value {
     let text = |text: String| json!({"ok": true, "text": text});
     match result {
         Ok(Signed {
             commit,
             unpublished: Some(refusal),
-        }) => text(format!(
-            "The core signed the owner's plan approval and recorded it in commit {commit}, but publishing it failed: {} Do not ask the owner again and do not call approve. Call adlc_next with action done: done publishes the approval again through the run's own publication route.",
-            refusal.message
-        )),
+        }) => {
+            let next = match holder {
+                Some(holder) => format!(
+                    "Send the holder chat {holder} the one word `continue`; the holder calls done and publishes the approval again through the run's own publication route. Do not call next or done for this run here."
+                ),
+                None => "Call adlc_next with action done: done publishes the approval again through the run's own publication route.".to_string(),
+            };
+            text(format!(
+                "The core signed the owner's plan approval and recorded it in commit {commit}, but publishing it failed: {} Do not ask the owner again and do not call approve. {next}",
+                refusal.message
+            ))
+        }
         Ok(Signed {
             commit,
             unpublished: None,
@@ -1388,8 +1444,14 @@ fn signed_reply(result: Result<Signed, Refusal>, typed: bool, note: Option<Strin
             let quote = note.map_or_else(String::new, |note| {
                 format!(" Please quote this note back to the owner: `{note}`.")
             });
+            let next = match holder {
+                Some(holder) => format!(
+                    "Send the holder chat {holder} the one word `continue`; the holder resumes the run. Do not call next, done or approve for this run here."
+                ),
+                None => "Call adlc_next with action done.".to_string(),
+            };
             text(format!(
-                "{approved} The core wrote the signed plan-approval statement {commit}.{quote} Call adlc_next with action done."
+                "{approved} The core wrote the signed plan-approval statement {commit}.{quote} {next}"
             ))
         }
         Err(refusal) if refusal.code == "forward-mismatch" => text(crate::forward::REFUSAL.into()),
@@ -1431,6 +1493,9 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
     {
         // The core shows no approval page: only a confirmation page is read here.
         return crate::confirm::chat(repo, request);
+    }
+    if let Some(reply) = crate::engine::leader_wait::form_chat(repo, request) {
+        return reply;
     }
     chat_question(repo, request)
 }
@@ -1493,9 +1558,45 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
     let Some(session) = request["session"].as_str().filter(|s| !s.trim().is_empty()) else {
         return refuse("The approval prompt came without a session id, so nothing was signed. Call next from the chat that holds the run to show the current approval request.".into());
     };
-    let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
+    let candidates = state::find_open_runs_of(&repo.common_dir, session);
+    if candidates.is_empty() {
         return refuse(
             "This chat has no open run, so nothing was signed. Call adlc_next with action next."
+                .into(),
+        );
+    }
+    let matches_prompt = |st: &state::RunState| {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        st.questions.iter().any(|q| q.id.starts_with("approval-"))
+            && crate::forward::shows(&dir, &request["input"]) == Some(true)
+    };
+    let matching: Vec<&state::RunState> =
+        candidates.iter().filter(|st| matches_prompt(st)).collect();
+    let with_nonce: Vec<&state::RunState> = matching
+        .iter()
+        .copied()
+        .filter(|st| {
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            crate::forward::approval_nonce(&dir, request)
+        })
+        .collect();
+    let is_leader_session = candidates
+        .iter()
+        .any(|st| crate::engine::leader_wait::is_leader(repo, st, session));
+    let st = if let [st] = matching.as_slice() {
+        (*st).clone()
+    } else if let [st] = with_nonce.as_slice() {
+        (*st).clone()
+    } else if matching.is_empty() && (!is_leader_session || candidates.len() == 1) {
+        candidates[0].clone()
+    } else if matching.is_empty() {
+        return refuse(
+            "This chat has no matching open run, so nothing was signed. Call adlc_next with action status and the child run id to show the current approval request."
+                .into(),
+        );
+    } else {
+        return refuse(
+            "More than one open run of this chat has that approval prompt, so nothing was signed. Call adlc_next with action status and the child run id to show the current approval request."
                 .into(),
         );
     };
@@ -1507,32 +1608,77 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
             "This chat does not hold the run, so nothing was signed. Show the current approval request in the chat that holds the run.".into(),
         );
     }
+    let leader = crate::engine::leader_wait::is_leader(repo, &st, session);
+    let holder = leader.then_some(st.session.as_str());
+    let refresh = match holder {
+        Some(_) => format!(
+            "Call adlc_next with action status and run {} to show the current approval request.",
+            st.run
+        ),
+        None => "Call adlc_next with action next.".to_string(),
+    };
+    let target = match crate::remote_run::target_worktree(repo, &st) {
+        Ok(target) => target,
+        Err(error) => {
+            return refuse(format!(
+                "The run's worktree is missing, so nothing was signed: {} {}",
+                error.message, refresh
+            ));
+        }
+    };
+    let repo = &target;
     let Some(approval) = st.questions.iter().find(|q| q.id.starts_with("approval-")) else {
         if already_signed(repo, &st) {
-            return text(format!("{ALREADY_APPROVED} {ALREADY_APPROVED_NEXT}"));
+            let next = match holder {
+                Some(holder) => format!(
+                    "Tell the owner that their approval counts. Do not ask again. Send the holder chat {holder} the one word `continue`; do not call next or done for this run here."
+                ),
+                None => ALREADY_APPROVED_NEXT.to_string(),
+            };
+            return text(format!("{ALREADY_APPROVED} {next}"));
         }
-        return refuse("There is no open plan approval, so nothing was signed. Call adlc_next with action next.".into());
+        return refuse(format!(
+            "There is no open plan approval, so nothing was signed. {refresh}"
+        ));
     };
     // Only the core's exact prompt counts. A rephrased question, other options or a
     // second question sign nothing (contract §7.1, "When it signs").
     // A damaged or missing record falls through to the nonce check, which refuses it.
     let dir = state::run_dir(&repo.common_dir, &st.run);
+    let forward_refusal = match holder {
+        Some(_) => format!(
+            "Nothing was signed. Call adlc_next with action status and run {} to show the current approval prompt.",
+            st.run
+        ),
+        None => crate::forward::REFUSAL.to_string(),
+    };
     if crate::forward::shows(&dir, &request["input"]) == Some(false) {
+        if holder.is_some() {
+            return text(format!(
+                "Nothing was signed: this question is not the core's approval prompt. A rephrased question, other options or a page do not count. {forward_refusal}"
+            ));
+        }
         return text(CHANGED_PROMPT.into());
     }
     match crate::forward::check_approval(repo, &st.run, &approval.id, request) {
         Ok(true) => {}
-        Ok(false) => return text(crate::forward::REFUSAL.into()),
+        Ok(false) => return text(forward_refusal),
         Err(error) => {
             let mut reply = error.to_json();
-            reply["text"] = json!(crate::forward::REFUSAL);
+            reply["text"] = json!(forward_refusal);
             return reply;
         }
     }
     let malformed = |problem: &str| {
+        let follow = match holder {
+            Some(_) => refresh.clone(),
+            None => format!(
+                "For question {}, show the current approval request again. If the owner approves in chat, relay their words with the approve action.",
+                approval.id
+            ),
+        };
         text(format!(
-            "The approval prompt came back with {problem}, so nothing was signed. For question {}, show the current approval request again. If the owner approves in chat, relay their words with the approve action.",
-            approval.id
+            "The approval prompt came back with {problem}, so nothing was signed. {follow}"
         ))
     };
     fn pick(picked: &Value) -> Result<&str, String> {
@@ -1561,6 +1707,11 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
     let answer = picks[0];
     let changed = crate::recommended::changed_fields(fields, picks.get(1..).unwrap_or_default());
     if !changed.is_empty() {
+        if let Some(holder) = holder {
+            return text(format!(
+                "The owner chose other options for recommended answers in the approval prompt, so nothing was signed. Use each changed field's leaderCall in ask.additionalAsks from the status reply. The run stays in its holder chat {holder}. Do not call answer, next or done for this run here."
+            ));
+        }
         let list: Vec<String> = changed
             .iter()
             .map(|(id, option)| format!("question {id} with text `{}`", chat_quote(option)))
@@ -1584,16 +1735,26 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
         "change" | "changes" | "reject" | "rejected" | "no"
     ) || question["multiple"] == true
     {
+        if let Some(holder) = holder {
+            return text(format!(
+                "The owner answered `{quoted}` in the approval prompt, so nothing was signed. Use the Change option's leaderCall in the ask block from the status reply. The run stays in its holder chat {holder}. Do not call answer, next or done for this run here."
+            ));
+        }
         return text(format!(
             "The owner answered `{quoted}` in the approval prompt, so nothing was signed. If they want changes, submit `change` with answer for question {}, then submit their change word for word for the follow-up question.",
             approval.id
         ));
     }
     if answer.trim().is_empty() {
-        return text(format!(
-            "The owner stopped the approval prompt, so nothing was signed. Show the current approval request for question {} again.",
-            approval.id
-        ));
+        return text(match holder {
+            Some(_) => {
+                format!("The owner stopped the approval prompt, so nothing was signed. {refresh}")
+            }
+            None => format!(
+                "The owner stopped the approval prompt, so nothing was signed. Show the current approval request for question {} again.",
+                approval.id
+            ),
+        });
     }
     let mut confirm = ChatConfirm {
         repo,
@@ -1619,6 +1780,12 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
             return not_signed(no_open_approval(Source::Chat));
         }
         if !matches!(word.as_str(), "approve" | "approved") {
+            if let Some(holder) = holder {
+                return text(format!(
+                    "The owner wrote `{quoted}` in the approval prompt, so nothing was signed. Only the option Approve or the exact word approve signs in the leader chat; use the Change option's leaderCall for a change. Call adlc_next with action status and run {} to show the approval prompt again. The run stays in its holder chat {holder}. Do not call answer, next, done or approve for this run here.",
+                    st.run
+                ));
+            }
             return ask_typed(
                 repo,
                 &st,
@@ -1640,6 +1807,7 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
         approve_signed(repo, &st.run, source, &mut confirm),
         typed,
         None,
+        holder,
     )
 }
 

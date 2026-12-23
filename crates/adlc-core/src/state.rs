@@ -1735,6 +1735,7 @@ pub fn save_fixture(dir: &Path, state: &RunState) -> io::Result<()> {
 /// [`save_atomic`] after its owner-wait check.
 fn save_checked(dir: &Path, state: &RunState) -> io::Result<()> {
     crate::forward::invalidate_closed(dir, state);
+    crate::forward::invalidate_leader_form(dir, state);
     if state.status == RunStatus::Stopped {
         adlc_packs::command::end_recorded_groups(dir);
     }

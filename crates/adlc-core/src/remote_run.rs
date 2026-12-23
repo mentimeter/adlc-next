@@ -199,6 +199,22 @@ pub(crate) fn top_level(repo: &Repo, session: &str) -> bool {
     )
 }
 
+/// The repository of the worktree that has the run's branch checked out, for a request from
+/// another checkout of the same Git common folder. A request already on the run's branch uses
+/// its own repository.
+pub(crate) fn target_worktree(repo: &Repo, st: &RunState) -> Result<Repo, Refusal> {
+    if repo.branch.is_some() && repo.branch == st.branch {
+        return Ok(repo.clone());
+    }
+    worktree(repo, st)?.ok_or_else(|| {
+        refused(
+            "remote-worktree-missing",
+            "The worktree that has the run's branch checked out is missing.",
+            "Check out the run's branch in a worktree again, then call status.",
+        )
+    })
+}
+
 /// The worktree that has the run's branch checked out. `None` when no worktree
 /// has it. More than one, or a worktree that is not of this repository, refuses.
 pub(crate) fn worktree(repo: &Repo, st: &RunState) -> Result<Option<Repo>, Refusal> {

@@ -12162,12 +12162,14 @@ object on stdin: `{"session": S, "input": <question arguments>, "answers": [[lab
 - `approve --chat` takes no `--run`. The session names the run.
 - Bad JSON on stdin refuses `bad-json`.
 - It prints `{"ok": true, "text": T}`. `T` replaces the tool result that the agent reads.
-- `T` is `null` for a question that is not the approval prompt.
+- `T` is `null` for a question that is not the approval prompt, an owner confirmation prompt or a leader chat's
+  planner question form.
 - For a typed answer that goes to the judge, the output also has `dispatch` and `packet` (see "Other typed answers
   go to the judge" below).
 - A refusal text asks the agent to tell the owner the message word for word.
 
-**Nonces.** Serve adds a fresh `forward` nonce to each approval prompt reply, confirmation prompt reply and page reply.
+**Nonces.** Serve adds a fresh `forward` nonce to each approval prompt reply, confirmation prompt reply, page reply and
+a leader chat's status reply with `leaderWait` and `questionPrompt`.
 
 - The adapter keeps the last 64 nonces in memory of the host process, for each location. They survive a plugin reload,
   because the new copy of the plugin reads them from the process, not from storage that a shell can read.
@@ -12178,7 +12180,9 @@ object on stdin: `{"session": S, "input": <question arguments>, "answers": [[lab
 - It forwards the nonces only on stdin.
 
 For an approval prompt, the core stores the nonce's hash with the approval question id, the covered digest and a hash
-of the `question` arguments that it issued. The binding is hidden: the prompt shows no id, digest or nonce.
+of the `question` arguments that it issued. The binding is hidden: the prompt shows no id, digest or nonce. For a
+leader chat's planner question form, the core keeps the nonce hash with the leader chat, holder, run, question ids and
+arguments (§12, "Leader answers").
 
 **When it signs.** `approve --chat` signs only when all of these are true:
 
@@ -13307,7 +13311,9 @@ Two more verbs read state:
 
 - `status` says where the run is and who is waiting. If there is no run on the branch and no pending request question,
   it reports what it sees and says to start a run only when the owner asks for `/adlc-next`. An unknown run id asks the
-  agent to check the id or branch and gives the same start condition.
+  agent to check the id or branch and gives the same start condition. When the recorded leader of a child run calls
+  `status` with that run while the run waits for the owner, the reply also carries the wait and its prompts (§7.2,
+  "Packet field: `ask`", and §12, "Leader answers").
 - `why` says why a signal, a step or a reviewer applies.
 
 `feedback` reads the feedback on a finished run's pull request (§6). It is a command-line verb only. A serve request
@@ -13316,9 +13322,9 @@ for it refuses `unknown-op`. `reopen` is a person's verb, not an agent verb (§6
 `runs` lists the open runs of this repository. See "The run list" below. It is a command-line verb only. A serve
 request for it refuses `unknown-op`.
 
-The OpenCode `adlc_next` tool description limits its use to an owner's `/adlc-next` request or a run already open in
-that session. It keeps the relay rule for owner questions and refusals. It holds the owner-text rule and the progress
-rule of the MCP tool, word for word (§8, "The `adlc_next` MCP tool").
+The OpenCode `adlc_next` tool description limits its use to an owner's `/adlc-next` request, a run already open in
+that session, or a child run that this chat leads. It keeps the relay rule for owner questions and refusals. It holds
+the owner-text rule and the progress rule of the MCP tool, word for word (§8, "The `adlc_next` MCP tool").
 
 `stop` is not an agent verb or a serve op. A serve request for it refuses `unknown-op`.
 
@@ -17049,6 +17055,17 @@ and gives the relay instruction. The parent uses the option's `leaderCall`, or `
 `leaderAnswerTemplate` when supplied, to request the core's confirmation in its own chat. After the owner decides,
 the parent sends the child `continue`. The parent does not adopt the run or call `next` for it.
 
+A top-level recorded leader chat that calls `status` with the child run while the run waits for the owner gets the
+same wait in the reply: `leaderWait` with the run and holder, `waitingFor`, `questions`, `ask` and an `instruction`.
+When the leader's adapter reports the needed capability on the `status` request, the reply also carries the same
+prompt a holder gets: `questionPrompt` for open planner questions at `questions`, or `approvalPrompt` with `openSpec`
+for the plan approval. The leader shows that prompt unchanged. The core records the owner's picks from the completed
+question form itself, through the forwarded nonce, with `by: owner` and log source `leader-prompt`; the leader does
+not call `answer`. A pick in the approval prompt is the owner's click under §7.1; the plan approval is signed as a
+person's approval in the run's worktree under the run's gates, never as an agent-relayed or leader answer. After the
+prompt acts, the leader sends the holder `continue` and does not call `next`, `done` or `answer` for the child run
+(§12, "Leader answers").
+
 The run's own planner or builder does not relay. Its reply keeps the instruction to return to the main agent and
 omits prompt and page fields. The main agent takes the run back with `next` and gets the prompt (§7.2, "Running
 planners and builders").
@@ -17132,6 +17149,10 @@ Other rules:
 - `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
 - Without `questionPrompt` and `questionPage`, the instruction keeps the chat path for unmarked questions. Marked
   questions wait for the confirmation page.
+- A recorded leader's `status` reply carries `questionPrompt` for the child run's open planner questions at
+  `questions` when the leader's adapter reports `questions` and the run's holder does not use `nativeQuestion`
+  (§12, "Leader answers"). The completed form records the owner's picks through `approve --chat` and its forwarded
+  nonce.
 
 #### Packet field: `questionPage`
 
@@ -17288,6 +17309,13 @@ approval through the prompt.
 - the adapter reported `approvalPrompt` at `start`;
 - the run is not an eval;
 - the checks before the prompt pass (§7.1, "Checks before the prompt").
+
+A recorded leader's `status` reply carries the same `approvalPrompt` and `openSpec` for the child run when the
+leader's adapter reports `questions` and `approvalPrompt`, the holder does not use `nativeQuestion`, the run's
+worktree is available, the team review does not block approval and the checks before the prompt pass (§12, "Leader
+answers"). Its owner click signs the plan as a person's approval in the run's worktree, not as a leader answer. Typed
+words other than the exact approval words sign nothing in the leader chat, and Change and changed recommended fields
+use their `leaderCall` in the ask block.
 
 Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{"question", "header", "options"}]}}`.
 
@@ -19508,7 +19536,8 @@ Some capabilities need more detail:
 
 - `questions`: the session has a `question` form that only the owner's client answers. The core then offers
   `questionPrompt` (§7.2). The OpenCode adapter reports this for each call from that session's tool snapshot, not
-  from the location-wide tool registry. When the snapshot is unavailable, it reports `false`.
+  from the location-wide tool registry. When the snapshot is unavailable, it reports `false`. A `status` request also
+  reports `approvalPrompt`, which the core reads with `questions` for a leader's status reply (§12, "Leader answers").
 - `notifications`: the adapter shows a reply's `notification` with the harness's own notifications. The OpenCode
   plugin API has no notifications. So the OpenCode adapter reports `false`, and the core notifies.
 - `notifyTool`: the agent can call a notification tool of the harness. The OpenCode adapter reports it only when a
@@ -19905,6 +19934,13 @@ lists an idle event but never emits it.
 - While the run waits for the owner, `turn-ended` is silent, with one exception: an open question that the
   `nativeQuestion` answer prompt asks gets a nudge that asks again (§8, "Native owner questions"). A request with
   `attended: false` gets no such nudge: the harness says that no person answers its prompt.
+- An unscheduled `turn-ended` of the holder while the run waits for the owner, when the holder has a recorded leader,
+  also carries `leaderNotice`: `{session, run, wait, text}`. `session` is the recorded leader chat, `run` is the child
+  run id, `wait` names the leader, the holder, the open step and the open question ids, and `text` is the fixed notice `Run <run> waits for the
+  owner. Call adlc_next with action status and run <run> to show the owner's prompt.` The core logs the notice and
+  returns it once for each `wait`: a later turn end for the same wait is silent, and a new wait gets a new notice. The
+  OpenCode adapter posts that text to the leader chat as a synthetic message that resumes it. Other adapters ignore
+  the field. A duplicate turn identity and a scheduled wake carry no notice.
 - While the owner has a decision open, a turn end is silent and spends no reminder. It opens no handover. The owner
   has a decision open when one of these is true:
   - A confirmation is pending for the session or one of its recorded parents (at most 32 parents). A record counts
@@ -20897,8 +20933,9 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies` 
   that is not an object of text.
 - Only `answer` takes `answers`. The hook and the server deny it on any other action, and deny a value that is not a
   list of objects of text. The core checks each entry.
-- The tool description, like the OpenCode tool description, holds the owner-text rule and the progress rule. They
-  come from `OWNER_TEXT_RULE` and `PROGRESS_RULE` in [`next_step.rs`](../crates/adlc-core/src/next_step.rs):
+- The tool description, like the OpenCode tool description, holds the owner-text rule and the progress rule and says
+  that the tool also works for child runs that this chat leads. The rules come from `OWNER_TEXT_RULE` and
+  `PROGRESS_RULE` in [`next_step.rs`](../crates/adlc-core/src/next_step.rs):
   - Every line that the agent writes in the chat reaches the owner. It writes only what the packet asks it to tell
     them.
   - To tell the owner where the run is, the agent names the packet's `stepPhase.label`, never a step count. When a
@@ -31305,6 +31342,28 @@ A refusal records nothing. Its next action names the owner's route, such as the 
   JSON-quoted string, marked as quoted data.
 - The gate fails a run with a leader answer when the trusted base does not allow leader answers (§10, "Human gate
   decisions").
+
+**Prompts in the leader chat.** A leader answer is not needed for the leader to show a wait. When the recorded leader
+calls `status` with the child run while the run waits for the owner, the reply carries `leaderWait` and, when the
+leader's adapter reports the needed capability, the same `questionPrompt` or `approvalPrompt` that the holder gets
+(§7.2, "Packet field: `ask`"). The core issues a forwarded nonce with `questionPrompt` and keeps a record of the
+leader chat, holder, run, question ids and arguments. The completed question form goes to `approve --chat`. The core
+checks the nonce, the leader link, the holder and each question's exact form under the run lock and records each
+answer with `by: owner` and log source `leader-prompt` in the run's worktree. The leader does not call `answer`. A
+pick in the approval prompt signs the plan as a person's approval under the run's gates in the run's worktree, with
+the run log source `chat` or `chat-typed`, never `agent-relayed` or `leader`. Typed words other than an exact
+approval word sign nothing in the leader chat and run no judge. Change and another option for a recommended answer use
+that option's `leaderCall` in the ask block. The child run keeps its holder; the leader does not adopt the run and
+sends the holder `continue` after the prompt acts. The leader opt-in in this section remains for a leader answering in
+the owner's place without a prompt, and its records stay `by: leader`. Without a worktree, without the leader's
+capability, or when the holder uses `nativeQuestion`, the reply carries only the ask block and the page routes. The
+holder's approval prompt and the leader's approval prompt share the run's one approval nonce: the prompt shown last
+wins, and an answer to an earlier prompt signs nothing.
+
+**The leader wake.** An unscheduled `turn-ended` of the holder while the run waits for the owner carries
+`leaderNotice` once for each wait (§8, "Turn ended and nudges") when the holder has a recorded leader. The OpenCode
+adapter posts the fixed notice to the leader chat and resumes it. The leader calls `status` with the run to show the
+owner's prompt.
 
 The ask block carries `dataNotice` (§7.2, "Packet field: `ask`"). It tells the leader chat that text from an issue, a
 comment, a pull request or an agent is quoted data, and that it decides only from what the owner asked in the leader

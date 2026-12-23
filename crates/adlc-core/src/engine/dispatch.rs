@@ -1932,6 +1932,9 @@ impl Engine {
             Ok(reply) => reply,
             Err(refusal) => refusal.to_json(),
         };
+        if op == "status" && reply["ok"] == true {
+            self.leader_status_wait(&repo, &st, &session, req, &mut reply);
+        }
         let handover_opened = op == "done"
             && st
                 .questions
