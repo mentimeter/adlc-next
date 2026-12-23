@@ -2931,7 +2931,7 @@ fn reopens_approval(
     // that size after a light plan was approved by policy (contract §5, "Run levels").
     let needs_person = adlc_signals::steps::size_requirements(&derived.size)
         .is_none_or(|requirements| requirements.steps.contains(&"plan-approval"));
-    if needs_person {
+    if !st.eval && needs_person {
         let digest = crate::planning::covered_plan(&repo.top, &st.run)?.hash();
         if !crate::planning::person_approval_covers(&repo.top, &st.run, &digest)? {
             return Ok(true);
@@ -4252,9 +4252,7 @@ pub(crate) fn after_with_eval(
         &adlc_signals::retract::fresh_hints(&ticket["signals"], &run.signals, &run.retracted),
         &run.signals,
     );
-    if matches!(step, "plan" | "questions") {
-        plan_added.extend(adlc_signals::plan_rules(&question_ids, &[]));
-    }
+    plan_added.extend(adlc_signals::plan_rules(&question_ids, &[]));
     // Late diff signals that arrive when `plan-approval` is the closing step live in
     // `signals.json` and later statements, never in `ticket.json` (contract §5, "Signals after
     // approval"): rewriting `ticket.json` from them can flip `tests.required` and invalidate the
