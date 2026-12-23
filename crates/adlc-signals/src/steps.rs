@@ -242,6 +242,9 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         // A CODEOWNERS-only change: a person still approves, without a second opinion (contract §5).
         SignalId::OwnershipChange => &["plan-approval"],
         SignalId::UnclearRequest => &["questions", "plan-approval"],
+        // A planner question needs the owner's answer and a plan approval. It says nothing
+        // about risk, so it leaves the run level as it is (see [`level_effect`]).
+        SignalId::OwnerDecision => &["questions", "plan-approval"],
         SignalId::Retroactive => &["plan-approval", "base-proof", "review"],
         // A changed existing test gets the tests reviewer. A plan that lists it under
         // `## Changed tests` needs plan approval by its own rule (contract §4, "Changed tests").
@@ -266,6 +269,44 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::TestSetupChange => &["review"],
     }
 }
+
+/// What a signal does to the run level (contract §5, "Run levels"). The level describes risk,
+/// so a signal that only asks for a decision has no effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LevelEffect {
+    /// The signal leaves the level to the diff and to the other signals.
+    None,
+    /// The run is `full` at least: it cannot take the `light` path.
+    AtLeastFull,
+    /// The run is `deep`.
+    Deep,
+}
+
+/// The level effect of a signal. Every signal declares one.
+pub fn level_effect(id: SignalId) -> LevelEffect {
+    match id {
+        SignalId::SensitiveCode
+        | SignalId::TrustRootChange
+        | SignalId::OwnershipChange
+        | SignalId::WideChangeDeep => LevelEffect::Deep,
+        SignalId::InstructionChange
+        | SignalId::UnclearRequest
+        | SignalId::Retroactive
+        | SignalId::WideChange
+        | SignalId::GatePolicyChange => LevelEffect::AtLeastFull,
+        SignalId::BehaviorChange
+        | SignalId::TeamRuleChange
+        | SignalId::OwnerDecision
+        | SignalId::ExistingTestChange
+        | SignalId::OutsideDependency
+        | SignalId::DependencyChange
+        | SignalId::LintIgnore
+        | SignalId::TestLintIgnore
+        | SignalId::Removal
+        | SignalId::TestSetupChange => LevelEffect::None,
+    }
+}
+
 #[derive(Serialize)]
 pub struct Explanation {
     pub steps: Vec<serde_json::Value>,
@@ -336,14 +377,20 @@ pub fn keeps_minimal(id: SignalId) -> bool {
 pub fn not_built(step: &str) -> String {
     format!("{step} is not built in this version of adlc-next")
 }
-/// A provisional scope names concrete files in exactly one counted module. The caller checks
-/// each file against its trusted view; manifests must come from the run base and this scope.
+/// A provisional scope names concrete files in exactly one counted module, or in none when
+/// every counted file is a move. The caller checks each file against its trusted view; manifests
+/// must come from the run base and this scope.
+///
+/// `exists_at_base` tells whether a scope file exists in the run base. A planned file that is
+/// absent there and has the file name of another planned file that exists there counts as a move
+/// of that file, and a move has no module. The counted diff confirms it later.
 pub fn bounded_scope(
     paths: &[String],
     rules: &crate::RepoRules,
     is_test: &dyn Fn(&str) -> bool,
     manifests: impl FnOnce(&mut crate::Diff) -> Option<std::collections::BTreeSet<String>>,
     valid_path: impl Fn(&str) -> bool,
+    exists_at_base: impl Fn(&str) -> bool,
 ) -> bool {
     if paths.is_empty()
         || paths.iter().any(|path| {
@@ -357,26 +404,64 @@ pub fn bounded_scope(
     {
         return false;
     }
+    let file_name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+    let mut moves: Vec<(&String, &String)> = Vec::new();
+    for path in paths {
+        if exists_at_base(path) {
+            continue;
+        }
+        let name = file_name(path);
+        if let Some(from) = paths.iter().find(|other| {
+            *other != path
+                && exists_at_base(other)
+                && file_name(other) == name
+                && !moves.iter().any(|(_, used)| used == other)
+        }) {
+            moves.push((path, from));
+        }
+    }
+    let change = |path: &String| {
+        let moved = moves.iter().find(|(to, _)| *to == path);
+        crate::FileChange {
+            path: path.clone(),
+            status: match moved {
+                Some((_, from)) => crate::Status::Renamed {
+                    from: (*from).clone(),
+                },
+                None => crate::Status::Modified,
+            },
+            old: Some(if moved.is_some() { "same\n" } else { "old\n" }.into()),
+            new: Some(if moved.is_some() { "same\n" } else { "new\n" }.into()),
+            binary: false,
+            mode_changed: false,
+            symlink_changed: false,
+            old_link: false,
+            new_link: false,
+            generated: false,
+        }
+    };
     let mut diff = crate::Diff {
         files: paths
             .iter()
-            .map(|path| crate::FileChange {
-                path: path.clone(),
-                status: crate::Status::Modified,
-                old: Some("old\n".into()),
-                new: Some("new\n".into()),
-                binary: false,
-                mode_changed: false,
-                symlink_changed: false,
-                old_link: false,
-                new_link: false,
-                generated: false,
-            })
+            .filter(|path| !moves.iter().any(|(_, from)| from == path))
+            .map(change)
             .collect(),
         ..Default::default()
     };
     let manifests = manifests(&mut diff);
-    crate::wide_counts(&diff, rules, is_test, manifests.as_ref()).modules == Some(1)
+    let counts = crate::wide_counts(&diff, rules, is_test, manifests.as_ref());
+    one_module(&counts, &diff, rules, is_test)
+}
+
+/// One counted module, or none when the diff holds a pure move (see [`crate::pure_move`]).
+fn one_module(
+    counts: &crate::WideCounts,
+    diff: &crate::Diff,
+    rules: &crate::RepoRules,
+    is_test: &dyn Fn(&str) -> bool,
+) -> bool {
+    counts.modules == Some(1)
+        || (counts.modules == Some(0) && crate::rules::wide::has_pure_move(diff, rules, is_test))
 }
 
 /// Whether the counted diff confirms the provisional bounded limit.
@@ -387,22 +472,18 @@ pub fn bounded_diff(
     manifests: Option<&std::collections::BTreeSet<String>>,
 ) -> bool {
     let counts = crate::wide_counts(diff, rules, is_test, manifests);
-    counts.modules == Some(1)
+    one_module(&counts, diff, rules, is_test)
         && counts.lines <= rules.light_lines()
         && crate::wide_signals(diff, rules, is_test, manifests).is_empty()
 }
 
-/// Whether signals permit the provisional bounded path. Plan-only gates are checked by the caller.
+/// Whether signals permit the provisional bounded path: a behavior change and no signal that
+/// raises the level (see [`level_effect`]). A signal that only asks for a decision does not.
 pub fn bounded_signals(signals: &SignalSet) -> bool {
     signals.contains(SignalId::BehaviorChange)
-        && !signals.contains(SignalId::WideChange)
-        && !signals.contains(SignalId::WideChangeDeep)
-        && !signals.contains(SignalId::SensitiveCode)
-        && !signals.iter().any(|signal| {
-            added_by(signal.id).iter().any(|step| {
-                ["questions", "plan-approval", "second-opinion", "consent"].contains(step)
-            })
-        })
+        && signals
+            .iter()
+            .all(|signal| level_effect(signal.id) == LevelEffect::None)
 }
 
 /// Whether signals let a level ceiling keep the run `light` (contract §5, "Level ceilings"): a
@@ -562,10 +643,9 @@ fn derive_inner(
     if bounded {
         wanted.retain(|step| !matches!(*step, "premortem" | "test-first"));
     }
-    let size = if signals.contains(SignalId::SensitiveCode)
-        || signals.contains(SignalId::TrustRootChange)
-        || signals.contains(SignalId::OwnershipChange)
-        || signals.contains(SignalId::WideChangeDeep)
+    let size = if signals
+        .iter()
+        .any(|signal| level_effect(signal.id) == LevelEffect::Deep)
     {
         "deep"
     } else if minimal {

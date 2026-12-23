@@ -15,8 +15,8 @@ mod translations;
 pub(crate) mod wide;
 pub use removal::{Removed, RemovedName, code_file, definitions, removed, test_like};
 pub use wide::{
-    WideCounts, legacy_wide_change, manifest_dirs, production_path, wide_change, wide_counts,
-    wide_signals,
+    WideCounts, legacy_wide_change, manifest_dirs, production_path, pure_move, wide_change,
+    wide_counts, wide_signals,
 };
 
 const TRUST: &[&str] = &[
@@ -637,7 +637,7 @@ pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
             },
             Undecided {
                 id: SignalId::UnclearRequest,
-                question: "Does the request lack a clear outcome or need an owner decision?",
+                question: "Does the request lack a clear outcome?",
                 files: vec![],
             },
         ],
@@ -816,15 +816,22 @@ pub fn without_judge(text: &str, outcome: &mut RuleOutcome, scope: &ScopeFacts) 
     None
 }
 pub fn plan_rules(questions: &[String], signals: &[Signal]) -> Vec<Signal> {
-    if !questions.is_empty() || signals.iter().any(|s| s.id == SignalId::UnclearRequest) {
-        vec![signal(
+    let mut raised = vec![];
+    if !questions.is_empty() {
+        raised.push(signal(
+            SignalId::OwnerDecision,
+            Source::Request,
+            "The planner needs an owner decision",
+        ));
+    }
+    if signals.iter().any(|s| s.id == SignalId::UnclearRequest) {
+        raised.push(signal(
             SignalId::UnclearRequest,
             Source::Request,
-            "The planner has open questions or low confidence",
-        )]
-    } else {
-        vec![]
+            "The planner has low confidence",
+        ));
     }
+    raised
 }
 /// Planner entries are hints by id, not statements with an authoritative source.
 pub fn planner_signals(entries: &serde_json::Value, current: &SignalSet) -> Vec<Signal> {

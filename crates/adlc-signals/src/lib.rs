@@ -36,7 +36,7 @@ pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like
 pub use rules::{
     ScopeFacts, WideCounts, config_unavailable, dependency_only, diff_rules, done_when_list,
     ignored, in_scope_text, legacy_wide_change, manifest_dirs, paths_raising, plan_rules,
-    planner_signals, production_path, request_paths, request_rules, request_scan_paths,
+    planner_signals, production_path, pure_move, request_paths, request_rules, request_scan_paths,
     scope_files, scope_path_signals, scope_paths, spec_path_signals, spec_scan_paths, wide_change,
     wide_counts, wide_signals, without_judge,
 };
@@ -52,6 +52,7 @@ pub enum SignalId {
     TeamRuleChange,
     OwnershipChange,
     UnclearRequest,
+    OwnerDecision,
     Retroactive,
     ExistingTestChange,
     OutsideDependency,
@@ -65,7 +66,7 @@ pub enum SignalId {
     TestSetupChange,
 }
 impl SignalId {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
@@ -73,6 +74,7 @@ impl SignalId {
         Self::TeamRuleChange,
         Self::OwnershipChange,
         Self::UnclearRequest,
+        Self::OwnerDecision,
         Self::Retroactive,
         Self::ExistingTestChange,
         Self::OutsideDependency,
@@ -94,6 +96,7 @@ impl SignalId {
             Self::TeamRuleChange => "team-rule-change",
             Self::OwnershipChange => "ownership-change",
             Self::UnclearRequest => "unclear-request",
+            Self::OwnerDecision => "owner-decision",
             Self::Retroactive => "retroactive",
             Self::ExistingTestChange => "existing-test-change",
             Self::OutsideDependency => "outside-dependency",
