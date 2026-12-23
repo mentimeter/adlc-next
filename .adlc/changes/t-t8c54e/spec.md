@@ -22,7 +22,9 @@ The owner wants `adlc-next dashboard` to stop showing the Cost column. The table
 
 ## Changed tests
 
-- `crates/adlc-core/tests/it/dashboard_render.rs`: the cost cell format test and the test where Cost gives way to Request go, because the column goes. The test that Cost is the last right-aligned column becomes a test that Run time is the last column. Helpers and tests that strip a trailing `N/A` cell no longer strip it. Tests that pin column positions at wide terminals follow the wider Request.
+- `crates/adlc-core/tests/it/dashboard_render.rs`: the cost cell format test and the test where Cost gives way to Request go, because the column goes.
+- `crates/adlc-core/tests/it/dashboard_render.rs`: the test that Cost is the last right-aligned column becomes a test that Run time is the last column.
+- `crates/adlc-core/tests/it/dashboard_render.rs`: helpers and tests that strip a trailing `N/A` cell no longer strip it. Tests that pin column positions at wide terminals follow the wider Request.
 - `crates/adlc-core/tests/it/dashboard.rs`: the CLI cost test no longer expects a Cost header or a `$1,200.43` cell in the table; it keeps the JSON cost assertion.
 - `crates/adlc-core/tests/it/dashboard_live.rs`: the Session column test checks that Session comes last, in place of before Cost.
 
@@ -54,6 +56,9 @@ The owner wants `adlc-next dashboard` to stop showing the Cost column. The table
 - Test: `crates/adlc-core/tests/it/dashboard_render.rs`: `run_time_is_the_last_column` replaces `cost_is_the_last_right_aligned_column`. With known costs at 160 columns, the header ends with `Run time`, every row ends at the Run time cell, and no row holds `$` or `N/A`.
 - Test: `crates/adlc-core/tests/it/dashboard_live.rs`: `session_column_shows_the_session_name_and_search_matches_it` checks that Session follows Run time and that the header has no `Cost`.
 - Test: `crates/adlc-core/tests/it/dashboard.rs`: `cli_shows_cost_only_in_json` replaces `cli_shows_cost_from_a_running_server_and_na_without_one`. The table has no `Cost` and no `$1,200.43`; the JSON keeps `session.cost` at 1200.43.
+- Unchanged: these tests call other `render` functions that this change does not touch.
+  - `crates/adlc-gate/tests/it/gate_practices.rs`
+  - `crates/adlc-packs/tests/it/reconcile_vectors.rs`
 
 ### Checks
 
