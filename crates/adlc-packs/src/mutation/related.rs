@@ -274,6 +274,11 @@ pub(crate) struct Planned {
     /// The rendered words before the form's arguments. A switch form with `files` puts its
     /// words after them.
     pub prefix: Vec<String>,
+    /// How `build` runs the tests related to changed files, after `prefix`, when the form says
+    /// how (contract §11.1, "Runner-related changes").
+    pub build: Option<manifest::RelatedBuild>,
+    /// The file as one rendered word of the related command, for a form with `{file}`.
+    pub file_word: Option<String>,
 }
 
 /// The commands that list the tested packages and the dependents of one package, and the
@@ -460,7 +465,14 @@ fn plan_subject(
         })
         .map_or(Some(None), |plan| plan.map(Some))
         .ok_or(UNSAFE_WORD)?;
+    let by_file = placeholder == "{file}";
     Ok(Planned {
+        build: rule.build.clone().filter(|_| by_file),
+        file_word: if by_file {
+            Some(literal(&value).ok_or(UNSAFE_WORD)?)
+        } else {
+            None
+        },
         command: render(&rule.args, &keep).ok_or(UNSAFE_WORD)?,
         require_test: rule.require_test,
         same_build,
@@ -614,7 +626,23 @@ fn script_plan(
             command.push(' ');
             command.push_str(&literal(word).ok_or(UNSAFE_WORD)?);
         }
+        // The build form follows the same words, so it must start as the form's arguments do.
+        let build = rule.build.as_ref().and_then(|build| {
+            Some(manifest::RelatedBuild {
+                // The script's own options already stand, so the form does not repeat them.
+                args: build
+                    .args
+                    .strip_prefix(&rule.ends_with[1..])?
+                    .iter()
+                    .filter(|word| !options.contains(word))
+                    .cloned()
+                    .collect(),
+                build_files: build.build_files.clone(),
+            })
+        });
         return Ok(Planned {
+            build,
+            file_word: Some(literal(&value).ok_or(UNSAFE_WORD)?),
             command,
             require_test: rule.require_test,
             same_build: Vec::new(),
@@ -687,8 +715,10 @@ pub(crate) fn planned(
 /// Why the mutants of a file run the selected command, in plain words.
 pub(crate) type Why = &'static str;
 
-const NO_FORM: Why = "the test command does not end in a runner form that the pack knows";
-const UNSAFE_WORD: Why = "a word of the test command cannot be passed on as one plain word";
+pub(crate) const NO_FORM: Why =
+    "the test command does not end in a runner form that the pack knows";
+pub(crate) const UNSAFE_WORD: Why =
+    "a word of the test command cannot be passed on as one plain word";
 const OUTSIDE_FOLDER: Why = "the file is not inside the folder that the test command names";
 
 /// The related plan of each pending file, and why the first file without a plan has none.
@@ -704,6 +734,17 @@ pub(crate) fn plans(
         .filter(|m| m.outcome == "pending")
         .map(|m| m.file.as_str())
         .collect::<BTreeSet<_>>();
+    file_plans(top, base, packs, selected, files)
+}
+
+/// The related plan of each file of `files`, and why the first file without a plan has none.
+pub(crate) fn file_plans(
+    top: &Path,
+    base: Option<&str>,
+    packs: &[Pack],
+    selected: &str,
+    files: BTreeSet<&str>,
+) -> (BTreeMap<String, Planned>, Option<Why>) {
     if files.is_empty() {
         return (BTreeMap::new(), None);
     }

@@ -519,7 +519,99 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
     selected_result_certainty_cases();
     selected_runner_wrapper_cases();
     related_opt_in_cases();
+    related_typescript_cases();
     run_time_path_cases();
+}
+
+/// A change to a TypeScript source file runs the tests that the runner relates to it, with no
+/// agent (contract §11.1, "Runner-related changes"). Each row: a name, another changed file, and
+/// the command that `build` runs, or `None` when the core asks an agent and runs nothing.
+#[cfg(unix)]
+fn related_typescript_cases() {
+    let s = Scenario::new("related-typescript", true, "./npx vitest run");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command": "./npx vitest run", "selection": "related"},
+            "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    evidence_repo::write_executable(
+        &s.top.join("npx"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/runs\nif [ -f .git/fail ]; then exit 1; fi\nprintf '%s\\n' ' Test Files  1 passed (1)' ' Tests  1 passed (1)'\n",
+        0o755,
+    );
+    std::fs::create_dir_all(s.top.join("web")).unwrap();
+    std::fs::write(s.top.join("web/total.ts"), "export const total = 1;\n").unwrap();
+    std::fs::write(s.top.join("web/vitest.config.ts"), "export default {};\n").unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join(".git/fail"), "").unwrap();
+    std::fs::write(
+        s.top.join("web/total.test.ts"),
+        "import { total } from './total';\ntest('adds', () => expect(total).toBe(2));\n",
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::remove_file(s.top.join(".git/fail")).unwrap();
+    support::commit(&s.top);
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+    std::fs::write(s.top.join("web/total.ts"), "export const total = 2;\n").unwrap();
+    let rows: [(&str, Option<&str>, Option<&str>); 2] = [
+        (
+            "a source file and its test",
+            None,
+            Some("vitest related web/total.test.ts web/total.ts --run --passWithNoTests"),
+        ),
+        (
+            "a changed runner config",
+            Some("web/vitest.config.ts"),
+            None,
+        ),
+    ];
+    for (name, other, expected) in rows {
+        if let Some(other) = other {
+            std::fs::write(s.top.join(other), "export default { root: 'web' };\n").unwrap();
+        }
+        let _ = std::fs::remove_file(s.top.join(".git/runs"));
+        match expected {
+            None => {
+                let Verdict::Refused { code, .. } = steps::build(&ctx) else {
+                    panic!("{name}: expected a related-test handoff");
+                };
+                assert_eq!(code, "related-tests-needed", "{name}");
+                assert!(!s.top.join(".git/runs").exists(), "{name}");
+            }
+            Some(expected) => {
+                let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+                assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+                assert_eq!(
+                    std::fs::read_to_string(s.top.join(".git/runs"))
+                        .unwrap()
+                        .trim(),
+                    expected,
+                    "{name}"
+                );
+                let record = steps::statement_related_tests(&s.state, "build", &tree)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(record["source"], "deterministic", "{name}");
+                let command = &record["commands"][0];
+                assert_eq!(
+                    command["reason"],
+                    "changed files and the tests that the runner relates to them"
+                );
+                assert_eq!(command["tests"][0]["path"], "web/total.test.ts");
+                assert_eq!(command["verified"], false, "{name}");
+            }
+        }
+        if other.is_some() {
+            support::git(&s.top, &["checkout", "--", "web/vitest.config.ts"]);
+        }
+    }
 }
 
 /// A test that reaches a changed file through a path built at run time joins an agent's plan

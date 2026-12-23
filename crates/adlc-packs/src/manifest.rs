@@ -144,6 +144,17 @@ pub(crate) struct RelatedForm {
     pub dependents: Option<Dependents>,
     pub coverage: Option<Coverage>,
     pub switch: Option<Switch>,
+    pub build: Option<RelatedBuild>,
+}
+/// How `build` runs the tests that relate to changed files, for a form without `package`
+/// (contract §11.1, "Runner-related changes").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelatedBuild {
+    /// The words after the runner. `{files}` stands for the changed files, one word each.
+    pub args: Vec<String>,
+    /// Globs of files that a related run cannot trace, such as the runner's config. A change
+    /// to one needs an agent's plan.
+    pub build_files: Vec<String>,
 }
 /// How the core builds every mutant of a change into one copy of the source, each behind a
 /// switch, and lists the test units of that build (contract, "Mutation: switched build").
@@ -876,7 +887,32 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(found)
                 })
                 .transpose()?;
+            let build = form
+                .get("build")
+                .map(|build| {
+                    let field = format!("related/{index}/build");
+                    let args = word_list(&format!("{field}/args"), &build["args"])?;
+                    let build_files = build
+                        .get("buildFiles")
+                        .map(|globs| word_list(&format!("{field}/buildFiles"), globs))
+                        .transpose()?
+                        .unwrap_or_default();
+                    if package.is_some()
+                        || args.iter().filter(|word| *word == "{files}").count() != 1
+                        || args.iter().any(|word| word.contains('{') && word != "{files}")
+                        || build_files
+                            .iter()
+                            .any(|glob| glob.starts_with('/') || glob.contains('\\'))
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form without package has build. args contains {{files}} once, as its own word, and no other placeholder. Each glob of buildFiles is relative to the repository root, with /."
+                        )));
+                    }
+                    Ok(RelatedBuild { args, build_files })
+                })
+                .transpose()?;
             related.push(RelatedForm {
+                build,
                 switch,
                 coverage,
                 options,
