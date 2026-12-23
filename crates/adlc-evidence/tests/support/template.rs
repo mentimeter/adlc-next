@@ -232,6 +232,44 @@ pub fn copy(from: &Path, to: &Path) {
     }
 }
 
+/// The modification time of the file at `path`, in nanoseconds since the Unix epoch. A template
+/// whose build runs a program can hold this time of the program in its name, so a rebuilt
+/// program builds the template again.
+pub fn modified(path: &Path) -> u128 {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}
+
+/// Replaces the old folder name `from` of a copied fixture with the folder name of `top`, in
+/// each text file under `top`. A copy of a run repository keeps its old folder in text files:
+/// the git config names the signing key, the allowed signers and origin by their full path, and
+/// a run's logs name its files. Git object stores and Cargo's `target` folder of `top` are left
+/// as they are; Cargo builds again what it needs. `from` must be a name that no other text in
+/// the fixture holds, such as the name of a scratch folder.
+pub fn relocate(top: &Path, from: &str) {
+    fn walk(top: &Path, dir: &Path, from: &str, to: &str) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                let skip = entry.file_name() == "objects" || path == top.join("target");
+                if !skip {
+                    walk(top, &path, from, to);
+                }
+            } else if let Ok(text) = std::fs::read_to_string(&path)
+                && text.contains(from)
+            {
+                std::fs::write(&path, text.replace(from, to)).unwrap();
+            }
+        }
+    }
+    walk(top, top, from, top.file_name().unwrap().to_str().unwrap());
+}
+
 /// A digest of the names, modes and contents of every entry under `path`. Two calls in one test
 /// process give the same value only when nothing under `path` changed between them.
 pub fn digest(path: &Path) -> u64 {
