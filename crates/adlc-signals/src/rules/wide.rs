@@ -218,8 +218,12 @@ pub fn wide_signals(
     signals
 }
 
-fn counted(file: &FileChange, repo: &RepoRules, is_test: &dyn Fn(&str) -> bool) -> bool {
-    let path = &file.path;
+/// Whether `path` is production code by its path alone (contract §5, "`wide-change`"). Run data,
+/// CODEOWNERS files, docs and agent rule files, fixtures, snapshots, lockfiles, stories, files
+/// that `is_test` matches and the paths of [`non_production`](super::non_production::non_production)
+/// are not. The checks of the change itself stay in the count: a generated file, a version-only
+/// or ignore-list-only edit and a translation-only edit count for nothing there either.
+pub fn production_path(path: &str, repo: &RepoRules, is_test: &dyn Fn(&str) -> bool) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     // Reuse the documentation rule with a folded extension for instruction docs such as SKILL.MD.
     let folded_extension = path
@@ -233,8 +237,7 @@ fn counted(file: &FileChange, repo: &RepoRules, is_test: &dyn Fn(&str) -> bool) 
         || [".cursorrules", ".windsurfrules"]
             .iter()
             .any(|rule| name.eq_ignore_ascii_case(rule));
-    if ignored(path)
-        || file.generated
+    !(ignored(path)
         || is_codeowners(path)
         || document
         || fixture_path(path)
@@ -242,9 +245,13 @@ fn counted(file: &FileChange, repo: &RepoRules, is_test: &dyn Fn(&str) -> bool) 
             .rsplit_once('.')
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("snap"))
         || dependency::LOCKFILES.contains(&name)
+        || non_production::story(path)
         || is_test(path)
-        || non_production::non_production(path, repo)
-    {
+        || non_production::non_production(path, repo))
+}
+
+fn counted(file: &FileChange, repo: &RepoRules, is_test: &dyn Fn(&str) -> bool) -> bool {
+    if file.generated || !production_path(&file.path, repo, is_test) {
         return false;
     }
     // Content-only exemptions do not hide mode or link changes to production files.

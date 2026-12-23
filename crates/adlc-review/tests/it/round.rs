@@ -76,6 +76,7 @@ fn try_advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> adlc_review
         provider: Some(provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     })
 }
 
@@ -96,6 +97,7 @@ fn reopen(repo: &Repo, provider: &StandIn) -> Action {
             provider: Some(provider),
             autofix: Default::default(),
             covered: None,
+            production: None,
         },
         step::Kind::Review,
         true,
@@ -174,6 +176,7 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
         provider: None,
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     let calls = Cell::new(0);
     let advance = || {
@@ -310,6 +313,7 @@ fn rereview_with_frozen(
         provider: Some(&provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     let reopen = || {
         step::advance_with_tests(&ctx, step::Kind::Review, true, &|_, _| {
@@ -469,6 +473,7 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
                     provider: Some(&provider),
                     autofix: Default::default(),
                     covered: None,
+                    production: None,
                 },
                 step::Kind::Review,
                 true,
@@ -576,6 +581,7 @@ fn fixer_reply_vectors_pass() {
                     provider: Some(&provider),
                     autofix: Default::default(),
                     covered: None,
+                    production: None,
                 },
                 step::Kind::Review,
                 true,
@@ -697,6 +703,7 @@ fn design_change_vectors_pass() {
                     provider: Some(&provider),
                     autofix: Default::default(),
                     covered: Some(&read),
+                    production: None,
                 },
                 step::Kind::Review,
                 true,
@@ -806,6 +813,7 @@ fn design_change_vectors_pass() {
             provider: Some(&clean),
             autofix: Default::default(),
             covered: Some(&read),
+            production: None,
         };
         assert_eq!(
             step::advance_kind(&second, step::Kind::SecondOpinion),
@@ -989,6 +997,7 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
                     provider: Some(&provider),
                     autofix: level,
                     covered: None,
+                    production: None,
                 },
                 step::Kind::Review,
                 true,
@@ -1139,6 +1148,7 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
                     provider: Some(provider),
                     autofix: Autofix::default(),
                     covered: None,
+                    production: None,
                 },
                 step::Kind::Review,
                 true,
@@ -1375,6 +1385,7 @@ fn clean_fix_review_passes_and_evidence_never_contains_diff_copies() {
             provider: Some(provider),
             autofix: Default::default(),
             covered: None,
+            production: None,
         })
         .unwrap()
     };
@@ -1455,6 +1466,7 @@ fn verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict() {
         provider: Some(&provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     assert!(
         step::advance(&context)
@@ -1572,6 +1584,7 @@ fn reviewers_overlap_and_no_partial_state_is_visible_before_join() {
         provider: Some(&provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Pass);
     assert_eq!(
@@ -1646,6 +1659,7 @@ fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
         provider: Some(&low),
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Pass);
     let unfixed = adlc_review::state::unfixed(&repo.dir);
@@ -1677,6 +1691,7 @@ fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
             provider: Some(&provider),
             autofix: Default::default(),
             covered: None,
+            production: None,
         };
         assert_eq!(step::advance(&context).unwrap(), Action::Failed);
         assert!(
@@ -1715,6 +1730,7 @@ fn a_change_during_or_after_review_cannot_get_a_pass() {
         provider: Some(&provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     let Action::Owner(message) = step::advance(&context).unwrap() else {
         panic!("a moved change needs the owner");
@@ -1743,6 +1759,7 @@ fn a_change_during_or_after_review_cannot_get_a_pass() {
         provider: Some(&clean),
         autofix: Default::default(),
         covered: None,
+        production: None,
     };
     let message = step::advance(&context).unwrap_err();
     assert!(
@@ -1857,6 +1874,14 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ("steps.diff-51-production", &["correctness", "tests"]),
     (
         "steps.diff-stories-and-new-path-owners",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.diff-stories-without-practice-stay-light",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.diff-story-only-without-practice-is-full",
         &["correctness", "tests"],
     ),
     ("steps.none-minimal", &[]),

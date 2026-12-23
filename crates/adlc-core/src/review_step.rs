@@ -168,6 +168,9 @@ fn with_context<T>(
     let signal_ids = signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids());
     let plan = approved_plan(ctx.top, ctx.run, ctx.eval);
     let covered = || covered_approved(ctx.top, ctx.run, ctx.eval);
+    // A tag raises the level only on production code. When the rules cannot be read, every
+    // path counts, so the run keeps the raise.
+    let production = crate::signals::production_check(ctx.top, ctx.state_dir, &base).ok();
     f(
         &Context {
             top: ctx.top,
@@ -184,6 +187,9 @@ fn with_context<T>(
             provider,
             autofix: crate::second_opinion_step::run_autofix(ctx),
             covered: Some(&covered),
+            production: production
+                .as_ref()
+                .map(|check| check as &dyn Fn(&str) -> bool),
         },
         signals.as_ref(),
         plan.as_ref(),

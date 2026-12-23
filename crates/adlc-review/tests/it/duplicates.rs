@@ -34,7 +34,7 @@ impl Provider for TwoReviewers {
             json!({"findings":[]})
         } else if request.system.contains("reviewer.correctness") {
             json!({"findings":[
-                {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug in the parser"},
+                {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug in the parser","tag":"hard-to-undo"},
                 {"severity":"medium","path":"src/a.rs","line":2,"text":"Synthetic bug in the parser"},
             ]})
         } else {
@@ -72,6 +72,7 @@ fn advance(repo: &Repo, provider: &TwoReviewers) -> adlc_review::Result<Action> 
         provider: Some(provider),
         autofix: Default::default(),
         covered: None,
+        production: None,
     })
 }
 
@@ -110,7 +111,7 @@ fn identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart() 
         assert_eq!(merged["id"], "R1-correctness-1");
         assert_eq!(merged["reviewer"], "correctness");
         assert_eq!(merged["severity"], "high");
-        assert_eq!(merged["tag"], "sensitive");
+        assert_eq!(merged["tag"], "hard-to-undo");
         assert_eq!(
             merged["merged"],
             json!([{"id":"R1-tests-1","reviewer":"tests"}])
@@ -120,6 +121,7 @@ fn identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart() 
         assert_eq!(findings[2]["id"], "R1-tests-2");
         assert!(findings[1].get("merged").is_none());
         assert!(findings[2].get("merged").is_none());
+        assert!(findings[2].get("tag").is_none());
         assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
 
         // The verdict names the merged item. A verdict for a merged source is unknown.
@@ -181,7 +183,7 @@ fn identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart() 
         assert_eq!(
             evidence,
             json!({"schema":"adlc.review-tags/1","findings":[{
-                "id":"R1-correctness-1","tag":"sensitive","reason":"Synthetic bug in the parser"
+                "id":"R1-correctness-1","tag":"hard-to-undo","reason":"Synthetic bug in the parser"
             }]})
         );
         let systems = provider.systems.lock().unwrap();
@@ -239,6 +241,108 @@ fn merge_keeps_only_findings_with_the_same_path_line_and_normalized_text() {
         ["correctness", "security", "tests"]
     );
     assert!(merged[1].merged.is_empty() && merged[2].merged.is_empty());
+
+    use adlc_evidence::review_tags::{
+        ConfirmedReviewTag, MAX_REVIEW_TAGS_BYTES, REVIEW_TAGS_SCHEMA, ReviewTag,
+        ReviewTagsEvidence,
+    };
+    for (sources, kept) in [
+        (
+            &[
+                ("R1-correctness-1", "correctness", None),
+                ("R1-security-1", "security", Some(ReviewTag::Sensitive)),
+            ][..],
+            Some(ReviewTag::Sensitive),
+        ),
+        (
+            &[
+                ("R1-correctness-1", "correctness", Some(ReviewTag::Contract)),
+                ("R1-security-1", "security", Some(ReviewTag::HardToUndo)),
+            ][..],
+            Some(ReviewTag::HardToUndo),
+        ),
+        (
+            &[
+                ("R1-security-1", "security", Some(ReviewTag::HardToUndo)),
+                ("R1-correctness-1", "correctness", Some(ReviewTag::Contract)),
+            ][..],
+            Some(ReviewTag::HardToUndo),
+        ),
+        (
+            &[
+                (
+                    "R1-correctness-1",
+                    "correctness",
+                    Some(ReviewTag::HardToUndo),
+                ),
+                ("R1-security-1", "security", Some(ReviewTag::Sensitive)),
+            ][..],
+            Some(ReviewTag::Sensitive),
+        ),
+        (
+            &[
+                ("R1-security-1", "security", Some(ReviewTag::Sensitive)),
+                (
+                    "R1-correctness-1",
+                    "correctness",
+                    Some(ReviewTag::HardToUndo),
+                ),
+            ][..],
+            Some(ReviewTag::Sensitive),
+        ),
+        (
+            &[
+                (
+                    "R1-correctness-1",
+                    "correctness",
+                    Some(ReviewTag::HardToUndo),
+                ),
+                ("R1-tests-1", "tests", Some(ReviewTag::Sensitive)),
+            ][..],
+            Some(ReviewTag::HardToUndo),
+        ),
+        (
+            &[
+                ("R1-tests-1", "tests", Some(ReviewTag::Sensitive)),
+                (
+                    "R1-correctness-1",
+                    "correctness",
+                    Some(ReviewTag::HardToUndo),
+                ),
+            ][..],
+            Some(ReviewTag::HardToUndo),
+        ),
+        (
+            &[
+                ("R1-correctness-1", "correctness", None),
+                ("R1-tests-1", "tests", Some(ReviewTag::Sensitive)),
+            ][..],
+            None,
+        ),
+        (
+            &[
+                ("R1-tests-1", "tests", Some(ReviewTag::Sensitive)),
+                ("R1-correctness-1", "correctness", None),
+            ][..],
+            None,
+        ),
+        (
+            &[("R1-tests-1", "tests", Some(ReviewTag::Contract))][..],
+            None,
+        ),
+    ] {
+        let findings = sources
+            .iter()
+            .map(|&(id, reviewer, tag)| {
+                let mut finding = finding(id, reviewer, Severity::Low, 3, "Off by one");
+                finding.tag = tag;
+                finding
+            })
+            .collect();
+        let merged = merge_duplicates(findings);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].tag, kept, "{sources:?}");
+    }
 
     // Old answers omit the tag; the offered schema also leaves it optional.
     let schema = adlc_review::findings::schema();
@@ -308,10 +412,6 @@ fn merge_keeps_only_findings_with_the_same_path_line_and_normalized_text() {
             "{record}"
         );
     }
-    use adlc_evidence::review_tags::{
-        ConfirmedReviewTag, MAX_REVIEW_TAGS_BYTES, REVIEW_TAGS_SCHEMA, ReviewTag,
-        ReviewTagsEvidence,
-    };
     for (count, reason, truncated) in [
         (1, "short".to_string(), false),
         (300, "🧭".repeat(200), true),

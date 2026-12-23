@@ -26,9 +26,29 @@ pub fn test_support(path: &str) -> bool {
     })
 }
 
+/// The story files of the reference `storybook` practice. A story only renders a component in
+/// Storybook, so it is never production code, whether or not a practice lists it (contract §5,
+/// "`wide-change`"). A file under `.storybook/` is Storybook config and stays code.
+const STORIES: &[&str] = &[
+    "**/*.stories.tsx",
+    "**/*.stories.ts",
+    "**/*.stories.jsx",
+    "**/*.stories.js",
+    "**/*.stories.mdx",
+];
+
+/// Whether `path` is a story file by its name.
+pub(crate) fn story(path: &str) -> bool {
+    STORIES
+        .iter()
+        .any(|glob| adlc_paths::glob::matches(glob, path))
+}
+
 /// Whether `path` is no production code by its path: a test support file or a path that the
 /// repository lists under `signals.behavior-change.nonProduction`, or a verification file of a
-/// pack practice. A story is one only when a practice lists it under `files.paths`.
+/// pack practice. A story is one only when a practice lists it under `files.paths`, for
+/// `behavior-change` and mutation. The `wide-change` count and review tags use [`story`] through
+/// [production_path](super::wide::production_path) instead.
 pub fn non_production(path: &str, repo: &RepoRules) -> bool {
     test_support(path) || repo.is_listed_non_production(path) || repo.is_verification(path)
 }

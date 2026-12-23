@@ -5,6 +5,15 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Mutex};
 
 pub const RUN: &str = "T-0000000000000000000000000A";
+/// The production check of a run with `rules` and the built-in pack test files.
+pub fn production_with(rules: &adlc_signals::RepoRules, path: &str) -> bool {
+    let packs = adlc_packs::manifest::builtin().unwrap();
+    adlc_signals::production_path(path, rules, &|p| packs.iter().any(|pack| pack.is_test(p)))
+}
+/// [`production_with`] with the default repository rules.
+pub fn production(path: &str) -> bool {
+    production_with(&adlc_signals::RepoRules::default(), path)
+}
 pub struct Repo {
     pub top: PathBuf,
     pub dir: PathBuf,

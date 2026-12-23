@@ -21,6 +21,7 @@ fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
         provider: None,
         autofix: Default::default(),
         covered: None,
+        production: None,
     }
 }
 fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
@@ -556,26 +557,131 @@ fn keyless_rereview_packet_names_frozen_tests_and_refuses_findings_on_them() {
 
 #[test]
 fn keyless_medium_finding_goes_to_verifier_then_fixer_and_the_fix_passes() {
-    for (tag, severity) in [
-        (None, "medium"),
-        (Some("sensitive"), "medium"),
-        (Some("contract"), "medium"),
-        (Some("hard-to-undo"), "medium"),
-        (Some("sensitive"), "low"),
+    for (reviewer, path, practice, tag, severity, recorded) in [
+        ("correctness", "src/a.rs", false, None, "medium", None),
+        (
+            "correctness",
+            "src/a.rs",
+            false,
+            Some("sensitive"),
+            "medium",
+            Some("sensitive"),
+        ),
+        (
+            "correctness",
+            "src/a.rs",
+            false,
+            Some("contract"),
+            "medium",
+            None,
+        ),
+        (
+            "correctness",
+            "src/a.rs",
+            false,
+            Some("hard-to-undo"),
+            "medium",
+            Some("hard-to-undo"),
+        ),
+        (
+            "correctness",
+            "src/a.rs",
+            false,
+            Some("sensitive"),
+            "low",
+            None,
+        ),
+        (
+            "tests",
+            "src/tests/a.rs",
+            false,
+            Some("contract"),
+            "medium",
+            None,
+        ),
+        (
+            "tests",
+            "src/a.rs",
+            false,
+            Some("sensitive"),
+            "medium",
+            None,
+        ),
+        (
+            "correctness",
+            "src/a.test.ts",
+            false,
+            Some("sensitive"),
+            "medium",
+            None,
+        ),
+        (
+            "correctness",
+            "src/guide.md",
+            false,
+            Some("hard-to-undo"),
+            "medium",
+            None,
+        ),
+        (
+            "correctness",
+            "src/fixtures/data.json",
+            false,
+            Some("sensitive"),
+            "medium",
+            None,
+        ),
+        (
+            "correctness",
+            "src/a.snap",
+            false,
+            Some("sensitive"),
+            "medium",
+            None,
+        ),
+        (
+            "correctness",
+            "src/Button.stories.js",
+            false,
+            Some("sensitive"),
+            "medium",
+            None,
+        ),
+        (
+            "correctness",
+            "src/Button.stories.js",
+            true,
+            Some("hard-to-undo"),
+            "medium",
+            None,
+        ),
     ] {
         let repo = Repo::default();
-        repo.write("src/a.rs", "first change\n");
-        repo.write("src/b.rs", "unrelated initial change\n");
+        repo.write(path, "first change\n");
         let config = ModelsConfig::builtin();
-        let ctx = context(&repo, &config);
+        let mut rules = adlc_signals::RepoRules::default();
+        if practice {
+            rules.verification.push(vec!["**/*.stories.tsx".into()]);
+        }
+        let check = |p: &str| support::production_with(&rules, p);
+        let ctx = Context {
+            production: Some(&check),
+            ..context(&repo, &config)
+        };
         assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-        let mut finding = json!({"severity":severity,"path":"src/a.rs","line":1,"text":"Synthetic bug. Other detail."});
+        let mut finding =
+            json!({"severity":severity,"path":path,"line":1,"text":"Synthetic bug. Other detail."});
         if let Some(tag) = tag {
             finding["tag"] = json!(tag);
         }
-        answer(&repo, 1, "correctness", json!({"findings":[finding]}));
-        support::waits_for(step::advance(&ctx), "tests");
-        answer(&repo, 1, "tests", json!({"findings":[]}));
+        let other = if reviewer == "correctness" {
+            "tests"
+        } else {
+            "correctness"
+        };
+        answer(&repo, 1, reviewer, json!({"findings":[finding]}));
+        support::waits_for(step::advance(&ctx), other);
+        answer(&repo, 1, other, json!({"findings":[]}));
         if severity == "low" {
             assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
             let terminal = step::terminal(&repo.dir).unwrap().unwrap();
@@ -594,8 +700,8 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_the_fix_passes() {
             .iter()
             .find(|e| e.name == "review-tags")
             .cloned();
-        assert_eq!(before_fix.is_some(), tag.is_some());
-        repo.write("src/a.rs", "fixed change\n");
+        assert_eq!(before_fix.is_some(), recorded.is_some());
+        repo.write(path, "fixed change\n");
         // No reviewer is dispatched for the fix.
         assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
         assert!(step::dispatch(&repo.dir).unwrap().is_none());
@@ -606,14 +712,14 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_the_fix_passes() {
             .find(|e| e.name == "review-tags")
             .cloned();
         assert_eq!(after_fix, before_fix);
-        if let (Some(tag), Some(reference)) = (tag, after_fix) {
+        if let (Some(tag), Some(reference)) = (recorded, after_fix) {
             let bytes = adlc_evidence::read_evidence(&repo.top, RUN, &reference)
                 .unwrap()
                 .unwrap();
             let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(
                 record,
-                json!({"schema":"adlc.review-tags/1","findings":[{"id":"R1-correctness-1","tag":tag,"reason":"Synthetic bug."}]})
+                json!({"schema":"adlc.review-tags/1","findings":[{"id":format!("R1-{reviewer}-1"),"tag":tag,"reason":"Synthetic bug."}]})
             );
             assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
             let retry = step::terminal(&repo.dir).unwrap().unwrap();
@@ -628,7 +734,7 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_the_fix_passes() {
             terminal
                 .reviewers
                 .iter()
-                .find(|r| r.id == "correctness")
+                .find(|r| r.id == reviewer)
                 .unwrap()
                 .confirmed,
             1

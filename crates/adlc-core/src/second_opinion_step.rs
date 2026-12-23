@@ -115,6 +115,9 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         // Reviewers and the fixer keep the run's own files as they are.
         let frozen = crate::review_step::frozen_paths(ctx.folder);
         let covered = || crate::review_step::covered_approved(ctx.top, ctx.run, ctx.eval);
+        // A tag raises the level only on production code. When the rules cannot be read, every
+        // path counts, so the run keeps the raise.
+        let production = crate::signals::production_check(ctx.top, ctx.state_dir, &base).ok();
         crate::review_step::advance(
             ctx,
             &Context {
@@ -132,6 +135,9 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 provider,
                 autofix: run_autofix(ctx),
                 covered: Some(&covered),
+                production: production
+                    .as_ref()
+                    .map(|check| check as &dyn Fn(&str) -> bool),
             },
             Kind::SecondOpinion,
             signals.as_ref(),

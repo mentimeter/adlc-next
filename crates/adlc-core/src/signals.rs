@@ -348,6 +348,21 @@ impl TestFiles {
     }
 }
 
+/// Whether a path is production code for a review tag (contract §5, "Review findings that raise
+/// the level"): the path rules of `wide-change` with the rules of the run base and the current
+/// config, the pack test files and the test data of the run base.
+pub(crate) fn production_check(
+    top: &Path,
+    state_dir: &Path,
+    base: &str,
+) -> Result<impl Fn(&str) -> bool, Refusal> {
+    let current = RepoRules::from_config_json(config(top).map_err(config_error)?.as_deref())
+        .map_err(config_error)?;
+    let rules = base_rules(top, Some(base))?.union(current);
+    let tests = TestFiles::of_run(top, state_dir)?;
+    Ok(move |path: &str| adlc_signals::production_path(path, &rules, &|p| tests.is_test(p)))
+}
+
 struct ExistingTestChange<'a> {
     path: &'a str,
     marker_line: Option<(&'a str, &'a str)>,
@@ -4039,10 +4054,15 @@ fn review_signal(repo: &Repo, st: &RunState) -> Result<Option<Signal>, Refusal> 
             return Err(invalid());
         }
         let finding = &tags.findings[0];
+        let tag = match finding.tag {
+            adlc_evidence::review_tags::ReviewTag::Sensitive => "sensitive",
+            adlc_evidence::review_tags::ReviewTag::Contract => "contract",
+            adlc_evidence::review_tags::ReviewTag::HardToUndo => "hard-to-undo",
+        };
         signal.get_or_insert_with(|| Signal {
             id: SignalId::SensitiveCode,
             from: Source::Chain,
-            reason: format!("review: {} {}", finding.id, finding.reason),
+            reason: format!("review: {} ({tag}) {}", finding.id, finding.reason),
         });
     }
     Ok(signal)
@@ -5431,7 +5451,7 @@ mod planted_tests {
                 assert_eq!(signal.from, Source::Chain);
                 assert_eq!(
                     signal.reason,
-                    "review: R1-correctness-1 A public behavior changed."
+                    "review: R1-correctness-1 (contract) A public behavior changed."
                 );
             }
         }

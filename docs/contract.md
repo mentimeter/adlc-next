@@ -1643,13 +1643,33 @@ General rules:
 #### Review findings that raise the level
 
 A reviewer can tag a finding as sensitive, a contract change or hard to undo (§6, "Review: findings that raise the level").
-When review confirms a tagged finding, the core adds `sensitive-code` from review. That signal raises the run to `deep`,
-even when the paths and diff counts did not raise it. An untagged, dismissed or unverified finding does not raise this
-signal.
+The reviewer chooses the tag. The verifier confirms the finding, not the tag. A tag raises the level only when all of
+these hold:
+
+- the verifier confirmed the finding;
+- the tag is `sensitive` or `hard-to-undo`;
+- the finding's path is production code;
+- a reviewer other than `tests` raised the finding.
+
+Then the core adds `sensitive-code` from review. That signal raises the run to `deep`, even when the paths and diff
+counts did not raise it. An untagged, dismissed or unverified finding does not raise this signal.
+
+A `contract` tag does not raise the level yet. The core does not record it as evidence. The finding is still confirmed,
+fixed and checked again.
+
+A finding's path is production code when the `wide-change` count counts it by its path (see "`wide-change`" below). So
+tests, the test data of the run base, test support, stories, fixtures, snapshots, docs, lockfiles, CODEOWNERS files, run
+data and `nonProduction` paths are not. The core reads the rules of the run base and of the current config.
+[`production_path`](../crates/adlc-signals/src/rules/wide.rs) holds the path rule.
+
+The raise notice names the finding: `Review confirmed <id> as <tag in words>: <first sentence>`. The words are "a
+security or privacy change" for `sensitive`, "a change that is hard to undo" for `hard-to-undo` and "a change to a
+public contract" for `contract`.
 
 The signed `review` or `second-opinion` statement records the confirmed tags as evidence. The gate reads that evidence
 from the checked statement chain and applies the usual signal and level requirements. It makes no model call and does
-not classify the finding again. The sealed planning ticket stays unchanged.
+not classify the finding again. The sealed planning ticket stays unchanged. A tag that a signed statement already
+records still raises the level. The gate does not check the path, the reviewer or the tag again.
 
 `adlc-next stats` counts how often review raises a `light` run (§7.1, "Review raises").
 
@@ -2242,6 +2262,8 @@ any question or last line of the turn.
   - **Why?:** <reason>
 ```
 
+For a raise from review, `<reason>` names the finding and its tag (§5, "Review findings that raise the level").
+
 The core keeps each raise of the run. The plan approval reply text shows every raise from before the approval, so the
 owner sees it even when the agent did not post the packet's notice (§7.2, "The approval reply text").
 
@@ -2393,6 +2415,9 @@ The core counts this way:
 
 - Only production code counts. Tests and test support, fixtures, stories, snapshots, docs, translations, lockfiles,
   dependency-only files, generated files and exempt run data do not count.
+- A **story** is a file whose name ends in `.stories.tsx`, `.stories.ts`, `.stories.jsx`, `.stories.js` or
+  `.stories.mdx`. It never counts, whether or not a practice lists it. A file under `.storybook/` is Storybook config
+  and counts.
 - Configured `nonProduction` paths, ignore-list-only edits, CODEOWNERS files and ownership or agent-instruction docs
   do not count. The core uses the [no-behavior rules](#paths-that-change-no-behavior) for the matching paths.
 - Changed lines are the removed lines plus the added lines of each file. A newly added file counts half its lines,
@@ -2528,7 +2553,9 @@ Verification files:
   pack matches (§11.2, "Proof files and the inventory"). It raises no `behavior-change`. It is not a production line
   for `wide-change`, and mutation skips it.
 - A story is a verification file when the base pack declares the story globs under `files.paths`, as the reference
-  `storybook` practice does (§11.2, "The storybook practice"). The core knows no Storybook path rule of its own.
+  `storybook` practice does (§11.2, "The storybook practice"). For `behavior-change` and mutation, the core knows no
+  Storybook path rule of its own. The `wide-change` count and review tags never treat a story as production code (see
+  "`wide-change`").
 - The rule reads the packs of the run base and the packs at the head. A path is a verification file only when both
   reads match it. So a branch can narrow the proof files, but never add one. A pack that the core cannot read gives
   none, so the files stay code.
@@ -7294,9 +7321,12 @@ The pinning tests are `a_dismissal_never_waits_for_the_owner_and_stays_disputed_
 #### Review: findings that raise the level
 
 A reviewer can add the optional `tag` field to a finding. Its value is `sensitive`, `contract` or `hard-to-undo`.
-A finding with a `confirmed` verifier verdict adds `sensitive-code` and raises the run to `deep` (§5, "Review findings
-that raise the level"). The core adds the steps that have not run yet. A person's approval of the same plan carries
-over; without one, the run asks for approval once.
+A tag describes the risk of the product change, never how well the change is tested. The core drops the tag of each
+finding of the `tests` reviewer.
+
+A confirmed `sensitive` or `hard-to-undo` finding on production code adds `sensitive-code` and raises the run to `deep`
+(§5, "Review findings that raise the level"). A `contract` tag does not raise the level yet. The core adds the steps
+that have not run yet. A person's approval of the same plan carries over; without one, the run asks for approval once.
 
 A finding without a tag does not raise the level this way. A `dismissed` or `design-change` verdict and a follow-up that
 the verifier did not check do not raise it either. A dismissal that its check changes to confirmed does not count as a
@@ -7392,6 +7422,8 @@ counts each run of white space as one space.
 - The merged finding keeps the id and reviewer of the first source, in reviewer id order.
 - It takes the highest severity of its sources.
 - It keeps the risk kind of the first source that has one.
+- It keeps one tag: `sensitive` when a source has it, else `hard-to-undo`, else `contract`. A tag of the `tests`
+  reviewer never counts.
 
 A **risk key** names one risk: a finding's `path`, its `line` and its risk kind. A reviewer gives the risk kind in
 `risk`, a field of each finding in its answer:
@@ -28547,8 +28579,9 @@ instructions, and to no other instructions. Its reference is WCAG 2.2 AA. It cov
 #### The storybook practice
 
 A repository that uses Storybook checks its stories with the reference `storybook` practice. It is an external pack
-(§11.2, "External rule packs") that the repository holds. The core knows no Storybook rule: the pack is data and one
-Node script. Earlier versions had a built-in `storybook` pack. It is gone.
+(§11.2, "External rule packs") that the repository holds. For `behavior-change` and mutation, the core knows no
+Storybook rule: the pack is data and one Node script. Stories never count as production code for `wide-change` or
+review tags (see "`wide-change`"). Earlier versions had a built-in `storybook` pack. It is gone.
 
 The pack is in [`packs/practices/storybook/`](../packs/practices/storybook/) of the adlc-next repository, and `init` can
 write it (§7.1, "Set up a repository: `adlc-next init`"). The repository keeps its copy in `.adlc-packs/storybook/` and

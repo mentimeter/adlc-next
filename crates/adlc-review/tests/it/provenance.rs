@@ -31,6 +31,7 @@ fn context<'a>(
         provider,
         autofix: Default::default(),
         covered: None,
+        production: None,
     }
 }
 
