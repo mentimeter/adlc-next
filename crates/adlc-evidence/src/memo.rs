@@ -1254,6 +1254,9 @@ mod tests {
     /// and in the next request.
     #[test]
     fn config_snapshots_last_until_the_next_check_boundary() {
+        if adlc_conformance::test_env::in_git_isolated_child() {
+            return;
+        }
         let repo = crate::git::fixtures::Repo::new();
         let top = repo.0.as_path();
         let blanks_filter = |form: bool| {
