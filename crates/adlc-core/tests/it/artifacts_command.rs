@@ -7,7 +7,7 @@ use adlc_core::{git, state};
 use serde_json::{Value, json};
 
 const REPOSITORY: &str = "example/project";
-const REPORT: &str = "adlc-run-report";
+const REPORT: &str = "ADLC run report";
 
 fn head(root: &std::path::Path) -> String {
     let status = adlc_conformance::test_env::git()
@@ -73,7 +73,7 @@ fn the_command_writes_the_pages_and_publishes_them_only_on_request() {
             std::fs::write(dir.join("pull-request.json"), format!("{}\n", record(&sha))).unwrap();
         }
         let server = pull_server::Server::new();
-        let path = format!("/repos/{REPOSITORY}/pulls/7/artifacts/{REPORT}");
+        let path = format!("/repos/{REPOSITORY}/pulls/7/artifacts/ADLC%20run%20report");
         server.respond_path(&path, 201, json!({"number": 3}));
         let pull = format!("/repos/{REPOSITORY}/pulls/7");
         let author = "Adds a greeting.";
@@ -105,7 +105,7 @@ fn the_command_writes_the_pages_and_publishes_them_only_on_request() {
             .map(|page| page["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, [REPORT], "{label}: {reply}");
-        let page = std::fs::read_to_string(dir.join("artifacts").join(format!("{REPORT}.html")))
+        let page = std::fs::read_to_string(dir.join("artifacts").join("adlc-run-report.html"))
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert!(page.starts_with("<!doctype html>"), "{label}");
         if publish {

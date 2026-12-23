@@ -78,7 +78,9 @@ runs:
         mkdir -p "$RUNNER_TEMP/nextest"
         # Relative paths: GNU tar on Windows reads "D:\..." as a remote host.
         cd "$RUNNER_TEMP/nextest"
+        # A release download can fail for a short time with a 5xx answer, so the download tries again.
         curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+          --retry 5 --retry-delay 5 --retry-all-errors \
           --output "$archive" \
           "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/${archive}"
         # The sha256sum on macOS is not GNU's and has no --strict; shasum is there.

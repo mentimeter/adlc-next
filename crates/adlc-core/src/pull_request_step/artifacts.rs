@@ -376,7 +376,7 @@ pub(crate) fn publish_labelled(
     let (number, url) = pull;
     let html = &publication_links(html);
     let folder = dir.join(DIR);
-    let file: PathBuf = folder.join(format!("{name}.html"));
+    let file: PathBuf = folder.join(format!("{}.html", adlc_evidence::artifact_file_stem(name)));
     let saved = std::fs::create_dir_all(&folder)
         .and_then(|()| std::fs::write(&file, html))
         .is_ok();
@@ -421,7 +421,7 @@ pub(crate) fn publish_labelled(
                 let commit =
                     commit.map_or_else(|| "--commit ''".into(), |c| format!("--commit {c}"));
                 record["command"] = json!(format!(
-                    "gh pr-artifact publish {url} --name {name} {commit} {shown}"
+                    "gh pr-artifact publish {url} --name '{name}' {commit} {shown}"
                 ));
             }
         }
@@ -775,13 +775,17 @@ pub(crate) fn rebuild(
             .into_iter()
             .map(|(name, html, _)| {
                 let html = publication_links(&html);
-                let file = folder.join(format!("{name}.html"));
+                let file =
+                    folder.join(format!("{}.html", adlc_evidence::artifact_file_stem(&name)));
                 std::fs::create_dir_all(&folder)
                     .and_then(|()| std::fs::write(&file, &html))
                     .map_err(|_| {
                         Refusal::new(
                             "run-folder-unwritable",
-                            format!("The core could not write {name}.html in the run folder."),
+                            format!(
+                                "The core could not write {}.html in the run folder.",
+                                adlc_evidence::artifact_file_stem(&name)
+                            ),
                             "Make the run folder writable, then run adlc-next artifacts again.",
                         )
                     })?;
@@ -1070,13 +1074,13 @@ mod tests {
         for (name, page, html, expected) in [
             (
                 "shorten source commit",
-                "adlc-run-report",
+                "ADLC run report",
                 format!("<a href=\"{short_source}\">source</a>"),
                 format!("<a href=\"{shortened}\" >source</a>"),
             ),
             (
                 "a deep link keeps its target with a 7-character commit id",
-                "adlc-run-report",
+                "ADLC run report",
                 format!("<a href=\"{deep_source}\">Chart.tsx:102</a>"),
                 format!("<a href=\"{deep_7}\" >Chart.tsx:102</a>"),
             ),
@@ -1094,7 +1098,7 @@ mod tests {
             ),
             (
                 "too long a source link",
-                "adlc-code-tour",
+                "Visual code tour",
                 format!(
                     "<a class=\"stop\" href=\"{source_long}\"><span>Source</span> <code>file.rs</code></a>"
                 ),
@@ -1120,7 +1124,7 @@ mod tests {
             ),
             (
                 "180 character URL in page text",
-                "adlc-code-tour",
+                "Visual code tour",
                 format!("<p>Read {long_label}</p>"),
                 format!("<p>Read {}</p>", long_label.replace("://", "&#58;//")),
             ),
@@ -1202,7 +1206,7 @@ mod tests {
             ),
             (
                 "unrelated short link stays",
-                "adlc-visual-diff",
+                "Visual diff",
                 "<a href='https://example.com/x'>view</a>".into(),
                 "<a href='https://example.com/x' >view</a>".into(),
             ),
@@ -1234,7 +1238,10 @@ mod tests {
             let dir = crate::testutil::temp_dir("artifact-links");
             let server = crate::pull_request_step::host_fixture::Server::new();
             server.respond_path(
-                &format!("PUT /repos/example/project/pulls/7/artifacts/{page}"),
+                &format!(
+                    "PUT /repos/example/project/pulls/7/artifacts/{}",
+                    adlc_evidence::artifact_path_segment(page)
+                ),
                 201,
                 json!({}),
             );
@@ -1261,7 +1268,11 @@ mod tests {
             assert_eq!(bodies[0]["commit_oid"], sha, "{name}");
             assert_eq!(host_filter_problem(&expected), None, "{name}");
             assert_eq!(
-                std::fs::read_to_string(dir.join(DIR).join(format!("{page}.html"))).unwrap(),
+                std::fs::read_to_string(
+                    dir.join(DIR)
+                        .join(format!("{}.html", adlc_evidence::artifact_file_stem(page)))
+                )
+                .unwrap(),
                 expected,
                 "{name}"
             );
@@ -1368,7 +1379,7 @@ mod tests {
             &dir,
             &host,
             (7, "https://github.com/example/project/pull/7"),
-            "adlc-run-report",
+            "ADLC run report",
             "<p>See [the spec](docs/spec.md).</p>",
             None,
         );

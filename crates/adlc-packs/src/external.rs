@@ -265,7 +265,7 @@ pub struct Report {
 }
 
 /// The artifact names that the core uses itself. A report never takes one of them.
-pub const RESERVED_ARTIFACTS: &[&str] = &["adlc-run-report", "adlc-visual-diff", "adlc-code-tour"];
+pub const RESERVED_ARTIFACTS: &[&str] = &["ADLC run report", "Visual diff", "Visual code tour"];
 
 /// The time limit of one measurement command run, when the pack names none.
 pub const MEASURE_TIMEOUT_SECONDS: u64 = 600;
@@ -981,7 +981,11 @@ fn parse_report(id: &str, value: &Value) -> Result<Report, String> {
                 "Practice `{id}` measure.report.artifact must be 1 to 60 characters: lowercase letters, digits and `-`, starting with a letter."
             )
         })?;
-    if RESERVED_ARTIFACTS.contains(&artifact) {
+    // A name of a pack is lowercase with `-`, so it is compared as the slug of the page name.
+    if RESERVED_ARTIFACTS
+        .iter()
+        .any(|page| page.to_ascii_lowercase().replace(' ', "-") == artifact)
+    {
         return Err(format!(
             "Practice `{id}` measure.report.artifact `{artifact}` is a name that the core uses for its own page. Choose another name."
         ));
