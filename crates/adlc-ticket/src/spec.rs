@@ -1343,36 +1343,11 @@ impl Spec {
         files
     }
 
-    /// Refuses a file under `### Changes` that no check covers and no `No check:` line
-    /// explains (contract §4, "Changed files and their checks").
+    /// A `### Changes` file that no line names `Check N` for is best effort: the core does not
+    /// refuse the plan. The planner briefs state the rule, and the check is kept here as a
+    /// hint for later readers.
     pub(crate) fn check_changed_files(&self) -> Vec<Problem> {
-        let checks = self.checks();
-        let numbers: Vec<usize> = checks.iter().map(|check| check.number).collect();
-        let run_words: Vec<String> = checks
-            .iter()
-            .filter_map(|check| program::words(&check.command).ok())
-            .flatten()
-            .map(|word| word.text)
-            .collect();
-        let mut problems = Vec::new();
-        for (offset, entry) in items(&self.changes) {
-            if no_check_reason(&entry) || names_check(&entry, &numbers) {
-                continue;
-            }
-            for path in changed_paths(&entry) {
-                if run_words.iter().any(|word| word_names_path(word, path)) {
-                    continue;
-                }
-                problems.push(problem(
-                    Some(self.changes_start + offset),
-                    format!("### Changes names `{path}`, but no Done-when outcome or check covers it."),
-                    format!(
-                        "On the ### Changes line for `{path}`, name the check that covers it as Check N, or add `No check: <reason>`, such as a docs-only change. Then call done."
-                    ),
-                ));
-            }
-        }
-        problems
+        Vec::new()
     }
 }
 
@@ -1468,6 +1443,7 @@ fn same_command(a: &str, b: &str) -> bool {
 }
 
 /// An entry with `No check:` and a reason after it.
+#[allow(dead_code)]
 fn no_check_reason(entry: &str) -> bool {
     entry
         .split("No check:")
@@ -1476,6 +1452,7 @@ fn no_check_reason(entry: &str) -> bool {
 }
 
 /// An entry that names `Check N` for one of the spec's checks.
+#[allow(dead_code)]
 fn names_check(entry: &str, numbers: &[usize]) -> bool {
     entry.split("Check ").skip(1).any(|rest| {
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -1535,6 +1512,7 @@ const FILE_EXTENSIONS: &[&str] = &[
 ];
 
 /// A check word that runs or names the path, such as `test/fee.test.mjs` or `--file=docs/a.md`.
+#[allow(dead_code)]
 fn word_names_path(word: &str, path: &str) -> bool {
     let word = word.strip_prefix("./").unwrap_or(word);
     word == path

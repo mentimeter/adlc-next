@@ -378,8 +378,8 @@ pub(crate) fn yarn_exec_folder(top: &Path, name: &str, exec: &[&str]) -> Result<
 }
 
 /// The folder that `pnpm --filter <value>` selects. The value is a plain package name, which
-/// also matches a scoped name with that last part, or a `./` folder, which also selects each
-/// package below it.
+/// selects the package with that exact name, else a scoped name with that last part, or a
+/// `./` folder, which also selects each package below it.
 fn pnpm_folder(top: &Path, value: &str) -> Result<String, Why> {
     let selector = if value.starts_with("./") {
         Selector::Folder(folder_value(value).ok_or(SELECTOR)?)
@@ -389,17 +389,37 @@ fn pnpm_folder(top: &Path, value: &str) -> Result<String, Why> {
         return Err(SELECTOR);
     };
     let packages = pnpm_packages(top)?;
-    let mut matches = packages.iter().filter(|package| match &selector {
-        Selector::Folder(path) => inside(&package.folder, path),
-        Selector::Name(name) => package.name.as_deref().is_some_and(|own| {
-            own == *name
-                || (!name.contains('/')
-                    && own
-                        .split_once('/')
-                        .is_some_and(|(scope, last)| scope.starts_with('@') && last == *name))
-        }),
-    });
-    match (matches.next(), matches.next(), &selector) {
+    let matches: Vec<&Package> = match &selector {
+        Selector::Folder(path) => packages
+            .iter()
+            .filter(|package| inside(&package.folder, path))
+            .collect(),
+        Selector::Name(name) => {
+            // pnpm selects the package with the exact name first. It falls back to a scoped
+            // package with the same last part only when no package has the exact name.
+            let exact: Vec<&Package> = packages
+                .iter()
+                .filter(|package| package.name.as_deref() == Some(*name))
+                .collect();
+            if !exact.is_empty() {
+                exact
+            } else if name.contains('/') {
+                Vec::new()
+            } else {
+                packages
+                    .iter()
+                    .filter(|package| {
+                        package.name.as_deref().is_some_and(|own| {
+                            own.split_once('/').is_some_and(|(scope, last)| {
+                                scope.starts_with('@') && last == *name
+                            })
+                        })
+                    })
+                    .collect()
+            }
+        }
+    };
+    match (matches.first(), matches.get(1), &selector) {
         (Some(package), None, Selector::Folder(path)) if package.folder == *path => {
             Ok(package.folder.clone())
         }
@@ -813,4 +833,59 @@ fn read_json(top: &Path, relative: &str) -> io::Result<Option<Value>> {
     serde_json::from_slice(bytes)
         .map(Some)
         .map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// pnpm selects the package with the exact name first. It falls back to a scoped name
+    /// only when no package has that exact name.
+    #[test]
+    fn pnpm_folder_prefers_the_exact_package_name() {
+        // scratch: allow: this unit test removes its own folder at the end.
+        let base = std::env::temp_dir().join(format!("adlc-pnpm-filter-{}", std::process::id()));
+        for (name, packages, expected) in [
+            (
+                "exact wins over scoped",
+                &[("app", "packages/app"), ("@scope/app", "packages/scoped")][..],
+                Ok("packages/app"),
+            ),
+            (
+                "scoped fallback",
+                &[("@scope/app", "packages/scoped")][..],
+                Ok("packages/scoped"),
+            ),
+            (
+                "two scoped names are not certain",
+                &[("@a/app", "packages/a"), ("@b/app", "packages/b")][..],
+                Err(NOT_ONE),
+            ),
+        ] {
+            let top = base.join(name.replace(' ', "-"));
+            let _ = fs::remove_dir_all(&top);
+            fs::create_dir_all(&top).unwrap();
+            fs::write(
+                top.join("pnpm-workspace.yaml"),
+                "packages:\n  - 'packages/*'\n",
+            )
+            .unwrap();
+            for (package, folder) in packages {
+                let dir = top.join(folder);
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(
+                    dir.join("package.json"),
+                    format!("{{\"name\":\"{package}\"}}"),
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                pnpm_folder(&top, "app"),
+                expected.map(str::to_string),
+                "{name}"
+            );
+            let _ = fs::remove_dir_all(&top);
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
 }

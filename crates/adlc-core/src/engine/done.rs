@@ -1150,6 +1150,12 @@ impl Engine {
         if let Some(limit) = limit {
             announce(ReplyBudget::Work(limit));
         }
+        // Commit the pre-review answers that the review takes before the core records the
+        // checked HEAD. Otherwise the core's own commit inside the check moves HEAD and the
+        // clean-after guard refuses it.
+        if open.id == "review" {
+            crate::review_step::commit_pre_review_answers(&repo.top, &dir, st.folder());
+        }
         let checked_head = if clean_before_check(&self.table, open.id) {
             let result = timing::phase("clean-before", || {
                 if matches!(open.id, "test-first" | "mutation") {
@@ -1516,11 +1522,27 @@ impl Engine {
                 self.tool_ignore_result(st, repo, open.id, result)?
             };
             if clean.head() != head {
-                return Err(Refusal::new(
-                    "uncommitted-changes",
-                    "The check changed HEAD, so its result does not certify the original commit.",
-                    "Review the check's commit, restore the intended HEAD, then retry done.",
-                ));
+                // The review check commits the pre-review answers that it adopts. A single
+                // commit on top of the checked HEAD with the core's own subject is allowed.
+                let git_field = |args: &[&str]| -> Option<String> {
+                    let mut command = adlc_evidence::git_read_command(&repo.top).ok()?;
+                    command.args(args);
+                    let out = adlc_evidence::git_output(&mut command, &[]).ok()?;
+                    out.status
+                        .success()
+                        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                };
+                let core_answers = open.id == "review"
+                    && git_field(&["rev-parse", "HEAD^"]).as_deref() == Some(head.as_str())
+                    && git_field(&["log", "-1", "--format=%s"]).as_deref()
+                        == Some(crate::review_step::ANSWERS_SUBJECT);
+                if !core_answers {
+                    return Err(Refusal::new(
+                        "uncommitted-changes",
+                        "The check changed HEAD, so its result does not certify the original commit.",
+                        "Review the check's commit, restore the intended HEAD, then retry done.",
+                    ));
+                }
             }
             Some(clean)
         } else {
