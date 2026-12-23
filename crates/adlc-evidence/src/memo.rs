@@ -854,6 +854,8 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
         ["ls-tree", options @ .., oid, "--", path] if listing(options) && plain(path) => {
             vec![(*oid).into()]
         }
+        ["rev-parse", spec] if spec.contains(':') => vec![named(spec)],
+        ["rev-parse", spec] if spec.ends_with("^@") => vec![spec.strip_suffix("^@")?.into()],
         ["rev-parse", "--verify", spec]
         | ["rev-parse", "--verify", "--end-of-options", spec]
         | ["rev-parse", spec] => vec![peeled(spec)?],

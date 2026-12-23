@@ -650,7 +650,19 @@ pub(crate) fn restore(top: &Path, st: &mut RunState) -> Result<Option<Restored>,
     }
     let bytes = held.stdout;
     let blob = read_text(top, &["rev-parse", &source])?.trim().to_string();
-    let listed = read(top, &["ls-tree", "-z", "HEAD", "--", &record])?;
+    // Inside a request the read phase's batch names HEAD's tree, so the request's object
+    // batch answers the listing.
+    let tree = adlc_evidence::batched_rev(top, "HEAD^{tree}");
+    let listed = read(
+        top,
+        &[
+            "ls-tree",
+            "-z",
+            tree.as_deref().unwrap_or("HEAD"),
+            "--",
+            &record,
+        ],
+    )?;
     if !listed.status.success() || listed.stdout.is_empty() {
         return Ok(None);
     }

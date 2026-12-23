@@ -11,7 +11,8 @@ use std::{
 
 pub(crate) type Objects = Rc<RefCell<HashMap<String, (String, Vec<u8>)>>>;
 
-/// The largest object that [`Batch::size`] keeps. A larger one is read through and dropped.
+/// A blob size that a test takes as large: a size check must not keep such a blob.
+#[cfg(test)]
 pub(crate) const KEEP_BYTES: usize = 1 << 20;
 
 fn failure(reason: impl std::fmt::Display) -> Error {
@@ -140,9 +141,8 @@ impl Batch {
         self.read_object(oid).map(Some)
     }
 
-    /// The type and size of the object with the full id `oid`, whatever its type. An object
-    /// larger than [`KEEP_BYTES`] that the batch has not read yet is read through and not
-    /// kept, so that a size check does not hold a large blob in memory.
+    /// The type and size of the object with the full id `oid`, whatever its type. The batch
+    /// asks git for the header alone, so a size check reads and keeps no object bytes.
     pub(crate) fn size(&mut self, oid: &str) -> Result<Option<(String, usize)>, Error> {
         if oid.len() != self.oid_width {
             return Ok(None);
@@ -150,21 +150,13 @@ impl Batch {
         if let Some((kind, bytes)) = self.objects.borrow().get(oid) {
             return Ok(Some((kind.clone(), bytes.len())));
         }
-        self.request(oid)?;
-        let (kind, size) = header(&mut self.output, oid, None)?;
-        if size <= KEEP_BYTES {
-            let bytes = body(&mut self.output, size)?;
-            self.objects
-                .borrow_mut()
-                .insert(oid.to_string(), (kind.clone(), bytes));
-        } else {
-            let mut content = (&mut self.output).take(size as u64);
-            let read = std::io::copy(&mut content, &mut std::io::sink()).map_err(failure)?;
-            if read != size as u64 {
-                return Err(failure("the batch ended inside an object"));
-            }
-            terminator(&mut self.output)?;
+        if self.child.try_wait().map_err(failure)?.is_some() {
+            return Err(failure("batch process exited before the object request"));
         }
+        let input = self.input.as_mut().expect("open batch input");
+        writeln!(input, "info {oid}").map_err(failure)?;
+        input.flush().map_err(failure)?;
+        let (kind, size) = header(&mut self.output, oid, None)?;
         Ok(Some((kind, size)))
     }
 

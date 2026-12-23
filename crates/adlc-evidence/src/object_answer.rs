@@ -75,6 +75,8 @@ pub(crate) fn answer(repo: &Path, args: &[&str], width: usize) -> Option<Vec<u8>
             let (actual, bytes) = objects.resolve(spec)?;
             (actual == "blob").then_some(bytes)
         }
+        ["rev-parse", spec] if spec.contains(':') => objects.path_id(spec),
+        ["rev-parse", spec] if spec.ends_with("^@") => objects.parents(spec),
         ["rev-parse", "--verify", spec]
         | ["rev-parse", "--verify", "--end-of-options", spec]
         | ["rev-parse", spec] => objects.peel(spec),
@@ -175,9 +177,60 @@ impl Objects<'_> {
         Some(format!("{id}\n").into_bytes())
     }
 
-    /// `git ls-tree <options> <oid> -- <path>` without `-r`: the one entry at `path`, or
-    /// nothing when no entry has that path.
+    /// `git rev-parse <oid>:<path>`: the id of the entry at `path`, without a read of the
+    /// entry's own object. A submodule entry, or a path that git reads in another way, takes
+    /// git.
+    fn path_id(&self, spec: &str) -> Option<Vec<u8>> {
+        let (oid, path) = spec.split_once(':')?;
+        let (_, mut tree) = self.tree(oid)?;
+        let mut names = components(path)?.peekable();
+        while let Some(name) = names.next() {
+            let entry = entries(&tree, self.width)?
+                .into_iter()
+                .find(|entry| entry.name == name.as_bytes())?;
+            if names.peek().is_none() {
+                return (entry.kind != "commit").then(|| format!("{}\n", entry.oid).into_bytes());
+            }
+            if entry.kind != "tree" {
+                return None;
+            }
+            let (kind, bytes) = self.read(&entry.oid)?;
+            if kind != "tree" {
+                return None;
+            }
+            tree = bytes;
+        }
+        None
+    }
+
+    /// `git rev-parse <oid>^@`: the parents of the commit `oid`, one id on each line.
+    fn parents(&self, spec: &str) -> Option<Vec<u8>> {
+        let (kind, commit) = self.read(spec.strip_suffix("^@")?)?;
+        if kind != "commit" || commit_tree(&commit, self.width).is_none() {
+            return None;
+        }
+        let mut out = Vec::new();
+        for line in commit.split(|b| *b == b'\n').skip(1) {
+            let Some(parent) = line.strip_prefix(b"parent ") else {
+                break;
+            };
+            let parent = std::str::from_utf8(parent).ok()?;
+            if parent.len() != self.width || !crate::object_id(parent) {
+                return None;
+            }
+            out.extend_from_slice(parent.as_bytes());
+            out.push(b'\n');
+        }
+        Some(out)
+    }
+
+    /// `git ls-tree <options> <oid> -- <path>`: the one entry at `path`, or nothing when no
+    /// entry has that path. A path that ends with one `/` names a folder: its entries, and
+    /// with `-r` every entry below it that is not a tree.
     fn entry(&self, options: &[&str], oid: &str, path: &str) -> Option<Vec<u8>> {
+        if let Some(folder) = path.strip_suffix('/') {
+            return self.folder(options, oid, folder);
+        }
         let long = flags(options)?;
         if options.contains(&"-r") {
             return None;
@@ -211,21 +264,47 @@ impl Objects<'_> {
         None
     }
 
+    /// `git ls-tree <options> <oid> -- <folder>/`: the entries of the folder, with their full
+    /// paths, or nothing when no entry has the folder's path.
+    fn folder(&self, options: &[&str], oid: &str, folder: &str) -> Option<Vec<u8>> {
+        flags(options)?;
+        let (_, mut tree) = self.tree(oid)?;
+        for name in components(folder)? {
+            let Some(entry) = entries(&tree, self.width)?
+                .into_iter()
+                .find(|entry| entry.name == name.as_bytes())
+            else {
+                return Some(Vec::new());
+            };
+            // A blob or a submodule at the path takes git's own pathspec rules.
+            if entry.kind != "tree" {
+                return None;
+            }
+            let (kind, bytes) = self.read(&entry.oid)?;
+            if kind != "tree" {
+                return None;
+            }
+            tree = bytes;
+        }
+        self.list(options, tree, format!("{folder}/").into_bytes())
+    }
+
     /// `git ls-tree <options> <oid>`: the top entries, or with `-r` every entry that is not
     /// a tree, in git's order.
     fn listing(&self, options: &[&str], oid: &str) -> Option<Vec<u8>> {
+        let (_, tree) = self.tree(oid)?;
+        self.list(options, tree, Vec::new())
+    }
+
+    /// The listing of the tree object `tree`, whose entries have the path `prefix`.
+    fn list(&self, options: &[&str], tree: Vec<u8>, prefix: Vec<u8>) -> Option<Vec<u8>> {
         let long = flags(options)?;
         let recursive = options.contains(&"-r");
-        // A recursive listing with sizes reads every blob: one git process does it better.
-        if recursive && long {
-            return None;
-        }
-        let (_, tree) = self.tree(oid)?;
         let mut out = Vec::new();
         let mut trees = 1;
         // The trees still to list, each with its path prefix and its next entries. A stack
         // instead of recursion keeps a deep tree off the call stack.
-        let mut stack = vec![(Vec::new(), entries(&tree, self.width)?.into_iter())];
+        let mut stack = vec![(prefix, entries(&tree, self.width)?.into_iter())];
         while let Some((prefix, next)) = stack.last_mut() {
             let Some(entry) = next.next() else {
                 stack.pop();
@@ -619,6 +698,28 @@ mod tests {
             ],
             vec!["ls-tree", "-z", "--end-of-options", &head, "--", "a/b.txt"],
             vec!["rev-parse", "--show-object-format"],
+            vec!["rev-parse", &spec("a/b.txt")],
+            vec!["rev-parse", &spec("a/b/c d")],
+            vec!["rev-parse", &format!("{head}^@")],
+            vec!["rev-parse", &format!("{first}^@")],
+            vec!["ls-tree", "-z", &head, "--", "a/"],
+            vec!["ls-tree", "-z", "--full-tree", &head, "--", "a/b/"],
+            vec!["ls-tree", "-r", "-z", &head, "--", "a/"],
+            vec!["ls-tree", "-r", "-l", "-z", &head, "--", "a/b/"],
+            vec!["ls-tree", "-r", "-l", "-z", &head],
+            vec![
+                "-c",
+                "core.quotePath=false",
+                "--literal-pathspecs",
+                "ls-tree",
+                "-r",
+                "-l",
+                "-z",
+                &head,
+                "--",
+                "a/",
+            ],
+            vec!["ls-tree", "-z", &head, "--", "missing/"],
         ]);
         let mut answered = answered;
         answered.extend([
@@ -649,12 +750,15 @@ mod tests {
             vec!["ls-tree", "-z", &head, "--", "sub/a"],
             // Paths that git reads with its own rules.
             vec!["cat-file", "blob", &spec("./a/b.txt")],
-            vec!["ls-tree", "-z", &head, "--", "a/"],
             vec!["ls-tree", "-z", &head, "--", "a/b.txt/c"],
             vec!["ls-tree", "-z", &head, "--", "*.txt"],
             vec!["ls-tree", "-r", "-z", &head, "--", "a"],
-            vec!["ls-tree", "-r", "-l", "-z", &head],
             vec!["ls-tree", "-z", &blob],
+            // A submodule entry, a missing path and a folder path through a blob.
+            vec!["rev-parse", &spec("sub")],
+            vec!["rev-parse", &spec("a/missing.txt")],
+            vec!["ls-tree", "-z", &head, "--", "a/b.txt/"],
+            vec!["rev-parse", &format!("{tree}^@")],
         ]);
         let mut unusual = unusual;
         #[cfg(unix)]

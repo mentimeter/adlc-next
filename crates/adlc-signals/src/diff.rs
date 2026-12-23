@@ -384,6 +384,8 @@ struct Git {
     overrides: Vec<(OsString, OsString)>,
     objects: Option<PathBuf>,
     autocrlf: bool,
+    /// The clone's `core.sparseCheckout`, as the filter scan read it. `None`: git reads it.
+    sparse: Option<bool>,
     index: Option<PathBuf>,
     // The temporary attribute index has a write step; do not kill it or its later reads.
     unbounded: bool,
@@ -399,8 +401,9 @@ impl Git {
     }
 
     fn new(top: &Path) -> io::Result<Self> {
-        let (reader, autocrlf) =
-            adlc_evidence::GitReader::open_with_checkout(top).map_err(io::Error::other)?;
+        let (reader, settings) =
+            adlc_evidence::GitReader::open_with_settings(top).map_err(io::Error::other)?;
+        let autocrlf = settings.autocrlf;
         let mut git = Self {
             reader,
             top: absolute_top(top)?,
@@ -427,6 +430,7 @@ impl Git {
             .collect(),
             objects: None,
             autocrlf,
+            sparse: settings.sparse_checkout,
             index: None,
             unbounded: false,
         };
@@ -690,6 +694,7 @@ impl CommittedRules {
                 overrides: reader.overrides.clone(),
                 objects: None,
                 autocrlf: reader.autocrlf,
+                sparse: None,
                 index: None,
                 unbounded: true,
             },
@@ -798,7 +803,14 @@ impl CommittedRules {
     }
 
     fn working_reader(&self, reader: &Git) -> io::Result<Git> {
-        let path = reader.run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
+        // The index file of a checkout is part of its layout: the request reads it once.
+        let args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+        let path = match adlc_evidence::reuse_layout_read(&reader.top, "index file", || {
+            String::from_utf8(reader.run(&args)?).map_err(io::Error::other)
+        }) {
+            Ok(text) => text.into_bytes(),
+            Err(_) => reader.run(&args)?,
+        };
         let path = path.strip_suffix(b"\n").unwrap_or(&path);
         let path = PathBuf::from(os_string(path)?);
         let mut cached = reader.clone();
@@ -806,8 +818,25 @@ impl CommittedRules {
             return Ok(cached);
         }
         let index = self.git.top.join("working-index");
-        std::fs::copy(path, &index)?;
-        let shared = reader.run(&["rev-parse", "--path-format=absolute", "--shared-index-path"])?;
+        std::fs::copy(&path, &index)?;
+        // A split index names a `sharedindex.<id>` file next to the index. Without one, git
+        // names no shared index.
+        let split = path
+            .parent()
+            .and_then(|folder| std::fs::read_dir(folder).ok())
+            .is_none_or(|entries| {
+                entries.flatten().any(|entry| {
+                    entry
+                        .file_name()
+                        .as_encoded_bytes()
+                        .starts_with(b"sharedindex.")
+                })
+            });
+        let shared = if split {
+            reader.run(&["rev-parse", "--path-format=absolute", "--shared-index-path"])?
+        } else {
+            Vec::new()
+        };
         let shared = shared.strip_suffix(b"\n").unwrap_or(&shared);
         if !shared.is_empty() {
             let shared = PathBuf::from(os_string(shared)?);
@@ -938,35 +967,41 @@ pub fn drop_baseline_exempt(
 fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
     let top = reader.top.as_path();
     let git = |args: &[&str]| reader.run(args);
-    let sparse = git(&["config", "--bool", "--get", "core.sparseCheckout"])
-        .is_ok_and(|value| value == b"true\n");
+    let sparse = match reader.sparse {
+        Some(sparse) => sparse,
+        None => git(&["config", "--bool", "--get", "core.sparseCheckout"])
+            .is_ok_and(|value| value == b"true\n"),
+    };
     let mut sparse_absent = HashSet::new();
     let mut flagged = vec![];
-    let entries = git(&["ls-files", "-v", "-z"])?;
-    let staged = git(&["ls-files", "--stage", "-z"])?;
-    let blobs: HashMap<_, _> = staged
-        .split(|b| *b == 0)
-        .filter_map(|entry| {
-            let tab = entry.iter().position(|b| *b == b'\t')?;
-            let mut fields = entry[..tab].split(|b| *b == b' ');
-            let mode = fields.next()?;
-            let oid = fields.next()?;
-            Some((&entry[tab + 1..], (mode, oid)))
-        })
-        .collect();
-    for entry in entries.split(|b| *b == 0).filter(|b| !b.is_empty()) {
-        if entry.len() < 3 {
+    // One listing gives each entry's tag, mode and blob id.
+    let staged = git(&["ls-files", "--stage", "-v", "-z"])?;
+    let mut entries = vec![];
+    let mut blobs = HashMap::new();
+    for entry in staged.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+        let tab = entry.iter().position(|b| *b == b'\t');
+        let fields: Vec<_> = tab.map_or(vec![], |tab| entry[..tab].split(|b| *b == b' ').collect());
+        let (Some(tab), [tag, mode, oid, _]) = (tab, fields.as_slice()) else {
             return Err(io::Error::other(
                 "Invalid index entry; repair the clone and retry.",
             ));
-        }
+        };
+        let path = &entry[tab + 1..];
+        blobs.insert(path, (*mode, *oid));
+        entries.push((*tag, path));
+    }
+    for (tag, path) in entries {
+        let [tag] = tag else {
+            return Err(io::Error::other(
+                "Invalid index entry; repair the clone and retry.",
+            ));
+        };
         // Most index entries need no decoding. Unchanged non-UTF8 names must
         // not prevent reading unrelated paths; diagnostics can be lossy.
-        if !entry[0].is_ascii_lowercase() && entry[0] != b'S' {
+        if !tag.is_ascii_lowercase() && *tag != b'S' {
             continue;
         }
-        let path = &entry[2..];
-        let absent = if entry[0] == b'S' && sparse {
+        let absent = if *tag == b'S' && sparse {
             if beyond_symlink(top, path)? {
                 true
             } else {
@@ -979,7 +1014,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         } else {
             false
         };
-        if entry[0] == b'S' && sparse && absent {
+        if *tag == b'S' && sparse && absent {
             sparse_absent.insert(path.to_vec());
         } else if !flagged_matches_index(reader, path, blobs.get(path).copied())? {
             flagged.push(String::from_utf8_lossy(path).into_owned());
@@ -1004,6 +1039,18 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             empty.trim()
         }
     };
+    // Name the base by its tree id: each later read of the base tree then names a full id,
+    // which the request's object batch answers. A base that does not resolve stays as it is,
+    // so that its reads fail as before.
+    let tree = git(&[
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{base}^{{tree}}"),
+    ])
+    .ok()
+    .and_then(|tree| String::from_utf8(tree).ok());
+    let base = tree.as_deref().map_or(base, str::trim);
     let rules = CommittedRules::new(reader, base)?;
     let working_reader = rules.working_reader(reader)?;
     let mut raw = working_reader.run(&[
@@ -1023,22 +1070,40 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
     // The index is only a cache. Also inspect committed paths, without
     // rebuilding the index (which would hash every file and run filters).
     let mut fallback = HashSet::new();
-    if git(&["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
-        let committed = git(&[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--no-relative",
-            "--ignore-submodules=none",
-            "--no-renames",
-            "--raw",
-            "--no-abbrev",
-            "-z",
-            base,
-            "HEAD",
-            "--",
-        ])?;
+    if let Ok(head) = git(&["rev-parse", "--verify", "--quiet", "HEAD"]) {
+        // With full ids, the raw diff of two committed trees is a read that the request's
+        // object batch answers ([`diff_between_matching`] reads the same form).
+        let head = String::from_utf8(head).map_err(io::Error::other)?;
+        let committed = match &tree {
+            Some(tree) => git(&[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--raw",
+                "--no-abbrev",
+                "-z",
+                tree.trim(),
+                head.trim(),
+                "--",
+            ])?,
+            None => git(&[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-relative",
+                "--ignore-submodules=none",
+                "--no-renames",
+                "--raw",
+                "--no-abbrev",
+                "-z",
+                base,
+                "HEAD",
+                "--",
+            ])?,
+        };
         let mut present = HashSet::new();
         let mut fields = raw.split(|b| *b == 0).filter(|b| !b.is_empty());
         while let Some(header) = fields.next() {
@@ -1249,22 +1314,23 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
     let mut plain_links = HashSet::new();
     // The index listing read above serves again: this reader never writes the index.
     let base_entries = git(&["ls-tree", "-r", "-z", base])?;
-    for entries in [base_entries.as_slice(), staged.as_slice()] {
-        for entry in entries
-            .split(|b| *b == 0)
-            .filter(|b| b.starts_with(b"160000 "))
+    // The index listing has a tag before the mode, such as `H `.
+    let index_entries = staged.split(|b| *b == 0).filter_map(|entry| entry.get(2..));
+    for entry in base_entries
+        .split(|b| *b == 0)
+        .chain(index_entries)
+        .filter(|b| b.starts_with(b"160000 "))
+    {
+        let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+            continue;
+        };
+        let path = &entry[tab + 1..];
+        let disk = checked_join(top, path)?;
+        if !beyond_symlink(top, path)?
+            && plain_directory(&disk)?
+            && plain_links.insert(path.to_vec())
         {
-            let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
-                continue;
-            };
-            let path = &entry[tab + 1..];
-            let disk = checked_join(top, path)?;
-            if !beyond_symlink(top, path)?
-                && plain_directory(&disk)?
-                && plain_links.insert(path.to_vec())
-            {
-                list_plain_files(top, &disk, &mut untracked)?;
-            }
+            list_plain_files(top, &disk, &mut untracked)?;
         }
     }
     let ignored = rules.ignored(reader, base, &untracked)?;
