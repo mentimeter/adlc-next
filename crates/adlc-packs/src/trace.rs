@@ -38,6 +38,8 @@ pub struct Trace {
     pub commands: Vec<Value>,
     pub commands_dropped: u64,
     pub causes: Vec<&'static str>,
+    /// Why a related selection ran every tested package, for the run log.
+    pub every_package: Vec<&'static str>,
     /// The test commands of this request that did not pass. Only the owner's handover text
     /// reads them; the run log never records command text.
     pub failed: Vec<FailedRun>,
@@ -118,6 +120,17 @@ pub fn cause(cause: &'static str) {
             && !trace.causes.contains(&cause)
         {
             trace.causes.push(cause);
+        }
+    });
+}
+
+/// Notes why a related selection ran every tested package, for the run log.
+pub fn every_package(id: &'static str) {
+    ACTIVE.with(|active| {
+        if let Some(trace) = active.borrow_mut().as_mut()
+            && !trace.every_package.contains(&id)
+        {
+            trace.every_package.push(id);
         }
     });
 }

@@ -276,6 +276,10 @@ pub struct Dependents {
     pub program_paths: Vec<String>,
     /// Lines of the package manifest that show the same.
     pub program_tables: Vec<String>,
+    /// Signs in a package's Rust files that its tests can start a program, such as
+    /// `CARGO_BIN_EXE_`. Empty when the pack names none: then every package counts as one
+    /// whose tests can start a program.
+    pub program_starts: Vec<String>,
     /// Globs of the files that can change how the packages build, such as the manifest. Empty
     /// when the pack names none: then the core selects no package command for a change to a
     /// file that is not a source file of the pack.
@@ -770,6 +774,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     };
                     let program_paths = optional("programPaths")?;
                     let program_tables = optional("programTables")?;
+                    let program_starts = optional("programStarts")?;
                     if program_paths.iter().any(|path| {
                         path.starts_with('/')
                             || path.contains('\\')
@@ -794,6 +799,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         each,
                         program_paths,
                         program_tables,
+                        program_starts,
                         build_files,
                     })
                 })

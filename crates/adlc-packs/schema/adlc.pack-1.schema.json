@@ -203,6 +203,7 @@
                   "each": { "$ref": "#/$defs/words" },
                   "programPaths": { "$ref": "#/$defs/words" },
                   "programTables": { "$ref": "#/$defs/words" },
+                  "programStarts": { "$ref": "#/$defs/words" },
                   "buildFiles": { "$ref": "#/$defs/words" }
                 }
               },

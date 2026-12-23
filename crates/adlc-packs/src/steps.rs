@@ -5289,9 +5289,13 @@ fn package_test_commands(
             base,
             &covered,
             ctx.deadline,
-            &crate::module_paths::package_reaches_outside,
         ) {
-            Ok(command) => (command, PACKAGE_REASON),
+            Ok(selection) => {
+                if let Some(every) = selection.as_ref().and_then(|found| found.every) {
+                    crate::trace::every_package(every.id());
+                }
+                (selection.map(|found| found.command), PACKAGE_REASON)
+            }
             Err(_) => {
                 let run_base = changes::base(ctx.run_dir)?;
                 let related = |from: &str| {

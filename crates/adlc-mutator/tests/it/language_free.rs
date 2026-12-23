@@ -16,7 +16,7 @@ fn without_build_protocol(source: &str) -> String {
 #[test]
 fn build_script_uses_plain_build_protocol_tokens() {
     let source =
-        std::fs::read_to_string(support::root().join("crates/adlc-packs/build.rs")).unwrap();
+        std::fs::read_to_string(support::root().join("crates/adlc-pack-model/build.rs")).unwrap();
     for token in BUILD_PROTOCOL_TOKENS {
         assert!(
             source.contains(token),
@@ -56,11 +56,11 @@ fn engine_and_pack_loader_have_no_language_specific_code() {
         support::root().join("crates/adlc-packs/src/mutation/coverage.rs"),
         support::root().join("crates/adlc-packs/src/mutation/switched.rs"),
         support::root().join("crates/adlc-packs/src/mutation/kept_switch.rs"),
-        support::root().join("crates/adlc-packs/build.rs"),
+        support::root().join("crates/adlc-pack-model/build.rs"),
     ]);
     for file in files {
         let source = std::fs::read_to_string(&file).unwrap();
-        let text = if file == support::root().join("crates/adlc-packs/build.rs") {
+        let text = if file == support::root().join("crates/adlc-pack-model/build.rs") {
             without_build_protocol(&source)
         } else {
             source

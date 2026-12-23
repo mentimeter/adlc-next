@@ -132,6 +132,7 @@ fn rust_related_contract_matches_the_rust_pack() {
             "each":["-p","{package}"],
             "programPaths":["src/main.rs","src/bin","examples"],
             "programTables":["[[bin]]","[[example]]"],
+            "programStarts":["CARGO_BIN_EXE_"],
             "buildFiles":[
                 "**/Cargo.toml","**/Cargo.lock","**/rust-toolchain","**/rust-toolchain.toml",
                 "**/.cargo/**"
