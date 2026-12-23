@@ -1582,6 +1582,7 @@ fn in_openchamber_new_work_leaves_the_worktree_to_openchamber() {
     }
     let f = Fixture::new("worktree-openchamber-new");
     let settings = f.main.parent().unwrap().join("settings.json");
+    std::fs::write(&settings, r#"{"branch":{"prefix":"team"}}"#).unwrap();
     std::fs::write(f.main.join("notes.txt"), "the owner's own work\n").unwrap();
     let latest = f.advance_origin();
     let request = "Add CSV export";
@@ -1590,7 +1591,7 @@ fn in_openchamber_new_work_leaves_the_worktree_to_openchamber() {
     assert!(reply.get("request").is_none(), "no start here: {reply}");
     assert_eq!(
         reply["worktree"]["move"],
-        json!({"tool":"session.moveToWorktree","worktree":"add-csv-export","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
+        json!({"tool":"session.moveToWorktree","worktree":"add-csv-export","startRef":"origin/main","branch":"team/add-csv-export","existingBranch":null,"carry":[],"undo":null}),
         "{reply}"
     );
     assert_eq!(reply["worktree"]["base"], json!(latest), "the core fetches");
@@ -1599,6 +1600,10 @@ fn in_openchamber_new_work_leaves_the_worktree_to_openchamber() {
     assert!(
         text.contains("session.moveToWorktree") && text.contains("origin/main"),
         "{text}"
+    );
+    assert!(
+        text.contains("run `git branch -m 'team/add-csv-export'`"),
+        "the agent renames OpenChamber's branch: {text}"
     );
     assert_message(text, request);
     assert!(
@@ -1932,6 +1937,7 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
     }
     let f = Fixture::new("worktree-start-default-branch");
     let settings = f.main.parent().unwrap().join("settings.json");
+    std::fs::write(&settings, r#"{"branch":{"prefix":"team"}}"#).unwrap();
     // Reproduce a dirty main checkout with a locally excluded nested linked worktree. Start
     // accepts that worktree in its ignore baseline, so an untracked note keeps the checkout dirty.
     std::fs::write(f.main.join(".git/info/exclude"), ".nested/worktrees/\n").unwrap();
@@ -1995,7 +2001,7 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
         assert_eq!(moved["ok"], true, "{moved}");
         assert_eq!(
             moved["worktree"]["move"],
-            json!({"tool":"session.moveToWorktree","worktree":"add-csv-export","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
+            json!({"tool":"session.moveToWorktree","worktree":"add-csv-export","startRef":"origin/main","branch":"team/add-csv-export","existingBranch":null,"carry":[],"undo":null}),
             "{moved}"
         );
         assert_eq!(moved["worktree"]["base"], json!(latest), "{moved}");
@@ -2403,6 +2409,8 @@ fn pr_link_routing_cases() {
         let f = Fixture::copy_of(&template, "worktree-pr-link");
         let home = f.main.parent().unwrap();
         let settings = home.join("settings.json");
+        // A typed prefix keeps the core from asking `gh` for the owner's login.
+        std::fs::write(&settings, r#"{"branch":{"prefix":"team"}}"#).unwrap();
         assert_eq!(
             git(&f.main, &["rev-parse", "main", "HEAD"]),
             format!("{base}\n{head}")

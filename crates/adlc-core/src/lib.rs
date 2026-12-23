@@ -13,6 +13,7 @@ pub mod base_ci;
 pub mod base_move;
 mod base_tests;
 mod blocker_report;
+mod branch_prefix;
 mod branch_rename;
 pub mod build_info;
 mod build_steps;

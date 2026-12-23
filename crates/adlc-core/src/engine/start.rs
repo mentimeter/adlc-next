@@ -578,7 +578,7 @@ impl Engine {
             return Err(Refusal::new(
                 "detached-head",
                 "HEAD is detached, so a run has no branch to belong to.",
-                "Check out a branch, then call start again.",
+                crate::worktree::detached_next(&repo.top, request.as_deref()),
             ));
         };
         // Evidence can publish to the branch mirror refs/heads/adlc/*. A run branch there would

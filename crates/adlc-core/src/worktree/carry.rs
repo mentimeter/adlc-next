@@ -183,6 +183,7 @@ pub(super) fn free(repo: &Repo, branch: &str, request: &str, now: u64) -> Result
         base: before.head,
         notice: None,
         carry: Some(carry),
+        branch_prefix: None,
     })
 }
 

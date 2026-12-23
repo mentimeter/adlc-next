@@ -11795,7 +11795,7 @@ reply has no `request`, so the adapter clears the session's saved text. It holds
 |---|---|---|
 | `text` | Move the session to `path` with the harness's session move tool. When the agent cannot move a session, it gives the owner `command`, word for word. For this branch, it also says that ignored files, such as `.env` files and build output, were not copied, and that the session checkout keeps a copy of the changes with a detached HEAD. | Call OpenChamber's `session.moveToWorktree` with the values of `move`. When the move fails, run `undo` for this branch, tell the owner why in one line, and call `start` here. For this branch, it also says that ignored files are not carried. |
 | `path`, `command` | The worktree folder and the command below. | Null. |
-| `move` | Null. | `tool` (`session.moveToWorktree`), `worktree` (the worktree name, below), `startRef` (the default ref or checked commit for new work, else null), `existingBranch` (the branch, else null), `carry` (the changed files) and `undo` (`git switch '<branch>'`, else null). |
+| `move` | Null. | `tool` (`session.moveToWorktree`), `worktree` (the worktree name, below), `startRef` (the default ref or checked commit for new work, else null), `branch` (the branch name of new work, below, else null), `existingBranch` (the branch, else null), `carry` (the changed files) and `undo` (`git switch '<branch>'`, else null). |
 
 `worktree` is the request's Linear key, else its GitHub issue number, then at most four words of its first line, in
 lower case and joined by `-`, such as `abc-12-export-all-rows` or `242-export-all-rows`. Links, `#N` references and
@@ -11819,6 +11819,30 @@ For a fresh start from a merged branch, the instructions create a branch in a de
 
 The tests are in [`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs). The
 [serve vectors](../conformance/vectors/adapter/serve.jsonl) pin the replies without an origin.
+
+#### The branch name of new work
+
+OpenChamber names the branch of a new worktree `openchamber/<worktree>`. The core gives the branch the owner's name
+instead, by the setting `branch.prefix` (§7.1, "Settings").
+
+| `branch.prefix` | The prefix |
+|---|---|
+| `github` (default) | The login that `gh api user` prints, in lower case |
+| `computer` | The user name that `whoami` prints, in lower case |
+| Any other value | The value as typed |
+
+- The branch is `<prefix>/<worktree>`, such as `rafael/add-csv-export`. A user name has every run of characters
+  other than letters and digits changed to one `-`.
+- A typed prefix holds at most 40 characters of letters, digits, `.`, `_` and `-`, with `/` between parts. It does not
+  start with `adlc`, as a part, because the branch mirror uses that folder (§9.1, "The branch mirror").
+- When `gh` or `whoami` gives no name within 5 seconds, there is no prefix. The move text then has no rename step, and
+  the branch keeps OpenChamber's name.
+- In OpenChamber, new work adds this to step 2 of the move text: before the next step, the agent runs
+  `git branch -m '<branch>'` in the new worktree. `move.branch` holds the name. It is null when the request gives no
+  words for the worktree name. The text then names `<prefix>/` and the worktree name that the agent chose.
+- This branch and a pull request branch keep their own names.
+- `start` in a checkout with a detached HEAD refuses `detached-head`. With a request, the next action names
+  `git switch -c '<branch>'` with the same name, and without a prefix the worktree name alone.
 
 #### Settings
 
@@ -31426,6 +31450,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `pullRequest.descriptionRule` | text | empty |
 | `commit.subjectRule` | text | empty |
 | `branch.nameRule` | text | empty |
+| `branch.prefix` | `github`, `computer` or the owner's own text | `github` |
 | `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
 | `task.nameRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` |
@@ -31455,6 +31480,9 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   `Commit subject rule: <text>`. The repository's `commit.subjectPattern` wins over it (§6, "`pull-request`: the title
   and commit subjects").
 - `branch.nameRule`: the core reads and validates it. Not built yet: how a run names a branch that it creates.
+- `branch.prefix`: the first part of the branch name of new work (§7.1, "The branch name of new work"). The settings
+  question shows `github` and `computer` as choices, and the owner can type a prefix of their own. A typed value that
+  is not a valid prefix refuses `setting-value`. The listing shows a typed prefix as `current`.
 - `session.titleRule`: fills the label inside each root session title (§8). An explicit empty string turns title
   updates off.
 - `task.nameRule`: fills the OpenChamber worktree task name (§8). An explicit empty string turns task names off.

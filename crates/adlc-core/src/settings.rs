@@ -78,6 +78,8 @@ pub struct Settings {
     /// The personal `commit.subjectRule`: a sentence that the builder applies to commit subjects.
     pub commit_subject_rule: String,
     pub branch_name_rule: String,
+    /// The personal `branch.prefix`: `github`, `computer` or the owner's own text.
+    pub branch_prefix: String,
     pub session_title_rule: String,
     pub task_name_rule: String,
     pub questions_level: QuestionsLevel,
@@ -111,6 +113,7 @@ impl Default for Settings {
             pull_request_description_rule: String::new(),
             commit_subject_rule: String::new(),
             branch_name_rule: String::new(),
+            branch_prefix: crate::branch_prefix::GITHUB.into(),
             session_title_rule: DEFAULT_SESSION_TITLE_RULE.into(),
             task_name_rule: DEFAULT_TASK_NAME_RULE.into(),
             questions_level: QuestionsLevel::default(),
@@ -449,6 +452,24 @@ fn definitions() -> Vec<Definition> {
             "Type a rule for branch names. It is saved but does not name branches yet. An empty answer clears it.",
         ),
         Definition {
+            key: "branch.prefix",
+            title: "🌿 Branch prefix",
+            meaning: "What should a new branch name start with? Choose your GitHub login or your computer's user name, or type your own prefix, such as team/rafael.",
+            default: json!(crate::branch_prefix::GITHUB),
+            options: vec![
+                option(
+                    json!(crate::branch_prefix::GITHUB),
+                    "GitHub login",
+                    "Start with your GitHub login, as `gh` reads it, such as rafael/add-csv-export.",
+                ),
+                option(
+                    json!(crate::branch_prefix::COMPUTER),
+                    "Computer user",
+                    "Start with the user name of this computer, as `whoami` prints it.",
+                ),
+            ],
+        },
+        Definition {
             default: json!(DEFAULT_SESSION_TITLE_RULE),
             ..text(
                 "session.titleRule",
@@ -721,12 +742,20 @@ fn validate(value: &Value, definition: &Definition, path: &Path) -> Result<Value
             .options
             .iter()
             .any(|option| option.value == *value)
+            || (takes_own_text(definition.key)
+                && value
+                    .as_str()
+                    .is_some_and(crate::branch_prefix::valid_prefix))
     };
     if valid {
         Ok(value.clone())
     } else {
         Err(invalid(path, definition.key))
     }
+}
+/// Whether the owner can type a value of their own besides the options of the setting `key`.
+fn takes_own_text(key: &str) -> bool {
+    key == "branch.prefix"
 }
 fn personal_path(override_path: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     match override_path {
@@ -996,6 +1025,7 @@ impl Settings {
                     pull_request_description_rule: text("pullRequest.descriptionRule")?,
                     commit_subject_rule: text("commit.subjectRule")?,
                     branch_name_rule: text("branch.nameRule")?,
+                    branch_prefix: text("branch.prefix")?,
                     session_title_rule: text("session.titleRule")?,
                     task_name_rule: text("task.nameRule")?,
                     questions_level: serde_json::from_value(get("questions.level")?)
@@ -1505,7 +1535,7 @@ impl Context {
                     let answer = option_text(option);
                     printed["apply"] = apply(exe, resolved.definition.key, &answer);
                 }
-                if resolved.definition.is_text() {
+                if resolved.definition.is_text() || takes_own_text(resolved.definition.key) {
                     value["apply"] = apply(exe, resolved.definition.key, "<text>");
                 }
                 value
@@ -1541,12 +1571,20 @@ impl Context {
             } else {
                 resolved.current.clone()
             };
+            // The owner's own text, such as a branch prefix, is not one of the options.
             let label = definition
                 .options
                 .iter()
                 .find(|option| option.value == run_current)
-                .expect("validated value")
-                .label;
+                .map_or_else(
+                    || {
+                        run_current
+                            .as_str()
+                            .expect("validated own text")
+                            .to_string()
+                    },
+                    |option| option.label.to_string(),
+                );
             options.push(json!({"label":definition.title,"description":format!("Now: {label}")}));
             let choices: Vec<_> = definition.options.iter()
                 .filter(|option| !resolved.lock_conflict || option.value == resolved.current)
@@ -1609,6 +1647,17 @@ pub(crate) fn effective_worktree_mode(cwd: &Path) -> Result<WorktreeMode, Refusa
         .map(|resolved| resolved.current.clone())
         .unwrap_or_default();
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+/// The prefix of a branch that a new run makes, by `branch.prefix` in `cwd`: `rafael` for
+/// `rafael/add-csv-export`. `None` when the name that the setting names cannot be read.
+pub(crate) fn effective_branch_prefix(cwd: &Path) -> Option<String> {
+    let setting = Context::load(cwd)
+        .ok()?
+        .values
+        .iter()
+        .find(|resolved| resolved.definition.key == "branch.prefix")
+        .and_then(|resolved| resolved.current.as_str().map(str::to_owned))?;
+    crate::branch_prefix::resolve_here(&setting)
 }
 pub fn list(cwd: &Path) -> Result<Value, Refusal> {
     let exe = current_core()?;
@@ -1677,6 +1726,10 @@ fn match_answer(definition: &Definition, answer: &str) -> Option<Value> {
                 || option_text(option).eq_ignore_ascii_case(answer)
         })
         .map(|option| option.value.clone())
+        .or_else(|| {
+            (takes_own_text(definition.key) && crate::branch_prefix::valid_prefix(answer))
+                .then(|| json!(answer))
+        })
 }
 
 pub(crate) fn validate_confirmation(key: &str, answer: &str) -> Result<Value, Refusal> {
@@ -1721,6 +1774,13 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
                 "setting-value",
                 format!("Invalid text for {key}."),
                 format!("Use one line of at most 200 characters with no control characters, or an empty value to clear it.{placeholders}"),
+            );
+        }
+        if takes_own_text(key) {
+            return Refusal::new(
+                "setting-value",
+                format!("Invalid value for {key}: {answer}."),
+                "Set it to github, computer, or your own prefix of at most 40 characters: letters, digits, `.`, `_` and `-`, with `/` between parts, and not starting with adlc.",
             );
         }
         Refusal::new(

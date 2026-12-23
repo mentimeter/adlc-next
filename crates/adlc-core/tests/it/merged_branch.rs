@@ -120,7 +120,11 @@ impl Fixture {
 
     fn ask(&self, cwd: &Path, mode: &str, env: &[(&str, &str)], mut packet: Value) -> Value {
         let settings = self.home.join("settings.json");
-        fs::write(&settings, json!({"worktree":{"mode":mode}}).to_string()).unwrap();
+        fs::write(
+            &settings,
+            json!({"worktree":{"mode":mode},"branch":{"prefix":"team"}}).to_string(),
+        )
+        .unwrap();
         let mut settings_env = vec![("ADLC_NEXT_SETTINGS", settings.to_str().unwrap())];
         settings_env.extend_from_slice(env);
         packet["id"] = json!("merged");
@@ -379,7 +383,7 @@ fn a_merged_branch_in_openchamber_moves_from_a_linked_worktree() {
     assert_eq!(reply["worktree"]["base"], tip, "{reply}");
     assert_eq!(
         reply["worktree"]["move"],
-        json!({"tool":"session.moveToWorktree","worktree":"add-a-payment-retry","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
+        json!({"tool":"session.moveToWorktree","worktree":"add-a-payment-retry","startRef":"origin/main","branch":"team/add-a-payment-retry","existingBranch":null,"carry":[],"undo":null}),
         "{reply}"
     );
     assert!(reply["worktree"]["path"].is_null(), "{reply}");

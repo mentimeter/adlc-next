@@ -57,6 +57,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
             "pullRequest.descriptionRule",
             "commit.subjectRule",
             "branch.nameRule",
+            "branch.prefix",
             "session.titleRule",
             "task.nameRule",
             "questions.level",
@@ -375,6 +376,13 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
             max.as_str(),
             json!(max),
             too_long.as_str(),
+        ),
+        (
+            "branch.prefix",
+            json!("github"),
+            "team/rafael",
+            json!("team/rafael"),
+            "adlc/x",
         ),
         (
             "session.titleRule",

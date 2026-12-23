@@ -23,6 +23,8 @@ pub const HOLD: Duration = Duration::from_secs(12 * 60 * 60);
 pub const FETCH_LIMIT: Duration = Duration::from_secs(20);
 /// A `start` param used when OpenChamber could not carry out a new-work move.
 pub(crate) const MOVE_FAILED: &str = "worktreeMoveFailed";
+/// What the text calls the worktree name that the agent chooses when the request gives no words.
+const CHOSEN_NAME: &str = "<the worktree name you chose>";
 
 mod carry;
 pub mod choice;
@@ -119,9 +121,30 @@ pub struct Move {
     pub carry: Option<Vec<String>>,
     /// For a fresh start from a merged branch: whether the tracking ref needs a fetch after moving.
     refresh_tracking: Option<bool>,
+    /// For new work: the owner's `branch.prefix` as a name, such as `rafael`. `None` when the
+    /// setting names a user that the core cannot read.
+    branch_prefix: Option<String>,
 }
 
 impl Move {
+    /// The prefix of the branch that new work gets after the move. `None` for this branch, and
+    /// for new work whose prefix is unknown.
+    fn new_prefix(&self) -> Option<&str> {
+        self.branch_prefix
+            .as_deref()
+            .filter(|_| self.carry.is_none())
+    }
+
+    /// The name that the new worktree's branch gets after the move: the prefix and the
+    /// worktree name, such as `rafael/add-csv-export`. `None` when there is no prefix or the
+    /// request gives no words for the worktree name.
+    pub fn new_branch(&self, request: &str) -> Option<String> {
+        Some(crate::branch_prefix::branch_name(
+            Some(self.new_prefix()?),
+            &worktree_name(request)?,
+        ))
+    }
+
     /// The ref that the new branch starts from, for new work.
     pub fn start_ref(&self) -> Option<String> {
         self.carry.is_none().then(|| {
@@ -636,6 +659,7 @@ fn prepare_pr(
             notice: None,
             carry: Some(Vec::new()),
             refresh_tracking: None,
+            branch_prefix: None,
         }));
     }
     // Use a detached managed worktree first. Checking out an existing branch must never reset it.
@@ -813,6 +837,7 @@ pub(crate) fn hand_off_merged(
             notice,
             carry: None,
             refresh_tracking: Some(!tracking_is_current),
+            branch_prefix: crate::settings::effective_branch_prefix(&repo.top),
         }),
         Host::Other => make_new_work(repo, &branch, tip, notice, mode, now).map_or_else(
             |why| Decision::Here(Here::Failed, Some(why)),
@@ -965,6 +990,7 @@ fn new_move(repo: &crate::git::Repo, branch: &str) -> Result<Move, String> {
         notice,
         carry: None,
         refresh_tracking: None,
+        branch_prefix: crate::settings::effective_branch_prefix(&repo.top),
     })
 }
 
@@ -1305,6 +1331,25 @@ pub fn worktree_name(request: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// The next action of a `start` in a checkout with a detached HEAD. With a request, it names the
+/// branch to make: the owner's `branch.prefix` and the worktree name of the request.
+pub(crate) fn detached_next(top: &Path, request: Option<&str>) -> String {
+    let branch = request
+        .and_then(worktree_name)
+        .and_then(|name| {
+            let prefix = crate::settings::effective_branch_prefix(top)?;
+            Some(crate::branch_prefix::branch_name(Some(&prefix), &name))
+        })
+        .or_else(|| request.and_then(worktree_name));
+    match branch {
+        Some(branch) => format!(
+            "Run `git switch -c {}` to make a branch at HEAD, then call start again.",
+            quote(&branch)
+        ),
+        None => "Check out a branch, then call start again.".into(),
+    }
+}
+
 /// The command that gives `branch` back to the session checkout when OpenChamber's move fails.
 pub fn undo_command(branch: &str) -> String {
     format!("git switch {}", quote(branch))
@@ -1387,6 +1432,21 @@ fn start_there(request: &str, setup: &str) -> String {
     } else {
         format!("Message:\n\n{message}")
     }
+}
+
+/// The first part of step 2 after an OpenChamber move of new work: OpenChamber names the branch
+/// `openchamber/<worktree>`, so the agent gives it the owner's name. Empty without a prefix.
+fn rename_step(planned: &Move, request: &str) -> String {
+    let Some(prefix) = planned.new_prefix() else {
+        return String::new();
+    };
+    let branch = planned
+        .new_branch(request)
+        .unwrap_or_else(|| crate::branch_prefix::branch_name(Some(prefix), CHOSEN_NAME));
+    format!(
+        "run `git branch -m {}` to replace OpenChamber's own branch name, then ",
+        quote(&branch)
+    )
 }
 
 /// What the agent does in the new session, as a step of the text.
@@ -1595,8 +1655,9 @@ pub fn move_text(planned: &Move, request: &str) -> String {
         }
         None => {
             text.push_str(&format!(
-                "`startRef` {} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, {}.\n\n",
+                "`startRef` {} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, {}{}.\n\n",
                 planned.start_ref().expect("new work has a start ref"),
+                rename_step(planned, request),
                 next_step(request)
             ));
             if request.is_empty() {
