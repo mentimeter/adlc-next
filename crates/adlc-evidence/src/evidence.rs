@@ -462,7 +462,7 @@ fn put_evidence_once(
     };
     let mut files = BTreeMap::new();
     if let Some(old) = &old {
-        let listing = git::text(repo, &["ls-tree", &format!("{old}:sha256")], &[])?;
+        let listing = evidence_listing(repo, old)?;
         for line in listing.lines() {
             let Some((meta, name)) = line.split_once('\t') else {
                 return Err(bad_tree());
@@ -498,6 +498,34 @@ fn put_evidence_once(
     )?;
     git::update(repo, &reference, &commit, old.as_deref())?;
     Ok(result)
+}
+
+/// The `sha256` folder of the evidence commit `old`, as `git ls-tree <old>:sha256` prints it.
+/// The two reads below name their objects by full id, so the request's object batch answers
+/// them. Any other shape runs that git command, which names the problem.
+fn evidence_listing(repo: &Path, old: &str) -> Result<String, Error> {
+    let read = |args: &[&str]| {
+        crate::memo::reuse_object_output(repo, args, || git::uncached(repo, args, &[]))
+    };
+    let entry = read(&["ls-tree", "-z", old, "--", "sha256"])?;
+    let folder = entry
+        .strip_suffix(b"\tsha256\0")
+        .and_then(|meta| meta.strip_prefix(b"040000 tree "))
+        .and_then(|id| std::str::from_utf8(id).ok())
+        .filter(|id| crate::object_id(id));
+    let Some(folder) = folder else {
+        return git::text(repo, &["ls-tree", &format!("{old}:sha256")], &[]);
+    };
+    let mut listing = String::new();
+    for line in read(&["ls-tree", "-z", folder])?.split(|b| *b == 0) {
+        if line.is_empty() {
+            continue;
+        }
+        let line = std::str::from_utf8(line).map_err(|_| bad_tree())?;
+        listing.push_str(line);
+        listing.push('\n');
+    }
+    Ok(listing)
 }
 
 fn bad_tree() -> Error {

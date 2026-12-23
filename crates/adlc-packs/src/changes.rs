@@ -21,12 +21,16 @@ fn trusted_git(top: &Path) -> Result<Command, PackError> {
 pub(crate) fn git(top: &Path, args: &[&str]) -> Result<Output, PackError> {
     let mut command = trusted_git(top)?;
     command.args(args).stdin(Stdio::null());
-    let output = if args.first() == Some(&"hash-object") && args.contains(&"-w") {
-        command.output()
-    } else {
+    if args.first() == Some(&"hash-object") && args.contains(&"-w") {
+        return command
+            .output()
+            .map_err(|e| error(format!("Cannot run git: {e}.")));
+    }
+    // A read that names its objects by full id runs once per request.
+    adlc_evidence::reuse_object_git(top, args, || {
         adlc_evidence::git_output(&mut command, &[])
-    };
-    output.map_err(|e| error(format!("Cannot run git: {e}.")))
+            .map_err(|e| error(format!("Cannot run git: {e}.")))
+    })
 }
 
 /// The run's saved state is missing or changed: only a restart can repair it.

@@ -26,8 +26,9 @@ struct Memo {
     /// could not name the object format. A repository keeps its object format, so the
     /// width lasts for the whole request.
     widths: HashMap<PathBuf, Option<usize>>,
-    /// What [`reuse_layout`] kept: the folders of each checkout top, for the whole request.
-    layouts: HashMap<PathBuf, String>,
+    /// What [`reuse_layout`] and [`reuse_layout_read`] kept: the folders of each checkout
+    /// top, for each kind of read, for the whole request.
+    layouts: HashMap<(PathBuf, &'static str), String>,
     /// Blob bytes of reuse_blob_bytes, for each repository and full blob id. They
     /// outlive a check boundary and a program start, as `outputs` do.
     blobs: HashMap<(PathBuf, Vec<u8>), Vec<u8>>,
@@ -765,14 +766,25 @@ pub fn note_object_format(repo: &Path, format: &str) {
 /// folders: a request does not move them. Outside a request, `read` runs on every call. A
 /// failure is never kept.
 pub fn reuse_layout<E>(top: &Path, read: impl FnOnce() -> Result<String, E>) -> Result<String, E> {
+    reuse_layout_read(top, "discover", read)
+}
+
+/// Like [`reuse_layout`], for another read of the layout of the checkout at `top`, such as
+/// its git folder alone. `kind` names the read: each kind keeps its own answer.
+pub fn reuse_layout_read<E>(
+    top: &Path,
+    kind: &'static str,
+    read: impl FnOnce() -> Result<String, E>,
+) -> Result<String, E> {
     if !active() {
         return read();
     }
-    if let Some(kept) = MEMO.with_borrow(|memo| memo.layouts.get(top).cloned()) {
+    let key = (top.to_path_buf(), kind);
+    if let Some(kept) = MEMO.with_borrow(|memo| memo.layouts.get(&key).cloned()) {
         return Ok(kept);
     }
     let text = read()?;
-    MEMO.with_borrow_mut(|memo| memo.layouts.insert(top.to_path_buf(), text.clone()));
+    MEMO.with_borrow_mut(|memo| memo.layouts.insert(key, text.clone()));
     Ok(text)
 }
 
@@ -809,6 +821,43 @@ pub fn reuse_object_output<E>(
         MEMO.with_borrow_mut(|memo| memo.outputs.insert(key, bytes.clone()));
     }
     Ok(bytes)
+}
+
+/// Like [`reuse_object_output`], for a caller that wants git's whole output. `run` runs git
+/// with the hardened reader. A kept or batch answer comes back as a successful output with
+/// no stderr. A failed git run comes back as git returned it, and is not kept.
+pub fn reuse_object_git<E>(
+    repo: &Path,
+    args: &[&str],
+    run: impl FnOnce() -> Result<std::process::Output, E>,
+) -> Result<std::process::Output, E> {
+    let mut failed = None;
+    let kept = reuse_object_output(repo, args, || match run() {
+        Ok(output) if output.status.success() => Ok(output.stdout),
+        Ok(output) => {
+            failed = Some(output);
+            Err(None)
+        }
+        Err(error) => Err(Some(error)),
+    });
+    match kept {
+        Ok(stdout) => Ok(std::process::Output {
+            status: success(),
+            stdout,
+            stderr: Vec::new(),
+        }),
+        Err(Some(error)) => Err(error),
+        Err(None) => Ok(failed.expect("a failed git run is kept for its caller")),
+    }
+}
+
+/// The exit status of a process that ended with code 0.
+fn success() -> std::process::ExitStatus {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+    std::process::ExitStatus::from_raw(0)
 }
 
 /// The bytes of each blob in `ids`, in order, read once per request scope. A blob is
