@@ -12347,6 +12347,7 @@ expanded content keep their normal styling.
 | A number, then Enter or `o` | Opens that numbered row. |
 | `w` | Filters to runs waiting for a person. |
 | `/` | Filters the repository, branch, request and session name as the owner types. Enter keeps the filter. Escape clears it and the waiting filter. |
+| Up, down, left and right while typing a filter | Select a row, and expand or collapse it, as outside the filter. Letters, digits and Space stay text, so `j`, `k` and `e` do not act as keys. |
 | Space | Marks or unmarks the selected row, then selects the next visible row. |
 | Escape | Clears a typed row number. Without one, it clears the marks. Without marks, it clears the search and waiting filters. |
 | `a` | Shows all runs. |
@@ -12377,7 +12378,9 @@ operation holds the run, the stop is refused at once instead of waiting, and the
   like the away answer line. On a failure, the line names the failure.
 - Neither `status` nor the dashboard calls the host.
 
-**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Phase, Started at, In step and Run time.
+**Columns.** The columns are a state symbol, `#`, Repo, Request, Phase, Started at, In step and Run time. A table has
+no Branch column. The branch shows in the expanded live row (see "Expanded rows") and in JSON, and the live filter
+finds it.
 Headers are capitalised. They are styled only on a capable terminal: bold in table output, dimmed in the live view.
 
 The Repo header reads `Repository` when the column has ten cells, else `Repo`.
@@ -12394,8 +12397,8 @@ the shortening mark. The width rules for Request apply to Session.
 - The live view reads the terminal size on each redraw, so it follows resizes.
 - The width is capped at 1000 cells. The cap applies to direct renderer calls too.
 - Narrow terminals shorten Request first, then Repo. To keep the four-cell Repo header, they drop Run time, Started at,
-  In step, Phase and `#`, in that order, when Repo fits alongside the state symbol and Branch. Otherwise they drop
-  these columns only when the remaining columns do not fit. Space freed by a dropped column goes to Repo, up to 12
+  In step, Phase and `#`, in that order, when Repo fits alongside the state symbol and six cells of Request. Otherwise
+  they drop these columns only when the remaining columns do not fit. Space freed by a dropped column goes to Repo, up to 12
   cells, and then to Request.
 - Repo is cut at the end with `…`. In ASCII mode the mark is `~`.
 - A long Request wraps onto at most three lines of its row. Words move to the next line, and a word wider than the
@@ -12409,8 +12412,7 @@ the shortening mark. The width rules for Request apply to Session.
     outside the link. A URL with characters other than printable ASCII stays plain text.
 - In table output, a long Request wraps as above. In the live view, the selected row shows all its lines, or none.
   When the view scrolls, it never shows only part of an expanded or wrapped row.
-- The state symbol and Branch are never dropped or cut. When the symbol, the separator and the full branch cannot fit
-  together, the row can exceed the terminal width and wrap.
+- The state symbol is never dropped or cut, and Request keeps at least six cells.
 - Cuts keep zero-width marks with their base.
 - Saved control characters become spaces.
 
@@ -12431,11 +12433,8 @@ the shortening mark. The width rules for Request apply to Session.
 
 - On a capable Unix terminal, columns use absolute horizontal cursor moves. So the terminal's emoji widths cannot shift
   them.
-- A wrapping row moves to the Branch column when that column fits. Then it lets the branch wrap.
+- A wrapping Request line moves to the Request column when that column fits.
 - No move goes beyond the terminal edge. After a skipped move, the rest of the row advances naturally.
-- When rows wrap, the header keeps an empty state cell when the state cell, a space and the `Branch` header fit. Branch
-  then lines up with the rows. Otherwise Branch starts the header, cut at the end with the shortening mark when it does
-  not fit.
 - Piped output uses computed cell widths.
 
 **The Phase column.** Phase shows the run's percentage, then the step's phase label. An example is
@@ -12501,8 +12500,8 @@ phase shows `P?`.
 
 **Branch links.** When the repository's `origin` is on GitHub, the branch has a page at
 `https://github.com/<owner>/<name>/tree/<branch>`. Every byte of the branch other than unreserved characters and `/`
-is percent-encoded. On a capable Unix terminal, the Branch cell is an OSC 8 hyperlink to that page, so the terminal
-does not guess a link from the branch name. JSON does not carry the page.
+is percent-encoded. On a capable Unix terminal, the `Branch` item of an expanded live row is an OSC 8 hyperlink to
+that page, so the terminal does not guess a link from the branch name. JSON does not carry the page.
 
 **Layout.**
 

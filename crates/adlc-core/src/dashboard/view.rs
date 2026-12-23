@@ -225,6 +225,36 @@ impl View {
         self.waiting_only || !self.query.is_empty()
     }
 
+    /// Move the selection one visible row down or up.
+    fn step_selection(&mut self, down: bool) {
+        let rows = self.visible();
+        if !rows.is_empty() {
+            let index = rows
+                .iter()
+                .position(|row| Some(identity(row)) == self.selected)
+                .unwrap_or(0);
+            let next = if down {
+                (index + 1).min(rows.len() - 1)
+            } else {
+                index.saturating_sub(1)
+            };
+            self.selected = Some(identity(rows[next]));
+        }
+        self.clear_number();
+    }
+
+    /// Expand or collapse the selected row. `None` toggles it.
+    fn expand_selected(&mut self, expand: Option<bool>) {
+        if let Some(id) = self.selected.clone() {
+            if expand.unwrap_or_else(|| !self.expanded.contains(&id)) {
+                self.expanded.insert(id);
+            } else {
+                self.expanded.remove(&id);
+            }
+        }
+        self.clear_number();
+    }
+
     fn edit_input(&mut self, key: &Key) {
         match key {
             Key::Backspace => {
@@ -251,6 +281,15 @@ impl View {
                         self.waiting_only = false;
                     }
                     Key::Enter => self.input.clear(),
+                    // The arrow keys move and expand while the owner types. Letter keys stay text.
+                    Key::Up | Key::Down => {
+                        self.step_selection(key == Key::Down);
+                        self.mode = Mode::Search;
+                    }
+                    Key::Left | Key::Right => {
+                        self.expand_selected(Some(key == Key::Right));
+                        self.mode = Mode::Search;
+                    }
                     _ => {
                         self.edit_input(&key);
                         self.query = self.input.clone();
@@ -292,20 +331,7 @@ impl View {
         match key {
             Key::Char('q') => return Action::Quit,
             Key::Down | Key::Char('j') | Key::Up | Key::Char('k') => {
-                let rows = self.visible();
-                if !rows.is_empty() {
-                    let index = rows
-                        .iter()
-                        .position(|row| Some(identity(row)) == self.selected)
-                        .unwrap_or(0);
-                    let next = if matches!(key, Key::Down | Key::Char('j')) {
-                        (index + 1).min(rows.len() - 1)
-                    } else {
-                        index.saturating_sub(1)
-                    };
-                    self.selected = Some(identity(rows[next]));
-                }
-                self.clear_number();
+                self.step_selection(matches!(key, Key::Down | Key::Char('j')));
             }
             Key::Char(ch) if ch.is_ascii_digit() && self.number.len() < 20 => {
                 if self.number.is_empty() {
@@ -324,19 +350,11 @@ impl View {
                 }
             }
             Key::Right | Key::Left | Key::Char('e') => {
-                if let Some(id) = self.selected.clone() {
-                    let expand = match key {
-                        Key::Right => true,
-                        Key::Left => false,
-                        _ => !self.expanded.contains(&id),
-                    };
-                    if expand {
-                        self.expanded.insert(id);
-                    } else {
-                        self.expanded.remove(&id);
-                    }
-                }
-                self.clear_number();
+                self.expand_selected(match key {
+                    Key::Right => Some(true),
+                    Key::Left => Some(false),
+                    _ => None,
+                });
             }
             Key::Char('E') => {
                 // Expand every visible row when any is collapsed, else collapse them all.

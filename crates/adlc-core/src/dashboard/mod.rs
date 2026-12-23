@@ -170,7 +170,7 @@ pub struct Row {
     #[serde(serialize_with = "lossy_optional_path")]
     pub folder: Option<PathBuf>,
     pub open: Option<Open>,
-    /// The branch's page on the repository's GitHub origin. Only the live view and the table use it.
+    /// The branch's page on the repository's GitHub origin. Only the expanded live row uses it.
     #[serde(skip)]
     pub branch_url: Option<String>,
     /// The estimated part of the whole run that is done, in thousandths: see [`run_part`].
