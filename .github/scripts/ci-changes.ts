@@ -94,12 +94,12 @@ const SITE = [
 ];
 
 // The conformance crate is test support. Its own tests read every vector, so a vector change always
-// runs them. Its library runs vectors against the adlc-next binary, which adlc-core builds and whose
+// runs them. Its library runs vectors against the adlc-next binary, which adlc-next builds and whose
 // tests call those runners. So a data file that only its library names runs the conformance and
-// adlc-core tests, not every crate that uses the crate as a dev dependency.
+// adlc-next tests, not every crate that uses the crate as a dev dependency.
 const VECTORS = /^conformance\/vectors\//;
 const CONFORMANCE = "adlc-conformance";
-const BINARY = "adlc-core";
+const BINARY = "adlc-next";
 
 // Test code: a file under a crate's tests/ folder, or a *_tests.rs or tests.rs module.
 const isTestCode = (relative: string) =>

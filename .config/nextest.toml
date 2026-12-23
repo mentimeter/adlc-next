@@ -86,7 +86,7 @@ filter = "binary_id(adlc-packs::it) & test(=mutation_coverage::rust_coverage_run
 priority = 90
 
 # These tests copy one review state, which the first of them builds into a template
-# (scoped_review_fixed in crates/adlc-core/tests/it/run_passes_gate.rs). TOGETHER in
+# (scoped_review_fixed in crates/adlc-next/tests/it/run_passes_gate.rs). TOGETHER in
 # .github/scripts/shard-plan.ts puts them in one shard, so each run builds the template once. The
 # group runs them one at a time, so only the first one waits for the build. Priority starts the
 # group first, so it does not run alone at the end of its shard.
@@ -94,7 +94,7 @@ priority = 90
 max-threads = 1
 
 [[profile.ci.overrides]]
-filter = "binary_id(adlc-core::it) & test(/^run_passes_gate::(chat_reopen_by_the_owners_relayed_words|chat_reopen_needs_the_requesting_chats_page_and_binds_the_round|feedback_round_reopens_a_certified_run_and_passes_gate|reopen_recover_vectors_pass)$/)"
+filter = "binary_id(adlc-next::it) & test(/^run_passes_gate::(chat_reopen_by_the_owners_relayed_words|chat_reopen_needs_the_requesting_chats_page_and_binds_the_round|feedback_round_reopens_a_certified_run_and_passes_gate|reopen_recover_vectors_pass)$/)"
 test-group = "review-fixed-template"
 priority = 50
 

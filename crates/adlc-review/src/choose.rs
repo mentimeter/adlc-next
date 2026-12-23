@@ -184,7 +184,7 @@ pub fn for_fix(
     let mut outcome = adlc_signals::diff_rules(&diff, &rules);
     adlc_signals::mark_generated(top, base, &mut diff);
     let manifests = adlc_signals::manifests(top, from, &diff);
-    let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+    let packs = adlc_pack_model::manifest::builtin().map_err(|e| e.to_string())?;
     outcome.raised.extend(adlc_signals::wide_signals(
         &diff,
         &rules,
@@ -251,7 +251,7 @@ pub fn include_approved_tests(
     let candidate = if !exact && !approved.is_empty() {
         let present = crate::snapshot::present_paths(top, tree, &approved)?;
         if approved.iter().any(|path| !present.contains(path)) {
-            let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+            let packs = adlc_pack_model::manifest::builtin().map_err(|e| e.to_string())?;
             crate::snapshot::added_paths(top, base, tree)?
                 .iter()
                 .any(|path| packs.iter().any(|pack| pack.is_test(path)))

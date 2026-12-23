@@ -146,7 +146,7 @@ pub(crate) fn check(
     if policy.bot_accounts.is_empty() || !adlc_signals::dependency_only(diff) {
         return Outcome::Skipped;
     }
-    let packs = match adlc_packs::manifest::builtin() {
+    let packs = match adlc_pack_model::manifest::builtin() {
         Ok(packs) => packs,
         Err(e) => return Outcome::NotApplied(e.message),
     };

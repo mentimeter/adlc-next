@@ -293,7 +293,7 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
                         head.repository.as_deref().unwrap_or("a deleted fork")
                     ),
                     format!(
-                        "Nothing changed. To try it anyway, read its code first, then install its branch by hand in a terminal: cargo install --locked --git <the fork's URL> --rev {} adlc-core, then adlc-next doctor.",
+                        "Nothing changed. To try it anyway, read its code first, then install its branch by hand in a terminal: cargo install --locked --git <the fork's URL> --rev {} adlc-next, then adlc-next doctor.",
                         head.sha
                     ),
                 ));

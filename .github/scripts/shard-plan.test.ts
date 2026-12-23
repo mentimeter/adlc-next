@@ -66,11 +66,11 @@ test("the tests of a set that shares a template land in one shard, weighed as on
   const reopen = ["chat_reopen_by_the_owners_relayed_words", "chat_reopen_needs_the_requesting_chats_page_and_binds_the_round",
     "feedback_round_reopens_a_certified_run_and_passes_gate", "reopen_recover_vectors_pass",
     "review_without_a_fix_reruns_only_the_checks_it_needs", "signal_driven_mutation_runaway_continues_without_owner_question"]
-    .map((name) => `adlc-core::it run_passes_gate::${name}`);
+    .map((name) => `adlc-next::it run_passes_gate::${name}`);
   const pushed = ["a_feedback_round_adopts_only_a_mechanical_conflict_resolution",
     "an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate"]
-    .map((name) => `adlc-core::it run_passes_gate::${name}`);
-  const own = "adlc-core::it run_passes_gate::remote_reopen_binds_to_the_certificate_and_items_and_acts_once";
+    .map((name) => `adlc-next::it run_passes_gate::${name}`);
+  const own = "adlc-next::it run_passes_gate::remote_reopen_binds_to_the_certificate_and_items_and_acts_once";
   const shards = plan([...reopen, ...pushed, own], new Map(), 9, TOGETHER);
   assert.deepEqual(shards.find((tests) => tests.includes(reopen[0]))!.sort(), reopen.sort());
   assert.deepEqual(shards.find((tests) => tests.includes(pushed[0]))!.sort(), pushed);

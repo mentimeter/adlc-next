@@ -1,9 +1,9 @@
 //! Finding and reading the vector files.
 
+pub use adlc_schema::vectors::{is_section_number, list_vector_files, repo_root, vectors_dir};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
 
 /// One vector: one line of a `.jsonl` file under `conformance/vectors/`.
 #[derive(Debug, Clone)]
@@ -51,50 +51,6 @@ impl Case {
         self.get(key)
             .as_str()
             .unwrap_or_else(|| panic!("{}: field {key:?} is not a string", self.at()))
-    }
-}
-
-/// The root of the repository.
-pub fn repo_root() -> PathBuf {
-    // This crate is at <root>/crates/adlc-conformance.
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("the crate sits two levels below the repository root")
-        .to_path_buf()
-}
-
-/// `conformance/vectors/` at the repository root.
-pub fn vectors_dir() -> PathBuf {
-    repo_root().join("conformance").join("vectors")
-}
-
-/// Every `.jsonl` file under `conformance/vectors/`, relative to it, with `/`
-/// separators, sorted.
-pub fn list_vector_files() -> Vec<String> {
-    let mut out = Vec::new();
-    walk(&vectors_dir(), "", &mut out);
-    out.sort();
-    out
-}
-
-fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
-    let entries =
-        fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot list {}: {e}", dir.display()));
-    for entry in entries {
-        let entry = entry.unwrap_or_else(|e| panic!("cannot list {}: {e}", dir.display()));
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
-        let rel = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}/{name}")
-        };
-        if path.is_dir() {
-            walk(&path, &rel, out);
-        } else if name.ends_with(".jsonl") {
-            out.push(rel);
-        }
     }
 }
 
@@ -156,14 +112,6 @@ pub fn contract_sections(contract: &str) -> BTreeSet<String> {
     out
 }
 
-/// True for `8`, `7.2`, `11.1` and the like.
-pub fn is_section_number(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,16 +121,6 @@ mod tests {
         let text = "# Title\n## 1. Words\n### 7.2 For the agent\n## 11. Packs\n### 11.1 Language pack\n#### Not a number\n";
         let got: Vec<_> = contract_sections(text).into_iter().collect();
         assert_eq!(got, ["1", "11", "11.1", "7.2"]);
-    }
-
-    #[test]
-    fn section_numbers() {
-        assert!(is_section_number("8"));
-        assert!(is_section_number("11.1"));
-        assert!(!is_section_number(""));
-        assert!(!is_section_number("8."));
-        assert!(!is_section_number("a"));
-        assert!(!is_section_number("7..2"));
     }
 
     #[test]

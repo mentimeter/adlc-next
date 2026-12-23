@@ -572,13 +572,13 @@ fn definitions() -> Vec<Definition> {
 }
 
 /// The setting keys, for shell completion.
-pub(crate) fn keys() -> Vec<String> {
+pub fn keys() -> Vec<String> {
     definitions().iter().map(|d| d.key.to_string()).collect()
 }
 
 /// The values that `settings set <key>` accepts for a key with fixed options, for shell
 /// completion. A text setting has none.
-pub(crate) fn values_of(key: &str) -> Vec<String> {
+pub fn values_of(key: &str) -> Vec<String> {
     definitions()
         .iter()
         .find(|d| d.key == key)
@@ -827,7 +827,7 @@ pub fn allow_personal_file() {
 
 /// The person's settings file, from `ADLC_NEXT_SETTINGS` or the home folder. Only the process
 /// that a person starts reads it; it gives the path to the engine.
-pub(crate) fn personal_file() -> Option<PathBuf> {
+pub fn personal_file() -> Option<PathBuf> {
     personal_path(
         std::env::var_os("ADLC_NEXT_SETTINGS"),
         std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" }),

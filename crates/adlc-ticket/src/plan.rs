@@ -256,7 +256,7 @@ fn check_ignored_changes(top: &Path, spec: &Spec) -> Vec<Problem> {
     if files.is_empty() {
         return Vec::new();
     }
-    let Ok(reader) = adlc_evidence::GitReader::open(top) else {
+    let Ok(reader) = adlc_base::GitReader::open(top) else {
         return Vec::new();
     };
     let mut command = reader.check_ignore_command();
@@ -266,7 +266,7 @@ fn check_ignored_changes(top: &Path, spec: &Spec) -> Vec<Problem> {
         .iter()
         .flat_map(|(_, path)| path.bytes().chain([0]))
         .collect();
-    let Ok(output) = adlc_evidence::git_output(&mut command, &input) else {
+    let Ok(output) = adlc_base::git_output(&mut command, &input) else {
         return Vec::new();
     };
     // `check-ignore` exits 1 when no path is ignored, and 128 on an error.
@@ -293,7 +293,7 @@ fn check_ignored_changes(top: &Path, spec: &Spec) -> Vec<Problem> {
 fn section_hash(spec: &Spec, section: Section) -> String {
     format!(
         "sha256:{}",
-        adlc_evidence::lower_hex(&Sha256::digest(
+        adlc_base::lower_hex(&Sha256::digest(
             approval::canonical(spec.section(section).unwrap_or_default()).as_bytes()
         ))
     )
@@ -629,7 +629,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
         Ok(text) => text,
         // After a finish, the questions live in the run record.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            match adlc_evidence::run_data::folded(&plan.change_dir, "questions.json") {
+            match adlc_base::run_data::folded(&plan.change_dir, "questions.json") {
                 Some(bytes) => {
                     String::from_utf8(bytes).map_err(|e| io_problem("questions.json", e))?
                 }

@@ -51,7 +51,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 trap 'echo "Conformance failed. Fix the error above, then rerun bash scripts/ci-conformance.sh." >&2' ERR
 # Parallel mutant builds manage their own targets; an inherited target races them.
 unset CARGO_TARGET_DIR
-cargo build --locked -p adlc-core --bin adlc-next
+cargo build --locked -p adlc-next --bin adlc-next
 
 os=${RUNNER_OS:-}
 if [ -z "$os" ]; then

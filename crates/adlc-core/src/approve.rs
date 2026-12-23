@@ -317,7 +317,7 @@ pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<Stri
     approve_from(repo, run, Source::Terminal, confirm)
 }
 
-pub(crate) fn approve_without_team_review(
+pub fn approve_without_team_review(
     repo: &Repo,
     run: &str,
     confirm: &mut dyn Confirm,
@@ -1643,7 +1643,7 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
     )
 }
 
-pub(crate) fn eval_refusal() -> Refusal {
+pub fn eval_refusal() -> Refusal {
     Refusal::new(
         "eval-approval",
         "Person approval endpoints cannot approve eval runs.",
@@ -1652,7 +1652,7 @@ pub(crate) fn eval_refusal() -> Refusal {
 }
 
 /// Next action for a stop that an eval run cannot take from the chat or a pipe.
-pub(crate) const EVAL_STOP_NEXT: &str = "An eval run stops only from a terminal, which has no chat route: ask the owner to run adlc-next stop --run ID in a terminal, with ADLC_NEXT_EVAL set to the path of that run's eval config.";
+pub const EVAL_STOP_NEXT: &str = "An eval run stops only from a terminal, which has no chat route: ask the owner to run adlc-next stop --run ID in a terminal, with ADLC_NEXT_EVAL set to the path of that run's eval config.";
 
 /// `confirm` with kind `stop` in an eval run. The owner stops an eval run in a terminal (contract 7.5).
 pub(crate) fn eval_stop_refusal() -> Refusal {
@@ -1779,7 +1779,7 @@ fn leader_approvable(repo: &Repo, st: &state::RunState) -> Result<(), Refusal> {
         ));
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let table = crate::cli::engine_for(repo.top.clone())?.table;
+    let table = crate::cli_support::engine_for(repo.top.clone())?.table;
     let mut signals = crate::signals::signal_ids(&dir, &table)?;
     let plan = planning::checked_plan(&repo.top, &st.run)?;
     for signal in plan.ticket["signals"]

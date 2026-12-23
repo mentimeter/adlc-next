@@ -744,8 +744,7 @@ fn basic(text: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-pub(crate) mod test_repo;
+pub(crate) use adlc_conformance::repo as test_repo;
 
 #[cfg(test)]
 mod tests {

@@ -7,19 +7,22 @@
 //!
 //! [`docs/contract.md`]: ../../docs/contract.md
 
+pub mod affected_tests_contract;
 pub mod claude_code;
 pub mod core;
 pub mod fixture;
 pub mod glob;
 pub mod model_stub;
 pub mod mutator;
-pub mod path_fixture;
-pub mod schema;
+pub mod planning_contract;
+pub mod pull_server;
+pub mod repo;
+pub use adlc_schema as schema;
+pub use adlc_schema::TEST_REPO_PACKS;
+pub use adlc_schema::path_fixture;
 pub mod shim;
+pub mod template;
 pub mod terminal;
 pub mod test_env;
 pub mod test_paths;
 pub mod vectors;
-
-// The registry is data; schema validation and every runner share its generated constant.
-include!(concat!(env!("OUT_DIR"), "/test_repo_packs.rs"));

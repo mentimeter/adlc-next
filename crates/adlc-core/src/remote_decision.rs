@@ -1104,7 +1104,7 @@ fn usage(message: impl Into<String>, next: impl Into<String>) -> Refusal {
 
 /// Shows agent-written text safely: control, zero-width and bidirectional characters
 /// become escapes. Line breaks stay. Every terminal approval and waiver prompt uses it.
-pub(crate) fn escaped(text: &str) -> String {
+pub fn escaped(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

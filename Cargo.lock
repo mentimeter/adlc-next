@@ -12,11 +12,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "adlc-base"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "adlc-conformance",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "adlc-conformance"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-base",
  "adlc-evidence",
  "adlc-models",
+ "adlc-schema",
  "serde_json",
  "sha2 0.11.3",
 ]
@@ -50,12 +63,22 @@ dependencies = [
 name = "adlc-evidence"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-base",
  "adlc-conformance",
+ "adlc-evidence-fixtures",
  "png",
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "adlc-evidence-fixtures"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "adlc-conformance",
+ "adlc-evidence",
+ "serde_json",
 ]
 
 [[package]]
@@ -64,6 +87,8 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "adlc-conformance",
  "adlc-evidence",
+ "adlc-evidence-fixtures",
+ "adlc-pack-model",
  "adlc-packs",
  "adlc-paths",
  "adlc-signals",
@@ -90,7 +115,6 @@ name = "adlc-models"
 version = "0.1.0-alpha.6"
 dependencies = [
  "adlc-conformance",
- "adlc-evidence",
  "serde_json",
 ]
 
@@ -98,14 +122,44 @@ dependencies = [
 name = "adlc-mutator"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-base",
  "adlc-conformance",
- "adlc-evidence",
  "adlc-paths",
  "regex",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "tree-sitter",
+]
+
+[[package]]
+name = "adlc-next"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "adlc-conformance",
+ "adlc-core",
+ "adlc-evidence",
+ "adlc-gate",
+ "adlc-models",
+ "adlc-packs",
+ "adlc-paths",
+ "adlc-review",
+ "adlc-review-fixtures",
+ "adlc-signals",
+ "adlc-ticket",
+ "regex",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "adlc-pack-model"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "adlc-paths",
+ "adlc-signals",
+ "adlc-ticket",
+ "serde_json",
 ]
 
 [[package]]
@@ -116,6 +170,7 @@ dependencies = [
  "adlc-evidence",
  "adlc-lint",
  "adlc-mutator",
+ "adlc-pack-model",
  "adlc-paths",
  "adlc-signals",
  "adlc-ticket",
@@ -143,13 +198,33 @@ dependencies = [
  "adlc-conformance",
  "adlc-evidence",
  "adlc-models",
+ "adlc-pack-model",
  "adlc-packs",
  "adlc-paths",
+ "adlc-review-fixtures",
  "adlc-signals",
  "adlc-ticket",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "adlc-review-fixtures"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "adlc-conformance",
+ "adlc-models",
+ "adlc-packs",
+ "adlc-signals",
+ "serde_json",
+]
+
+[[package]]
+name = "adlc-schema"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -170,8 +245,8 @@ dependencies = [
 name = "adlc-ticket"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-base",
  "adlc-conformance",
- "adlc-evidence",
  "serde",
  "serde_json",
  "sha2 0.11.3",

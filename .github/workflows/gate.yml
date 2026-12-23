@@ -39,7 +39,7 @@ jobs:
 
       - name: Build adlc-next from base
         run: |
-          cargo build --locked -p adlc-core --bin adlc-next
+          cargo build --locked --bin adlc-next
           cp target/debug/adlc-next "$RUNNER_TEMP/adlc-next"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

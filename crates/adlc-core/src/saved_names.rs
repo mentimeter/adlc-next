@@ -197,8 +197,10 @@ mod tests {
     /// the names that runs save today.
     #[test]
     fn saved_names_change_only_with_a_renamed_row() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/saved_names.json")).unwrap();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../adlc-next/tests/fixtures/saved_names.json"
+        ))
+        .unwrap();
         let schema: Value = serde_json::from_str(include_str!(
             "../../adlc-ticket/schema/adlc.ticket-1.schema.json"
         ))
@@ -236,7 +238,7 @@ mod tests {
             for name in current {
                 assert!(
                     saved.contains(name),
-                    "{name} is new: add it to tests/fixtures/saved_names.json"
+                    "{name} is new: add it to crates/adlc-next/tests/fixtures/saved_names.json"
                 );
             }
         }

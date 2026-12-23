@@ -49,7 +49,7 @@ pub struct Write {
 }
 impl Write {
     pub(crate) fn unchanged(bytes: Vec<u8>) -> Self {
-        let sha256 = adlc_evidence::lower_hex(&Sha256::digest(&bytes));
+        let sha256 = adlc_base::lower_hex(&Sha256::digest(&bytes));
         Self {
             previous_sha256: sha256.clone(),
             sha256,
@@ -266,7 +266,7 @@ pub fn record_intent_answer_from(
 
 pub(crate) fn check_digest(bytes: &[u8], expected: Option<&str>) -> io::Result<()> {
     if let Some(expected) = expected {
-        let actual = adlc_evidence::lower_hex(&Sha256::digest(bytes));
+        let actual = adlc_base::lower_hex(&Sha256::digest(bytes));
         if expected != actual {
             return Err(io::Error::other(crate::Changed {
                 expected: expected.into(),
@@ -278,9 +278,9 @@ pub(crate) fn check_digest(bytes: &[u8], expected: Option<&str>) -> io::Result<(
 }
 
 pub(crate) fn write_ticket(path: &Path, value: &Value, previous: &[u8]) -> io::Result<Write> {
-    let previous_sha256 = adlc_evidence::lower_hex(&Sha256::digest(previous));
+    let previous_sha256 = adlc_base::lower_hex(&Sha256::digest(previous));
     let bytes = write_json_bytes(path, value)?;
-    let sha256 = adlc_evidence::lower_hex(&Sha256::digest(&bytes));
+    let sha256 = adlc_base::lower_hex(&Sha256::digest(&bytes));
     Ok(Write {
         previous_sha256,
         sha256,
@@ -297,6 +297,6 @@ fn write_json_bytes(path: &Path, value: &Value) -> io::Result<Vec<u8>> {
     text.push('\n');
     let bytes = text.into_bytes();
     // Same-directory rename leaves readers with a complete old or new document.
-    adlc_evidence::write_atomic(path, &bytes)?;
+    adlc_base::write_atomic(path, &bytes)?;
     Ok(bytes)
 }

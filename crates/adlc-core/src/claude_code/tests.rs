@@ -715,15 +715,6 @@ fn a_subagent_stop_sent_to_the_stop_hook_is_a_notice_and_sends_nothing() {
 }
 
 #[test]
-fn the_verb_table_lists_every_hook_event() {
-    let verb = crate::verbs::find("hook").unwrap();
-    let names: Vec<_> = EVENTS.iter().map(|(name, _)| *name).collect();
-    assert!(
-        matches!(verb.args, [crate::verbs::Values::Fixed(listed)] if *listed == names.as_slice())
-    );
-}
-
-#[test]
 fn the_command_line_reads_the_harness_from_the_environment() {
     let env = |pairs: &'static [(&'static str, &'static str)]| {
         move |name: &str| {
@@ -1481,7 +1472,8 @@ fn a_verb_that_only_an_expansion_could_form_is_not_read_as_a_word_of_the_line() 
 /// adapter installed: `start`, the `plan` step with a planner subagent, a denied write to `main.rs`,
 /// and `done`. Each line is `{"event": <hook event>, "input": <hook input>}`. The inputs are as
 /// Claude Code sent them, with synthetic paths and without the agent's commit trailer.
-const LIVE_HOOKS: &str = include_str!("../../tests/fixtures/claude-code/live-hooks.jsonl");
+const LIVE_HOOKS: &str =
+    include_str!("../../../adlc-next/tests/fixtures/claude-code/live-hooks.jsonl");
 
 fn live_hooks() -> Vec<(String, Value)> {
     LIVE_HOOKS
@@ -1599,7 +1591,8 @@ fn live_run_maps_start_dispatch_denied_write_and_done() {
 /// A synthetic transcript of the live run's session, in the shape that Claude Code writes:
 /// main-thread entries, a subagent's sidechain entry with another model, entries without a
 /// message, and a closing synthetic message. Its main-thread model is `claude-synthetic-1`.
-const LIVE_TRANSCRIPT: &str = include_str!("../../tests/fixtures/claude-code/transcript.jsonl");
+const LIVE_TRANSCRIPT: &str =
+    include_str!("../../../adlc-next/tests/fixtures/claude-code/transcript.jsonl");
 
 /// The live session-start input: its session id and transcript path.
 fn live_session() -> (String, std::path::PathBuf) {

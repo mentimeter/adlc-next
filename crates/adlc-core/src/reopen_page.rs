@@ -355,7 +355,7 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
     let worktree = crate::remote_run::worktree(repo, &st)
         .map_err(|_| stale())?
         .ok_or_else(stale)?;
-    let table = crate::cli::engine_for(worktree.top.clone())?.table;
+    let table = crate::cli_support::engine_for(worktree.top.clone())?.table;
     let mut check = |st: &RunState| recheck(repo, pending, answerer, st, &worktree);
     let mut reply = reopen::reopen_from(
         &worktree,
@@ -417,7 +417,7 @@ pub(crate) fn relay(
     let (_, ids) = parse(&json!({"run": st.run, "items": items.cloned().unwrap_or(Value::Null)}))?;
     reopen::check_finished(st)?;
     let worktree = target(repo, st)?;
-    let table = crate::cli::engine_for(worktree.top.clone())?.table;
+    let table = crate::cli_support::engine_for(worktree.top.clone())?.table;
     let words = crate::approve::relay_words(reply);
     let mut result = reopen::reopen_from(
         &worktree,

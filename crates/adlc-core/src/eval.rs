@@ -239,7 +239,7 @@ pub struct Record {
     pub privacy_digest: Option<String>,
 }
 
-pub(crate) fn process_env() -> Option<std::ffi::OsString> {
+pub fn process_env() -> Option<std::ffi::OsString> {
     std::env::var_os("ADLC_NEXT_EVAL").filter(|value| !value.is_empty())
 }
 

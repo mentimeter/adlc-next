@@ -27,7 +27,7 @@ const SECRET_ENV: [&str; 4] = [
     "ADLC_JUDGE_API_KEY",
 ];
 
-pub(crate) fn bundle(cwd: &Path, run_id: Option<&str>) -> Result<String, String> {
+pub fn bundle(cwd: &Path, run_id: Option<&str>) -> Result<String, String> {
     let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
     render(cwd, run_id, &known)
