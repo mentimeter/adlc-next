@@ -5991,7 +5991,70 @@ pub fn built_snapshot_moved(ctx: &Ctx) -> Result<bool, PackError> {
     };
     let head = adlc_evidence::subject(ctx.top, "HEAD", None)
         .map_err(|e| PackError::new(e.message, e.next))?;
-    Ok(head.git_tree != *tree)
+    if head.git_tree == *tree {
+        return Ok(false);
+    }
+    // The core commits its own run record right after build. That commit moves the tree
+    // without changing the product code, so static checks run the pack static checks only.
+    Ok(!only_core_metadata_moved(
+        ctx.top,
+        tree,
+        &head.git_tree,
+        ctx.folder,
+    )?)
+}
+
+/// Whether the only difference between `built` and `head` is a single core record commit on
+/// top of `built`, whose changed paths are the core-generated record files of the run.
+fn only_core_metadata_moved(
+    top: &Path,
+    built: &str,
+    head: &str,
+    folder: &str,
+) -> Result<bool, PackError> {
+    let git = |args: &[&str]| -> Result<String, PackError> {
+        let out = adlc_evidence::git_read_command(top)
+            .map_err(|e| PackError::new(e.message, "Call done again."))?
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| PackError::new(format!("Cannot run git: {e}."), "Call done again."))?;
+        if !out.status.success() {
+            return Err(PackError::new(
+                "Cannot read the git tree after build.",
+                "Call done again.",
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().into())
+    };
+    let Ok(parent_tree) = git(&["rev-parse", "--verify", "HEAD^^{tree}"]) else {
+        return Ok(false);
+    };
+    if parent_tree != built {
+        return Ok(false);
+    }
+    let subject = git(&["log", "-1", "--format=%s"])?;
+    if !subject.starts_with("chore(adlc):") {
+        return Ok(false);
+    }
+    let changed = git(&[
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--name-only",
+        built,
+        head,
+    ])?;
+    let allowed = [
+        format!(".adlc/changes/{folder}/run-record.json"),
+        format!(".adlc/changes/{folder}/premortem-cover.json"),
+    ];
+    let moved: Vec<&str> = changed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    Ok(!moved.is_empty() && moved.iter().all(|path| allowed.iter().any(|ok| ok == path)))
 }
 pub fn mutation(ctx: &Ctx) -> Verdict {
     crate::mutation::check(ctx)

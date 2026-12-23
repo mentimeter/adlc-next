@@ -554,7 +554,7 @@ impl Engine {
             );
         }
         if step == "base-proof" && existing_request {
-            instruction.push_str(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. When the approved spec marks that work `Not built yet:`, the selected test command must also fail at HEAD until build writes it. Other new tests check the commits and must pass at HEAD.");
+            instruction.push_str(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. When the approved spec marks that work `Not built yet:`, the selected test command must also fail at HEAD until build writes it. Other new tests check the commits and must pass at HEAD. Write tests only in files that the selected test command collects; the core refuses a file the runner does not collect and names the command, the file and the log.");
         }
         let issue_question = st
             .questions

@@ -106,6 +106,7 @@ fn base_proof_replaces_test_first_before_build() {
             "Call done. Only change code to make a failing check pass.",
             " Follow only the core's briefs and packets, not other agent lifecycles; save no",
             " evidence files.",
+            " Commit the change, then call done. The core runs every check itself.",
             " Try local fixes first (untracked setup, nothing tracked outside mayWrite).",
             " Still blocked? Call done with `reason`: what stopped, what you tried, an owner",
             " ```bash command or `Decide:` line. Do not ask.",

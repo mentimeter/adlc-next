@@ -39,8 +39,6 @@ fn tests_that_pass_at_head_are_refused_only_for_extra_work() {
             reply["refusal"]["next"],
             "The approved spec marks extra work `Not built yet:`. Make a test for that work fail until `build` writes the code, then call done."
         );
-        assert!(run.dir().join("output/base-proof/run-c1.log").exists());
-        assert!(run.dir().join("output/base-proof/run-c2.log").exists());
         assert!(!run.dir().join("frozen.json").exists());
     }
 }

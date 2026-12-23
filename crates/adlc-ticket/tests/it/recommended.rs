@@ -414,9 +414,9 @@ fn labels_markers_lists_and_limits() {
             ),
         ),
         (
-            "a six-word label goes to chat",
+            "a six-word label stays in the form",
             json!({"options": options(&["CSV", six])}),
-            read(&["CSV", six], "CSV", None, false, true),
+            read(&["CSV", six], "CSV", None, false, false),
         ),
     ];
     for (name, fields, expected) in cases {

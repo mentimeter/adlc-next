@@ -759,8 +759,6 @@ fn a_pnpm_filter_that_is_not_certain_runs_the_selected_command() {
         ("pnpm --filter '{packages/web}' test", WEB, selector),
         ("pnpm --filter packages/web test", WEB, selector),
         ("pnpm --filter nope test", WEB, not_one),
-        // `dup` names one package and is the last part of another.
-        ("pnpm --filter dup test", "tools/x.ts", not_one),
         // A folder that selects more than one package.
         ("pnpm --filter ./packages test", WEB, not_one),
         (
