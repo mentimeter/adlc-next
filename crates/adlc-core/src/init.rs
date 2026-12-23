@@ -964,23 +964,7 @@ fn initialize(
         changed.push(".gitignore");
     }
     // A formatter must not rewrite run documents (contract §7.1, "Formatters and run documents").
-    match crate::formatter_ignore::add_prettier_ignore(&repo.top) {
-        Ok(Some(line)) => {
-            lines.push(line);
-            changed.push(".prettierignore");
-        }
-        Ok(None) => {}
-        Err(error) => lines.push(format!(
-            ".prettierignore: warning: {error}. Fix: add the line {} to .prettierignore",
-            crate::formatter_ignore::IGNORE_LINE
-        )),
-    }
-    lines.extend(
-        crate::formatter_ignore::unignored(&repo.top)
-            .iter()
-            .filter(|found| found.formatter != crate::formatter_ignore::Formatter::Prettier)
-            .map(crate::formatter_ignore::Unignored::line),
-    );
+    lines.extend(crate::formatter_ignore::doctor_lines(&repo.top));
     if let Some(signing) = learn_ci {
         let (line, added) = learn_ci_line(&repo.top, signing)?;
         lines.push(line);

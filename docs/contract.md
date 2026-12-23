@@ -3568,6 +3568,16 @@ usually broken, for example a `tsc` override that prints its usage text. The che
   `doctor_run_static_checks_dry_runs_overrides_and_names_a_broken_one_contract` in
   [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs).
 
+After the pack static checks, `test-first` runs each repository check with `"kind": "lint"` (§11.1, "Repository
+checks") from the run's config. `{files}` expands to the changed test files that its `paths` match and that still
+exist. Without `paths`, it expands to all of them. A check that matches no such file does not run.
+
+- The core refuses the step when the check fails and its output names a changed test file, as for a pack check with
+  `testFirst: {}`: no error is allowed. The refusal names the check, the command and the lines. The next action
+  names the command.
+- A check that fails with no line that names a changed test file passes `test-first`. `static-checks` runs it again.
+- A check whose program is missing does not refuse `test-first`; `static-checks` reports it.
+
 #### `test-first`: lint
 
 The Rust and TypeScript packs run `security-lint` on changed tests at `test-first`. The Ruby pack has no lint rules of
@@ -9159,18 +9169,20 @@ line with the `start` notice. Any other probe result adds no line.
 A repository formatter can rewrite the run's `spec.md` after the owner approved it. A change of whitespace only still
 voids the approval. So `.adlc/changes/` must stay out of each formatter.
 
-[`formatter_ignore.rs`](../crates/adlc-core/src/formatter_ignore.rs) finds these formatters at the repository root:
+The core finds a formatter by its repository format check, a repository check with `"kind": "format"` (§11.1,
+"Repository checks"). It never finds a formatter by its name or its config files.
+[`formatter_ignore.rs`](../crates/adlc-core/src/formatter_ignore.rs) tests each format check in the working tree's
+`.adlc/config.json`:
 
-| Formatter | Turned on by | Ignores run documents when |
-|---|---|---|
-| Prettier | a `.prettierrc` or `prettier.config` file, or a `prettier` key in `package.json` | a line of `.prettierignore` is `.adlc` or `.adlc/changes`, with an optional leading `/` or `**/` and an optional trailing `/` or `/**` |
-| Biome | `biome.json` or `biome.jsonc` | the config holds `.adlc` |
+1. It writes a sample `spec.md` with extra spaces and blank lines in a new folder under `.adlc/changes/`.
+2. It runs each format check whose `paths` match the sample, or that has no `paths`. `{files}` expands to the sample.
+3. It removes the sample and its folder in every case.
 
-- `doctor` prints one `formatter: note: <formatter> (<config>) does not ignore .adlc/changes/, … Fix: …` line for each
-  such formatter. The line does not fail doctor.
-- `init` appends `.adlc/changes/` to `.prettierignore` once, and creates the file when it is missing. It prints
-  `.prettierignore: added .adlc/changes/ (…)`. A second `init` writes nothing.
-- `init` does not edit a Biome config. It prints the `doctor` line instead.
+- When a check fails and its output names the sample, `doctor` and `init` print one line that starts with
+  `formatter: note: format check repository/<name>`. The line names the command. The fix asks the owner to keep `.adlc/changes/` out of the check, by its `paths` or by the formatter's own
+  ignore list. The line does not fail `doctor` or `init`.
+- A check that passes, that fails without naming the sample, or that cannot run gives no line.
+- A repository without a format check gets no line. `init` writes no formatter file.
 
 [`formatter-ignore.jsonl`](../conformance/vectors/planning/formatter-ignore.jsonl) holds the cases.
 
@@ -27593,7 +27605,7 @@ cannot add, remove or change its own checks.
 | `name` | Required. 1 to 64 ASCII letters, digits, `-` or `_`, unique in the list. The check's key is `repository/<name>`. |
 | `command` | Required. A nonempty command. It runs without a shell, as the static commands do. |
 | `paths` | Optional. A nonempty list of relative path globs, as in `test.scopes`. |
-| `kind` | Optional. The only value is `"format"`. It makes the entry a format check. |
+| `kind` | Optional. `"format"` makes the entry a format check. `"lint"` makes it a lint check. Any other value is refused. |
 
 - The core refuses an unknown field, a wrong type, a repeated name, a bad glob and a command that the runner refuses.
   The plan step and `init` check the file in the working tree in the same way.
@@ -27605,11 +27617,12 @@ cannot add, remove or change its own checks.
 - A check that fails refuses `static-checks` as a pack check does, with the check's key, its command and its output
   tail. A check that also fails on the run base goes to the owner (§6, "Static checks that failed on the base").
 - A missing program is a setup error. The core does not preflight the tools of a repository check.
-- A format check also runs at `test-first` (§6, "`test-first`: format checks"). Other repository checks do not run
+- A format check also runs at `test-first` (§6, "`test-first`: format checks"). A lint check also runs at
+  `test-first`, after the pack static checks (§6, "`test-first`: static checks"). Other repository checks do not run
   at `test-first`. No repository check runs beside build's tests or in mutation.
 
 The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` and
-`a_repository_format_check_runs_at_test_first_on_the_test_files_it_matches` in
+`a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_matches` in
 [`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs) and
 `check_refuses_static_check_overrides_the_runner_refuses` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs).
@@ -29628,7 +29641,8 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
   a proposal with `--apply-proposals`.
 - It never writes gate, policy, static checks or review settings.
 - It edits the root `.gitignore` only for the run-document lines of §7.1.
-- It edits `.prettierignore` only to add `.adlc/changes/` (§7.1, "Formatters and run documents").
+- It edits no formatter file. It runs the repository format checks on a sample run document and reports a check that
+  names it (§7.1, "Formatters and run documents").
 - With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). With `--unsigned`
   as well, the file has no signing job and holds the unsigned mark. It never changes a present file, and it refuses
   a `.github` or `workflows` folder that is a symlink.

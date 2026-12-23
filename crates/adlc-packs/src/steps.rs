@@ -942,21 +942,25 @@ pub(crate) fn test_file_checks(
             }
         }
         if format {
-            repository_format_checks(ctx, tests, frozen)?;
+            repository_test_file_checks(ctx, tests, frozen, config::RepositoryCheckKind::Format)?;
         }
     }
-    Ok(())
+    repository_test_file_checks(ctx, tests, frozen, config::RepositoryCheckKind::Lint)
 }
 
-/// Runs each repository check with `"kind": "format"` on the test files that it matches,
-/// from the run's config (contract §11.1, "Repository checks").
-fn repository_format_checks(
+/// Runs each repository check of `kind` on the test files that it matches, from the run's
+/// config (contract §11.1, "Repository checks"). A format check refuses the test files that
+/// its output names as unformatted. A lint check refuses them as a pack check with
+/// `testFirst: {}` does.
+fn repository_test_file_checks(
     ctx: &Ctx,
     tests: &[String],
     frozen: &test_record::Frozen,
+    kind: config::RepositoryCheckKind,
 ) -> Result<(), PackError> {
+    let format = kind == config::RepositoryCheckKind::Format;
     for repository in config::repository_checks(ctx.top, config::At::Run(ctx.run_dir))? {
-        if !repository.format {
+        if repository.kind != Some(kind) {
             continue;
         }
         let files: Vec<String> = repository
@@ -970,15 +974,30 @@ fn repository_format_checks(
         }
         let key = repository.key();
         let id = key.replace('/', "-");
-        let (ran, limit) = guard_test_file_check(ctx, frozen, true, || {
-            let limit = limits(ctx, "test-first", &id)?;
+        let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
+            let mut limit = limits(ctx, "test-first", &id)?;
+            if !format {
+                limit.kind = Kind::Static;
+            }
             let ran = crate::trace::without_causes(|| {
                 command::run_args(ctx.top, &repository.command, &files, &limit)
             });
             Ok((ran, limit))
         })?;
-        if let Some((ran, output)) = failed_check_output(ctx, &key, true, &limit, ran)? {
+        let Some((ran, output)) = failed_check_output(ctx, &key, format, &limit, ran)? else {
+            continue;
+        };
+        if format {
             format_refusal(ctx, &key, &repository.command, &files, &ran, &output)?;
+        } else {
+            let lines = static_output_failures(&output, ctx.top, &files, &[], &[]);
+            if !lines.is_empty() {
+                return Err(static_test_error(
+                    &key,
+                    &repository.command,
+                    &lines.join("\n"),
+                ));
+            }
         }
     }
     Ok(())
@@ -1241,7 +1260,8 @@ fn normalize_output_path(path: &str) -> String {
         .replace("//?/", "")
 }
 
-fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
+/// Whether a format check's output names `file`, by its relative or its absolute path.
+pub fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
     fn quote(c: char) -> bool {
         matches!(c, '\'' | '"' | '`')
     }
@@ -6079,7 +6099,7 @@ pub fn test_module_files(top: &Path) -> Vec<String> {
 /// `configuredBy`, has a marker at the repository root at `HEAD`, or that the config replaces.
 pub fn formatter_in_use(top: &Path) -> bool {
     if config::repository_checks(top, config::At::Worktree)
-        .is_ok_and(|checks| checks.iter().any(|check| check.format))
+        .is_ok_and(|checks| checks.iter().any(config::RepositoryCheck::is_format))
     {
         return true;
     }
@@ -6381,7 +6401,8 @@ fn static_check(
         reused.push(pass.clone());
         false
     });
-    // The repository's own checks run only here, from the run's config (§11.1).
+    // The repository's own checks run here, from the run's config (§11.1). Format and lint
+    // checks also run at test-first.
     for repository in config::repository_checks(ctx.top, config::At::Run(ctx.run_dir))? {
         let matching = repository.matching(&changed.paths);
         if matching.is_empty() {

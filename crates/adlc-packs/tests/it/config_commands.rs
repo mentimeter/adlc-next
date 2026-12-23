@@ -216,10 +216,10 @@ fn check_refuses_static_check_overrides_the_runner_refuses() {
             "'*'",
         ),
         (
-            "a kind other than format",
-            json!([owners(json!({"kind":"lint"}))]),
+            "a kind other than format or lint",
+            json!([owners(json!({"kind":"test"}))]),
             "repositoryChecks[0].kind",
-            "\"format\"",
+            "\"format\" or \"lint\"",
         ),
         (
             "a kind that is no string",
@@ -261,15 +261,16 @@ fn check_accepts_static_check_overrides_the_runner_accepts() {
     },"repositoryChecks":[
         {"name":"owners","command":"./check-owners {files}","paths":["docs/**",".github/CODEOWNERS"]},
         {"name":"links_2","command":"node scripts/links.js"},
-        {"name":"format","kind":"format","command":"npx prettier --check {files}","paths":["**/*.ts"]}
+        {"name":"format","kind":"format","command":"npx prettier --check {files}","paths":["**/*.ts"]},
+        {"name":"lint","kind":"lint","command":"npx eslint {files}","paths":["**/*.ts"]}
     ]})
     .to_string();
     assert!(check_test_settings(&text).is_ok());
-    // Only the entry with `"kind": "format"` is a format check.
-    let formats: Vec<bool> = adlc_packs::config::repository_checks_from(&text)
+    // Each entry keeps the kind that it names, and an entry without `kind` has none.
+    let kinds: Vec<Option<&str>> = adlc_packs::config::repository_checks_from(&text)
         .unwrap()
         .iter()
-        .map(|check| check.format)
+        .map(|check| check.kind.map(adlc_packs::config::RepositoryCheckKind::as_str))
         .collect();
-    assert_eq!(formats, [false, false, true]);
+    assert_eq!(kinds, [None, None, Some("format"), Some("lint")]);
 }

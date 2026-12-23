@@ -1715,16 +1715,16 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The files at the repository root: path to text.
             req("files", Ty::Obj),
+            // The `repositoryChecks` entries of `.adlc/config.json`.
+            req("checks", Ty::List),
             req("expect", Ty::Obj),
         ],
         check: |v| {
             check_fields(
                 &v["expect"],
                 &[
-                    // The formatters that `doctor` reports, `prettier` or `biome`.
+                    // The names of the repository checks that `doctor` and `init` report.
                     req("report", Ty::StrList),
-                    // `init` adds the ignore line to `.prettierignore`.
-                    req("initWrites", Ty::Bool),
                 ],
                 "expect",
             )

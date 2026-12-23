@@ -2094,8 +2094,9 @@ fn the_verify_workflow_is_pinned_and_trusts_only_the_base() {
     assert!(text.find("Install adlc-next").unwrap() < text.find("verify --base").unwrap());
 }
 
-/// `doctor` names each formatter that can rewrite run documents, and `init` adds the
-/// Prettier ignore line once.
+/// `doctor` and `init` name each repository format check whose output names a run document,
+/// and leave no sample run document behind.
+#[cfg(unix)]
 #[test]
 fn formatter_ignore_vectors_drive_doctor_and_init() {
     let file = "planning/formatter-ignore.jsonl";
@@ -2106,38 +2107,31 @@ fn formatter_ignore_vectors_drive_doctor_and_init() {
         for (path, text) in case.get("files").as_object().unwrap() {
             r.put(path, text.as_str().unwrap());
         }
-        let expect = case.get("expect");
-        let report: Vec<&str> = adlc_core::formatter_ignore::unignored(&r.0)
-            .iter()
-            .map(|found| found.formatter.name())
-            .collect();
-        let expected: Vec<&str> = expect["report"]
+        let config = serde_json::json!({"repositoryChecks": case.get("checks")});
+        r.put(".adlc/config.json", &config.to_string());
+        let expected: Vec<&str> = case.get("expect")["report"]
             .as_array()
             .unwrap()
             .iter()
             .map(|name| name.as_str().unwrap())
             .collect();
+        let report: Vec<String> = adlc_core::formatter_ignore::unignored(&r.0)
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
         if report != expected {
             failures.push(format!("{}: doctor reports {report:?}", case.at()));
         }
-        let before = fs::read_to_string(r.0.join(".prettierignore")).ok();
-        r.success();
-        let after = fs::read_to_string(r.0.join(".prettierignore")).ok();
-        let writes = expect["initWrites"].as_bool().unwrap();
-        if (before != after) != writes {
-            failures.push(format!("{}: .prettierignore is {after:?}", case.at()));
+        let text = r.success();
+        let notes = text
+            .lines()
+            .filter(|line| line.starts_with("formatter: note: format check repository/"))
+            .count();
+        if notes != expected.len() {
+            failures.push(format!("{}: init prints {notes} notes:\n{text}", case.at()));
         }
-        // After init, Prettier no longer rewrites run documents, and a second init writes nothing.
-        let left = adlc_core::formatter_ignore::unignored(&r.0);
-        if left
-            .iter()
-            .any(|found| found.formatter == adlc_core::formatter_ignore::Formatter::Prettier)
-        {
-            failures.push(format!("{}: Prettier is still unignored", case.at()));
-        }
-        r.success();
-        if fs::read_to_string(r.0.join(".prettierignore")).ok() != after {
-            failures.push(format!("{}: a second init wrote again", case.at()));
+        if r.0.join(".adlc/changes").exists() {
+            failures.push(format!("{}: a sample run document is left", case.at()));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
