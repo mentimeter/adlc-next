@@ -512,8 +512,10 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                 ));
             }
         } else if !decision.no_change {
-            // Best effort: an answer that names no section is accepted, and the core keeps
-            // the answer as recorded. The plan is not refused for a missing link.
+            problems.push(decision_problem(
+                id,
+                "needs a changed specSection, a specSection with confirms: true, or noChange: true.",
+            ));
         }
     }
     for (id, _) in answers

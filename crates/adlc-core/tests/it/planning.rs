@@ -4844,9 +4844,13 @@ fn answer_without_spec_change_or_no_change_keeps_planning_open() {
     );
     let mut value = ticket(&model, &run);
     assert_eq!(value["decisions"][0]["answer"], "  Use CSV, not JSON  ");
-    // A missing link is best effort, so the approval request opens without another link.
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    assert!(reply["refusal"]["message"].as_str().unwrap().contains("D1"));
+    assert_eq!(model.one(Call::send("status"))["step"], "questions");
+    value["decisions"][0]["noChange"] = json!(true);
+    save_ticket(&mut model, &run, &value);
     assert_eq!(model.one(Call::send("done"))["step"], "plan-approval");
-    let _ = (value, run);
 }
 #[test]
 fn appendix_edit_keeps_the_approval() {
@@ -6597,7 +6601,21 @@ fn a_question_added_in_a_replan_is_asked_before_a_new_approval_request() {
     assert_eq!(decision["question"], "Add a header row?");
     assert_eq!(decision["answer"], "Yes");
     assert_eq!(decision["by"], "owner");
-    // A missing link is best effort, so done opens the new approval request directly.
+    // Until the planner links the answer, there is no new approval request.
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"].as_str().unwrap().contains("D2"),
+        "{reply}"
+    );
+    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        if decision["id"] == "D2" {
+            decision["noChange"] = json!(true);
+        }
+    }
+    save_ticket(&mut model, &run, &value);
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["step"], "plan-approval", "{reply}");
     let id = reply["questions"][0]["id"].as_str().unwrap();
