@@ -1,0 +1,51 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [],
+  "id": "T-01MAHA4AJ1CEJT725WDNT8C54E",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "remove the Cost column from the `adlc-next dashboard`"
+  },
+  "scope": [
+    "crates/adlc-core/src/dashboard/render.rs",
+    "docs/contract.md",
+    "crates/adlc-core/tests/it/dashboard_render.rs",
+    "crates/adlc-core/tests/it/dashboard.rs",
+    "crates/adlc-core/tests/it/dashboard_live.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Removing the Cost column changes what the dashboard displays."
+    },
+    {
+      "from": "request",
+      "id": "removal",
+      "reason": "harness judge: The request removes a dashboard feature, so tests covering the Cost column no longer apply."
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "build",
+    "static-checks",
+    "removal-check",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Remove the Cost column from the dashboard"
+}
