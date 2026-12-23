@@ -45,7 +45,15 @@ One test in the evidence crate fails under plain `cargo test` when the person's 
 
 ### Test plan
 
-- Unchanged: no new test file; the one changed test sits in the unit test module listed under Changed tests.
+- Unchanged: these tests call `in_git_isolated_child` or name a crate or tool, and the plan changes none of them.
+  - `.github/scripts/ci-changes.test.ts`
+  - `crates/adlc-core/tests/it/review.rs`
+  - `crates/adlc-core/tests/it/review_statements.rs`
+  - `crates/adlc-core/tests/it/worktree.rs`
+  - `crates/adlc-paths/tests/it/minimal_commit.rs`
+  - `crates/adlc-paths/tests/it/planning_commit.rs`
+  - `crates/adlc-paths/tests/it/unlisted_programs.rs`
+  - `crates/adlc-review/tests/it/harness.rs`
 - Manual check before review: run Check 2 with `HOME` set to a scratch folder whose `.gitconfig` holds an `includeIf` section. It must pass. Without the guard it fails at the `an unchanged config keeps the list` assertion.
 
 ### Checks
