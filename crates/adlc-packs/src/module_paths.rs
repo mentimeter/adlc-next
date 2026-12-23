@@ -48,6 +48,37 @@ pub(crate) fn rust_includes(file: &Path, text: &str, own: &Path, module: &str) -
         })
 }
 
+/// Like [`rust_includes`], but a path value counts only when it resolves to `own` (or a
+/// folder that holds `own`), not when it merely ends in its file name. The core uses this to
+/// follow an include to the exact file in another crate.
+pub(crate) fn rust_includes_exact(file: &Path, text: &str, own: &Path, module: &str) -> bool {
+    let Some(folder) = file.parent() else {
+        return true;
+    };
+    let own = normalize(own);
+    let code = crate::test_imports::code_only(text);
+    let declared = own
+        .parent()
+        .is_some_and(|own_folder| own_folder.starts_with(folder))
+        && declares_module(&code, module);
+    let resolved = |value: &str| normalize(&folder.join(value));
+    declared
+        || path_values(&code, text, true)
+            .iter()
+            .any(|value| match value {
+                Some(value) => {
+                    let value = resolved(value);
+                    value == own || own.starts_with(value)
+                }
+                None => true,
+            })
+        || includes(&code, text).iter().any(|include| match include {
+            Include::Literal(value) => resolved(value) == own,
+            Include::BuildOutput => false,
+            Include::Unknown => true,
+        })
+}
+
 /// Whether a `Cargo.toml` at `manifest` names `own` in a `path = "…"` entry. A `path`
 /// whose value is not a plain string, such as a table or an array, names no file.
 pub(crate) fn manifest_includes(manifest: &Path, text: &str, own: &Path) -> bool {
@@ -91,34 +122,10 @@ pub(crate) fn manifest_reaches_dir(manifest: &Path, text: &str, dir: &Path) -> b
         .any(|value| normalize(&folder.join(value)).starts_with(dir))
 }
 
-/// Whether the Rust source `text` of `file` can compile or read a file outside `folder`,
-/// the folder of its package (contract §11.1, "Rust changes"). It can when a `path = "…"`
-/// attribute, an `include!`, an `include_str!` or an `include_bytes!` names a path that,
-/// resolved against the folder of `file`, is outside `folder`. A value that is not a plain
-/// literal counts too, except a file in the build output folder. Every path is absolute.
-pub(crate) fn rust_reaches_outside(file: &Path, text: &str, folder: &Path) -> bool {
-    let Some(base) = file.parent() else {
-        return true;
-    };
-    let code = crate::test_imports::code_only(text);
-    let outside = |value: &str| !normalize(&base.join(value)).starts_with(folder);
-    path_values(&code, text, true)
-        .iter()
-        .any(|value| value.is_none_or(outside))
-        || ["include", "include_str", "include_bytes"]
-            .iter()
-            .flat_map(|name| macro_calls(&code, text, name))
-            .any(|include| match include {
-                Include::Literal(value) => outside(value),
-                Include::BuildOutput => false,
-                Include::Unknown => true,
-            })
-}
-
-/// Whether the `Cargo.toml` text `text` of the package in `folder` sets a target `path`, or
-/// the `build` script, outside `folder`. Only the target tables count, and the keys before
-/// the first table, not the `path` of a dependency.
-pub(crate) fn manifest_reaches_outside(folder: &Path, text: &str) -> bool {
+/// The `path` values of the target tables of a manifest, and its `build` script, as written.
+/// Only the target tables count, and the keys before the first table, not the `path` of a
+/// dependency. With `tests`, `[[test]]` paths count too; without it they do not.
+fn target_path_values(text: &str, tests: bool) -> Vec<Option<String>> {
     let mut kept = String::new();
     let mut target = true;
     for line in text.lines() {
@@ -134,7 +141,7 @@ pub(crate) fn manifest_reaches_outside(folder: &Path, text: &str) -> bool {
             target = matches!(
                 name.as_str(),
                 "lib" | "bin" | "test" | "example" | "bench" | "package"
-            );
+            ) && (tests || name != "test");
             continue;
         }
         if target {
@@ -150,50 +157,141 @@ pub(crate) fn manifest_reaches_outside(folder: &Path, text: &str) -> bool {
         }
     }
     path_values(&kept, &kept, false)
-        .iter()
-        .flatten()
-        .any(|value| !normalize(&folder.join(value)).starts_with(folder))
+        .into_iter()
+        .map(|value| value.map(str::to_owned))
+        .collect()
 }
 
-/// Whether the package in the absolute folder `folder` can compile or read a file outside
-/// it: by its `Cargo.toml` file or by a Rust file in its folder. Nested packages, hidden
-/// folders and `target` are skipped. A file that cannot be read counts.
-pub(crate) fn package_reaches_outside(folder: &Path) -> bool {
-    let Ok(manifest) = std::fs::read_to_string(folder.join("Cargo.toml")) else {
-        return true;
-    };
-    if manifest_reaches_outside(folder, &manifest) {
-        return true;
-    }
+/// Whether the resolved path `path` is inside one of `folders`, or names one of `files`.
+fn reaches_any(path: &Path, folders: &[PathBuf], files: &[PathBuf]) -> bool {
+    folders
+        .iter()
+        .any(|folder| path == folder || path.starts_with(folder))
+        || files.iter().any(|file| path == file)
+}
+
+/// The Rust files of the package in `folder`, without nested packages, hidden folders and
+/// `target`. `None` when a folder cannot be read.
+fn rust_files(folder: &Path) -> Option<Vec<PathBuf>> {
+    let mut files = Vec::new();
     let mut pending = vec![folder.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return true;
-        };
+        let entries = std::fs::read_dir(&dir).ok()?;
         for entry in entries {
-            let Ok(entry) = entry else {
-                return true;
-            };
+            let entry = entry.ok()?;
             let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            let Ok(kind) = entry.file_type() else {
-                return true;
-            };
+            let kind = entry.file_type().ok()?;
             if kind.is_dir() {
                 let nested = path.join("Cargo.toml").exists();
                 if !name.starts_with('.') && name != "target" && !nested {
                     pending.push(path);
                 }
-            } else if name.ends_with(".rs")
-                && std::fs::read_to_string(&path)
-                    .map_or(true, |text| rust_reaches_outside(&path, &text, folder))
-            {
-                return true;
+            } else if name.ends_with(".rs") {
+                files.push(path);
             }
         }
     }
+    Some(files)
+}
+
+/// Whether the Rust source `text` of `file` can compile or read one of `changed` or a file
+/// inside one of `folders` (contract §11.1, "Rust changes"). A `path = "…"` attribute and an
+/// `include!` count for both. An `include_str!` or `include_bytes!` counts only for a
+/// changed file. A value that is not a plain literal counts too, except a file in the build
+/// output folder. Every path is absolute.
+fn rust_reaches_into(file: &Path, text: &str, folders: &[PathBuf], changed: &[PathBuf]) -> bool {
+    let Some(base) = file.parent() else {
+        return true;
+    };
+    let code = crate::test_imports::code_only(text);
+    let names = |value: &str| reaches_any(&normalize(&base.join(value)), folders, changed);
+    path_values(&code, text, true)
+        .iter()
+        .any(|value| value.is_none_or(names))
+        || includes(&code, text).iter().any(|include| match include {
+            Include::Literal(value) => names(value),
+            Include::BuildOutput => false,
+            Include::Unknown => true,
+        })
+        || ["include_str", "include_bytes"]
+            .iter()
+            .flat_map(|name| macro_calls(&code, text, name))
+            .any(|include| match include {
+                Include::Literal(value) => changed.contains(&normalize(&base.join(value))),
+                Include::BuildOutput => false,
+                Include::Unknown => true,
+            })
+}
+
+/// Whether the `Cargo.toml` text `text` of the package in `folder` sets a target `path`, or
+/// the `build` script, inside one of `folders` or at one of `changed`.
+fn manifest_reaches_into(
+    folder: &Path,
+    text: &str,
+    folders: &[PathBuf],
+    changed: &[PathBuf],
+) -> bool {
+    target_path_values(text, true)
+        .into_iter()
+        .any(|value| match value {
+            None => true,
+            Some(value) => reaches_any(&normalize(&folder.join(value)), folders, changed),
+        })
+}
+
+/// Whether the `Cargo.toml` text `text` of the package in `folder` sets a target `path`, or
+/// the `build` script, to the file `file` or a folder that holds it. A value that is not a
+/// plain literal counts.
+pub(crate) fn manifest_targets_file(folder: &Path, text: &str, file: &Path) -> bool {
+    let file = normalize(file);
+    target_path_values(text, false)
+        .into_iter()
+        .any(|value| match value {
+            None => true,
+            Some(value) => {
+                let resolved = normalize(&folder.join(value));
+                resolved == file || file.starts_with(&resolved)
+            }
+        })
+}
+
+/// Whether the package in the absolute folder `folder` can compile or read a changed file or
+/// a file inside one of `folders`: by its `Cargo.toml` file or by a Rust file in its folder.
+/// Nested packages, hidden folders and `target` are skipped. A file that cannot be read
+/// counts.
+pub(crate) fn package_reaches(folder: &Path, folders: &[PathBuf], changed: &[PathBuf]) -> bool {
+    let Ok(manifest) = std::fs::read_to_string(folder.join("Cargo.toml")) else {
+        return true;
+    };
+    if manifest_reaches_into(folder, &manifest, folders, changed) {
+        return true;
+    }
+    let Some(files) = rust_files(folder) else {
+        return true;
+    };
+    for path in files {
+        if std::fs::read_to_string(&path).map_or(true, |text| {
+            rust_reaches_into(&path, &text, folders, changed)
+        }) {
+            return true;
+        }
+    }
     false
+}
+
+/// Whether a Rust file of the package in `folder` holds one of `signs`, such as
+/// `CARGO_BIN_EXE_`. An unreadable file counts.
+pub(crate) fn package_holds(folder: &Path, signs: &[String]) -> bool {
+    let Some(files) = rust_files(folder) else {
+        return true;
+    };
+    files.iter().any(|path| {
+        std::fs::read_to_string(path).map_or(true, |text| {
+            signs.iter().any(|sign| text.contains(sign.as_str()))
+        })
+    })
 }
 
 /// `path` without `.` parts, and with each `..` part taking away the part before it.

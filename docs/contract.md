@@ -5787,17 +5787,18 @@ The first word of each line is a package name. The tested dependents are the nam
 package itself. They follow the package in name order.
 
 A test of any tested package can also run a program that the same `cargo test` builds from the mutated code. So when
-the package or one of its tested dependents builds a program, the mutant runs the selected command, which runs every
-tested package. The signs of a program are the same as in "Rust changes" (§11.1, "Related test selection"), with one
-difference:
+the package or one of its tested dependents builds a program, the related command also runs each tested package whose
+tests can start a program, by the `dependents.programStarts` signs of "Rust changes" (§11.1, "Related test
+selection"). The signs of a program are the same as there, with one difference:
 
 - A package whose folder the tested packages listing does not show inside the repository counts as one without a
-  program. Then fewer tests run, which can only add survivors, never a false kill.
+  program and as one whose tests cannot start a program. Then fewer tests run, which can only add survivors, never a
+  false kill.
 
 The mutant runs the selected command in these cases:
 
-- The package and its tested dependents are all the tested packages. The related command would run the same tests.
-- The package or one of its tested dependents builds a program.
+- The package and its tested dependents, with the packages that can start a program, are all the tested packages. The
+  related command would run the same tests.
 - Either listing fails or reaches 8 MiB.
 - A line's first word is not a plain package name.
 - A listing does not name the package.
@@ -5908,7 +5909,7 @@ order:
 | ``the package manager has no `exec` form that runs in the script's folder`` | For example `yarn --cwd <dir> test` or `npm --prefix <dir> test`. |
 | ``the pack does not allow the `exec` form of the package manager`` | The `exec` words are not one of the pack's `mutation.relatedPrefixes`. |
 | `the one-off reply has no run base to check the package script` | The one-off mutation reply runs a script. |
-| `the package listings name no smaller set of tests than the selected command` | A Rust listing fails, the related command would run every tested package, or a package of the related command builds a program. For Python, no folder can be left out, or Git cannot list the manifests. |
+| `the package listings name no smaller set of tests than the selected command` | A Rust listing fails or the related command would run every tested package. For Python, no folder can be left out, or Git cannot list the manifests. |
 | `the related command builds other features than the selected command` | A same-build check fails. |
 | `the related baseline did not pass or found no test` | The related baseline fails or finds no test. |
 | `no time was left for the related baseline` | The deadline came before the related baseline. |
@@ -6715,7 +6716,9 @@ Packs are data. The TypeScript, Rust and Python forms live in each pack's `pack.
   dependent, with its name as `{package}`. Only a form with `package` has `dependents`. The optional `programPaths`
   and `programTables` word lists name the signs that the test command builds a program of a package: a path in the
   package folder, or a whole line of its manifest ("Related test selection", "Rust changes"). A form without either
-  list counts every package as one with a program. A path is relative, with `/` and no empty, `.` or `..` part. The
+  list counts every package as one with a program. The optional `programStarts` word list names the signs that a
+  package's tests can start a program, such as `CARGO_BIN_EXE_`. A form without the list counts every package as one
+  whose tests can start a program. A path is relative, with `/` and no empty, `.` or `..` part. The
   optional `buildFiles` list holds globs of the files that can change how the packages build, such as `**/Cargo.toml`.
   Each glob is relative to the repository root, with `/`. A form without the list selects no package command for a
   change to a file that is not a source file of the pack ("Rust changes").
@@ -27408,41 +27411,58 @@ hold ([`package_command`](../crates/adlc-packs/src/mutation/related.rs)):
   `.adlc/changes/`, and to the files of test-first that the record does not mark deleted. A deleted file counts.
   Each command that the rules select has the Rust form of "Mutation: related tests": `cargo test` with only the
   words of its table.
-- For each Rust file (`*.rs`) that a command's scope covers, the core finds the package and its tested dependents as
-  "Mutation: related tests" says. Both listings must name the package.
-- Each other covered file, such as a document, a test data file or a file that a crate embeds, is a **data file**.
-  The core finds the packages that can read it (see "Data files" below).
+- Each changed file is classified on its own:
+  - A source file (`*.rs`) that is not a package test file counts its package and its tested dependents, as
+    "Mutation: related tests" says. Both listings must name the package.
+  - A **package test file** is a file under the `tests/` folder of its package, unless the package manifest names it as
+    the `path` of a library, bin, example or bench target, or as its `build` script. A package test file counts its
+    package alone. It is not a library change, so the packages that depend on its package stay out. A changed package
+    test file under `tests/**` reaches only its own test target and the packages that include it with `#[path]` or
+    `include!`, as [ci-changes.ts](../.github/scripts/ci-changes.ts) selects CI tests.
+  - Each other covered file, such as a document, a test data file or a file that a crate embeds, is a **data file**.
+    The core finds the packages that can read it (see "Data files" below).
 - The same-build checks of "Mutation: related tests" pass for the command below. So it builds with the same
   features as the selected command.
 
-Each command of the plan is then `cargo test -p <package>` for each package of the files that its scope covers and
-each of their tested dependents, with the kept words at the end. It lists the covered test files and test data files
-and the files of test-first, such as a source file whose inline test module changed. Its reason is `changed Rust
-packages and the tested packages that depend on them`.
+Each command of the plan is then `cargo test -p <package>` for each selected package, with the kept words at the end.
+It lists the covered test files and test data files and the files of test-first, such as a source file whose inline
+test module changed. Its reason is `changed Rust packages and the tested packages that depend on them`. A package
+test file selects its whole package, because one `cargo test` command cannot run one target beside whole packages.
 
-- A test can link a changed file only from its own package or from a package that depends on it. This includes an
-  inline test module, a target in the `tests/` folder and a doc test.
-- A test of any tested package can also run a program that the same `cargo test` builds from the change. So when one
-  of these packages has a program, the command runs every tested package instead. The Rust pack names the signs of a
-  program in `dependents.programPaths` and `dependents.programTables` of
+- A test can link a changed library file only from its own package or from a package that depends on it. This includes
+  an inline test module, a target in the `tests/` folder and a doc test.
+- A test of any tested package can also run a program that the same `cargo test` builds from the change. So when a
+  selected package has a program, the command also runs each tested package whose tests can start a program. The
+  Rust pack names the signs of a program in `dependents.programPaths` and `dependents.programTables` of
   [`packs/rust/pack.json`](../packs/rust/pack.json). A sign in the manifest counts without its comment and its spaces.
-  Before the first table, a key with the name of a sign table counts too. A package whose folder the roots listing does
-  not show inside the repository counts as one with a program.
-- A tested package that the command leaves out can still compile or read a file of another package by its path. So
-  when such a package can reach a file outside its folder, the command runs every tested package instead
-  ([`package_reaches_outside`](../crates/adlc-packs/src/module_paths.rs)). It can when its `Cargo.toml` file sets the
-  `path` of a target or the `build` script outside its folder, or when one of its Rust files has a `path` attribute, an
-  `include!`, an `include_str!` or an `include_bytes!` that names a path outside its folder, or a path that the core
-  cannot read. The core resolves each path against the folder of the file that names it.
+  Before the first table, a key with the name of a sign table counts too. The signs that tests can start a program are
+  in `dependents.programStarts`, which is `CARGO_BIN_EXE_` for the Rust pack: Cargo sets it only for the tests of the
+  package that builds the program. A package whose folder the roots listing does not show inside the repository
+  counts as one with a program and as one whose tests can start a program. When the pack names no start sign, every
+  tested package counts as one whose tests can start a program.
+- A tested package that the command leaves out can still compile a changed file, or read a changed file as text, by a
+  path outside its folder. So when such a package can reach a changed file, the command runs every tested package
+  instead ([`package_reaches`](../crates/adlc-packs/src/module_paths.rs)). A **reach folder** is the folder of a
+  package that counts with its tested dependents. Such a package can reach the change when these hold:
+  - its `Cargo.toml` file sets the `path` of a target or its `build` script inside a reach folder, or names a changed
+    file;
+  - one of its Rust files has a `path` attribute or an `include!` that names a path inside a reach folder or names a
+    changed file;
+  - one of its Rust files has an `include_str!` or an `include_bytes!` that names a changed file;
+  - a path value is not one plain literal that the core can read.
+  The core resolves each path against the folder of the file that names it.
 - So the plan runs every test of the selected command that links the change, runs a program built from it, or names
   a changed file by a path. It never runs a test that the selected command does not run. When it leaves out nothing,
   the core still selects it itself.
+- When the plan runs every tested package, the `done` line in the run log has `everyPackage` with the reason: one of
+  `reader-outside-packages`, `package-reaches-change`, `program-starters` or `dependents`. See "Timing in the log" in
+  §13.
 - A test that reads a changed Rust file at run time, such as with `std::fs`, is outside this rule. "Paths built at run
   time" covers it.
 - These files need an agent's plan: a file that a glob of the pack's `dependents.buildFiles` matches, such as
   `Cargo.toml`, `Cargo.lock` or a file under `.cargo/`; another file under `.adlc/`; and any data file when the pack
   names no build files. So do a failed or unclear listing, a failed same-build check, a package that the core cannot
-  read, and a search for readers that stops at a limit or that Git cannot run.
+  read, a search for readers that stops at a limit or that Git cannot run, and more than 8 rounds of included files.
 - The commands are `verified: false`, because they are not narrowed forms (see "The record" below).
 
 **Data files.** A test of the selected command can read a data file only through a package that holds the file or
@@ -27451,19 +27471,27 @@ that names its path. So the core counts these packages for each data file
 
 - The package whose folder holds the file. This is the nearest `Cargo.toml` above the file that is not only a
   workspace manifest. A manifest is only a workspace manifest when it has a `[workspace]` line and no line that starts
-  with `[package]`, `[package.`, `package.` or `package=`, without spaces.
+  with `[package]`, `[package.`, `package.` or `package=`, without spaces. A package test file counts its package
+  alone. Any other file counts its package with its tested dependents.
 - The package of each Rust file that may read the file at build or at run time. The core finds these Rust files with
   the text rules of "Paths built at run time", for a file that is not compiled, in every Rust file of the
-  repository. The limits are the same, except that the core reads at most 4 MiB of each Rust file.
+  repository. The limits are the same, except that the core reads at most 4 MiB of each Rust file. A reader that is
+  test code counts its package alone: it is under the `tests/` folder of its package, or its text may read the file
+  only inside its inline test modules or its `#[cfg(test)]` code. Any other reader counts its package with its tested
+  dependents.
+- The core follows the files that include a test-code file that reaches a changed file with `#[path]` or `include!`,
+  transitively, for at most 8 rounds. A test-code includer counts its package alone. Any other includer counts its
+  package with its tested dependents. More rounds than 8 need an agent's plan.
 - A package that the selected command tests counts with its tested dependents, as for a Rust file. A package that the
   command only builds counts by its tested dependents. The selected forms of the same-build checks show the packages
   that the command builds. A package that the command does not build adds no package.
-- A Rust file outside every package that may read the file keeps every tested package. The core does not follow the
-  path by which a package compiles such a file.
+- A Rust file outside every package that may read the file keeps every tested package, with the reason
+  `reader-outside-packages`. The core does not follow the path by which a package compiles such a file.
 - When a command's scope covers only data files, and no package can read them, the plan has no command for that
   scope. A covered test file or a file of test-first still needs a command. When the plan then has no command at all,
   the core asks an agent.
-- The rules for a program and for a left-out package that reaches outside its folder apply to these packages too.
+- The rules for a program and for a left-out package that reaches a changed file apply to these packages too. The
+  [Rust build selection vectors](../conformance/vectors/packs/rust-build-selection.jsonl) pin these rules.
 
 **Runner-related changes.** For a selected command whose pack has no package form, the core then tries the build form of
 the pack's related form ([`build_command`](../crates/adlc-packs/src/related_build.rs)). It selects the command itself
@@ -27818,7 +27846,8 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 `tests_that_build_a_path_at_run_time_reach_the_changed_file`, `the_scan_names_the_tests_that_no_command_runs` and
 `a_gap_record_reads_back_only_in_its_own_shape` in [`related_reach.rs`](../crates/adlc-packs/src/related_reach.rs) and
 `build_selects_the_packages_of_rust_changes_or_asks_an_agent` in
-[`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs). The pytest row is pinned
+[`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs). That test also checks the
+[Rust build selection vectors](../conformance/vectors/packs/rust-build-selection.jsonl). The pytest row is pinned
 by `related_build_narrows_a_pytest_command_to_the_changed_tests` in
 [`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs).
 
@@ -32374,6 +32403,9 @@ A `done` line has these fields:
   - `commands` holds at most 1000 entries. Above that, the line has `commandsDropped`.
   - `kind` is `test`, `check`, `static`, `format`, `baseline`, `mutant`, `syntax` or `other`.
   - `exit` is a code, `"signal"`, `"timeout"` or `"not-run"`.
+- `everyPackage`: the reasons that a related selection ran every tested package, when it did. An entry is
+  `dependents`, `program-starters`, `package-reaches-change` or `reader-outside-packages`, as in "Rust changes"
+  (§11.1, "Related test selection"). The field is absent when the selection ran fewer packages.
 
 A refused line has `cause`, a stable short id. It has `causes` when there are several. The reply does not carry them.
 

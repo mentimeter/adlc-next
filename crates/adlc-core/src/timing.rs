@@ -90,6 +90,9 @@ pub(crate) fn log_fields(request: &Value, reply: &Value) -> Map<String, Value> {
             if trace.commands_dropped > 0 {
                 fields.insert("commandsDropped".into(), json!(trace.commands_dropped));
             }
+            if !trace.every_package.is_empty() {
+                fields.insert("everyPackage".into(), json!(trace.every_package));
+            }
         }
     });
     if let Some(code) = reply["refusal"]["code"].as_str() {
@@ -720,6 +723,21 @@ mod tests {
                 log_fields(&json!({"op":"done"}), &json!({"ok":true}))["phases"],
                 json!({})
             );
+        });
+        scope(|| {
+            trace::every_package("dependents");
+            trace::every_package("dependents");
+            let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
+            assert_eq!(fields["everyPackage"], json!(["dependents"]));
+        });
+        scope(|| {
+            trace::every_package("program-starters");
+            let fields = log_fields(&json!({"op":"status"}), &json!({"ok":true}));
+            assert!(fields.get("everyPackage").is_none());
+        });
+        scope(|| {
+            let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
+            assert!(fields.get("everyPackage").is_none());
         });
     }
 }

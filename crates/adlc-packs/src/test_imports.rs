@@ -254,6 +254,35 @@ fn tests_only(lines: &[&str], index: usize) -> bool {
 /// The attribute that marks Rust code for tests only, without whitespace.
 const MARKER: &str = "#[cfg(test)]";
 
+/// The Rust source `bytes` of `path` without its inline test modules and the attribute lines
+/// that mark test-only code, replaced by spaces at the same positions. Text that still reaches
+/// a changed file reaches it from code outside tests.
+pub(crate) fn without_test_code(path: &str, bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = bytes.to_vec();
+    let mut blank = |range: Range<usize>| {
+        for byte in &mut out[range] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    };
+    for span in test_spans(path, bytes) {
+        blank(span);
+    }
+    let code = code_only(&text);
+    let lines: Vec<&str> = code.lines().collect();
+    let mut offset = 0usize;
+    for (index, line) in text.lines().enumerate() {
+        let len = line.len();
+        if index < lines.len() && tests_only(&lines, index) {
+            blank(offset..offset + len);
+        }
+        offset += len + 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// The attributes at the start of the Rust text `text`, each without whitespace, and the text
 /// after them. An attribute that does not end on the text ends the list.
 fn leading_attributes(text: &str) -> (Vec<String>, &str) {

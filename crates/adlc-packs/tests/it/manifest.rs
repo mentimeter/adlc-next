@@ -284,6 +284,7 @@ fn mutation_package_form_uses_its_own_placeholder_and_same_build_checks() {
         "dependents":{
             "roots":["roots"],"args":["users","{package}"],"each":["--unit","{package}"],
             "programPaths":["main.src","tools/bin"],"programTables":["[[tool]]"],
+            "programStarts":["CARGO_BIN_EXE_"],
             "buildFiles":["**/unit.conf"]
         }
     }]});
@@ -302,6 +303,7 @@ fn mutation_package_form_uses_its_own_placeholder_and_same_build_checks() {
             json!(["tools//bin"]),
         ),
         ("/mutation/related/0/dependents/programTables", json!([])),
+        ("/mutation/related/0/dependents/programStarts", json!([])),
         (
             "/mutation/related/0/dependents/buildFiles",
             json!(["/unit.conf"]),

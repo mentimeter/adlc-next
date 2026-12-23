@@ -59,6 +59,7 @@
           "each": ["-p", "{package}"],
           "programPaths": ["src/main.rs", "src/bin", "examples"],
           "programTables": ["[[bin]]", "[[example]]"],
+          "programStarts": ["CARGO_BIN_EXE_"],
           "buildFiles": [
             "**/Cargo.toml",
             "**/Cargo.lock",

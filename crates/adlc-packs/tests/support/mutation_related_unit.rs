@@ -1236,7 +1236,7 @@ fn package_form_adds_each_tested_dependent_and_no_other_package() {
 /// Each row: the change to the fixture, and the related command of the mutant, or none when
 /// the mutant runs the selected command `./cargo test`.
 #[test]
-fn package_form_runs_the_selected_command_when_the_dependents_are_unclear_or_build_a_program() {
+fn package_form_runs_the_selected_command_when_the_dependents_are_unclear_or_every_package() {
     type Row<'a> = (&'a str, fn(&Path), Option<&'a str>);
     fn dependents(top: &Path, text: &str, exit: &str) {
         fs::write(top.join("dependents"), text).unwrap();
@@ -1315,14 +1315,14 @@ fn package_form_runs_the_selected_command_when_the_dependents_are_unclear_or_bui
             in_repo,
             Some("./cargo test -p core -p cli"),
         ),
-        // A test of any tested package can run a program that the package builds.
+        // A program runs only the packages whose tests can start it.
         (
             "related-dependents-program-of-the-package",
             |top| {
                 in_repo(top);
                 fs::write(top.join("crates/core/src/main.rs"), "fn main() {}\n").unwrap();
             },
-            None,
+            Some("./cargo test -p core -p cli"),
         ),
         (
             "related-dependents-program-of-a-dependent",
@@ -1332,7 +1332,28 @@ fn package_form_runs_the_selected_command_when_the_dependents_are_unclear_or_bui
                 let text = fs::read_to_string(&manifest).unwrap();
                 fs::write(manifest, format!("{text}\n[[bin]]\nname = \"tool\"\n")).unwrap();
             },
+            Some("./cargo test -p core -p cli"),
+        ),
+        (
+            "related-dependents-starters-fill-every-tested-package",
+            |top| {
+                in_repo(top);
+                fs::write(top.join("crates/core/src/main.rs"), "fn main() {}\n").unwrap();
+                let start = top.join("crates/web/tests/start.rs");
+                fs::create_dir_all(start.parent().unwrap()).unwrap();
+                fs::write(start, "const BIN: &str = env!(\"CARGO_BIN_EXE_web\");\n").unwrap();
+            },
             None,
+        ),
+        (
+            "related-dependents-starter-without-a-program-stays-out",
+            |top| {
+                in_repo(top);
+                let start = top.join("crates/web/tests/start.rs");
+                fs::create_dir_all(start.parent().unwrap()).unwrap();
+                fs::write(start, "const BIN: &str = env!(\"CARGO_BIN_EXE_web\");\n").unwrap();
+            },
+            Some("./cargo test -p core -p cli"),
         ),
         // A program of a package that the related command leaves out runs no mutated code.
         (
@@ -1433,16 +1454,30 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
             Ok(Some("./cargo test -p core -p cli --offline")),
         ),
         (
-            "a program of the package keeps every tested package",
+            "a program of the package runs only the packages whose tests can start it",
             |top| {
                 roots(top);
                 fs::write(top.join("crates/core/src/main.rs"), "fn main() {}\n").unwrap();
             },
             &["crates/core/src/lib.rs"],
-            Ok(Some("./cargo test -p core -p cli -p web --offline")),
+            Ok(Some("./cargo test -p core --offline")),
         ),
         (
-            "an example of the package keeps every tested package",
+            "a starter package runs when a package builds a program",
+            |top| {
+                roots(top);
+                fs::write(top.join("crates/core/src/main.rs"), "fn main() {}\n").unwrap();
+                append(
+                    top,
+                    "crates/web/tests/start.rs",
+                    "const BIN: &str = env!(\"CARGO_BIN_EXE_web\");\n",
+                );
+            },
+            &["crates/core/src/lib.rs"],
+            Ok(Some("./cargo test -p core -p web --offline")),
+        ),
+        (
+            "an example of the package runs only its own tests",
             |top| {
                 roots(top);
                 let manifest = top.join("crates/core/Cargo.toml");
@@ -1450,10 +1485,10 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 fs::write(manifest, format!("{text}\n[[example]]\nname = \"demo\"\n")).unwrap();
             },
             &["crates/core/src/lib.rs"],
-            Ok(Some("./cargo test -p core -p cli -p web --offline")),
+            Ok(Some("./cargo test -p core --offline")),
         ),
         (
-            "a bin table with a comment and spaces keeps every tested package",
+            "a bin table with a comment and spaces runs only its own tests",
             |top| {
                 roots(top);
                 append(
@@ -1463,10 +1498,10 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 );
             },
             &["crates/core/src/lib.rs"],
-            Ok(Some("./cargo test -p core -p cli -p web --offline")),
+            Ok(Some("./cargo test -p core --offline")),
         ),
         (
-            "an inline bin key before the first table keeps every tested package",
+            "an inline bin key before the first table runs only its own tests",
             |top| {
                 roots(top);
                 let manifest = top.join("crates/core/Cargo.toml");
@@ -1474,7 +1509,20 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
                 fs::write(manifest, format!("bin = [{{ name = \"tool\" }}]\n{text}")).unwrap();
             },
             &["crates/core/src/lib.rs"],
-            Ok(Some("./cargo test -p core -p cli -p web --offline")),
+            Ok(Some("./cargo test -p core --offline")),
+        ),
+        (
+            "a starter without a program in the selection stays out",
+            |top| {
+                roots(top);
+                append(
+                    top,
+                    "crates/web/tests/start.rs",
+                    "const BIN: &str = env!(\"CARGO_BIN_EXE_web\");\n",
+                );
+            },
+            &["crates/core/src/lib.rs"],
+            Ok(Some("./cargo test -p core --offline")),
         ),
         (
             "a left-out package that includes a file of another package keeps every tested package",
@@ -1741,10 +1789,15 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
             "./cargo test --workspace --offline",
             &files,
             Instant::now() + Duration::from_secs(15),
-            &crate::module_paths::package_reaches_outside,
         );
         match (expected, &got) {
-            (Ok(command), Ok(got)) => assert_eq!(got.as_deref(), *command, "{name}"),
+            (Ok(command), Ok(got)) => {
+                assert_eq!(
+                    got.as_ref().map(|selection| selection.command.as_str()),
+                    *command,
+                    "{name}"
+                );
+            }
             (Err(part), Err(why)) => assert!(why.contains(part), "{name}: {why}"),
             _ => panic!("{name}: {got:?}"),
         }
@@ -1754,17 +1807,85 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
             "{name}"
         );
         // A selected command passes the check of a later step.
-        if let Ok(Some(command)) = &got {
+        if let Ok(Some(selection)) = &got {
             assert!(
                 crate::mutation::related::package_subset(
                     top,
                     manifest::builtin().unwrap(),
                     "./cargo test --workspace --offline",
-                    command,
+                    &selection.command,
                     Instant::now() + Duration::from_secs(15),
                 ),
                 "{name}"
             );
+        }
+    }
+
+    // The vector file covers each selection rule on a real Cargo workspace.
+    const VECTORS: &str = "packs/rust-build-selection.jsonl";
+    let cases = adlc_conformance::vectors::load(VECTORS).unwrap();
+    for (index, case) in cases.iter().enumerate() {
+        adlc_conformance::schema::check_vector(VECTORS, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let scratch = adlc_conformance::fixture::Scratch::new(
+            &root,
+            &format!("rust-build-selection-{index}"),
+        )
+        .unwrap();
+        let top = &scratch.path;
+        for (path, text) in case.value["files"].as_object().unwrap() {
+            let path = top.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text.as_str().unwrap()).unwrap();
+        }
+        adlc_conformance::test_env::init_repo(top);
+        let changed: Vec<String> = case.value["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|path| path.as_str().unwrap().to_owned())
+            .collect();
+        let selected = "cargo test --workspace --offline";
+        let got = crate::mutation::related::package_command(
+            top,
+            manifest::builtin().unwrap(),
+            selected,
+            &changed,
+            Instant::now() + Duration::from_secs(60),
+        );
+        match case.value["command"].as_str() {
+            Some(expected) => {
+                let selection = got
+                    .unwrap_or_else(|why| panic!("{}: {why}", case.at()))
+                    .unwrap_or_else(|| panic!("{}: no command", case.at()));
+                assert_eq!(selection.command, expected, "{}", case.at());
+                assert_eq!(
+                    selection.every.map(|every| every.id()),
+                    case.value["everyPackage"].as_str(),
+                    "{}",
+                    case.at()
+                );
+                let selection_every = selection.every;
+                assert!(
+                    crate::mutation::related::package_subset(
+                        top,
+                        manifest::builtin().unwrap(),
+                        selected,
+                        &selection.command,
+                        Instant::now() + Duration::from_secs(60),
+                    ),
+                    "{}: {selection_every:?}",
+                    case.at()
+                );
+            }
+            None => {
+                let why = got
+                    .err()
+                    .unwrap_or_else(|| panic!("{}: expected why", case.at()));
+                let expected = case.value["why"].as_str().unwrap();
+                assert!(why.contains(expected), "{}: {why}", case.at());
+            }
         }
     }
 }

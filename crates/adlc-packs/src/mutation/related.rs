@@ -331,6 +331,7 @@ pub(crate) struct DependentsPlan {
     pub manifest: String,
     pub program_paths: Vec<String>,
     pub program_tables: Vec<String>,
+    pub program_starts: Vec<String>,
 }
 
 impl Planned {
@@ -503,6 +504,7 @@ fn plan_subject(
                 manifest: package.manifest.clone(),
                 program_paths: dependents.program_paths.clone(),
                 program_tables: dependents.program_tables.clone(),
+                program_starts: dependents.program_starts.clone(),
             })
         })
         .map_or(Some(None), |plan| plan.map(Some))
@@ -1061,11 +1063,36 @@ fn any_program<'a>(
     })
 }
 
+/// The tested packages whose tests can start a program, from the roots listing `lines`: a
+/// package with a source file that holds one of the pack's `programStarts` signs. When the
+/// pack names no sign, every package counts. A package folder that the listing does not show
+/// counts as one when `unclear` is true.
+fn program_starters(
+    top: &Path,
+    lines: &BTreeSet<String>,
+    roots: &BTreeSet<String>,
+    found: &DependentsPlan,
+    unclear: bool,
+) -> BTreeSet<String> {
+    if found.program_starts.is_empty() {
+        return roots.clone();
+    }
+    roots
+        .iter()
+        .filter(|name| {
+            package_folder(top, lines, name).map_or(unclear, |dir| {
+                crate::module_paths::package_holds(&dir, &found.program_starts)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 /// The plan with every tested package that depends on the file's package added, so the
 /// related command runs every tested package whose tests link the mutated code. When one of
-/// these packages builds a program, a test of any tested package can run it, so the mutant
-/// runs the selected command. Any failed or unclear listing gives none, so the mutant runs
-/// the selected command too.
+/// these packages builds a program, the package also runs each tested package whose tests can
+/// start a program. Any failed or unclear listing gives none, so the mutant runs the selected
+/// command too.
 fn with_dependents(
     top: &Path,
     plan: &Planned,
@@ -1075,7 +1102,7 @@ fn with_dependents(
     let Some(found) = &plan.dependents else {
         return Some(plan.clone());
     };
-    let (tested, all) = tested_dependents(top, found, deadline, outputs)?;
+    let (mut tested, all) = tested_dependents(top, found, deadline, outputs)?;
     // The selected command already runs exactly these packages, so a related run would only
     // add a baseline.
     if all {
@@ -1083,12 +1110,17 @@ fn with_dependents(
     }
     // A package folder that the listing does not show leaves the package out of this check.
     // Then fewer tests run, which can only add survivors, never a false kill.
-    let roots = outputs
+    let lines = outputs
         .get(&(found.roots.clone(), None))
         .cloned()
         .flatten()?;
-    if any_program(top, &roots, &tested, found, false) {
-        return None;
+    if any_program(top, &lines, &tested, found, false) {
+        let roots = names(&lines)?;
+        let starters = program_starters(top, &lines, &roots, found, false);
+        tested.extend(starters);
+        if tested == roots {
+            return None;
+        }
     }
     with_packages(plan, found, &tested)
 }
@@ -1145,20 +1177,50 @@ fn reaching_tested(
         .then(|| dependents.intersection(&roots).cloned().collect())
 }
 
+/// The package command that `build` selects, and why it runs every tested package when it does
+/// (contract §11.1, "Related test selection").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PackageSelection {
+    pub command: String,
+    pub every: Option<Every>,
+}
+
+/// Why `build` runs every tested package of the selected command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Every {
+    /// The changed packages and their tested dependents are every tested package.
+    Dependents,
+    /// The packages whose tests can start a program fill the rest.
+    ProgramStarters,
+    /// A left-out package can compile or read a changed file.
+    PackageReachesChange,
+    /// A source file outside every package may read a changed file.
+    ReaderOutsidePackages,
+}
+
+impl Every {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Dependents => "dependents",
+            Self::ProgramStarters => "program-starters",
+            Self::PackageReachesChange => "package-reaches-change",
+            Self::ReaderOutsidePackages => "reader-outside-packages",
+        }
+    }
+}
+
 /// The one command that runs every test of the selected command that can reach the changed
 /// `files`: the packages that hold or read the files and every tested package that depends on
-/// them, or every tested package when one of those packages builds a program (contract §11.1,
-/// "Related test selection"). Its same-build checks must pass first. `None` when no test of
-/// the selected command can reach a file. Any file or listing that the core cannot read gives
-/// why.
+/// them, or every tested package when a rule widens the selection (contract §11.1, "Related
+/// test selection"). Its same-build checks must pass first. `None` when no test of the
+/// selected command can reach a file. Any file or listing that the core cannot read gives why.
 pub(crate) fn package_command(
     top: &Path,
     packs: &[Pack],
     selected: &str,
     files: &[String],
     deadline: Instant,
-    reaches_outside: &dyn Fn(&Path) -> bool,
-) -> Result<Option<String>, Why> {
+) -> Result<Option<PackageSelection>, Why> {
     let words = words(selected).map_err(|_| UNSAFE_WORD)?;
     let program = words
         .iter()
@@ -1175,14 +1237,19 @@ pub(crate) fn package_command(
             Some((pack, key, found.build_files.as_slice()))
         })
         .ok_or(NO_FORM)?;
-    let (sources, data): (Vec<String>, Vec<String>) =
-        files.iter().cloned().partition(|file| pack.owns(file));
+    let canonical = crate::related_data::top_folder(top);
     let mut outputs = BTreeMap::new();
     let mut packages = BTreeSet::new();
-    // The plan of each package that holds or reads a file, by name. The first one renders the
+    // The plan of each package that holds a source file, by name. The first one renders the
     // command.
     let mut plans = BTreeMap::new();
-    for file in &sources {
+    let mut reach_folders: Vec<PathBuf> = Vec::new();
+    let mut others = Vec::new();
+    for file in files {
+        if !pack.owns(file) || crate::related_data::test_package(top, file, key)?.is_some() {
+            others.push(file.clone());
+            continue;
+        }
         let plan = plan_file(top, pack, file, &words, program, None)?;
         let found = plan
             .dependents
@@ -1193,40 +1260,76 @@ pub(crate) fn package_command(
         // tests").
         let (tested, _) = tested_dependents(top, found, deadline, &mut outputs)
             .ok_or("the package listings name no smaller set of tests than the selected command")?;
+        if let Some((folder, _)) = nearest_package(top, file, key) {
+            let dir = crate::module_paths::normalize(&canonical.join(folder));
+            if !reach_folders.contains(&dir) {
+                reach_folders.push(dir);
+            }
+        }
         packages.extend(tested);
         plans.entry(found.package.clone()).or_insert(plan);
     }
-    let (readers, every) = crate::related_data::packages(top, pack, key, build_files, &data)?;
-    for name in readers {
+    let reached = crate::related_data::packages(top, pack, key, build_files, &others)?;
+    // The roots listing names no package, so the plan of any plain name renders it.
+    let any = plan_subject(top, pack, Subject::Package("_"), &words, program, None)?;
+    let root_found = any.dependents.as_ref().ok_or(NO_FORM)?;
+    let roots = listing(top, &root_found.roots, deadline, &mut outputs).ok_or(NO_FORM)?;
+    let lines = outputs
+        .get(&(root_found.roots.clone(), None))
+        .cloned()
+        .flatten()
+        .ok_or(NO_FORM)?;
+    let reader_outside = reached.every;
+    for (name, folder) in reached.library {
         let plan = plan_subject(top, pack, Subject::Package(&name), &words, program, None)?;
         let tested = reaching_tested(top, &plan, deadline, &mut outputs)
             .ok_or("the package listings name no smaller set of tests than the selected command")?;
         packages.extend(tested);
+        let dir = crate::module_paths::normalize(&canonical.join(folder));
+        if !reach_folders.contains(&dir) {
+            reach_folders.push(dir);
+        }
     }
-    // The roots listing names no package, so the plan of any plain name renders it.
-    let any = match plans.values().next() {
-        Some(plan) => plan.clone(),
-        None => plan_subject(top, pack, Subject::Package("_"), &words, program, None)?,
-    };
-    let found = any.dependents.as_ref().ok_or(NO_FORM)?;
-    let roots = listing(top, &found.roots, deadline, &mut outputs).ok_or(NO_FORM)?;
-    let lines = outputs
-        .get(&(found.roots.clone(), None))
-        .cloned()
-        .flatten()
-        .ok_or(NO_FORM)?;
+    for name in reached.tests {
+        if roots.contains(&name) {
+            packages.insert(name);
+        }
+    }
+    if reader_outside {
+        packages = roots.clone();
+    }
     // A test of another tested package can run a program that this build makes from the
-    // change. So a program among these packages keeps every tested package. A tested package
-    // that the command leaves out can still compile or read a changed file by a path outside
-    // its own folder. So such a package keeps every tested package too.
-    if every
-        || any_program(top, &lines, &packages, found, true)
-        || roots
-            .difference(&packages)
-            .any(|name| package_folder(top, &lines, name).is_none_or(|dir| reaches_outside(&dir)))
-    {
-        packages = roots;
+    // change. So when the selected packages include a program, the command also runs every
+    // tested package whose tests can start a program.
+    let mut program_starters_every = false;
+    if any_program(top, &lines, &packages, root_found, true) {
+        let starters = program_starters(top, &lines, &roots, root_found, true);
+        let added = starters.iter().any(|name| !packages.contains(name));
+        packages.extend(starters);
+        if added && packages == roots {
+            program_starters_every = true;
+        }
     }
+    // A tested package that the command leaves out can still compile a changed file, or read
+    // a changed file as text, by a path outside its own folder. So such a package keeps every
+    // tested package too.
+    let changed: Vec<PathBuf> = files
+        .iter()
+        .map(|file| crate::module_paths::normalize(&canonical.join(file)))
+        .collect();
+    let reaches_change = roots.difference(&packages).any(|name| {
+        package_folder(top, &lines, name)
+            .is_none_or(|dir| crate::module_paths::package_reaches(&dir, &reach_folders, &changed))
+    });
+    if reaches_change {
+        packages = roots.clone();
+    }
+    let every = (packages == roots).then_some(match (reader_outside, reaches_change) {
+        (true, _) => Every::ReaderOutsidePackages,
+        (false, true) => Every::PackageReachesChange,
+        (false, false) if program_starters_every => Every::ProgramStarters,
+        (false, false) => Every::Dependents,
+    });
     let first = match plans.into_values().next() {
         Some(plan) => plan,
         None => match packages.first() {
@@ -1243,7 +1346,10 @@ pub(crate) fn package_command(
     {
         return Err("the related command builds other features than the selected command");
     }
-    Ok(Some(plan.command))
+    Ok(Some(PackageSelection {
+        command: plan.command,
+        every,
+    }))
 }
 
 /// The folder of the package `name` from the line that a listing prints for it,

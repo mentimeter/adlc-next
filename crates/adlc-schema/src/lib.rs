@@ -5004,6 +5004,35 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "packs/rust-build-selection.jsonl",
+        id_prefix: "rust-build-selection.",
+        fields: &[
+            // The text of each file of the repository, by path.
+            req("files", Ty::Obj),
+            // The changed files.
+            req("changed", Ty::StrList),
+            // The command that `build` selects, or `null` when it asks an agent.
+            req("command", Ty::NonEmptyStrOrNull),
+            // Why the command runs every tested package, or `null`.
+            req("everyPackage", Ty::NonEmptyStrOrNull),
+            // A part of why `build` asks an agent, exactly when `command` is null.
+            opt("why", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            if v["command"].is_null() != v.get("why").is_some_and(|why| !why.is_null()) {
+                return Err(
+                    "a rust-build-selection vector has `why` exactly when `command` is null".into(),
+                );
+            }
+            if v["command"].is_null() && !v["everyPackage"].is_null() {
+                return Err(
+                    "a rust-build-selection vector with no command has no everyPackage".into(),
+                );
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "mutator/kill-evidence.jsonl",
         id_prefix: "kill-evidence.",
         fields: &[
