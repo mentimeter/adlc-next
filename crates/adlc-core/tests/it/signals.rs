@@ -103,6 +103,70 @@ impl Run {
             _scratch: scratch,
         }
     }
+    /// A copy of the run that the test binary builds once with `build` into the template `name`,
+    /// in a new scratch folder named after `label`, and the note that `build` returned. `name`
+    /// must name every input of `build`.
+    ///
+    /// The run of `build` uses the step table `table` and queues the signal judge answers
+    /// `answers`, and no other judge reply. The copy's judge answers with those that the build
+    /// did not use. Outside Unix, each call builds its own run: the copies are proven on Unix
+    /// only.
+    fn prepared(
+        name: &str,
+        label: &str,
+        table: &'static str,
+        answers: Vec<Value>,
+        build: impl FnOnce() -> (Run, Value),
+    ) -> (Run, Value) {
+        if cfg!(not(unix)) {
+            return build();
+        }
+        let built = crate::template::modified(Path::new(support::BIN));
+        let template = crate::template::prepared(&format!("signals-{name}-{built}"), |tree| {
+            let (run, note) = build();
+            assert_eq!(run.table, table);
+            assert!(run.env.is_empty());
+            assert_eq!(run.key, ["test", "key"].join("-"));
+            let judge = run.judge.borrow();
+            assert_eq!(judge.target_packets() + judge.decision_packets(), 0);
+            crate::template::copy(&run.repo, tree);
+            json!({
+                "folder": run.repo.file_name().unwrap().to_str().unwrap(),
+                "judged": judge.signal_packets(),
+                "note": note,
+            })
+            .to_string()
+        });
+        let note: Value = serde_json::from_str(&template.note).unwrap();
+        let folder = note["folder"].as_str().unwrap();
+        let scratch = adlc_conformance::target_scratch!(label);
+        crate::template::copy(&template.path, &scratch.path);
+        crate::template::relocate(&scratch.path, folder);
+        // A packet in the note can name the old folder too.
+        let name = scratch.path.file_name().unwrap().to_str().unwrap();
+        let note: Value = serde_json::from_str(&template.note.replace(folder, name)).unwrap();
+        let judged = note["judged"].as_u64().unwrap() as usize;
+        let run = Self {
+            repo: scratch.path.clone(),
+            stub: Stub::start(vec![]),
+            judge: std::cell::RefCell::new(HarnessJudge::answering(
+                answers.into_iter().skip(judged),
+            )),
+            env: vec![],
+            key: ["test", "key"].join("-"),
+            table,
+            _scratch: scratch,
+        };
+        (run, note["note"].clone())
+    }
+    /// The folder of the template `name` of [`Run::prepared`], which a call built before.
+    fn template(name: &str) -> PathBuf {
+        let built = crate::template::modified(Path::new(support::BIN));
+        crate::template::prepared(&format!("signals-{name}-{built}"), |_| {
+            unreachable!("Run::prepared built the template {name}")
+        })
+        .path
+    }
     fn call(&self, args: &[&str]) -> Value {
         self.call_with_path(args, None)
     }
@@ -1761,27 +1825,35 @@ fn a_target_outside_the_approved_plan_asks_the_owner_before_the_measurement() {
         ("stop", true, "stop", &[], &[]),
     ];
     for (name, extra_file, owner, measured, skipped) in rows {
-        let at_start = json!({"verdicts": [
-            {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
-            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
-        ]});
-        let at_done = json!({"verdicts": [
-            {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
-        ]});
         let label = format!("signals-measure-outside-{}", name.replace(' ', "-"));
-        let mut r = Run::with_judge(&label, at_start.clone());
-        r.judge = std::cell::RefCell::new(HarnessJudge::answering([at_start, at_done]));
-        r.table = "builtin";
-        commit_measure_pack(&r, PER_TARGET_SCRIPT, "bad\n");
-        // The plan names `docs/product.txt` only. A file under `docs/chat/` raises `batch:core`.
-        let file = r.repo.join("tools/sample-pack/pack.json");
-        let pack = std::fs::read_to_string(&file).unwrap().replace(
-            r#""targets": [{"paths": ["docs/**"], "run": ["area:a"]}]"#,
-            r#""targets": [{"paths": ["docs/product.txt"], "run": ["area:a"]}, {"paths": ["docs/chat/**"], "run": ["batch:core"]}]"#,
+        // Each row copies the same run at its plan approval.
+        let (r, note) = Run::prepared(
+            "measure-outside-approval",
+            &label,
+            "builtin",
+            docs_answers(1),
+            || {
+                let mut r = Run::with_judge(&label, docs_answers(0).remove(0));
+                r.judge = std::cell::RefCell::new(HarnessJudge::answering(docs_answers(1)));
+                r.table = "builtin";
+                commit_measure_pack(&r, PER_TARGET_SCRIPT, "bad\n");
+                // The plan names `docs/product.txt` only. A file under `docs/chat/` raises
+                // `batch:core`.
+                let file = r.repo.join("tools/sample-pack/pack.json");
+                let pack = std::fs::read_to_string(&file).unwrap().replace(
+                    r#""targets": [{"paths": ["docs/**"], "run": ["area:a"]}]"#,
+                    r#""targets": [{"paths": ["docs/product.txt"], "run": ["area:a"]}, {"paths": ["docs/chat/**"], "run": ["batch:core"]}]"#,
+                );
+                std::fs::write(&file, pack).unwrap();
+                r.commit_all();
+                let (id, done) = start_measure_run(&r);
+                (r, json!({"id": id, "done": done}))
+            },
         );
-        std::fs::write(&file, pack).unwrap();
-        r.commit_all();
-        let (id, done) = start_measure_run(&r);
+        let (id, done) = (
+            note["id"].as_str().unwrap().to_owned(),
+            note["done"].clone(),
+        );
         // The approval request lists the targets that the planned files raise, with the files.
         assert_eq!(done["step"], "plan-approval", "{name}: {done}");
         let request = done.to_string();
@@ -2702,6 +2774,17 @@ fn write_plan_with_check(
 }
 
 fn plan_run(label: &str) -> Run {
+    let answers = docs_answers(2);
+    let mut r = Run::with_judge(label, answers[0].clone());
+    r.judge = std::cell::RefCell::new(HarnessJudge::answering(answers));
+    r.table = "builtin";
+    commit_plan_pack(&r);
+    r
+}
+
+/// The signal judge answers of a documentation run: one at `start`, then `done` of them, one
+/// for each later judgment of the diff.
+fn docs_answers(done: usize) -> Vec<Value> {
     let at_start = json!({"verdicts": [
         {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
         {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
@@ -2709,15 +2792,21 @@ fn plan_run(label: &str) -> Run {
     let at_done = json!({"verdicts": [
         {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
     ]});
-    let mut r = Run::with_judge(label, at_start.clone());
-    r.judge = std::cell::RefCell::new(HarnessJudge::answering([
-        at_start,
-        at_done.clone(),
-        at_done,
-    ]));
-    r.table = "builtin";
-    commit_plan_pack(&r);
-    r
+    std::iter::once(at_start)
+        .chain(std::iter::repeat_n(at_done, done))
+        .collect()
+}
+
+/// A run of [`plan_run`] at its `build` packet after [`plan_to_build_with`] with `section` and
+/// `records`, and its id. The test binary builds it once for each `name`, which must name the
+/// section and the records, into a template; each call copies it.
+fn planned_at_build(label: &str, name: &str, section: &str, records: &str) -> (Run, String) {
+    let (r, note) = Run::prepared(name, label, "builtin", docs_answers(2), || {
+        let r = plan_run(label);
+        let id = plan_to_build_with(&r, section, records);
+        (r, json!(id))
+    });
+    (r, note.as_str().unwrap().to_owned())
 }
 
 fn text_of(packet: &Value) -> String {
@@ -3187,29 +3276,43 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
     ];
     for (index, (name, inventory, on_base, extra, part, revise)) in rows.into_iter().enumerate() {
         let label = format!("signals-reconcile-{index}");
-        let r = match inventory {
-            Some(script) => inventory_run(&label, script),
-            None => plan_run(&label),
+        // Rows with the same plan pack and plan copy one run at `build`.
+        let (r, id) = match inventory {
+            None if name.starts_with("a path-only") => {
+                let section = format!(
+                    "{EVIDENCE_SECTION}| E4 | 1 | create | | `evals/helper.txt` | Checks the helper. |\n"
+                );
+                let mut records: Value = serde_json::from_str(&evidence_records()).unwrap();
+                records["practices"][0]["records"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id": "E4", "outcome": 1, "action": "create",
+                        "path": "evals/helper.txt", "expect": "Checks the helper."}));
+                planned_at_build(
+                    &label,
+                    "plan-at-build-helper",
+                    &section,
+                    &records.to_string(),
+                )
+            }
+            None => planned_at_build(
+                &label,
+                "plan-at-build",
+                EVIDENCE_SECTION,
+                &evidence_records(),
+            ),
+            Some(script) => {
+                let r = inventory_run(&label, script);
+                if let Some((path, text)) = on_base {
+                    std::fs::create_dir_all(r.repo.join(path).parent().unwrap()).unwrap();
+                    std::fs::write(r.repo.join(path), text).unwrap();
+                    r.commit_all();
+                }
+                let id = plan_to_build(&r);
+                (r, id)
+            }
         };
-        if let Some((path, text)) = on_base {
-            std::fs::create_dir_all(r.repo.join(path).parent().unwrap()).unwrap();
-            std::fs::write(r.repo.join(path), text).unwrap();
-            r.commit_all();
-        }
-        let id = if name.starts_with("a path-only") {
-            let section = format!(
-                "{EVIDENCE_SECTION}| E4 | 1 | create | | `evals/helper.txt` | Checks the helper. |\n"
-            );
-            let mut records: Value = serde_json::from_str(&evidence_records()).unwrap();
-            records["practices"][0]["records"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"id": "E4", "outcome": 1, "action": "create",
-                    "path": "evals/helper.txt", "expect": "Checks the helper."}));
-            plan_to_build_with(&r, &section, &records.to_string())
-        } else {
-            plan_to_build(&r)
-        };
+        assert!(inventory.is_some() || on_base.is_none(), "{name}");
         planned_build(&r);
         if name.starts_with("a planned file") {
             std::fs::remove_file(r.repo.join("evals/proof.txt")).unwrap();
@@ -3500,26 +3603,29 @@ fn run_to_measure_until_build(r: &Run) -> String {
 
 /// A run on the measure pack that has failed its measurement: the product is `bad` at the head
 /// and `good` at the base. Returns the run, its id and the packet with the owner's question.
+/// The test binary builds the run once, into a template; each call copies it.
 fn failed_measurement(label: &str) -> (Run, String, Value) {
-    let at_start = json!({"verdicts": [
-        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
-        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
-    ]});
-    let at_done = json!({"verdicts": [
-        {"signal": "behavior-change", "verdict": "none", "reason": "docs"}
-    ]});
-    let mut r = Run::with_judge(label, at_start.clone());
-    r.judge = std::cell::RefCell::new(HarnessJudge::answering([
-        at_start,
-        at_done.clone(),
-        at_done,
-    ]));
-    r.table = "builtin";
-    commit_measure_pack(&r, MEASURE_SCRIPT, "good\n");
-    let id = run_to_measure(&r, "bad\n");
-    let done = r.call(&["done"]);
-    assert_eq!(done["questions"][0]["id"], "measure-sample.proof", "{done}");
-    (r, id, done)
+    let (r, note) = Run::prepared(
+        "failed-measurement",
+        label,
+        "builtin",
+        docs_answers(2),
+        || {
+            let mut r = Run::with_judge(label, docs_answers(0).remove(0));
+            r.judge = std::cell::RefCell::new(HarnessJudge::answering(docs_answers(2)));
+            r.table = "builtin";
+            commit_measure_pack(&r, MEASURE_SCRIPT, "good\n");
+            let id = run_to_measure(&r, "bad\n");
+            let done = r.call(&["done"]);
+            assert_eq!(done["questions"][0]["id"], "measure-sample.proof", "{done}");
+            (r, json!({"id": id, "done": done}))
+        },
+    );
+    (
+        r,
+        note["id"].as_str().unwrap().to_owned(),
+        note["done"].clone(),
+    )
 }
 
 fn run_dir_of(r: &Run, id: &str) -> PathBuf {
@@ -3690,9 +3796,15 @@ fn a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan() {
             ]),
         ),
     ];
+    // The rows write into their copies of the failed run, never into its template.
+    let mut template = None;
     for (owner, open, steps) in rows {
         let (r, id, done) =
             failed_measurement(&format!("signals-measure-{}", owner.replace(' ', "-")));
+        if cfg!(unix) && template.is_none() {
+            let path = Run::template("failed-measurement");
+            template = Some((crate::template::digest(&path), path));
+        }
         let dir = run_dir_of(&r, &id);
         measurement_surfaces(&r, &id, &done);
         let answered = r.call(&["answer", "measure-sample.proof", owner]);
@@ -3816,6 +3928,9 @@ fn a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan() {
                 .collect();
             assert_eq!(results, ["fail", "pass"], "{done}");
         }
+    }
+    if let Some((before, path)) = template {
+        assert_eq!(crate::template::digest(&path), before);
     }
 }
 
