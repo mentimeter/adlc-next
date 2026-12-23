@@ -872,6 +872,7 @@ pub(crate) fn check(
     let wide_test = |path: &str| packs.iter().any(|p| p.is_test(path));
     let diff_bounded =
         adlc_signals::steps::bounded_diff(diff, &policy.rules, &wide_test, manifests.as_ref());
+    // adlc-lint-ignore run-data-reference -- the gate reads the committed plan at the head, as before this change
     let covered = git::file(top, head, &format!(".adlc/changes/{folder}/spec.md"))
         .ok()
         .flatten()
