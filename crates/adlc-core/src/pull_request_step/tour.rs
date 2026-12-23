@@ -1,4 +1,4 @@
-//! The `adlc-code-tour` pull request artifact (contract §6, "`pull-request`:
+//! The `Visual code tour` pull request artifact (contract §6, "`pull-request`:
 //! architecture tour").
 //!
 //! At `pull-request`, the main agent reads the spec and the certified diff and returns a small
@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// The artifact name.
-pub(crate) const NAME: &str = "adlc-code-tour";
+pub(crate) const NAME: &str = "Visual code tour";
 /// The schema of the graph.
 pub(crate) const SCHEMA: &str = "adlc.architecture-tour/1";
 /// The accepted graph, with the tree it describes, in the run folder.
@@ -1897,7 +1897,7 @@ mod tests {
             .unwrap();
             let note = " <span>(repo rule: <code>db/migrations/**</code>)</span>";
             assert_eq!(
-                summary.contains(&format!(" · Run: deep ●●●●{note}")),
+                summary.contains(&format!("<p class=\"meta\">Run: deep ●●●●{note}")),
                 shown,
                 "{rule_level}"
             );

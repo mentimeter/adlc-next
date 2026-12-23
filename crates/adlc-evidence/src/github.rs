@@ -77,16 +77,30 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// The most bytes of an artifact answer, which echoes the artifact's content.
 const MAX_ARTIFACT_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Whether `name` is an artifact name that the core may put in a request path: 1 to 64
-/// lowercase ASCII letters, digits and `-`, starting with a letter. GitHub accepts more, and
-/// reads a name of digits only as an artifact number.
+/// Whether `name` is an artifact name that the core may put in a request path: 1 to 64 ASCII
+/// letters, digits, `-` and single spaces, starting with a letter and ending with a letter or a
+/// digit, such as `Visual code tour`. GitHub accepts more, and reads a name of digits only as an
+/// artifact number.
 pub fn valid_artifact_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
-        && !name.ends_with('-')
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && !name.contains("  ")
         && name
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b' ')
+}
+
+/// `name` as one segment of a request path: a space is `%20`. A valid name holds no other byte
+/// that needs it.
+pub fn artifact_path_segment(name: &str) -> String {
+    name.replace(' ', "%20")
+}
+
+/// The stem of the local file that holds the page of artifact `name`: lowercase, with `-` in
+/// place of each space, such as `visual-code-tour`.
+pub fn artifact_file_stem(name: &str) -> String {
+    name.to_ascii_lowercase().replace(' ', "-")
 }
 
 fn invalid(message: &str) -> Error {
@@ -128,7 +142,11 @@ impl GitHub {
         }
         self.send(
             "PUT",
-            &format!("/repos/{}/pulls/{number}/artifacts/{name}", self.repo),
+            &format!(
+                "/repos/{}/pulls/{number}/artifacts/{}",
+                self.repo,
+                artifact_path_segment(name)
+            ),
             Some(body),
             ARTIFACT_API_VERSION,
             MAX_ARTIFACT_RESPONSE_BYTES,
@@ -149,6 +167,8 @@ impl GitHub {
                 .split('?')
                 .next()
                 .unwrap_or_default()
+                // A space of an artifact name is `%20`.
+                .replace("%20", "-")
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b))
             || path.split_once('?').is_some_and(|(_, query)| {
@@ -354,13 +374,16 @@ mod tests {
     fn an_artifact_name_is_plain_enough_for_a_request_path() {
         for (name, valid) in [
             ("adlc-run-report", true),
+            ("ADLC run report", true),
+            ("Visual code tour", true),
             ("a1", true),
             ("", false),
             ("123", false),
             ("-report", false),
             ("report-", false),
-            ("Run-Report", false),
-            ("run report", false),
+            ("run  report", false),
+            (" run report", false),
+            ("run report ", false),
             ("run/report", false),
             ("run%2freport", false),
         ] {

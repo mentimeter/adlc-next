@@ -1,4 +1,4 @@
-//! The `adlc-visual-diff` pull request artifact (contract §6, "`pull-request`: artifacts").
+//! The `Visual diff` pull request artifact (contract §6, "`pull-request`: artifacts").
 //!
 //! The core renders one self-contained HTML page from the run's `visual-check` statement:
 //! each shot that is not `same`, with its outcome, changed pixels and masks, and its base and
@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 /// The artifact name.
-pub(crate) const NAME: &str = "adlc-visual-diff";
+pub(crate) const NAME: &str = "Visual diff";
 /// The most bytes of PNG files that one page inlines. Base64 makes the page about a third
 /// larger.
 pub(crate) const MAX_INLINE_BYTES: usize = 3 * 1024 * 1024;
