@@ -518,7 +518,14 @@ fn run_ab(
     tree.verify_tree(tests, false)?;
     tree.fresh()?;
     tree.overlay(tests)?;
-    let (b, _, b_id) = run_in_tree(ctx, step, tree, "run-b", b_commands)?;
+    // On a red base, Run B must name the same failed tests as Run A, so it runs the full
+    // command. Otherwise it runs the narrowed command.
+    let b_runs = if failed_a.is_some() {
+        commands
+    } else {
+        b_commands
+    };
+    let (b, _, b_id) = run_in_tree(ctx, step, tree, "run-b", b_runs)?;
     tree.verify_tree(tests, true)?;
     // Run A's names cover only the command where it stopped.
     let failed_b = (failed_a.is_some() && b_id.strip_prefix("run-b") == a_id.strip_prefix("run-a"))
@@ -797,17 +804,10 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     // any export, and name the command, the file and the log.
     let uncollected = uncollected_tests(packs, &commands, &proof.tests);
     if let Some(file) = uncollected.first() {
-        let log = steps::command_id("run-b", 0);
-        let log = ctx
-            .run_dir
-            .join("output")
-            .join("base-proof")
-            .join(format!("{log}.log"));
         return Err(PackError::new(
             format!(
-                "The selected test command `{}` does not collect the changed test file `{file}` (log: `{}`).",
-                commands.join("` and `"),
-                log.display()
+                "The selected test command `{}` does not collect the changed test file `{file}`.",
+                commands.join("` and `")
             ),
             "Move the test into a file that the command collects, such as the existing test file of that runner, or add a Check that runs it. Commit, then call done.",
         ));
@@ -817,7 +817,12 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     if let Some((_, head_tests)) = &head_run {
         let narrowed = crate::test_targets::for_changed_tests(ctx.top, &selected, head_tests);
         let narrowed_commands = narrowed.commands();
-        if narrowed_commands != commands {
+        let every_narrowed = narrowed_commands.len() == commands.len()
+            && narrowed_commands
+                .iter()
+                .zip(&commands)
+                .all(|(narrow, full)| narrow != full);
+        if every_narrowed {
             let mut passed = true;
             for (index, command) in narrowed_commands.iter().enumerate() {
                 let id = steps::command_id("head-precheck", index);
@@ -896,6 +901,7 @@ fn uncollected_tests(packs: &[manifest::Pack], commands: &[&str], tests: &[Strin
     let mut files: Vec<Vec<String>> = Vec::new();
     for command in commands {
         let words = command::words(command);
+        let mut found = false;
         for pack in packs {
             for form in &pack.test.runners.forms {
                 if form.files.is_empty()
@@ -907,15 +913,18 @@ fn uncollected_tests(packs: &[manifest::Pack], commands: &[&str], tests: &[Strin
                 {
                     continue;
                 }
+                found = true;
                 files.push(form.files.clone());
             }
         }
-    }
-    if files.is_empty() {
-        return Vec::new();
+        // A command whose runner form the pack does not know can collect anything.
+        if !found {
+            return Vec::new();
+        }
     }
     tests
         .iter()
+        .filter(|file| packs.iter().any(|pack| pack.is_test(file)))
         .filter(|file| {
             !files
                 .iter()

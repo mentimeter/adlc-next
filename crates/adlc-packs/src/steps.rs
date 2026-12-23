@@ -5991,7 +5991,9 @@ fn only_core_metadata_moved(
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().into())
     };
-    let parent_tree = git(&["rev-parse", "--verify", "HEAD^^{tree}"])?;
+    let Ok(parent_tree) = git(&["rev-parse", "--verify", "HEAD^^{tree}"]) else {
+        return Ok(false);
+    };
     if parent_tree != built {
         return Ok(false);
     }
@@ -5999,7 +6001,14 @@ fn only_core_metadata_moved(
     if !subject.starts_with("chore(adlc):") {
         return Ok(false);
     }
-    let changed = git(&["diff", "--name-only", built, head])?;
+    let changed = git(&[
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--name-only",
+        built,
+        head,
+    ])?;
     let allowed = [
         format!(".adlc/changes/{folder}/run-record.json"),
         format!(".adlc/changes/{folder}/premortem-cover.json"),

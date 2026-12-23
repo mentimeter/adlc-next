@@ -191,7 +191,7 @@ fn with_context<T>(
 }
 
 /// The subject of the commit that records reviewer answers.
-const ANSWERS_SUBJECT: &str = "chore(adlc): record review answers";
+pub(crate) const ANSWERS_SUBJECT: &str = "chore(adlc): record review answers";
 
 /// Commits the round-1 answer files that the core took from the pre-review, so `done` does
 /// not refuse them as uncommitted changes (contract §6, "`mutation`: pre-review"). It commits

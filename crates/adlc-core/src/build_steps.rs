@@ -36,7 +36,7 @@ macro_rules! done_checks_note {
 /// builder commits and calls done instead of running the whole check set itself.
 macro_rules! run_checks_here {
     () => {
-        "Commit the change, then call done. The core runs every Appendix check and the selected tests. Run a single check yourself only to diagnose a failure. "
+        "Commit the change, then call done. The core runs every check itself. "
     };
 }
 
@@ -255,7 +255,9 @@ pub(crate) fn builder_packet(
         }
         "static-checks" => STATIC_FIX_BRIEF,
         "mutation" => {
-            let mut dispatch = mutation_builder(ctx).expect("mutation has a builder");
+            let Some(mut dispatch) = mutation_builder(ctx) else {
+                return HAND_BACK.into();
+            };
             // Include the prefix in the template so the survivor excerpt's cut
             // still leaves the whole instruction within the packet word limit.
             dispatch.brief = if dispatch.input.is_some() {
