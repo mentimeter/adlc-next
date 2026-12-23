@@ -30,7 +30,8 @@ pub fn allows_run_data_exemption(repo: &Path, tree: &str) -> Result<bool, Error>
 }
 
 fn disables_run_data_exemption(repo: &Path, head: &str) -> Result<bool, Error> {
-    let tree = git::run(repo, &["ls-tree", "-r", "-z", "--full-tree", head], &[])?;
+    let list = ["ls-tree", "-r", "-z", "--full-tree", head];
+    let tree = crate::memo::reuse_object_output(repo, &list, || git::run(repo, &list, &[]))?;
     for entry in tree.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
         let tab = entry.iter().position(|b| *b == b'\t').ok_or_else(invalid)?;
         let header = std::str::from_utf8(&entry[..tab]).map_err(|_| invalid())?;
@@ -40,8 +41,12 @@ fn disables_run_data_exemption(repo: &Path, head: &str) -> Result<bool, Error> {
         }
         if fields[0] == "160000"
             || fields[0] == "120000"
-                && (adlc_link(&entry[tab + 1..])
-                    || adlc_link(&git::run(repo, &["cat-file", "blob", fields[2]], &[])?))
+                && (adlc_link(&entry[tab + 1..]) || {
+                    let read = ["cat-file", "blob", fields[2]];
+                    adlc_link(&crate::memo::reuse_object_output(repo, &read, || {
+                        git::run(repo, &read, &[])
+                    })?)
+                })
         {
             return Ok(true);
         }
@@ -57,6 +62,40 @@ fn invalid() -> Error {
 }
 
 fn raw(repo: &Path, base: &str, head: &str, exclusions: &[String]) -> Result<Entries, Error> {
+    if exclusions.is_empty() {
+        let mut read = crate::memo::TREE_DIFF.to_vec();
+        read.extend([base, head, "--"]);
+        let bytes = crate::memo::reuse_object_output(repo, &read, || {
+            raw_with(repo, base, head, exclusions)
+        })?;
+        return parse_entries(&bytes);
+    }
+    let bytes = raw_with(repo, base, head, exclusions)?;
+    parse_entries(&bytes)
+}
+
+fn parse_entries(bytes: &[u8]) -> Result<Entries, Error> {
+    let mut fields = bytes.split(|b| *b == 0);
+    let mut entries = BTreeMap::new();
+    while let Some(header) = fields.next() {
+        if header.is_empty() {
+            continue;
+        }
+        let path = fields
+            .next()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(invalid)?;
+        if !header.starts_with(b":")
+            || header.split(|b| *b == b' ').count() != 5
+            || entries.insert(path.to_vec(), header.to_vec()).is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(entries)
+}
+
+fn raw_with(repo: &Path, base: &str, head: &str, exclusions: &[String]) -> Result<Vec<u8>, Error> {
     // The safe reader defaults to literal pathspecs. Enable explicit magic only
     // for this builder's own top/exclude/literal pathspecs, never caller input.
     let mut args = vec![
@@ -76,25 +115,7 @@ fn raw(repo: &Path, base: &str, head: &str, exclusions: &[String]) -> Result<Ent
         "--",
     ];
     args.extend(exclusions.iter().map(String::as_str));
-    let bytes = git::run(repo, &args, &[])?;
-    let mut fields = bytes.split(|b| *b == 0);
-    let mut entries = BTreeMap::new();
-    while let Some(header) = fields.next() {
-        if header.is_empty() {
-            continue;
-        }
-        let path = fields
-            .next()
-            .filter(|p| !p.is_empty())
-            .ok_or_else(invalid)?;
-        if !header.starts_with(b":")
-            || header.split(|b| *b == b' ').count() != 5
-            || entries.insert(path.to_vec(), header.to_vec()).is_some()
-        {
-            return Err(invalid());
-        }
-    }
-    Ok(entries)
+    git::run(repo, &args, &[])
 }
 
 /// The entries of `git diff --raw -z --patch` at the start of `bytes`, and the bytes after

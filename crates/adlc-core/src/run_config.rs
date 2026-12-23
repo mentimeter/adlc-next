@@ -82,7 +82,11 @@ fn follow(repo: &Repo, dir: &Path, st: &RunState) -> Result<Option<String>, Refu
     let Some((tracking, _)) = crate::signals::default_branch(&repo.top, &base_ref)? else {
         return Ok(None);
     };
-    let Some(tip) = crate::rebase::commit_of(&repo.top, &tracking)? else {
+    let tip = match adlc_evidence::batched_rev(&repo.top, &format!("{tracking}^{{commit}}")) {
+        Some(tip) => Some(tip),
+        None => crate::rebase::commit_of(&repo.top, &tracking)?,
+    };
+    let Some(tip) = tip else {
         return Ok(None);
     };
     let current = adlc_packs::changes::config_base(dir)

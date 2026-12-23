@@ -133,6 +133,27 @@ pub(crate) fn forget() {
     LISTINGS.with_borrow_mut(HashMap::clear);
 }
 
+/// Sets `reference` to `oid` in the kept listing after a confirmed update by this thread.
+/// The kept single-ref answers drop, because a peeled or symbolic name, or a ref that
+/// another process moves before the next read, must be read fresh. A kept listing of another
+/// path drops too: the path can name the same repository.
+pub(crate) fn updated(repo: &Path, reference: &str, oid: &str) {
+    KEPT.with_borrow_mut(HashMap::clear);
+    LISTINGS.with_borrow_mut(|listings| {
+        listings.retain(|(entry_repo, names), answers| {
+            if entry_repo != repo {
+                return false;
+            }
+            for (name, answer) in names.iter().zip(answers.iter_mut()) {
+                if name == reference {
+                    *answer = Some(oid.to_string());
+                }
+            }
+            true
+        });
+    });
+}
+
 /// Marks a git command that this thread runs. When `command` can change refs, every kept
 /// ref answer drops now and again when the returned guard drops, after the command ends.
 /// Every runner of git in the core calls this, so a ref answer never outlives a change that
@@ -362,6 +383,24 @@ fn batchable(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_confirmed_update_keeps_the_listing_and_sets_the_updated_ref() {
+        let repo = crate::git::fixtures::Repo::new();
+        let head = repo.head();
+        crate::reuse_object_reads(|| {
+            let names = vec!["refs/adlc/a".to_string(), "refs/adlc/b".to_string()];
+            let list = || -> Result<Vec<Option<String>>, ()> { Ok(vec![Some(head.clone()), None]) };
+            assert_eq!(
+                reuse_listing(&repo.0, &names, list).unwrap(),
+                [Some(head.clone()), None]
+            );
+            updated(&repo.0, "refs/adlc/b", &head);
+            let kept: Vec<Option<String>> =
+                reuse_listing(&repo.0, &names, || Err::<Vec<Option<String>>, ()>(())).unwrap();
+            assert_eq!(kept, [Some(head.clone()), Some(head.clone())]);
+        });
+    }
 
     #[test]
     fn only_known_read_forms_keep_ref_answers() {

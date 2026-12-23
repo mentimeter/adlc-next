@@ -1401,7 +1401,7 @@ pub fn untracked(repo: &Path) -> Result<Vec<String>, Error> {
 
 /// A command-line exclude that lists every ignore file that `.gitignore` rules hide. Command-line
 /// rules come before the `.gitignore` files, and git matches the name in any case here.
-const KEEP_IGNORE_FILES: &str = "--exclude=!.[gG][iI][tT][iI][gG][nN][oO][rR][eE]";
+pub const KEEP_IGNORE_FILES: &str = "--exclude=!.[gG][iI][tT][iI][gG][nN][oO][rR][eE]";
 
 /// Whether `path` is inside a folder named `.gitignore`, in any case.
 fn in_ignore_named_folder(path: &str) -> bool {
@@ -1422,6 +1422,13 @@ impl GitReader {
     /// paths with each hidden folder as one entry.
     pub fn untracked(&self) -> Result<Vec<String>, Error> {
         let one = self.untracked_listing(Some(KEEP_IGNORE_FILES))?;
+        self.untracked_after_one(one)
+    }
+
+    /// Completes the untracked paths from `one`, the listing with [`KEEP_IGNORE_FILES`]. When
+    /// that listing has a path inside a folder named `.gitignore`, two more listings read the
+    /// visible and hidden paths as [`Self::untracked`] describes.
+    pub fn untracked_after_one(&self, one: Vec<String>) -> Result<Vec<String>, Error> {
         if !one.iter().any(|path| in_ignore_named_folder(path)) {
             return Ok(one);
         }

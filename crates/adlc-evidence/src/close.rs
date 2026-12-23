@@ -115,7 +115,7 @@ pub fn close_run_with_packs(
         req.namespace,
         &publisher,
     ) {
-        Ok(outcome) => issued(
+        Ok((outcome, _)) => issued(
             true,
             &match (req.branch, outcome) {
                 (Some(branch), evidence::ClosingBranch::Certified) => {

@@ -92,6 +92,27 @@ impl Writer {
             true,
             None,
         )?;
+        // The publisher's config scan holds the write keys and values when `GIT_CONFIG` does
+        // not point at another file. A write ignores the `command` scope from
+        // `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_COUNT`, as its own config read does.
+        let reusable = std::env::var_os("GIT_CONFIG").is_none();
+        if reusable {
+            let scan = crate::memo::config_scan(repo, || read_config(repo, &trusted)).map_err(
+                |error| match error
+                    .message
+                    .strip_prefix("Cannot read publication settings: ")
+                {
+                    Some(why) => write_error(why.trim_end_matches('.')),
+                    None => error,
+                },
+            )?;
+            return Ok(Self {
+                repo: repo.to_path_buf(),
+                trusted,
+                config: scan.write_config.clone(),
+                clone_program: scan.clone_program.clone(),
+            });
+        }
         let mut command = base_read_command(repo, &trusted);
         command
             .env_remove("GIT_CONFIG_GLOBAL")
@@ -403,7 +424,54 @@ thread_local! {
     static PUBLICATION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn publication_keys(repo: &Path, trusted: &TrustedProgram) -> Result<Vec<String>, Error> {
+/// The config of one read phase, from one `git config --list` read: the keys that
+/// publication checks, the identity and signing settings of local evidence writes, and the
+/// write refusal for a clone-local signing program.
+pub(crate) struct ConfigScan {
+    pub(crate) keys: Vec<String>,
+    pub(crate) write_config: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    pub(crate) clone_program: Option<(String, bool)>,
+    pub(crate) publication_error: Option<(String, String)>,
+    /// The `remote.<name>.url` and `remote.<name>.pushurl` entries, or `None` when an
+    /// `insteadOf` rule or a value that is not UTF-8 makes them no answer for `get-url`.
+    pub(crate) remote_urls: Option<Vec<(String, String)>>,
+}
+
+fn write_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "user.name"
+            | "user.email"
+            | "user.signingkey"
+            | "user.useconfigonly"
+            | "author.name"
+            | "author.email"
+            | "committer.name"
+            | "committer.email"
+            | "gpg.format"
+            | "gpg.program"
+            | "gpg.ssh.defaultkeycommand"
+    ) {
+        return true;
+    }
+    if let Some(subject) = lower
+        .strip_prefix("gpg.")
+        .and_then(|rest| rest.strip_suffix(".program"))
+        && !subject.is_empty()
+        && !subject.contains('.')
+    {
+        return true;
+    }
+    lower.starts_with("hook.")
+        && lower.matches('.').count() >= 2
+        && (lower.ends_with(".command") || lower.ends_with(".event"))
+}
+
+/// Reads the person's config scopes once for one read phase. The `command` scope of
+/// `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS` is in the scan for publication, but not in
+/// the write config, because a local write clears the environment.
+fn read_config(repo: &Path, trusted: &TrustedProgram) -> Result<ConfigScan, Error> {
     #[cfg(test)]
     PUBLICATION_SCANS.set(PUBLICATION_SCANS.get() + 1);
     let output = crate::git_output(
@@ -413,7 +481,6 @@ fn publication_keys(repo: &Path, trusted: &TrustedProgram) -> Result<Vec<String>
             "--list",
             "--show-scope",
             "--null",
-            "--name-only",
         ]),
         &[],
     )
@@ -432,52 +499,116 @@ fn publication_keys(repo: &Path, trusted: &TrustedProgram) -> Result<Vec<String>
             "Repair the git configuration, then retry publication.",
         ));
     }
-    let mut keys = Vec::new();
+    let mut scan = ConfigScan {
+        keys: Vec::new(),
+        write_config: Vec::new(),
+        clone_program: None,
+        publication_error: None,
+        remote_urls: Some(Vec::new()),
+    };
+    let mut hooks: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
     let fields: Vec<_> = output.stdout.split(|b| *b == 0).collect();
     for pair in fields.chunks_exact(2) {
-        if pair[1].starts_with(b"hook.") && std::str::from_utf8(pair[1]).is_err() {
-            return Err(Error::new(
-                "Cannot pin a non-UTF-8 publication hook key.",
-                "Rename or remove the hook key using UTF-8, then retry publication.",
-            ));
+        let (key_bytes, value) = match pair[1].iter().position(|b| *b == b'\n') {
+            Some(newline) => (&pair[1][..newline], Some(&pair[1][newline + 1..])),
+            None => (pair[1], None),
+        };
+        if key_bytes.starts_with(b"hook.") && std::str::from_utf8(key_bytes).is_err() {
+            scan.publication_error.get_or_insert_with(|| {
+                (
+                    "Cannot pin a non-UTF-8 publication hook key.".into(),
+                    "Rename or remove the hook key using UTF-8, then retry publication.".into(),
+                )
+            });
         }
-        let key = String::from_utf8_lossy(pair[1]).into_owned();
+        let key = String::from_utf8_lossy(key_bytes).into_owned();
+        let is_write = write_key(&key);
+        let lower = key.to_ascii_lowercase();
+        if lower.ends_with(".insteadof") || lower.ends_with(".pushinsteadof") {
+            scan.remote_urls = None;
+        } else if scan.remote_urls.is_some()
+            && lower.starts_with("remote.")
+            && (lower.ends_with(".url") || lower.ends_with(".pushurl"))
+        {
+            let url = match (std::str::from_utf8(key_bytes), value) {
+                (Ok(_), Some(bytes)) => std::str::from_utf8(bytes).ok().filter(|url| {
+                    !url.is_empty() && url.trim() == *url && !url.contains(['\n', '\r'])
+                }),
+                _ => None,
+            };
+            match url {
+                Some(url) => scan
+                    .remote_urls
+                    .as_mut()
+                    .expect("a kept URL list")
+                    .push((key.clone(), url.to_string())),
+                None => scan.remote_urls = None,
+            }
+        }
         let section = key.split('.').next().unwrap_or("").to_ascii_lowercase();
-        let name = key.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let name_part = key.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         let program = match section.as_str() {
-            "credential" => name == "helper",
+            "credential" => name_part == "helper",
             "core" => {
                 !key[5..].contains('.')
-                    && matches!(name.as_str(), "sshcommand" | "gitproxy" | "askpass")
+                    && matches!(name_part.as_str(), "sshcommand" | "gitproxy" | "askpass")
             }
             "remote" => {
                 key.matches('.').count() >= 2
-                    && matches!(name.as_str(), "uploadpack" | "receivepack" | "vcs")
+                    && matches!(name_part.as_str(), "uploadpack" | "receivepack" | "vcs")
             }
             _ => false,
         };
         let transport = (section == "http"
             && matches!(
-                name.as_str(),
+                name_part.as_str(),
                 "sslverify" | "sslcainfo" | "sslcapath" | "proxy" | "curloptresolve"
             ))
-            || (section == "remote" && key.matches('.').count() >= 2 && name == "proxy");
+            || (section == "remote" && key.matches('.').count() >= 2 && name_part == "proxy");
         if (program || transport) && matches!(pair[0], b"local" | b"worktree") {
             let reason = if transport {
                 "changes TLS or proxy handling for your credentials"
             } else {
                 "runs a program"
             };
-            return Err(Error::new(
-                format!("Cannot publish: this clone's git config sets {key}, which {reason}."),
-                format!(
-                    "Move {key} to your global git config (git config --global, optionally under [includeIf \"gitdir:<clone>/\"]) or remove it with `git config --local --unset-all {key}`, then retry."
-                ),
-            ));
+            scan.publication_error.get_or_insert_with(|| {
+                (
+                    format!("Cannot publish: this clone's git config sets {key}, which {reason}."),
+                    format!(
+                        "Move {key} to your global git config (git config --global, optionally under [includeIf \"gitdir:<clone>/\"]) or remove it with `git config --local --unset-all {key}`, then retry."
+                    ),
+                )
+            });
         }
-        keys.push(key);
+        scan.keys.push(key);
+        // A local write clears the environment: command-line config is not its config.
+        if pair[0] == b"command" {
+            continue;
+        }
+        if scan.clone_program.is_none() {
+            scan.clone_program = clone_signing_program(pair[0], key_bytes, value);
+        }
+        if !is_write {
+            continue;
+        }
+        if key_bytes.starts_with(b"hook.") {
+            if let Some(dot) = key_bytes.iter().rposition(|b| *b == b'.') {
+                let mut pin = key_bytes[..dot].to_vec();
+                pin.extend_from_slice(b".enabled");
+                hooks.insert(pin);
+            }
+            continue;
+        }
+        let Some(value) = value else {
+            continue;
+        };
+        scan.write_config
+            .push((os_string(key_bytes)?, os_string(value)?));
     }
-    Ok(keys)
+    for pin in hooks {
+        scan.write_config.push((os_string(&pin)?, "false".into()));
+    }
+    Ok(scan)
 }
 
 /// Refuse clone-local program settings before any publication operation.
@@ -507,11 +638,58 @@ pub fn git_checkout_command(repo: &Path) -> Result<Command, Error> {
     Ok(command)
 }
 
+/// The `git remote get-url` answer from the scan's URL entries. `None` when the arguments
+/// need git's own handling, when the remote has no such URL, or when one URL is asked for
+/// and the remote holds several.
+fn configured_url(urls: &[(String, String)], args: &[&str]) -> Option<String> {
+    let [first, second, rest @ ..] = args else {
+        return None;
+    };
+    if *first != "remote" || *second != "get-url" {
+        return None;
+    }
+    let (mut push, mut all, mut name) = (false, false, None);
+    for arg in rest {
+        match *arg {
+            "--push" if !push => push = true,
+            "--all" if !all => all = true,
+            arg if name.is_none() && !arg.starts_with('-') => name = Some(arg),
+            _ => return None,
+        }
+    }
+    let name = name?;
+    let list = |key: String| -> Vec<String> {
+        urls.iter()
+            .filter(|(entry, _)| *entry == key)
+            .map(|(_, url)| url.clone())
+            .collect()
+    };
+    let mut found = if push {
+        let push_urls = list(format!("remote.{name}.pushurl"));
+        if push_urls.is_empty() {
+            list(format!("remote.{name}.url"))
+        } else {
+            push_urls
+        }
+    } else {
+        list(format!("remote.{name}.url"))
+    };
+    if found.is_empty() || !all && found.len() != 1 {
+        return None;
+    }
+    if all {
+        Some(found.join("\n"))
+    } else {
+        found.pop()
+    }
+}
+
 pub(crate) struct Publisher {
     repo: PathBuf,
     trusted: TrustedProgram,
     default_ssh: bool,
     hooks: std::collections::BTreeSet<String>,
+    remote_urls: Option<Vec<(String, String)>>,
     /// The answers of `git remote get-url`, for each argument list. A publisher is a config
     /// snapshot for one read phase ([`crate::memo::publisher`]), and the core writes no
     /// remote config, so the URLs stay true while the publisher lives.
@@ -535,9 +713,13 @@ impl Publisher {
             true,
             None,
         )?;
-        let keys = publication_keys(repo, &trusted)?;
+        let scan = crate::memo::config_scan(repo, || read_config(repo, &trusted))?;
+        if let Some((message, next)) = &scan.publication_error {
+            return Err(Error::new(message.clone(), next.clone()));
+        }
+        let keys = &scan.keys;
         let mut hooks = std::collections::BTreeSet::new();
-        for key in &keys {
+        for key in keys {
             if let Some(pin) = hook_pin(key)? {
                 hooks.insert(pin);
             }
@@ -552,6 +734,7 @@ impl Publisher {
             trusted,
             default_ssh,
             hooks,
+            remote_urls: scan.remote_urls.clone(),
             urls: Default::default(),
             destination_hooks: Default::default(),
         })
@@ -670,6 +853,14 @@ impl Publisher {
         if let Some(kept) = self.urls.borrow().get(&key) {
             return Ok(kept.clone());
         }
+        if let Some(url) = self
+            .remote_urls
+            .as_deref()
+            .and_then(|urls| configured_url(urls, args))
+        {
+            self.urls.borrow_mut().insert(key, url.clone());
+            return Ok(url);
+        }
         let text = self.run_text(args)?;
         self.urls.borrow_mut().insert(key, text.clone());
         Ok(text)
@@ -772,6 +963,45 @@ mod bundled_tests {
             assert_eq!(publisher.text(&urls).unwrap(), first_url, "new request");
             assert_eq!(pack(&publisher), kept_pack, "new request");
         });
+    }
+
+    #[test]
+    fn a_remote_url_comes_from_the_shared_config_scan() {
+        let urls: Vec<(String, String)> = [
+            ("remote.origin.url", "https://example.invalid/fetch.git"),
+            ("remote.origin.pushurl", "https://example.invalid/one.git"),
+            ("remote.origin.pushurl", "https://example.invalid/two.git"),
+        ]
+        .into_iter()
+        .map(|(key, url)| (key.to_string(), url.to_string()))
+        .collect();
+        assert_eq!(
+            configured_url(&urls, &["remote", "get-url", "origin"]).as_deref(),
+            Some("https://example.invalid/fetch.git")
+        );
+        assert_eq!(
+            configured_url(&urls, &["remote", "get-url", "--push", "--all", "origin"]).as_deref(),
+            Some("https://example.invalid/one.git\nhttps://example.invalid/two.git")
+        );
+        // Two push URLs without `--all`, an unknown remote and a single URL among several
+        // need git's own answer.
+        assert_eq!(
+            configured_url(&urls, &["remote", "get-url", "--push", "origin"]),
+            None
+        );
+        assert_eq!(
+            configured_url(&urls, &["remote", "get-url", "missing"]),
+            None
+        );
+        let two = [
+            ("remote.origin.url".to_string(), "one".to_string()),
+            ("remote.origin.url".to_string(), "two".to_string()),
+        ];
+        assert_eq!(configured_url(&two, &["remote", "get-url", "origin"]), None);
+        assert_eq!(
+            configured_url(&two, &["remote", "get-url", "--all", "origin"]).as_deref(),
+            Some("one\ntwo")
+        );
     }
 
     #[test]

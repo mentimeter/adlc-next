@@ -18740,7 +18740,9 @@ One process for the ref reads between check boundaries:
   too.
 - A ref change by the request's thread ends the read phase for the kept answers, but the process stays open. This
   holds for a git command that can change refs and for an update through the request's ref writer (see "Trusted git
-  for evidence writes"). The next read through the process sees the change.
+  for evidence writes"). The next read through the process sees the change. A confirmed update through the ref writer
+  keeps the kept listing and sets the updated ref's entry to its new id, because only that ref changed. The kept
+  single-ref answers drop, so a peeled or symbolic name and a ref that another process moved read fresh.
 - The process answers a name with an object id. It answers a peeled name, such as `HEAD^{commit}` or `<ref>^{tree}`,
   also when the name names nothing: git must read the object to peel it, so `rev-parse --verify` fails too. With
   `--quiet` or `-q` that is exit code 1 and no output; without them, git runs and gives its own error. For any other
@@ -18784,6 +18786,9 @@ phases. The helpers are in [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
   - the raw diff of two trees or commits, as `git diff --raw --no-abbrev -z --no-renames` prints it for changes of
     content and mode. Git prints a change of type, such as a file that becomes a link;
   - the blobs that `reuse_blob_bytes` reads by full id.
+- The run-data check lists a tree and reads its raw tree diffs through the batch when they name full ids.
+- The merge check and the merge-base read walk first parents through the batch when the history is linear. A merge, a
+  root, a missing object or a walk over 256 commits runs git as before.
 - The batch answers in the top folder of a checkout and in a bare git folder, such as the gate's view. A bare folder
   reads the objects of its alternates too. Git prints the same full paths in both. In a folder below the top of a
   checkout, git prints paths relative to that folder, so git runs there.
@@ -24301,10 +24306,11 @@ What counts as a change:
   delete the file or its folder.
 - The core matches ignore file names case-insensitively. An untracked ignore file under any case is a change.
 - The core does not read ignore files inside ignored directories.
-- One `git ls-files --others` lists the untracked changes and the untracked ignore files
-  ([`untracked`](../crates/adlc-evidence/src/git.rs)). A command-line rule keeps each ignore file in the listing.
-  When a listed path is inside a folder named `.gitignore`, the core lists the two kinds apart instead, so such a
-  folder that git ignores stays hidden.
+- One `git ls-files -s -v --others` lists the index entries and the untracked changes together in the clean check
+  ([`collect`](../crates/adlc-core/src/statements.rs)). An untracked record starts with `? ` and then its path. A
+  command-line rule keeps each ignore file in the listing, and it never hides a tracked entry. When a listed path is
+  inside a folder named `.gitignore`, the core lists the two kinds apart instead, so such a folder that git ignores
+  stays hidden ([`untracked`](../crates/adlc-evidence/src/git.rs)).
 - Submodule changes count, whatever the configured ignore settings.
 
 The core tests exercise this working-tree rule. The statement vectors check the stored bytes without a repository.
@@ -24977,8 +24983,10 @@ Rules:
   using one kind of push URL before retrying.
 - Inside a request, the publication settings are a snapshot for one read phase ("Ref reads within a request"). The
   remote URLs (`git remote get-url`) and the hook keys of each local destination follow the same rule. In one read
-  phase, the core reads each of them once, in [`program.rs`](../crates/adlc-evidence/src/program.rs). The core writes
-  no remote config.
+  phase, the core reads each of them once, in [`program.rs`](../crates/adlc-evidence/src/program.rs). When the config
+  scan holds the remote's `url` or `pushurl` entries and no `insteadOf` or `pushInsteadOf` rule, `get-url` answers
+  from it with no git process. The core writes no remote config. A confirmed push reads the local evidence refs that
+  publication already listed, because a push changes no local ref.
 
 #### Trusted git for evidence writes
 
@@ -24991,7 +24999,10 @@ disables config-defined hooks (`hook.<name>`) from every config scope. It clears
 identity and signing need, such as `HOME`, `GNUPGHOME`, `SSH_AUTH_SOCK` and the `GIT_AUTHOR_*` and `GIT_COMMITTER_*`
 identity.
 
-Before each write, trusted git reads these keys from every config scope, including included files:
+Before each write, trusted git reads these keys from every config scope, including included files. Inside one read
+phase, this read is the same `git config --list` scan that publication reads for its settings, unless `GIT_CONFIG`
+names another config file; then the write reads its own keys. The write ignores the `command` scope of
+`GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT`, because it clears the environment. A check boundary reads again.
 
 - `user.name`, `user.email`, `user.signingKey` and `user.useConfigOnly`.
 - `author.name`, `author.email`, `committer.name` and `committer.email`.

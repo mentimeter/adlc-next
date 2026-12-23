@@ -12,8 +12,12 @@ fn failure(error: adlc_evidence::Error) -> Refusal {
 }
 
 pub(crate) fn publish(repo: &Repo, st: &mut RunState) -> Result<(), Refusal> {
-    adlc_evidence::publish_to(&repo.top, &st.run, st.publication).map_err(failure)?;
-    remember(repo, st)
+    // A push to evidence refs changes no local ref: keep the snapshot that publication read.
+    let local = adlc_evidence::publish_to(&repo.top, &st.run, st.publication).map_err(failure)?;
+    if has_origin(repo)? {
+        st.published_refs = local;
+    }
+    Ok(())
 }
 
 /// The config key that turns the branch mirror off.

@@ -14,6 +14,12 @@ pub(crate) fn check(top: &Path, dir: &Path, retroactive: bool) -> Result<(), Ref
     let Some(since) = since(dir)? else {
         return Ok(());
     };
+    if adlc_evidence::batched_rev(top, "HEAD")
+        .and_then(|head| adlc_evidence::linear_ancestry(top, &head, &since, 256))
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
     let merges = crate::retroactive::local::read(
         top,
         &[
