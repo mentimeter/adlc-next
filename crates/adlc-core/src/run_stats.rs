@@ -832,6 +832,17 @@ pub(crate) fn duration_line(stats: &Value) -> Option<String> {
 /// `stats` is the record's `stats` value. Its `slowSettings` are the settings that added work to
 /// the run.
 pub fn block(stats: &Value) -> String {
+    block_linked(stats, &|_| None, None)
+}
+
+/// [`block`], with each file that a reason of "Added after approval" names linked when `link`
+/// gives the address of the file at the certified commit. `note` is a line that shows right below
+/// the duration line, such as the note about a busy machine.
+pub(crate) fn block_linked(
+    stats: &Value,
+    link: &dyn Fn(&str) -> Option<String>,
+    note: Option<&str>,
+) -> String {
     let mut rows: BTreeMap<u64, Row> = BTreeMap::new();
     let mut total = Row::default();
     for step in stats["steps"].as_array().into_iter().flatten() {
@@ -849,11 +860,15 @@ pub fn block(stats: &Value) -> String {
         total.add(step);
     }
     let Some(line) = duration_line(stats).filter(|_| !rows.is_empty()) else {
-        return added_html(stats);
+        return added_html(stats, link);
     };
     let mut text = format!(
-        "<section><h2>⏱️ Run time</h2><p>{}</p><div class=\"table\"><table><thead><tr><th>Phase</th><th class=\"num\">Wall</th><th class=\"num\">Waiting for you</th><th class=\"num\">Core</th><th>Model</th></tr></thead><tbody>",
-        escape(&line)
+        "<section><h2>⏱️ Run time</h2><p>{}</p>{}<div class=\"table\"><table><thead><tr><th>Phase</th><th class=\"num\">Wall</th><th class=\"num\">Waiting for you</th><th class=\"num\">Core</th><th>Model</th></tr></thead><tbody>",
+        escape(&line),
+        note.map_or_else(String::new, |note| format!(
+            "<p class=\"note\">{}</p>",
+            escape(note)
+        ))
     );
     for (phase, row) in &rows {
         let label = u8::try_from(*phase)
@@ -922,13 +937,13 @@ pub fn block(stats: &Value) -> String {
     }
     text.push_str("</section>");
     text.push_str(&review_html(stats));
-    text.push_str(&added_html(stats));
+    text.push_str(&added_html(stats, link));
     text
 }
 
 /// The "Added after approval" section: one line for each signal that the run raised after
 /// the plan approval, with its id and its short reason. Empty when the run added none.
-fn added_html(stats: &Value) -> String {
+fn added_html(stats: &Value, link: &dyn Fn(&str) -> Option<String>) -> String {
     let items: String = added_lines(stats)
         .iter()
         .map(|(signal, reason)| {
@@ -938,7 +953,7 @@ fn added_html(stats: &Value) -> String {
                 format!(
                     "<li><code>{}</code>: {}</li>",
                     escape(signal),
-                    escape(reason)
+                    linked_reason(reason, link)
                 )
             }
         })
@@ -949,6 +964,21 @@ fn added_html(stats: &Value) -> String {
     format!(
         "<section><h2>➕ Added after approval</h2><p class=\"muted\">The plan approval carries over. These signals only added their steps.</p><ul>{items}</ul></section>"
     )
+}
+
+/// `reason` as HTML. When the reason names files, `a.rs, b.rs, 2 more`, each file that `link`
+/// finds is a link to the file at the certified commit. Any other part stays text.
+fn linked_reason(reason: &str, link: &dyn Fn(&str) -> Option<String>) -> String {
+    reason
+        .split(", ")
+        .map(
+            |part| match link(part).filter(|url| url.starts_with("https://")) {
+                Some(url) => format!("<a href=\"{}\">{}</a>", escape(&url), escape(part)),
+                None => escape(part),
+            },
+        )
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A count of a stats part, or 0 when it is left out.
@@ -1037,6 +1067,22 @@ fn review_html(stats: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_of_an_added_signal_links_to_its_page() {
+        let stats = json!({"addedAfterApproval": [
+            {"signal": "trust-root-change", "reason": ".github/a.yml, gone.rs, 2 more"},
+        ]});
+        let link =
+            |path: &str| (path == ".github/a.yml").then(|| "https://example.test/a".to_owned());
+        let html = block_linked(&stats, &link, None);
+        assert!(
+            html.contains(
+                "<code>trust-root-change</code>: <a href=\"https://example.test/a\">.github/a.yml</a>, gone.rs, 2 more"
+            ),
+            "{html}"
+        );
+    }
 
     #[test]
     fn durations_and_counts_read_short() {

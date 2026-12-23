@@ -23,6 +23,7 @@ pub(crate) mod issue_comment;
 pub(crate) mod measure_report;
 mod planning_host;
 pub mod release;
+pub(crate) mod report_markdown;
 pub(crate) mod run_report;
 pub(crate) mod screenshots;
 mod team_host;
@@ -2289,7 +2290,7 @@ mod tests {
 
     #[test]
     fn the_run_report_is_published_once_per_head_and_a_refusal_never_blocks() {
-        const PUT: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-run-report";
+        const PUT: &str = "PUT /repos/example/project/pulls/7/artifacts/ADLC%20run%20report";
         const PULL: &str = "GET /repos/example/project/pulls/7";
         const EDIT: &str = "PATCH /repos/example/project/pulls/7";
         // The report goes out at every level, so each row publishes it. The level decides only
@@ -2377,7 +2378,7 @@ mod tests {
                 );
             }
             pull.server
-                .respond_path(PUT, status, json!({"number": 3, "name": "adlc-run-report"}));
+                .respond_path(PUT, status, json!({"number": 3, "name": "ADLC run report"}));
             // A refused edit of the description never blocks the step either.
             pull.server
                 .respond_path(PULL, 200, json!({"body": "Synthetic lead.\n"}));
@@ -2452,7 +2453,7 @@ mod tests {
                     record["command"]
                         .as_str()
                         .unwrap()
-                        .starts_with("gh pr-artifact publish https://github.com/example/project/pull/7 --name adlc-run-report"),
+                        .starts_with("gh pr-artifact publish https://github.com/example/project/pull/7 --name 'ADLC run report'"),
                     "{name}: {record}"
                 );
             }
@@ -2554,7 +2555,7 @@ mod tests {
             let server = host_fixture::Server::new();
             let dir = crate::testutil::temp_repo("artifact-link");
             server.respond_path(
-                &PUT.replace(run_report::NAME, tour::NAME),
+                &PUT.replace("ADLC%20run%20report", "Visual%20code%20tour"),
                 201,
                 json!({"number": 3}),
             );
@@ -2589,8 +2590,8 @@ mod tests {
     #[test]
     fn each_level_publishes_only_the_artifacts_that_add_something() {
         use ArtifactsLevel::{Complex, Every, Most};
-        const REPORT: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-run-report";
-        const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-code-tour";
+        const REPORT: &str = "PUT /repos/example/project/pulls/7/artifacts/ADLC%20run%20report";
+        const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/Visual%20code%20tour";
         const INTENT: &str = "Synthetic intent that the report never copies.";
         type Files = &'static [(&'static str, &'static str)];
         // (name, base files, changed files, planned scope)
@@ -2765,7 +2766,7 @@ mod tests {
 
     #[test]
     fn a_checked_tour_is_kept_by_tree_and_published_with_the_pull_request() {
-        const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-code-tour";
+        const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/Visual%20code%20tour";
         let graph = |path: &str| {
             json!({"schema": tour::SCHEMA, "summary": "Config only.",
                 "modules": [{"id": "config", "label": "Config", "paths": [path], "change": "modified"}],
@@ -2813,7 +2814,7 @@ mod tests {
             .iter()
             .map(|r| r["name"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(names, ["adlc-run-report", "adlc-code-tour"]);
+        assert_eq!(names, ["ADLC run report", "Visual code tour"]);
         let body = pull
             .server
             .bodies

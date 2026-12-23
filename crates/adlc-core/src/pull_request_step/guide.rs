@@ -502,7 +502,7 @@ pub(crate) fn write(
 }
 
 /// The line of the ADLC block that says the machine was busy during the run.
-pub(crate) const HEAVY_LOAD_LINE: &str = "⚠️ Your machine was under heavy load during this run.";
+pub(crate) const HEAVY_LOAD_LINE: &str = "- ⚠️ The machine was under heavy load during this run.";
 
 /// The ADLC block, the last part of the footer (contract §6, "`pull-request`: the ADLC
 /// block"): its heading, then the `incomplete` lines of checks that did not pass, the
@@ -526,7 +526,7 @@ fn adlc_block(
         .chain([
             Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
             size.map(|size| format!("- 🏁 **Run**: {size}")),
-            duration,
+            duration.map(|line| format!("- {line}")),
             heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
             stats
                 .and_then(super::version_line::VersionLine::read)
@@ -870,7 +870,7 @@ mod tests {
                 Some(&added),
                 true,
                 format!(
-                    "⏱️ Duration: 1m 00s machine + 0s waiting for you = 1m 00s total\n\n{note}\n"
+                    "- ⏱️ Duration: 1m 00s machine + 0s waiting for you = 1m 00s total\n\n{note}\n"
                 ),
             ),
             (
@@ -878,14 +878,14 @@ mod tests {
                 Some(&stats),
                 true,
                 format!(
-                    "⏱️ Duration: 1m 00s machine + 0s waiting for you = 1m 00s total\n\n{note}\n"
+                    "- ⏱️ Duration: 1m 00s machine + 0s waiting for you = 1m 00s total\n\n{note}\n"
                 ),
             ),
             (
                 "a quiet machine",
                 Some(&stats),
                 false,
-                "⏱️ Duration: 1m 00s machine + 0s waiting for you = 1m 00s total\n".to_owned(),
+                "- ⏱️ Duration: 1m 00s machine + 0s waiting for you = 1m 00s total\n".to_owned(),
             ),
             (
                 "a busy machine and no step",

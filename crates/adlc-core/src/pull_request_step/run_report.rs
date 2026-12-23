@@ -1,4 +1,4 @@
-//! The `adlc-run-report` pull request artifact (contract §6, "`pull-request`: artifacts").
+//! The `ADLC run report` pull request artifact (contract §6, "`pull-request`: artifacts").
 //!
 //! The core renders one self-contained HTML page from run data only: the ticket at a commit,
 //! the diff from the run base, its certificate chain and its review and mutation records. It
@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 /// The artifact name.
-pub(crate) const NAME: &str = "adlc-run-report";
+pub(crate) const NAME: &str = "ADLC run report";
 /// The most files that the page lists. It counts the rest.
 pub(crate) const MAX_FILES: usize = 300;
 
@@ -29,9 +29,6 @@ const TOOL_OWNED: &str = "These folders did not count as the run's changes, beca
 /// The data of one page.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Report {
-    pub run: String,
-    /// The run's readable handle, such as `ABC-12`. The page title starts with it.
-    pub handle: Option<String>,
     pub title: String,
     /// The commit that the page describes.
     pub commit: String,
@@ -210,7 +207,7 @@ pub(crate) fn keep_settings_that_added_work(stats: &mut Value, tour: bool) {
 
 /// The note on the page when the machine was under heavy load during the run.
 pub(crate) const HEAVY_LOAD: &str =
-    "⚠️ Your machine was under heavy load during this run. Timings may be slower than usual.";
+    "⚠️ The machine was under heavy load during this run. Timings may be slower than usual.";
 
 /// Whether `path` is planned: the run's own folder, or a file that a `scope` entry names. An
 /// entry is a path, a folder or a glob; `.` names the whole repository.
@@ -366,8 +363,6 @@ impl Report {
             .and_then(|bytes| String::from_utf8(bytes).ok())
         };
         let mut report = Self {
-            run: run.into(),
-            handle: crate::state::readable_handle_in_dir(dir, run),
             commit: commit.into(),
             size: current_size(dir),
             level_rule: current_rule(dir).map(|rule| rule.glob),
@@ -490,6 +485,7 @@ impl Report {
             };
             report.steps.push((statement.predicate.step, result.into()));
         }
+        report.heavy_load = crate::run_stats::heavy_load(dir);
         report.mutation_notice = super::guide::check_caveats(top, dir, run)
             .into_iter()
             .find(|line| line.starts_with(NOTHING_TO_TEST));
@@ -521,10 +517,15 @@ impl Report {
             report.version = super::version_line::VersionLine::read(&stats);
             let tour = super::tour::render_for(top, dir, commit).is_some();
             keep_settings_that_added_work(&mut stats, tour);
-            report.stats = crate::run_stats::block(&stats);
+            // A file that a signal after the approval names links to its page at the commit.
+            let note = report.heavy_load.then_some(HEAVY_LOAD);
+            report.stats = crate::run_stats::block_linked(
+                &stats,
+                &|path| certified.and_then(|commit| super::view_url(top, commit, path)),
+                note,
+            );
         }
         report.mutants = crate::mutation_explanations::list(dir);
-        report.heavy_load = crate::run_stats::heavy_load(dir);
         report.tool_owned = crate::tool_ignore::recorded(dir);
         report
     }
@@ -541,9 +542,12 @@ impl Report {
                 number(unplanned as u64)
             ));
         }
+        // A step that the owner or a setting turned off is a choice, not an exception. A step
+        // with several statements, such as `mutation`, names each result once.
         for (step, result) in &self.steps {
-            if !result.starts_with("pass") {
-                out.push(format!("Step `{step}`: {result}."));
+            let line = format!("Step `{step}`: {result}.");
+            if !result.starts_with("pass") && result != "off" && !out.contains(&line) {
+                out.push(line);
             }
         }
         for (key, what) in [("notFixed", "not fixed"), ("disputed", "disputed")] {
@@ -583,10 +587,6 @@ impl Report {
         } else {
             self.title.clone()
         };
-        let title = match &self.handle {
-            Some(handle) => format!("{handle} · {title}"),
-            None => title,
-        };
         let _ = write!(
             out,
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>{STYLE}</style></head><body><main>",
@@ -594,9 +594,8 @@ impl Report {
         );
         let _ = write!(
             out,
-            "<header><p class=\"kicker\">Run report</p><h1>{}</h1><p class=\"meta\">Run <code>{}</code> · commit ",
-            e(&title),
-            e(&self.run)
+            "<header><p class=\"kicker\">Run report</p><h1>{}</h1><p class=\"meta\">",
+            e(&title)
         );
         let reference = |label: &str, url: Option<&str>| {
             if let Some(url) = url.filter(|url| web_url(url)) {
@@ -605,29 +604,33 @@ impl Report {
                 format!("<code>{}</code>", e(label))
             }
         };
-        out.push_str(&reference(short(&self.commit), self.commit_url.as_deref()));
-        if let Some((issue, url)) = &self.issue {
-            out.push_str(" · issue ");
-            if let Some(url) = url.as_deref().filter(|url| web_url(url)) {
-                let _ = write!(out, "<a href=\"{}\">{}</a>", e(url), e(issue));
-            } else {
-                let _ = write!(out, "<code>{}</code>", e(issue));
-            }
-        }
-        if let Some(url) = self.spec_url.as_deref().filter(|url| web_url(url)) {
-            let _ = write!(out, " · <a href=\"{}\">spec</a>", e(url));
-        }
+        // The parts of the line, in this order: the size, the issue, the spec and the commit.
+        let mut parts: Vec<String> = Vec::new();
         if let Some(size) = self.size {
-            let _ = write!(
-                out,
-                " · Run: {}{}",
+            parts.push(format!(
+                "Run: {}{}",
                 e(&size_meter(size)),
                 self.rule_note(&e)
-            );
+            ));
         }
+        if let Some((issue, url)) = &self.issue {
+            parts.push(format!("Issue {}", reference(issue, url.as_deref())));
+        }
+        if let Some(url) = self.spec_url.as_deref().filter(|url| web_url(url)) {
+            parts.push(format!("<a href=\"{}\">Spec</a>", e(url)));
+        }
+        if !self.commit.is_empty() {
+            parts.push(format!(
+                "Commit {}",
+                reference(short(&self.commit), self.commit_url.as_deref())
+            ));
+        }
+        out.push_str(&parts.join(" · "));
         out.push_str("</p></header>");
 
-        if self.heavy_load {
+        // The note sits below the duration line of the run time section. A page with no such
+        // section shows it here.
+        if self.heavy_load && !self.stats.contains(&escape(HEAVY_LOAD)) {
             let _ = write!(out, "<p class=\"note\">{}</p>", e(HEAVY_LOAD));
         }
         self.render_summary(&mut out, &e);
@@ -660,11 +663,11 @@ impl Report {
         if !self.disputed.is_empty() {
             let _ = write!(
                 out,
-                "<section><h2>Disputed ({})</h2>",
-                number(self.disputed.len() as u64)
+                "<section><details class=\"disputed\"><summary>Disputed ({})</summary><div class=\"details-body\">",
+                e(&severity_counts(&self.disputed))
             );
             findings_list(out, e, &self.disputed, "Verifier reason");
-            out.push_str("</section>");
+            out.push_str("</div></details></section>");
         }
         if !self.questions.is_empty() {
             let _ = write!(
@@ -695,8 +698,8 @@ impl Report {
                     out,
                     "<details><summary><b>{}.</b> {}</summary><ul><li><strong>{who} {how}:</strong> {}{suffix}</li></ul></details>",
                     e(&q.id),
-                    e(&q.text),
-                    e(&q.answer)
+                    super::report_markdown::inline(&e(&q.text)),
+                    super::report_markdown::inline(&e(&q.answer))
                 );
             }
             out.push_str("</section>");
@@ -1025,6 +1028,24 @@ impl Report {
 /// it at every level.
 const NOTHING_TO_TEST: &str = "Mutation testing had nothing to test in ";
 
+/// The severities of `rows` as counts, highest first, such as `2 medium, 1 low`.
+fn severity_counts(rows: &[FollowUpRow]) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for row in rows {
+        // The severity reads `<emoji> <word>`; the word is the last part.
+        let word = row.severity.rsplit(' ').next().unwrap_or(&row.severity);
+        match counts.iter_mut().find(|(seen, _)| *seen == word) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((word, 1)),
+        }
+    }
+    counts
+        .iter()
+        .map(|(word, count)| format!("{count} {word}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// `rows` as a list: one item for each finding, with its id, severity and place, and a nested
 /// item with its text and its reason under the name `reason_name`.
 fn findings_list(
@@ -1040,7 +1061,10 @@ fn findings_list(
             None => format!("<code>{}</code>", e(&row.at)),
         };
         let reason = row.reason.as_deref().map_or_else(String::new, |reason| {
-            format!(" <span class=\"muted\">{reason_name}: {}</span>", e(reason))
+            format!(
+                " <span class=\"muted\">{reason_name}: {}</span>",
+                super::report_markdown::inline(&e(reason))
+            )
         });
         let _ = write!(
             out,
@@ -1048,7 +1072,7 @@ fn findings_list(
             e(&row.id),
             e(&row.severity),
             e(&row.note),
-            e(&row.text)
+            super::report_markdown::render(&e(&row.text))
         );
     }
     out.push_str("</ul>");
@@ -1079,8 +1103,13 @@ fn number(value: u64) -> String {
     formatted
 }
 
+/// The last 6 digits of `commit`, the label of its link.
 fn short(commit: &str) -> &str {
-    commit.get(..12).unwrap_or(commit)
+    commit
+        .len()
+        .checked_sub(6)
+        .and_then(|start| commit.get(start..))
+        .unwrap_or(commit)
 }
 
 /// Escape text for HTML content and quoted attribute values.
@@ -1255,8 +1284,6 @@ mod tests {
         let hostile = "<script>alert(1)</script>\"'&";
         let secret = ["ghp", "_", &"a".repeat(36)].concat();
         let report = Report {
-            run: "T-1".into(),
-            handle: Some("ABC-12".into()),
             commit: "a".repeat(40),
             spec_url: Some(format!(
                 "https://github.com/example/project/blob/c/{hostile}"
@@ -1374,7 +1401,7 @@ mod tests {
             ..Report::default()
         };
         let html = report.render();
-        assert!(html.contains("<title>ABC-12 · "), "missing handle in title");
+        assert!(!html.contains("ABC-12"), "the title has no handle");
         // The tool-owned folders show in the summary, escaped.
         assert!(
             html.contains("<h2>Folders that tools own (2)</h2>")
@@ -1410,10 +1437,10 @@ mod tests {
         );
         // The disputed findings follow, with the verifier's reason.
         assert!(
-            html.contains("<section><h2>Disputed (1)</h2><ul class=\"findings\"><li><strong>R3</strong> (🟠 medium): <code>src/gone.rs:4</code> (not in the certified commit)<ul><li>A race. <span class=\"muted\">Verifier reason: The lock covers it.</span></li></ul></li></ul></section>"),
+            html.contains("<section><details class=\"disputed\"><summary>Disputed (1 medium)</summary><div class=\"details-body\"><ul class=\"findings\"><li><strong>R3</strong> (🟠 medium): <code>src/gone.rs:4</code> (not in the certified commit)<ul><li>A race. <span class=\"muted\">Verifier reason: The lock covers it.</span></li></ul></li></ul></div></details></section>"),
             "{html}"
         );
-        assert!(html.find("<h2>Follow-ups").unwrap() < html.find("<h2>Disputed").unwrap());
+        assert!(html.find("<h2>Follow-ups").unwrap() < html.find("<summary>Disputed").unwrap());
         // The files are folded, and no section repeats the findings or lists signals or
         // caveats.
         assert!(
@@ -1428,7 +1455,6 @@ mod tests {
         ] {
             assert!(!html.contains(gone), "{gone}: {html}");
         }
-        assert!(html.contains("<h1>ABC-12 · "), "missing handle in heading");
         assert!(!html.contains("<script"), "raw markup leaked");
         assert!(!html.contains(&secret), "a credential-shaped value leaked");
         assert!(html.contains("&lt;script&gt;"));
@@ -1557,7 +1583,7 @@ mod tests {
         detailed.issue = Some(("ISSUE-1".into(), Some("javascript:alert(1)".into())));
         let html = detailed.render();
         assert!(!html.contains("href=\"javascript:"));
-        assert!(html.contains("issue <code>ISSUE-1</code>"));
+        assert!(html.contains("Issue <code>ISSUE-1</code>"));
 
         let missing_scope = Report {
             scope_missing: true,
@@ -1685,5 +1711,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_step_that_is_off_is_no_exception_and_a_result_shows_once() {
+        let report = Report {
+            files: Vec::new(),
+            steps: vec![
+                ("mutation".into(), "off".into()),
+                ("mutation".into(), "off".into()),
+                ("build".into(), "fail".into()),
+                ("build".into(), "fail".into()),
+                ("review".into(), "pass".into()),
+            ],
+            ..Report::default()
+        };
+        assert_eq!(report.exceptions(), ["Step `build`: fail."]);
     }
 }
