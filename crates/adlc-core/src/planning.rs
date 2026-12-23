@@ -1749,7 +1749,11 @@ pub(crate) fn approval_coverage(
             coverage = ApprovalCoverage::OtherText;
         } else if actor == "policy" && policy_lapsed(top, run) {
             coverage = ApprovalCoverage::PolicyLapsed;
-        } else if !eval && run_size_needs_person(top, run) && actor != "person" {
+        } else if !eval
+            && run_size_needs_person(top, run)
+            && actor != "person"
+            && !is_github_approval(top, run, &commit)?
+        {
             coverage = ApprovalCoverage::Missing;
         } else if matches!(signer, Signer::Unsigned | Signer::Eval { .. })
             || adlc_evidence::signed_or_fell_back(top, &commit)
@@ -1790,7 +1794,37 @@ fn run_size_needs_person(top: &std::path::Path, run: &str) -> bool {
         })
 }
 
-/// Whether the chain holds a passing person's approval of the plan `digest`.
+/// Whether the statement at `commit` is the GitHub author's approval of a retroactive run,
+/// which stands for a person's approval when `planApproval.retroactive` is the plan's only
+/// approval gate (contract §6).
+fn is_github_approval(
+    top: &std::path::Path,
+    run: &str,
+    commit: &str,
+) -> Result<bool, crate::refusal::Refusal> {
+    if adlc_evidence::actor(top, commit).map_err(crate::signing::evidence_error)? != "policy"
+        || adlc_evidence::approver(top, commit).map_err(crate::signing::evidence_error)?
+            != Some(adlc_evidence::Approver::Github)
+    {
+        return Ok(false);
+    }
+    let ids: Vec<adlc_signals::SignalId> = run_signal_ids(top, run)
+        .iter()
+        .filter_map(|id| adlc_signals::SignalId::parse(id))
+        .collect();
+    let Ok(covered) = covered_plan(top, run) else {
+        return Ok(false);
+    };
+    let gates = adlc_signals::gates::approval_gates(
+        &ids,
+        covered.changed_tests.is_some(),
+        covered.outside_states.is_some(),
+    );
+    Ok(gates.len() == 1 && gates[0] == adlc_signals::gates::RETROACTIVE)
+}
+
+/// Whether the chain holds a passing person's approval of the plan `digest`, or the GitHub
+/// author's approval of a retroactive run.
 pub(crate) fn person_approval_covers(
     top: &std::path::Path,
     run: &str,
@@ -1817,7 +1851,9 @@ pub(crate) fn person_approval_covers(
         {
             continue;
         }
-        if actor(top, &commit).map_err(crate::signing::evidence_error)? != "person" {
+        if actor(top, &commit).map_err(crate::signing::evidence_error)? != "person"
+            && !is_github_approval(top, run, &commit)?
+        {
             continue;
         }
         if approval_evidence(&st.predicate.evidence).is_none_or(|e| e.plan != digest) {
