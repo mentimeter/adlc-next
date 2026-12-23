@@ -1397,7 +1397,11 @@ impl Spec {
                     }
                     from_plan.sort_unstable();
                     from_plan.dedup();
-                    (from_plan.len() == 1).then_some(from_plan[0])
+                    if from_plan.len() == 1 {
+                        Some(from_plan[0])
+                    } else {
+                        None
+                    }
                 };
                 links.push(InferredLink {
                     file: file.to_string(),
@@ -1423,13 +1427,16 @@ pub struct InferredLink {
 
 /// The Check numbers named in `text` that are in `numbers`, in order.
 fn check_numbers_named(text: &str, numbers: &[usize]) -> Vec<usize> {
-    text.split("Check ").skip(1).filter_map(|rest| {
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        digits
-            .parse::<usize>()
-            .ok()
-            .filter(|number| numbers.contains(number))
-    }).collect()
+    text.split("Check ")
+        .skip(1)
+        .filter_map(|rest| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits
+                .parse::<usize>()
+                .ok()
+                .filter(|number| numbers.contains(number))
+        })
+        .collect()
 }
 
 /// The outcome number and the reason when a trimmed line starts like a check line but is not

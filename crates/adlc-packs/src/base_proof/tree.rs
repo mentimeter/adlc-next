@@ -102,7 +102,7 @@ mod tests {
         let temp = Temp::new().unwrap();
         let path = temp.0.join("private");
         private_dir(&path).unwrap();
-        let metadata = std::fs::metadata(path).unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
         assert!(metadata.is_dir());
         assert_eq!(metadata.permissions().mode() & 0o7777, 0o700);
         let file = path.join("file");
@@ -645,9 +645,8 @@ impl Tree {
                     .lock()
                     .ok()
                     .and_then(|stamps| stamps.get(path).copied());
-                self.blob(entry).is_ok_and(|expected| {
-                    file_matches(stored, &full, expected)
-                })
+                self.blob(entry)
+                    .is_ok_and(|expected| file_matches(stored, &full, expected))
             };
             if !same {
                 return Err(error(format!(
@@ -693,7 +692,7 @@ impl Tree {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(
-                full,
+                &full,
                 std::fs::Permissions::from_mode(if entry.mode == "100755" { 0o755 } else { 0o644 }),
             )
             .map_err(|e| error(e.to_string()))?;

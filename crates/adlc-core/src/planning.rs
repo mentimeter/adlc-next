@@ -1497,7 +1497,13 @@ pub(crate) fn unlinked_answers_notice(
     };
     let lines: Vec<String> = plan::unlinked_answers(&plan, &dir)
         .into_iter()
-        .map(|(id, changed)| format!("- {id}: changed since the answer: {}.", changed.join(", ")))
+        .map(|(id, changed)| {
+            if changed.is_empty() {
+                format!("- {id}: no section changed since the answer.")
+            } else {
+                format!("- {id}: changed since the answer: {}.", changed.join(", "))
+            }
+        })
         .collect();
     if lines.is_empty() {
         return String::new();

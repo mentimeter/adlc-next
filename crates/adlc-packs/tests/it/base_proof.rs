@@ -1495,15 +1495,11 @@ fn typescript_base_proof_uses_a_copy_of_installed_dependencies() {
 #[cfg(unix)]
 #[test]
 fn a_test_file_the_command_does_not_collect_is_refused_before_any_export() {
-    let s = Scenario::new("npx vitest run", true);
-    write(
-        &s.top,
-        "src/__tests__/x.stories.ts",
-        "export default {};\n",
-    );
+    let s = Scenario::new("npx vitest run --affected", true);
+    write(&s.top, "src/__tests__/x.stories.ts", "export default {};\n");
     support::commit(&s.top);
     let packet = base_proof::proof_command(&s.top, &s.state).unwrap();
-    assert_eq!(packet.commands, vec!["npx vitest run"]);
+    assert_eq!(packet.commands, vec!["npx vitest run --affected"]);
     assert!(packet.collects.iter().any(|glob| glob == "**/*.test.ts"));
     assert_eq!(packet.log, "output/base-proof/collect.log");
     let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();

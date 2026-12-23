@@ -556,7 +556,6 @@ pub fn unlinked_answers(plan: &Plan, state_dir: &Path) -> Vec<(String, Vec<&'sta
             let changed = changed_since(&saved, &d.id, &plan.spec);
             (d.id, changed)
         })
-        .filter(|(_, changed)| !changed.is_empty())
         .collect()
 }
 
@@ -579,10 +578,9 @@ pub fn plan_warnings(plan: &Plan, state_dir: &Path) -> Vec<String> {
         }
         let changed = changed_since(&saved, &decision.id, &plan.spec);
         match changed.as_slice() {
-            [section] => warnings.push(format!(
-                "{}: linked to `{section}` (inferred)",
-                decision.id
-            )),
+            [section] => {
+                warnings.push(format!("{}: linked to `{section}` (inferred)", decision.id))
+            }
             _ => warnings.push(format!(
                 "{}: no spec link; `Done when` (confirms: false)",
                 decision.id

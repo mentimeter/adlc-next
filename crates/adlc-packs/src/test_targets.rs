@@ -272,10 +272,10 @@ fn turbo_test_targets_why(
             )
         }
     };
-    let (folder, name) = crate::mutation::workspace::one_package(top, files)
-        .ok_or(NarrowFallback::NotOnePackage)?;
-    let manifest = read_manifest(top, &format!("{folder}/package.json"))
-        .ok_or(NarrowFallback::RunnerForm)?;
+    let (folder, name) =
+        crate::mutation::workspace::one_package(top, files).ok_or(NarrowFallback::NotOnePackage)?;
+    let manifest =
+        read_manifest(top, &format!("{folder}/package.json")).ok_or(NarrowFallback::RunnerForm)?;
     let text = manifest
         .get("scripts")
         .and_then(|scripts| scripts.get(&task))
@@ -284,29 +284,24 @@ fn turbo_test_targets_why(
     if !crate::test_runner::plain_script(text) {
         return Err(NarrowFallback::RunnerForm);
     }
-    let script_words =
-        crate::test_runner::program_words(text).ok_or(NarrowFallback::RunnerForm)?;
+    let script_words = crate::test_runner::program_words(text).ok_or(NarrowFallback::RunnerForm)?;
     let (runner, inner) =
         match_direct_js_runner(pack, &script_words).ok_or(NarrowFallback::RunnerForm)?;
     let dir = match inner {
         None => folder.clone(),
         Some(inner) => format!("{folder}/{}", inner.trim_start_matches("./")),
     };
-    let rendered =
-        render_js_test_files(Some(&dir), files).ok_or(NarrowFallback::Unquotable)?;
+    let rendered = render_js_test_files(Some(&dir), files).ok_or(NarrowFallback::Unquotable)?;
     let mut narrowed: Vec<String> = Vec::new();
     for word in program {
-        narrowed.push(
-            crate::mutation::related::literal(&word).ok_or(NarrowFallback::Unquotable)?,
-        );
+        narrowed.push(crate::mutation::related::literal(&word).ok_or(NarrowFallback::Unquotable)?);
     }
     narrowed.push("run".into());
     narrowed.push(crate::mutation::related::literal(&task).ok_or(NarrowFallback::Unquotable)?);
     narrowed.push(format!("--filter={name}"));
     for option in kept {
-        narrowed.push(
-            crate::mutation::related::literal(&option).ok_or(NarrowFallback::Unquotable)?,
-        );
+        narrowed
+            .push(crate::mutation::related::literal(&option).ok_or(NarrowFallback::Unquotable)?);
     }
     narrowed.push("--".into());
     if runner == JsTestRunner::Jest {
@@ -703,8 +698,7 @@ fn cargo_test_targets_why(
                 (dir, target)
             }
         };
-        let package =
-            package_name(&top.join(dir).join("Cargo.toml")).ok_or_else(file_category)?;
+        let package = package_name(&top.join(dir).join("Cargo.toml")).ok_or_else(file_category)?;
         let selected = match &selection {
             Selection::Packages(names) => names.contains(&package.as_str()),
             Selection::Workspace => true,
@@ -728,7 +722,7 @@ fn cargo_test_targets_why(
     let mut narrowed = if only_owners {
         command.trim_end().to_string()
     } else {
-        with_packages(command, &owners).ok_or(NarrowFallback::Unquotable)?
+        with_packages(command, &owners).ok_or(NarrowFallback::RunnerForm)?
     };
     for target in targets {
         narrowed.push_str(" --test ");
@@ -2362,7 +2356,10 @@ mod tests {
         let top = workspace();
         let core = ["crates/core/tests/plan.rs"];
         for (command, reason) in [
-            ("cargo test --offline -p demo-gate", NarrowFallback::PackageNotSelected),
+            (
+                "cargo test --offline -p demo-gate",
+                NarrowFallback::PackageNotSelected,
+            ),
             (
                 "cargo test --offline -p demo-gate -p 'demo-core'",
                 NarrowFallback::RunnerForm,
@@ -2388,7 +2385,10 @@ mod tests {
                 "cargo test --offline -p demo-core -- --nocapture",
                 NarrowFallback::RunnerForm,
             ),
-            ("cargo test --offline -p 'demo-*'", NarrowFallback::RunnerForm),
+            (
+                "cargo test --offline -p 'demo-*'",
+                NarrowFallback::RunnerForm,
+            ),
             ("cargo nextest run -p demo-core", NarrowFallback::RunnerForm),
             ("cargo build -p demo-core", NarrowFallback::RunnerForm),
             ("make test", NarrowFallback::RunnerForm),

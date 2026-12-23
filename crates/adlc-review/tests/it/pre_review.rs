@@ -17,7 +17,7 @@ fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
         may_write: vec!["src/**".into()],
         frozen: vec![],
         changed_checks: vec![],
-            plan_warnings: vec![],
+        plan_warnings: vec![],
         signals: vec!["behavior-change".into()],
         config,
         provider: None,
