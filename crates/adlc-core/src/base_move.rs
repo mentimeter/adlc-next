@@ -126,6 +126,8 @@ pub(crate) struct Plan {
     pub test_first: Option<String>,
     pub commits: Vec<String>,
     pub frozen: Vec<FrozenFile>,
+    /// Whether the last passing `test-first` holds a person's approved no-test proof.
+    pub no_test_proof: bool,
     pub signed: bool,
     pub tracking: String,
     pub remote_branch: Option<String>,
@@ -248,6 +250,29 @@ fn chain(top: &Path, run: &str) -> Result<Vec<(String, Statement)>, Refusal> {
                 })
         })
         .collect()
+}
+
+/// Whether `statement` holds a `no-test-proof` evidence entry of kind `approved`: a person's
+/// approved `- No new test:` reason (contract §6, "No new test"). An entry that the core cannot
+/// read counts as none.
+fn approved_no_test(top: &Path, run: &str, statement: &Statement) -> bool {
+    let [entry] = statement
+        .predicate
+        .evidence
+        .iter()
+        .filter(|entry| entry.name == "no-test-proof")
+        .collect::<Vec<_>>()[..]
+    else {
+        return false;
+    };
+    adlc_evidence::read_evidence(top, run, entry)
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|record| {
+            record["schema"] == crate::build_steps::NO_TEST_PROOF_SCHEMA
+                && record["kind"] == crate::build_steps::NO_TEST_APPROVED
+        })
 }
 
 /// The statements after the last `base-move` statement: the ones that count for the run now.
@@ -588,13 +613,14 @@ pub(crate) fn prepare(
                 RESTART,
             ));
         }
-        [(_, statement)] => Some(
+        [(_, statement)] => Some((
             statement
                 .subject
                 .first()
                 .map(|subject| subject.digest.git_commit.clone())
                 .unwrap_or_default(),
-        ),
+            approved_no_test(&repo.top, &st.run, statement),
+        )),
         _ => {
             return Err(refuse(
                 "move-test-first-twice",
@@ -602,6 +628,10 @@ pub(crate) fn prepare(
                 RESTART,
             ));
         }
+    };
+    let (test_first, no_test_proof) = match test_first {
+        Some((commit, proof)) => (Some(commit), proof),
+        None => (None, false),
     };
     crate::statements::require_clean(
         repo,
@@ -679,7 +709,11 @@ pub(crate) fn prepare(
         Some(test_first) => frozen_at(&repo.top, &from, test_first)?,
         None => Vec::new(),
     };
-    if test_first.is_some() && (frozen.is_empty() || frozen.len() > BASE_MOVE_FROZEN_LIMIT) {
+    // A test-first that passed with a person's approved no-test proof froze no test: the
+    // move keeps none, and test-first proves the same reason again on the newer base.
+    if test_first.is_some()
+        && ((frozen.is_empty() && !no_test_proof) || frozen.len() > BASE_MOVE_FROZEN_LIMIT)
+    {
         return Err(refuse(
             "move-no-test-first",
             "The run's test-first commit holds no test file that the move can keep, or too many.",
@@ -794,6 +828,7 @@ pub(crate) fn prepare(
         test_first,
         commits,
         frozen,
+        no_test_proof,
         signed,
         tracking,
         verifier,
@@ -1380,6 +1415,7 @@ pub(crate) fn run_checked(
         test_first: plan.test_first.clone(),
         boundary,
         frozen: plan.frozen.clone(),
+        no_test_proof: plan.no_test_proof,
         commits,
         signed: plan.signed,
     };
