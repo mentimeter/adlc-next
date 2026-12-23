@@ -1,0 +1,1 @@
+{"command":"cargo test -p adlc-evidence --offline","derived":true,"paths":["crates/adlc-evidence/src/memo.rs"]}
