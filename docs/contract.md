@@ -29949,6 +29949,31 @@ branch after `done` (§9.1, "The run branch at done").
 - Each push can start workflows that run on a push to the run branch. Teams that want no such runs from local
   sessions keep the default.
 
+#### Repository `setup.command`
+
+A run can stop because a tool or a dependency is not installed in a new checkout, such as a new cloud machine. A
+repository can name the command that sets the checkout up, so the core runs it and the run goes on
+([`trusted_setup.rs`](../crates/adlc-core/src/trusted_setup.rs)).
+
+- `setup` is an object with one key, `command`: a command of one line, at most 1000 bytes, such as
+  `{"setup": {"command": "pnpm install --frozen-lockfile"}}`. Any other shape refuses `config`.
+- The core reads it only from `.adlc/config.json` at the run base. A run cannot add or change it: a key that is only in
+  the run's own commits does not run.
+- The core runs the command before the checks of the first `done` at `base-proof`, `test-first`, `build`,
+  `static-checks` or `mutation`, in the checkout's top folder, with a time limit of 20 minutes. Its log is
+  `output/setup.log` in the run folder. The command runs as a check command does: no shell, one program and its
+  arguments.
+- It runs once for each checkout. The core records the SHA-256 of the command in the clone's `adlc-next/setup` folder,
+  in one file for each checkout path. A changed command runs again. A new clone or worktree runs it again.
+- The run log gets `setup-ran` with `by: "core"` and the digest of the command.
+- A failed command refuses `setup` with the end of its output and counts as a try. The next `done` runs it again.
+- A run base without the key, or one that the core cannot read, runs nothing.
+
+The command never makes a check pass. It only prepares the checkout, and every check runs as before.
+`the_setup_of_the_run_base_runs_once_for_each_checkout`, `a_failed_setup_refuses_and_runs_again` and
+`only_one_setup_command_of_one_line_is_read` in [`trusted_setup.rs`](../crates/adlc-core/src/trusted_setup.rs) pin
+the rules.
+
 #### Repository `signals`
 
 `.adlc/config.json` may hold `"signals": {"sensitive-code": {"paths": []}, "trust-root-change": {"paths": []}}`.

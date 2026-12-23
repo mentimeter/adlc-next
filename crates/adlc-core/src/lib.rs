@@ -150,6 +150,7 @@ pub mod stopped_run_page;
 mod team_review;
 pub mod test_report;
 mod timing;
+mod trusted_setup;
 pub mod typical_times;
 mod uninstall_binary;
 mod unplanned_media;
