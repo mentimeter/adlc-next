@@ -83,6 +83,17 @@ fn static_check_error(message: String) -> PackError {
     )
 }
 
+/// Pack checks that moved to repository checks (contract §11.1, "Repository checks").
+/// The value is the `kind` that the repository check takes. Clippy takes none: it compiles
+/// the code, so at `test-first` it would refuse a test that calls code that does not exist yet.
+const RETIRED_STATIC_CHECKS: &[(&str, Option<&str>)] = &[
+    ("rust/format", Some("format")),
+    ("rust/clippy", None),
+    ("ruby/rubocop", Some("lint")),
+    ("python/ruff-format", Some("format")),
+    ("python/ruff-check", Some("lint")),
+];
+
 /// Read static check overrides from config bytes already read by the caller.
 pub fn static_checks_from(
     text: &str,
@@ -107,6 +118,18 @@ pub fn static_checks_from(
                 .iter()
                 .any(|check| *key == format!("{}/{}", pack.id, check.id))
         }) {
+            if let Some((_, kind)) = RETIRED_STATIC_CHECKS
+                .iter()
+                .find(|(retired, _)| retired == key)
+            {
+                let entry = match kind {
+                    Some(kind) => format!("with \"kind\": \"{kind}\""),
+                    None => "without kind".into(),
+                };
+                return Err(error(format!(
+                    "`{key}` is no longer a pack check. Add the command to repositoryChecks {entry}, then remove the staticChecks key."
+                )));
+            }
             return Err(error(format!("Unknown staticChecks key `{key}`.")));
         }
         let command = command

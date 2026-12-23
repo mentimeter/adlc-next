@@ -64,24 +64,6 @@
   },
   "staticChecks": [
     {
-      "id": "ruff-format",
-      "command": "ruff format --check --no-cache --force-exclude {files}",
-      "configuredBy": [
-        { "file": "ruff.toml", "table": "format" },
-        { "file": ".ruff.toml", "table": "format" },
-        { "file": "pyproject.toml", "table": "tool.ruff.format" }
-      ]
-    },
-    {
-      "id": "ruff-check",
-      "command": "ruff check --no-cache --no-fix --force-exclude --output-format=concise {files}",
-      "configuredBy": [
-        { "file": "ruff.toml" },
-        { "file": ".ruff.toml" },
-        { "file": "pyproject.toml", "table": "tool.ruff" }
-      ]
-    },
-    {
       "id": "mypy",
       "command": "mypy",
       "configuredBy": [

@@ -9,7 +9,8 @@ them before you rely on a Ruby run.
 
 ## Install the tools
 
-The pack runs Ruby and Bundler from your `PATH`. Your repository needs RuboCop in its bundle:
+The pack runs Ruby and Bundler from your `PATH`. It runs no format check and no linter check. If your repository uses
+RuboCop, install it in your bundle:
 
 ```sh
 bundle install
@@ -18,31 +19,44 @@ bundle exec rubocop --version
 
 - If `adlc-next doctor` reports `pack-tools ruby: missing`, install the program it names.
 - `adlc-next init` and `adlc-next doctor` detect the pack from a `Gemfile` at the top of the repository.
-- At `test-first`, a missing `bundle` or RuboCop does not refuse the step. The check runs at `static-checks`.
-- At `static-checks`, a missing `bundle` refuses with `setup`. A `setup` refusal does not spend a try.
-- If your repository runs RuboCop another way, replace the check. See
-  [Overrides in `.adlc/config.json`](#overrides-in-adlcconfigjson).
+- A missing `bundle` at `static-checks` refuses with `setup` when a repository check runs it. A `setup` refusal does
+  not spend a try.
 - If you cannot install the tools, tell the owner. After a handover, the owner can fix the setup and reply `retry`.
 
 ## What the pack checks
 
 | Step | Checks |
 |---|---|
-| `test-first` | RuboCop on changed tests |
-| `static-checks` | RuboCop on changed Ruby files |
+| `test-first` | No pack checks. Repository format and lint checks run on changed tests. |
+| `static-checks` | No pack checks. Repository checks run on the changed files. |
 | `mutation` | The syntax check on the unmutated code, and on each mutant that fails the tests |
 
-- The RuboCop command is `bundle exec rubocop --force-exclusion {files}`. `{files}` expands to one argument per changed
-  Ruby file. [Contract 11.1](../../docs/contract.md#static-checks) gives the rules.
-- `--force-exclusion` keeps the `Exclude` lists of your `.rubocop.yml` in force for files that the command names.
-- RuboCop checks each changed file as a whole, not only its changed lines.
 - The syntax check parses each file with the Ruby interpreter (CRuby). A mutant that does not parse counts as unviable,
   not as killed.
 - The core starts commands without a shell.
 
+The pack has no format check and no linter check. Add your formatter and linter, such as RuboCop, as repository checks
+with `"kind": "format"` and `"kind": "lint"`. Both also run at `test-first`. See
+[repository checks](../../docs/configuration.md#repository-checks). For example:
+
+```json
+{
+  "repositoryChecks": [
+    { "name": "lint", "kind": "lint", "command": "bundle exec rubocop --force-exclusion {files}", "paths": ["**/*.rb"] }
+  ]
+}
+```
+
+- `{files}` expands to one argument per matching changed Ruby file. [Contract 11.1](../../docs/contract.md#static-checks)
+  gives the rules.
+- `--force-exclusion` keeps the `Exclude` lists of your `.rubocop.yml` in force for files that the command names.
+- RuboCop checks each changed file as a whole, not only its changed lines.
+
 ## What the pack does not do yet
 
 - **No type check.** The pack runs no type checker, such as Sorbet or Steep.
+- **No formatter or linter.** The pack names no format or lint check. Add RuboCop or another tool in
+  `repositoryChecks`.
 - **No Ruby security lint.** The pack has no `lint.json`. The shared text rules still check every changed file.
   See the [lint guide](../../crates/adlc-lint/README.md).
 - **No per-test results by default.** `build` proves the tests of `test-first` from the exit code of your test command.
@@ -58,21 +72,21 @@ bundle exec rubocop --version
 
 ## Repository settings
 
-### Overrides in `.adlc/config.json`
+### Repository settings in `.adlc/config.json`
 
-Set your test command and, if needed, replace the RuboCop check:
+Set your test command and, if needed, add your formatter and linter:
 
 ```json
 {
   "test": { "command": "bundle exec rspec" },
-  "staticChecks": {
-    "ruby/rubocop": "bin/rubocop --force-exclusion {files}"
-  }
+  "repositoryChecks": [
+    { "name": "lint", "kind": "lint", "command": "bundle exec rubocop --force-exclusion {files}", "paths": ["**/*.rb"] }
+  ]
 }
 ```
 
-- An override takes precedence over the shipped command.
-- The core refuses unknown override keys.
+- The pack has no static check to replace. A `staticChecks` entry for the removed `ruby/rubocop` check is refused; use
+  `repositoryChecks` instead.
 - The run reads these settings from `.adlc/config.json` at the run base, or at `HEAD` when the base has no test
   command. Choose the commands before the run starts.
 - `adlc-next init` proposes `bundle exec rspec` only when it finds an `.rspec` file or an `rspec` gem in the `Gemfile`.

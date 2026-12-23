@@ -50,10 +50,12 @@ pub fn kind_of_name(name: &str) -> Option<Kind> {
 /// The kind of a CI step: by a word of its script that is a check name, or else by the words
 /// of its `name:`. A step whose name gives both kinds gives none.
 fn step_kind(step: &PullRequestStep) -> Option<Kind> {
-    if let Some(kind) = words(&step.script)
-        .iter()
-        .find_map(|word| kind_of_name(word.trim_matches(|c: char| matches!(c, '"' | '\'' | '`'))))
-    {
+    if let Some(kind) = words(&step.script).iter().find_map(|word| {
+        let word = word.trim_matches(|c: char| matches!(c, '"' | '\'' | '`'));
+        (!word.starts_with('-'))
+            .then(|| kind_of_name(word))
+            .flatten()
+    }) {
         return Some(kind);
     }
     let name = step.name.as_deref()?.to_ascii_lowercase();
@@ -660,6 +662,35 @@ mod tests {
         ];
         for (name, kind) in rows {
             assert_eq!(kind_of_name(name), *kind, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_option_word_is_not_a_check_name() {
+        let step = |name: Option<&str>, script: &str| PullRequestStep {
+            file: "ci.yml".into(),
+            job: "check".into(),
+            step: "1".into(),
+            name: name.map(str::to_owned),
+            script: script.into(),
+            runs_tests: false,
+        };
+        for (name, script, kind) in [
+            (
+                Some("Rubocop lint"),
+                "sh scripts/lint.sh --format github",
+                Some(Kind::Lint),
+            ),
+            (None, "sh scripts/lint.sh --format github", None),
+            (
+                Some("Format"),
+                "sh scripts/lint.sh --lint github",
+                Some(Kind::Format),
+            ),
+            (None, "make format:check", Some(Kind::Format)),
+            (None, "make lint:ci", Some(Kind::Lint)),
+        ] {
+            assert_eq!(step_kind(&step(name, script)), kind, "{name:?} {script}");
         }
     }
 

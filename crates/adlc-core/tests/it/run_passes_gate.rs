@@ -244,9 +244,7 @@ impl Run {
         )
     }
     fn default_static_checks() -> Value {
-        json!({
-            "rust/format":"git --version","rust/clippy":"git --version"
-        })
+        json!({"rust/check":"git --version"})
     }
     fn test_config(behavior_change: bool, command: Option<&str>) -> Value {
         json!({"command":command.unwrap_or(if behavior_change { "cargo test --offline" } else { "git --version" })})
@@ -2160,13 +2158,41 @@ fn static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time
     ) {
         return;
     }
-    // `rust/format` stays shipped, so build runs it beside the test command.
-    let run = replacement_run(json!({"rust/clippy":"git --version"}));
+    if !adlc_conformance::mutator::needs_node(
+        "run_passes_gate::static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time",
+    ) {
+        return;
+    }
+    // The shipped TypeScript typecheck runs beside build's tests.
+    let run = Run::open_with(
+        true,
+        Run::test_config(true, None),
+        json!({"rust/check":"git --version"}),
+        |repo| {
+            repo.commit("package.json", "{\"name\":\"synthetic\"}\n");
+            std::fs::create_dir_all(repo.0.join("node_modules/typescript/bin")).unwrap();
+            repo.commit(
+                "node_modules/typescript/bin/tsc",
+                "console.log('synthetic tsc ran');\n",
+            );
+        },
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() {\n    assert_eq!(synthetic_answer::answer(), 42);\n}\n",
+    );
+    let failing = run.call(&["done"]);
+    assert_eq!(failing["step"], "build", "{failing}");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 {\n    42\n}\n");
+    std::fs::create_dir_all(run.repo.0.join("web")).unwrap();
+    run.repo
+        .commit("web/app.ts", "export const value: number = 1;\n");
     let built = run.call(&["done"]);
     assert_eq!(built["step"], "static-checks", "{built}");
     let folder = run.repo.0.join(format!(".git/adlc-next/runs/{}", run.id));
-    let log = folder.join("output/static-checks/rust-format.log");
-    assert!(log.exists(), "build ran the shipped format check");
+    let log = folder.join("output/static-checks/typescript-typecheck.log");
+    assert!(log.exists(), "build ran the shipped typecheck");
     std::fs::remove_file(&log).unwrap();
     let reply = run.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
@@ -2176,7 +2202,7 @@ fn static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time
     );
     assert!(
         reply["notice"].as_str().unwrap().contains(
-            "Step `static-checks` reused the passing `rust/format` that ran beside build's tests on the same tree."
+            "Step `static-checks` reused the passing `typescript/typecheck` that ran beside build's tests on the same tree."
         ),
         "{reply}"
     );
@@ -2218,8 +2244,11 @@ fn static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time
     );
     let checks = stored["checks"].as_array().unwrap();
     assert_eq!(checks.len(), 1, "{stored}");
-    assert_eq!(checks[0]["check"], "rust/format");
-    assert_eq!(checks[0]["command"], "cargo fmt --check");
+    assert_eq!(checks[0]["check"], "typescript/typecheck");
+    assert_eq!(
+        checks[0]["command"],
+        "node node_modules/typescript/bin/tsc --noEmit"
+    );
     assert!(checks[0]["ms"].is_u64(), "{stored}");
 }
 
@@ -2239,13 +2268,12 @@ fn replaced_static_checks_are_named_and_their_commands_are_stored() {
         .unwrap()
         .static_checks
         .iter()
-        .find(|check| check.id == "format")
+        .find(|check| check.id == "check")
         .unwrap()
         .command
         .clone();
     let overrides = json!({
-        "rust/format":shipped,
-        "rust/clippy":"git --version",
+        "rust/check":shipped,
         "typescript/typecheck":"git --version",
         "typescript/security-lint":"git --version"
     });
@@ -2314,17 +2342,33 @@ fn detached_writer_cannot_hide_static_check_replacements() {
             }
         }
     }
-    let overrides = json!({
-        "rust/format":"sh replacement-writer.sh",
-        "rust/clippy":"git --version"
-    });
-    let run = replacement_run(overrides.clone());
-    run.repo.commit(
-        "replacement-writer.sh",
-        include_str!("../support/replacement-writer.sh"),
+    let overrides = json!({"rust/check":"sh start-writer.sh"});
+    let run = Run::open_with(
+        true,
+        Run::test_config(true, None),
+        overrides.clone(),
+        |repo| {
+            repo.commit(
+                "replacement-writer.sh",
+                include_str!("../support/replacement-writer.sh"),
+            );
+            repo.commit(
+                "start-writer.sh",
+                "if [ -f .git/writer-start ]; then exec sh replacement-writer.sh; fi\n",
+            );
+        },
     );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() {\n    assert_eq!(synthetic_answer::answer(), 42);\n}\n",
+    );
+    let failing = run.call(&["done"]);
+    assert_eq!(failing["step"], "build", "{failing}");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 {\n    42\n}\n");
     let _writer = Writer(run.repo.0.join(".git/replacement-writer.pid"));
     assert_eq!(run.call(&["done"])["step"], "static-checks");
+    std::fs::write(run.repo.0.join(".git/writer-start"), "").unwrap();
     let reply = run.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(run.repo.0.join(".git/replacement-writer.pid").exists());
@@ -3972,8 +4016,8 @@ fn mutation_open_name(checks: &Value) -> String {
 }
 
 fn build_scoped_mutation_open(checks: Value) -> Run {
-    let scripted_check = checks["rust/format"] == "sh static-check.sh";
-    let scoped_check = checks["rust/format"] == "sh scope-static.sh {files}";
+    let scripted_check = checks["rust/check"] == "sh static-check.sh";
+    let scoped_check = checks["rust/check"] == "sh scope-static.sh {files}";
     let run = Run::open_with(
         true,
         json!({
@@ -4021,7 +4065,7 @@ fn mutation_rechecks_a_test_restored_after_static_checks() {
     let run = Run::open_with(
         true,
         json!({"command":"cargo test --offline"}),
-        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
+        json!({"rust/check":"sh static-check.sh"}),
         |repo| {
             repo.commit("static-check.sh", "if test -f tests/late.rs && grep -q STATIC_FAILURE tests/late.rs; then echo restored-test-static-failure; exit 1; fi\n");
         },
@@ -4365,9 +4409,7 @@ fn mutation_static_checks_run_on_the_new_test_paths_only() {
     if fixture::isolated("run_passes_gate::mutation_static_checks_run_on_the_new_test_paths_only") {
         return;
     }
-    let run = scoped_mutation_open(
-        json!({"rust/format":"sh scope-static.sh {files}","rust/clippy":"git --version"}),
-    );
+    let run = scoped_mutation_open(json!({"rust/check":"sh scope-static.sh {files}"}));
     let log = run.repo.0.join(".git/static-scopes");
     let before = std::fs::read_to_string(&log).unwrap();
     let at_mutation = Snapshot::take(&run);
@@ -4430,9 +4472,7 @@ fn static_check_failure_after_build_is_refused_before_the_certificate() {
         return;
     }
     const FAILING: &str = "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n";
-    let mut run = scoped_mutation_open(
-        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
-    );
+    let mut run = scoped_mutation_open(json!({"rust/check":"sh static-check.sh"}));
     let at_mutation = Snapshot::take(&run);
 
     // At mutation, a changed built cache cannot skip the static checks.
@@ -4734,7 +4774,7 @@ fn second_opinion_change_breaking_a_static_check_is_refused() {
     let mut run = Run::open_with(
         true,
         json!({"command":"cargo test --offline","scopes":[{"paths":["src/**", ".github/workflows/**"],"command":"cargo test --offline"}]}),
-        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
+        json!({"rust/check":"sh static-check.sh"}),
         |repo| {
             repo.commit("static-check.sh", "if grep -q STATIC_FAILURE src/lib.rs; then echo synthetic-static-failure; exit 1; fi\n");
         },
@@ -7006,8 +7046,7 @@ fn mutation_blocker_preflight_rows() {
 
     // The off-mode preflight must still run static checks on files added after build.
     let run = scoped_mutation_open(json!({
-        "rust/format":"sh -c 'test ! -f tests/extra.rs'",
-        "rust/clippy":"git --version"
+        "rust/check":"sh -c 'test ! -f tests/extra.rs'"
     }));
     let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
     let engine = support::held_engine(run.repo.0.clone(), table);

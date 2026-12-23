@@ -81,19 +81,22 @@ fn focus_and_skip_markers_match_rspec_and_minitest_spellings() {
 }
 
 #[test]
-fn rubocop_runs_on_the_changed_files_and_keeps_the_exclusions_of_the_repository() {
+fn the_pack_names_no_format_or_lint_check() {
     let pack = ruby();
-    let [check] = &pack.static_checks[..] else {
-        panic!("the pack names one static check");
-    };
-    assert_eq!(check.id, "rubocop");
-    let words = adlc_packs::command::words(&check.command);
-    assert_eq!(words[..3], ["bundle", "exec", "rubocop"]);
     assert!(
-        words.contains(&"--force-exclusion".to_string()),
-        "{words:?}"
+        pack.static_checks.is_empty(),
+        "{:?}",
+        pack.static_checks
+            .iter()
+            .map(|check| check.id.clone())
+            .collect::<Vec<_>>()
     );
-    assert_eq!(words.last().map(String::as_str), Some("{files}"));
+    let programs: Vec<&str> = pack
+        .version_checks
+        .iter()
+        .map(|check| check.program.as_str())
+        .collect();
+    assert_eq!(programs, ["ruby", "bundle"]);
 }
 
 #[test]

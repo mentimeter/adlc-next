@@ -427,8 +427,7 @@ fn scenario_with_usage(
         let failed = ask(&mut serve, &mut judge, "done");
         assert_eq!(failed["refusal"]["code"], "not-ready", "{failed}");
         let message = failed["refusal"]["message"].as_str().unwrap();
-        assert!(message.contains("Static check `rust/format`"), "{failed}");
-        assert!(message.contains("Static check `rust/clippy`"), "{failed}");
+        assert!(message.contains("Static check `rust/check`"), "{failed}");
         assert!(message.contains("tests/broken.rs"), "{failed}");
         assert!(
             adlc_evidence::read_chain(&repo.0, run)

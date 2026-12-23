@@ -226,7 +226,7 @@ fn a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_mat
         }
         let config = json!({
             "test":{"command":"test -f missing"},
-            "staticChecks":{"rust/format":"git --version","rust/clippy":"git --version"},
+            "staticChecks":{"rust/check":"git --version"},
             "repositoryChecks":[check],
         });
         std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();

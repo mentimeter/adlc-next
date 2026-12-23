@@ -79,6 +79,17 @@
       "name": "verb-table",
       "command": "cargo test --offline -p adlc-core --lib every_parser_flag_is_in_the_table_and_back",
       "paths": ["crates/adlc-gate/src/cli.rs", "crates/adlc-models/src/call.rs"]
+    },
+    {
+      "name": "format",
+      "kind": "format",
+      "command": "rustfmt --check --edition 2024 {files}",
+      "paths": ["**/*.rs"]
+    },
+    {
+      "name": "clippy",
+      "command": "cargo clippy --offline --all-targets -- -D warnings",
+      "paths": ["**/*.rs", "**/Cargo.toml", "Cargo.lock"]
     }
   ],
   "gate": {

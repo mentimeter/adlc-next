@@ -3503,6 +3503,9 @@ approved. This check matches files only. The `tests` reviewer checks the tests a
 
 #### `test-first`: format checks
 
+A pack can name a `"kind": "format"` static check. No built-in pack names one. A repository names its formatter with a
+repository check of `"kind": "format"` (§11.1, "Repository checks").
+
 Before it passes, `test-first` runs each `"kind": "format"` static check of each pack whose `testFiles` match a changed
 test file. Format checks and `testFirst` static checks run before the test command so formatting, type, and lint errors
 fail fast instead of after a slow test run. It selects each command by the pack's static check resolution rule (§11.1).
@@ -3536,16 +3539,16 @@ The default TypeScript command runs `tsc` on the whole project, with its `tsconf
 TS2306 is not allowed. It reports a resolved path, not the import specifier. TS2339 and TS2551 can hide a typo on an
 existing type. This is an accepted trade-off.
 
-The Rust pack runs Clippy for the nearest package of the changed test files when it can (§11.1, "Nearest package").
-Otherwise it runs Clippy on the whole project. The core groups its output by diagnostic header when a located error has
-a `--> path:row:col` line. Only errors count. Only the first such line in each error gives its primary location.
+The Rust pack runs `cargo check --offline --all-targets` for the nearest package of the changed test files when it can
+(§11.1, "Nearest package"). Otherwise it runs the check on the whole project. The check compiles the code. It runs no
+linter. The core groups its output by diagnostic header when a located error has a `--> path:row:col` line. Only errors
+count. Only the first such line in each error gives its primary location.
 
 On changed test files, the Rust pack allows E0061, E0412, E0422, E0423, E0425, E0432, E0433, E0560, E0599 and E0609.
 The core still refuses:
 
 - a block that contains `undeclared crate` or `unlinked crate`, even if its header is allowed,
-- E0308 (mismatched types),
-- Clippy lint errors.
+- E0308 (mismatched types).
 
 E0432 and E0433 can still hide a typo in an external crate path. E0599 and E0609 can hide a typo on an existing type.
 A refusal shows the error block, subject to the diagnostic output limit. The final `static-checks` step does not apply
@@ -4738,9 +4741,9 @@ check. When no files changed, it runs no extra static checks.
 
 - The check commands use the same run config, overrides and scripts as `static-checks`.
 - They run within mutation's own step deadline.
-- Pack checks such as `tsc --noEmit` check the whole project. Clippy checks the nearest package of the changed files
-  when it can, and the whole project otherwise (§11.1, "Nearest package"). They run on each mutation `done` with
-  changed files.
+- Pack checks such as `tsc --noEmit` check the whole project. The Rust `check` compiles the nearest package of the
+  changed files when it can, and the whole project otherwise (§11.1, "Nearest package"). They run on each mutation
+  `done` with changed files.
 - A failure keeps mutation open for the builder.
 
 Mutation's passing evidence names the tree used to select those checks. The checked tree is the latest passing
@@ -5035,8 +5038,8 @@ The first `done` call of a new cache key can skip the baseline `syntaxCheck` of 
 `static-checks` check already covered it on the same tree.
 
 - A pack covers its `syntaxCheck` with a static check that sets `"coversSyntaxCheck": true` (§11.1, "Static checks").
-  The check must check at least what `syntaxCheck` checks. `cargo clippy --all-targets` covers `cargo check
-  --all-targets`, and `tsc --noEmit` covers `tsc --noEmit --noCheck`.
+  The check must check at least what `syntaxCheck` checks. The Rust pack's `check` runs `cargo check --offline
+  --all-targets`, and the TypeScript pack's `typecheck` runs `tsc --noEmit`.
 - When `static-checks` passes, it keeps in `syntax-covered.json` in the run folder each pack whose covering check ran
   with its shipped command, or reused a pass of that command from build (§11.1, "Static checks beside build's
   tests"). A replaced command or a script does not cover. Every `static-checks` check removes the record first.
@@ -9593,9 +9596,7 @@ pin, the effort, and any family advice.
 - For each entry of the pack's `versionChecks` (§11.1, "Version checks"), it runs `<program> --version`. When the
   program fails, the line names the entry's `missing` text and the fix names its `fix`. When the first number of the
   version is below `minimumMajor`, the line names `<missing> (<program> on PATH is <version>)`.
-- For the `rust` pack, a failure names `the rustfmt component` or `the clippy component`, and the fix names
-  `rustup component add <component>`. For the `typescript` pack, a `node` below 24 names
-  `Node 24 or newer (node on PATH is <version>)`.
+- For the `typescript` pack, a `node` below 24 names `Node 24 or newer (node on PATH is <version>)`.
 - It runs these `--version` probes only for a program at an absolute path outside the repository, from the program's
   folder, with a limit of 5 seconds. The probes and `git --version` run at the same time. A program that doctor does
   not run adds nothing to the line.
@@ -27744,7 +27745,7 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 - A command check may set `"besideTests": true`. See "Static checks beside build's tests". A lint check cannot.
 - A command check that is not a format check may set `"coversSyntaxCheck": true`. Then a pass of its shipped
   command, run once for the project, means that the pack's `syntaxCheck` passes on the same tree. See "Mutation: the
-  static checks as the baseline syntax check". The Rust pack sets it on `clippy`, and the TypeScript pack on
+  static checks as the baseline syntax check". The Rust pack sets it on `check`, and the TypeScript pack on
   `typecheck`.
 - The core runs a `lint` check itself, with the pack's embedded rule data and grammars. A repository can replace it
   like any check. Its command label is `adlc-lint <file>`.
@@ -27752,7 +27753,13 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 - An unquoted standalone `{files}` argument expands to the changed files of the pack that still exist. Each path is
   one argument. Without `{files}`, the command runs once for the project.
 - Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. The core refuses
-  unknown keys. The run reads this config at the run base (§6, "The run's config").
+  unknown keys. It also refuses a retired built-in check key (`rust/format`, `rust/clippy`, `ruby/rubocop`,
+  `python/ruff-format`, `python/ruff-check`) with a message that names the `repositoryChecks` entry and its `kind`.
+  `rust/clippy` moves without `kind`: Clippy compiles the code, so at `test-first` it would refuse a test that calls
+  code that does not exist yet.
+  The run reads this config at the run base (§6, "The run's config").
+- The built-in packs name no format check and no linter check. A repository declares its formatter and linter with
+  `repositoryChecks` entries of `"kind": "format"` and `"kind": "lint"`.
 - A repository adds checks of its own with `repositoryChecks`. See "Repository checks".
 - A command check may set `configuredBy`. See "Checks that the repository configures".
 - A pack may set `setAsideBy`. See "Packs that step aside".
@@ -27766,7 +27773,7 @@ marker is at the repository root at the run base.
 | Marker field | Meaning |
 | --- | --- |
 | `file` | Required. A file name at the repository root, with no `/`. Without `table`, the file is the marker. |
-| `table` | Optional. A TOML table or INI section, such as `tool.ruff`, as dotted plain names. A subtable, such as `[tool.ruff.lint]`, also counts. An array table (`[[…]]`) does not. |
+| `table` | Optional. A TOML table or INI section, such as `tool.mypy`, as dotted plain names. A subtable, such as `[tool.mypy.overrides]`, also counts. An array table (`[[…]]`) does not. |
 | `key` | Optional; needs `table`. The table itself must set this key, with `=` or `:`. A subtable does not count. |
 
 - The core reads the markers at the run base, as it reads `.adlc/config.json` (§6, "The run's config"). So a change
@@ -27777,7 +27784,7 @@ marker is at the repository root at the run base.
   not in mutation. The instruction sentence of "Package scripts" names it: `<pack>/<id> does not run (the run base has
   no <markers>; set staticChecks <pack>/<id> in .adlc/config.json to run it)`.
 - A lint check cannot set `configuredBy`.
-- The Python pack sets `configuredBy` on all three of its checks: Ruff format, Ruff check and mypy.
+- The Python pack sets `configuredBy` on its `mypy` check.
 
 The test `python_static_checks_run_only_when_the_run_base_configures_their_tool` in
 [`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) pins these rules on the Python workspace.
@@ -27848,8 +27855,9 @@ cannot add, remove or change its own checks.
 
 The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` and
 `a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_matches` in
-[`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs) and
-`check_refuses_static_check_overrides_the_runner_refuses` in
+[`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs),
+`check_refuses_static_check_overrides_the_runner_refuses` and
+`retired_static_check_keys_name_the_move_to_repository_checks` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs).
 
 #### Repository check proposals
@@ -27869,6 +27877,8 @@ entry comes from the names that the repository uses, never from the name of a to
 - A **check name** is split at `:`, `-`, `_` and `.`. It has exactly one part `format` or `fmt` (format) or `lint`
   (lint). Each other part is `check`, `ci`, `all` or `verify`. So `format:check` and `fmt` are format names, and
   `lint:fix` and `lint-staged` are not check names.
+- In a CI step's script, a word that starts with `-` is an option, not a check name. So `--format github` gives no
+  kind, and the words of the step's `name:` decide it.
 - When a source has a name of one kind with a part `check`, `ci`, `all` or `verify`, `init` leaves out the names of
   the same kind without one. A plain `format` script often rewrites files.
 - `init` skips a CI step that runs the tests by the rules of "Detect broad tests in CI". It skips an entry that a check
@@ -27924,7 +27934,7 @@ proposal. `doctor` does not run the format check test.
 
 A command check that is not a format check may set `nearest`, with `package` and `command`. `package` has `manifest`,
 `table` and `key`, as in a related mutation form. `command` contains `{manifest}` once, as its own word. The Rust pack
-uses this for Clippy, with `--manifest-path {manifest}`.
+uses this for `check`, with `--manifest-path {manifest}`.
 
 At `test-first` and in mutation's static checks, the core runs the `nearest` command in place of `command` when all of
 these hold:
@@ -27946,10 +27956,10 @@ it, and only the whole project shows that.
 The core runs some shipped static commands during `build`, at the same time as the test command and the done-when
 checks. Then `static-checks` does not run a command that passed again.
 
-- A pack marks such a check with `"besideTests": true`. The check must run no project code and write nothing. The
-  Rust pack marks `format`. The TypeScript pack marks `typecheck`.
-- Clippy is not marked. It compiles the project and runs its build scripts, which can change files, and it shares
-  cargo's build folder with the test command.
+- A pack marks such a check with `"besideTests": true`. The check must run no project code and write nothing. No
+  built-in pack has a format check. The TypeScript pack marks `typecheck`.
+- The Rust `check` is not marked. It compiles the project and runs its build scripts, which can change files, and it
+  shares cargo's build folder with the test command.
 - Only the shipped command runs beside the tests. A `.adlc/config.json` override and a package script can change
   files, so they run only in `static-checks`, as usual. Lint checks and rule-pack checks also run only there.
 - Only the `build` step runs them. When `static-checks` runs build's checks again because the tree moved, it then runs
@@ -28001,7 +28011,7 @@ These tests pin the rules:
 - `only_checks_that_run_no_project_code_run_beside_tests` in [`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs)
   pins the marked checks.
 - `static_checks_retest_code_changed_by_a_static_command` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pins
-  that a build script that Clippy runs is still reported by `static-checks`.
+  that a build script that a static check runs is still reported by `static-checks`.
 - `static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time` in
   [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) pins the evidence entry.
 
@@ -28016,9 +28026,9 @@ A pack may set `versionChecks`: tools that doctor checks with `<program> --versi
 | `fix` | How the reader fixes it. |
 | `minimumMajor` | Optional. The lowest first number of the version. |
 
-The Rust pack checks `rustfmt` and `cargo-clippy`. The TypeScript pack checks `node`, with `minimumMajor` 24. The Ruby
-pack checks `ruby` and `bundle`. The Python pack checks `python3`. Only
-doctor reads the field; a run never runs these probes.
+The TypeScript pack checks `node`, with `minimumMajor` 24. The Ruby pack checks `ruby` and `bundle`. The Python pack
+checks `python3`. The Rust pack names no version check; doctor checks `cargo` from its `syntaxCheck`. Only doctor reads
+the field; a run never runs these probes.
 
 #### Check outputs
 
@@ -29977,7 +29987,7 @@ refuses these without changing them:
   that the core starts no service, database or container for the tests. `init` and `doctor` install nothing.
 - The test `a_ruby_or_python_manifest_names_a_test_command_only_when_it_shows_the_runner` in
   [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins the Ruby and Python rules.
-- For the Python pack, `init` also looks at the static checks of the pack (§11.1, "Checks that the repository
+- For the Python pack, `init` also looks at the pack's `mypy` check (§11.1, "Checks that the repository
   configures"). It reads the markers in the working tree. When `.adlc/config.json` already has `staticChecks`, it
   prints `static checks: kept` and adds nothing. Otherwise:
   - For each check without a marker, it prints a `static checks: note:` line that names the files that turn the

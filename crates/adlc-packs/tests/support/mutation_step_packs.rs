@@ -326,7 +326,7 @@ fn mutation_baseline_syntax_refuses_a_broken_test_when_static_checks_are_replace
         true,
         None,
         None,
-        Some(json!({"rust/format":"git --version","rust/clippy":"git --version"})),
+        Some(json!({"rust/check":"git --version"})),
     );
     new_test(&scenario, "broken.rs", "fn broken( {\n");
     let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
@@ -832,8 +832,7 @@ fn mutation_accepts_only_added_lines_in_a_test_of_the_run_base() {
             json!({
                 "test":{"command":"git diff --no-index --quiet -- .git/green .git/green"},
                 "staticChecks":{
-                    "rust/format":"git diff --no-index --quiet -- .git/green .git/green",
-                    "rust/clippy":"git --version",
+                    "rust/check":"git --version",
                 },
             }),
             None,
@@ -1021,12 +1020,24 @@ fn mutation_lint_invalidates_saved_files_when_asset_key_changes() {
 }
 
 fn lint_cache_scenario() -> Scenario {
-    // Leave a clean lint record even when the static check that follows refuses.
+    // Leave a clean lint record even when the static check that follows refuses. The
+    // check fails when `.git/green` is gone, but prints an allowed test-first error.
+    let command = format!("./.git/helper{}", std::env::consts::EXE_SUFFIX);
     Scenario::with_overrides(
         false,
         None,
-        None,
-        Some(json!({"rust/format":"git diff --no-index --quiet -- .git/green .git/green"})),
+        Some(
+            r#"
+fn main() {
+    if std::path::Path::new(".git/green").exists() {
+        return;
+    }
+    println!("error[E0425]: synthetic missing green\n  --> tests/new.rs:1:1");
+    std::process::exit(1);
+}
+"#,
+        ),
+        Some(json!({"rust/check": command})),
     )
 }
 

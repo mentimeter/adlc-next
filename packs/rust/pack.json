@@ -113,14 +113,13 @@
   },
   "test": { "command": null, "results": null },
   "staticChecks": [
-    { "id": "format", "command": "cargo fmt --check", "kind": "format", "besideTests": true },
     {
-      "id": "clippy",
-      "command": "cargo clippy --offline --all-targets -- -D warnings",
+      "id": "check",
+      "command": "cargo check --offline --all-targets",
       "coversSyntaxCheck": true,
       "nearest": {
         "package": { "manifest": "Cargo.toml", "table": "package", "key": "name" },
-        "command": "cargo clippy --offline --all-targets --manifest-path {manifest} -- -D warnings"
+        "command": "cargo check --offline --all-targets --manifest-path {manifest}"
       },
       "testFirst": {
         "allow": [
@@ -139,18 +138,6 @@
       }
     },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
-  ],
-  "versionChecks": [
-    {
-      "program": "rustfmt",
-      "missing": "the rustfmt component",
-      "fix": "Run rustup component add rustfmt."
-    },
-    {
-      "program": "cargo-clippy",
-      "missing": "the clippy component",
-      "fix": "Run rustup component add clippy."
-    }
   ],
   "checkOutputs": ["Cargo.lock"],
   "syntaxCheck": "cargo check --offline --all-targets --quiet",

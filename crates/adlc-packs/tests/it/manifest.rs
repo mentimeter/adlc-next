@@ -28,17 +28,11 @@ fn javascript_tests_are_test_first_paths_without_typescript_ownership() {
 }
 
 #[test]
-fn only_rust_format_is_a_builtin_format_check() {
+fn no_builtin_pack_has_a_format_check() {
     let mut formats = Vec::new();
     for pack in builtin().unwrap() {
         for check in &pack.static_checks {
-            assert_eq!(
-                check.format,
-                pack.id == "rust" && check.id == "format",
-                "{}/{}",
-                pack.id,
-                check.id
-            );
+            assert!(!check.format, "{}/{}", pack.id, check.id);
         }
         let value: Value = serde_json::from_slice(
             adlc_packs::manifest::builtin_file(&pack.id, "pack.json").unwrap(),
@@ -50,7 +44,7 @@ fn only_rust_format_is_a_builtin_format_check() {
             }
         }
     }
-    assert_eq!(formats, ["rust/format"]);
+    assert!(formats.is_empty(), "{formats:?}");
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value["staticChecks"] = json!([{"id":"format","command":"git --version","kind":"format"}]);
     assert!(parse("rust", &value.to_string()).unwrap().static_checks[0].format);
@@ -94,8 +88,8 @@ fn only_checks_that_run_no_project_code_run_beside_tests() {
                 .map(move |check| format!("{}/{}", pack.id, check.id))
         })
         .collect();
-    // Clippy compiles the project and runs its build scripts, so it never runs beside tests.
-    assert_eq!(beside, ["rust/format", "typescript/typecheck"]);
+    // Cargo check compiles the project and runs its build scripts, so it never runs beside tests.
+    assert_eq!(beside, ["typescript/typecheck"]);
 }
 
 #[test]
@@ -656,22 +650,22 @@ fn typescript_vitest_forms_isolate_files_and_jest_has_no_recheck() {
 fn nearest_check_form_names_its_manifest_once() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     assert!(parse("rust", &value.to_string()).is_ok());
-    let nearest = "/staticChecks/1/nearest";
+    let nearest = "/staticChecks/0/nearest";
     for (pointer, invalid) in [
-        ("/staticChecks/1/nearest/unknown", json!(true)),
+        ("/staticChecks/0/nearest/unknown", json!(true)),
         (
-            "/staticChecks/1/nearest/package/manifest",
+            "/staticChecks/0/nearest/package/manifest",
             json!("a/Cargo.toml"),
         ),
-        ("/staticChecks/1/nearest/package/table", json!("package]")),
-        ("/staticChecks/1/nearest/command", json!("cargo clippy")),
+        ("/staticChecks/0/nearest/package/table", json!("package]")),
+        ("/staticChecks/0/nearest/command", json!("cargo check")),
         (
-            "/staticChecks/1/nearest/command",
-            json!("cargo clippy --manifest-path {manifest} {manifest}"),
+            "/staticChecks/0/nearest/command",
+            json!("cargo check --manifest-path {manifest} {manifest}"),
         ),
         (
-            "/staticChecks/1/nearest/command",
-            json!("cargo clippy --manifest-path={manifest}"),
+            "/staticChecks/0/nearest/command",
+            json!("cargo check --manifest-path={manifest}"),
         ),
     ] {
         let mut changed = value.clone();
@@ -684,11 +678,16 @@ fn nearest_check_form_names_its_manifest_once() {
         // The schema names the index; the loader names the check id.
         assert!(
             error.message.contains(nearest)
-                || error.message.contains("/staticChecks/clippy/nearest"),
+                || error.message.contains("/staticChecks/check/nearest"),
             "{pointer}: {error}"
         );
     }
     // Only a command check that is not a format check can run for the nearest package.
+    let check_nearest = value["staticChecks"][0]["nearest"].clone();
+    value["staticChecks"] = json!([
+        {"id":"format","command":"git --version","kind":"format"},
+        {"id":"check","command":"cargo check --offline --all-targets","nearest":check_nearest}
+    ]);
     value["staticChecks"][0]["nearest"] = value["staticChecks"][1]["nearest"].clone();
     let error = parse("rust", &value.to_string()).unwrap_err();
     assert!(
@@ -707,70 +706,83 @@ fn only_a_command_check_can_cover_the_syntax_check() {
         .filter(|check| check.covers_syntax_check)
         .map(|check| check.id.as_str())
         .collect();
-    assert_eq!(covering, ["clippy"]);
-    // The index of each check in the shipped Rust pack: format, clippy, security-lint.
+    assert_eq!(covering, ["check"]);
+    // The index of each check in the shipped Rust pack: check, security-lint.
     for (index, invalid, named) in [
-        (0, json!(true), "/staticChecks/format/coversSyntaxCheck"),
+        (0, json!(false), "/staticChecks/0/coversSyntaxCheck"),
         (
-            2,
+            1,
             json!(true),
             "/staticChecks/security-lint/coversSyntaxCheck",
         ),
-        (1, json!(false), "/staticChecks/1/coversSyntaxCheck"),
     ] {
         let mut changed = value.clone();
         changed["staticChecks"][index]["coversSyntaxCheck"] = invalid;
         let error = parse("rust", &changed.to_string()).unwrap_err();
         assert!(error.message.contains(named), "{index}: {error}");
     }
+    // A format check cannot cover the syntax check.
+    let mut changed = value.clone();
+    changed["staticChecks"] = json!([
+        {"id":"format","command":"git --version","kind":"format","coversSyntaxCheck":true},
+        value["staticChecks"][0].clone(),
+        value["staticChecks"][1].clone()
+    ]);
+    let error = parse("rust", &changed.to_string()).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("/staticChecks/format/coversSyntaxCheck"),
+        "{error}"
+    );
 }
 
 #[test]
 fn configured_by_names_root_files_tables_and_keys_of_a_command_check() {
     let value: Value = serde_json::from_str(RUST).unwrap();
-    // The index of each check in the shipped Rust pack: format, clippy, security-lint. The
+    // The index of each check in the shipped Rust pack: check, security-lint. The
     // markers, and the error that the loader or the schema gives, or `None` for a pass.
     for (index, markers, error) in [
-        (1, json!([{"file": "clippy.toml"}]), None),
+        (0, json!([{"file": "clippy.toml"}]), None),
         (
-            1,
+            0,
             json!([{"file": "Cargo.toml", "table": "lints.clippy"}]),
             None,
         ),
         (
-            1,
+            0,
             json!([{"file": "setup.cfg", "table": "mypy", "key": "files"}]),
             None,
         ),
         (
-            2,
+            1,
             json!([{"file": "lint.toml"}]),
             Some("/staticChecks/security-lint/configuredBy"),
         ),
-        (1, json!([]), Some("configuredBy")),
+        (0, json!([]), Some("configuredBy")),
         (
-            1,
+            0,
             json!([{"file": "src/clippy.toml"}]),
             Some("configuredBy"),
         ),
-        (1, json!([{"file": "../clippy.toml"}]), Some("configuredBy")),
+        (0, json!([{"file": "../clippy.toml"}]), Some("configuredBy")),
         (
-            1,
+            0,
             json!([{"file": "Cargo.toml", "key": "name"}]),
             Some("configuredBy"),
         ),
         (
-            1,
+            0,
             json!([{"file": "Cargo.toml", "table": "lints..clippy"}]),
             Some("configuredBy"),
         ),
         (
-            1,
+            0,
             json!([{"file": "Cargo.toml", "table": "a b"}]),
             Some("configuredBy"),
         ),
         (
-            1,
+            0,
             json!([{"file": "Cargo.toml", "other": 1}]),
             Some("configuredBy"),
         ),
@@ -886,12 +898,8 @@ fn version_checks_name_plain_programs() {
     };
     let programs =
         |id: &str| -> Vec<String> { checks(id).into_iter().map(|check| check.program).collect() };
-    assert_eq!(programs("rust"), ["rustfmt", "cargo-clippy"]);
-    assert!(
-        checks("rust")
-            .iter()
-            .all(|check| check.minimum_major.is_none())
-    );
+    assert!(programs("rust").is_empty());
+    assert!(checks("rust").is_empty());
     let node = &checks("typescript")[0];
     assert_eq!(node.program, "node");
     assert_eq!(node.minimum_major, Some(24));
