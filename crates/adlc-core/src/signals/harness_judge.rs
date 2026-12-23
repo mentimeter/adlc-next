@@ -395,9 +395,11 @@ pub(crate) fn for_point(
     ))
 }
 
-/// The cheap fallback judge of a long chat at `start`. It exists only when the harness can
+/// The cheap fallback judge after a judge gave no usable answer: of a long chat at `start`,
+/// or of a blocker report at `done` after the named step. It exists only when the harness can
 /// choose the model for a dispatch.
-pub(crate) fn for_long_chat_fallback(
+pub(crate) fn for_cheap_fallback(
+    point: Point<'_>,
     session: &str,
     common_dir: &Path,
     top: &Path,
@@ -411,6 +413,11 @@ pub(crate) fn for_long_chat_fallback(
         return None;
     }
     let config = crate::models::load(top).ok()?;
+    // The judge at start decides before the plan, so its title names the plan.
+    let (verb, titled) = match point {
+        Point::Start => ("start", "plan".to_string()),
+        Point::Done(step) => ("done", step.to_string()),
+    };
     let dispatch = move |brief: &str, key: &str, marks: Marks| {
         let mut dispatch = adlc_models::resolve_strength(
             &config,
@@ -419,13 +426,13 @@ pub(crate) fn for_long_chat_fallback(
         )
         .dispatch(brief, harness.as_ref());
         dispatch["title"] =
-            serde_json::json!(crate::session_title::dispatch_title("plan", key, marks));
+            serde_json::json!(crate::session_title::dispatch_title(&titled, key, marks));
         dispatch
     };
     Some(HarnessJudge::new(
         common_dir,
         session,
-        "start",
+        verb,
         replies,
         Box::new(dispatch),
     ))

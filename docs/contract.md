@@ -4438,6 +4438,12 @@ command pass alone, the core runs the whole test command once more. Its log is `
 pass too, or the failure is real. A pass proves the tests of test-first again: the core removes the first run's results
 file before it starts.
 
+This run of the whole command uses fewer test threads, so a test that fails only under load has fewer tests beside it.
+The core adds `--test-threads=<n>` to libtest's arguments, after the command's `--` or after a new `--`. `<n>` is half
+of the threads that the machine can run, and at least 1. A command whose `--` tail already sets `--test-threads`, or
+holds a second `--`, runs as configured. The check is `cargo_fewer_threads_sets_the_thread_count_once` in
+[`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
+
 | Rerun | Result |
 |---|---|
 | Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test goes to the owner instead (see "`build`: a test command stopped at its time limit"). |
@@ -4454,7 +4460,7 @@ A flaky pass is recorded, not hidden:
   `adlc.flaky-test/1`. It holds the step, the checked tree and, for each flaky command, the command, its first exit
   code, the failed test files, the rerun command and the end of both logs, at most 64 KiB each.
 - After a rerun by name, the failed test files are the failed test names. The rerun command is the rerun alone, and
-  for a command that stops at its first failed target, `<rerun> && <command>`. The rerun log is then the log of the
+  for a command that stops at its first failed target, `<rerun> && <command with fewer test threads>`. The rerun log is then the log of the
   whole command's run.
 - The `tests` reviewer's packet names it in `flakyTests` (see "`tests` reviewer: `flakyTests`").
 - The gate status comment names it (§10).
@@ -17302,7 +17308,14 @@ A **refusal** always names the next action and its audience:
   | `complete` | The core runs the step's checks, as for a `done` without `reason`. | `complete` |
   | `agent-fix` | The core refuses `blocker-agent-fix` with the judge's reason. The refusal counts as a try. | `agent-fix` |
   | `owner-needed` | The core asks the owner, as below. | None |
-  | No answer | The core runs the step's checks. | `no-verdict` |
+  | No answer from either judge | The core runs the step's checks. | `no-verdict` |
+
+  When the judge gives no usable answer and the adapter also reports `modelPerDispatch`, the cheap fallback judge gets
+  one try. It answers the same question on the configured `cheap` model, and its packet says that it is the fallback.
+  Its verdict counts as the judge's. The logged event then holds `fallback`: `true` when the fallback judge answered,
+  and `false` when it gave no usable answer either. Without `modelPerDispatch`, the core takes no fallback, and the
+  event holds no `fallback`. The rows of `the_judge_sorts_a_blocker_report_before_the_owner_sees_it` in
+  [`build_steps.rs`](../crates/adlc-core/tests/it/build_steps.rs) pin this.
 
 - A report at `build` that can offer `revise plan` always goes to the owner, because it can change the approved plan.
   Without `judgeDispatch`, every report after a saved refusal goes to the owner.

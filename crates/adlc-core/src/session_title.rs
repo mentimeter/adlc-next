@@ -36,6 +36,8 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("*", MEASURE_FILES, "Pick files"),
     // The judge that sorts a blocker report before any owner question.
     ("*", BLOCKER_JUDGE, "Sort blocker"),
+    // The cheap fallback of the blocker-report judge.
+    ("*", BLOCKER_FALLBACK, "Sort blocker cheap"),
     // The judge of whether a run in a long chat starts in a fresh session.
     ("*", LONG_CHAT_JUDGE, "Choose session"),
     // The cheap fallback of the long-chat judge.
@@ -65,6 +67,9 @@ pub(crate) const MEASURE_FILES: &str = "measure-files";
 /// The title key of the judge that sorts a blocker report (§7.2, "Refusals"). Its dispatch
 /// role is `judge`.
 pub(crate) const BLOCKER_JUDGE: &str = "blocker-judge";
+
+/// The title key of the cheap fallback judge of a blocker report.
+pub(crate) const BLOCKER_FALLBACK: &str = "blocker-fallback";
 
 /// The title key of the judge of a long chat at `start` (§7.2, "A long chat at `start`"). Its
 /// dispatch role is `judge`.

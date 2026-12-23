@@ -522,7 +522,8 @@ impl Engine {
             })
             .flatten();
         let long_chat_fallback = if harness_judge.is_some() {
-            crate::signals::harness_judge::for_long_chat_fallback(
+            crate::signals::harness_judge::for_cheap_fallback(
+                crate::signals::harness_judge::Point::Start,
                 session,
                 &repo.common_dir,
                 &repo.top,
