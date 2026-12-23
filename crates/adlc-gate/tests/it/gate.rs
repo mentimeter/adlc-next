@@ -1420,7 +1420,9 @@ fn verify_reads_each_statement_object_once() {
         std::fs::write(&trace, "").unwrap();
         let r = f.report(Mode::Enforce);
         assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-        repo::assert_batch_trace(std::path::Path::new(&trace), &expected);
+        // One batch for each repository and read phase (contract §9.2): the clone answers the
+        // ref reads, and the gate's view of the chain answers the statement objects.
+        repo::assert_batch_trace_phases(std::path::Path::new(&trace), &expected, 2);
         return;
     }
     let home = Repo::new();
