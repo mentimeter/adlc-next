@@ -4218,8 +4218,9 @@ The pinning tests are `a_build_that_fails_only_in_tests_that_failed_at_test_firs
 #### Tests that fail the same way on the run base
 
 A test outside the change can already fail on the run base. The builder cannot fix such a test, and a retry fails the
-same way. So when the core **verifies** each failure on the exact run base, the step records `fail` and the run goes on
-to a draft pull request. The check still fails, and the gate stays red.
+same way. So when the core **verifies** each failure on the exact run base, `build` passes with a record of the failed
+tests, and the run goes on. The gate stays green and names the tests in a notice (§10, "Tests that fail on the run
+base"). Mutation keeps a failing statement ("Mutation: a baseline that fails on the run base").
 
 The core verifies a failed test command itself
 ([`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs)). It runs the same command once more on an export of
@@ -4286,9 +4287,8 @@ Then:
   first.
 - The tree counts as built and tested, so later steps read it as built. Build keeps no test run as the classic baseline
   of mutation ("Mutation: the build's test run as the classic baseline").
-- The core records a `build` statement with result `fail` and one `base-test-failures` evidence entry (§9.2). The
-  notice of the `done` reply names the tests and the run base commit. It says that the gate stays red and that the pull
-  request stays a draft.
+- The core records a `build` statement with result `pass` and one `base-test-failures` evidence entry (§9.2). The
+  notice of the `done` reply names the tests and the run base commit. It says that the gate names them in a notice.
 - No try is spent, and no owner question opens. The run goes on to the next step.
 
 This rule comes before "Tests that failed before the change". Every other failure keeps its usual path: a new failure,
@@ -4303,19 +4303,21 @@ run reach the pull request.
 Mutation runs as usual on such a tree. When its baseline fails only in the same failures, mutation is incomplete
 ("Mutation: a baseline that fails on the run base").
 
-While the latest `build` or `mutation` statement after the base boundary has a valid record:
+While the latest `build` statement after the base boundary has a valid record, the ADLC block of the pull request
+names its failed tests and the run base commit ("`pull-request`: the ADLC block"). The evidence ref holds the full
+record, with the end of both logs. The build record does not hold the pull request a draft.
 
-- The ADLC block of the pull request names each such step, its failed tests and the run base commit ("`pull-request`:
-  the ADLC block"). The evidence ref holds the full record, with the end of both logs.
-- The `pull-request` instruction keeps the pull request a draft, whatever the owner's `pullRequest.draft`, as an open
-  design change does ("Review: design changes"). The owner cannot keep such a failure by marking the pull request
-  ready: the check of the step refuses a ready pull request and names `gh pr ready <number> --undo`.
+While the latest `mutation` statement after the base boundary has a valid record, the `pull-request` instruction keeps
+the pull request a draft, whatever the owner's `pullRequest.draft`, as an open design change does ("Review: design
+changes"). The owner cannot keep such a failure by marking the pull request ready: the check of the step refuses a
+ready pull request and names `gh pr ready <number> --undo`.
 
-The record makes no check pass. No test is skipped, and no check is weakened. The gate stays red (§10, "Tests that fail
-on the run base"). A later statement of the step replaces the record, and a base move ends it.
+No test is skipped, and no check is weakened. The build record holds only failures that the core verified on the
+exact run base. A later statement of the step replaces the record, and a base move ends it.
 
-The pinning tests are `a_test_that_fails_the_same_way_on_the_base_records_a_failing_build_and_the_run_goes_on` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), for build, mutation and a review fix,
+The pinning tests are `a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_run_goes_on` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), for build, mutation, a review fix and the
+gate,
 `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
 `a_report_names_each_failed_test_with_its_failure_lines_or_nothing` in
@@ -4511,7 +4513,7 @@ holds a second `--`, runs as configured. The check is `cargo_fewer_threads_sets_
 | Rerun | Result |
 |---|---|
 | Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test goes to the owner instead (see "`build`: a test command stopped at its time limit"). |
-| Fails, or not allowed, in only tests that fail the same way on the run base | The step records `fail`, spends no try and the run goes on (see "Tests that fail the same way on the run base"). |
+| Fails, or not allowed, in only tests that fail the same way on the run base | The step passes with the record, spends no try and the run goes on (see "Tests that fail the same way on the run base"). |
 | Fails, or not allowed, in only tests that failed at `test-first` | The refusal goes to the owner at once and spends no try (see "Tests that failed before the change"). |
 | Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
 | Passes | A flaky pass. The test command counts as passed, so it spends no try. |
@@ -5483,7 +5485,7 @@ runs, and mutation is **incomplete** ([`mutation_incomplete`](../crates/adlc-pac
 
 The rule applies when all of these hold:
 
-- The latest `build` statement after the base boundary failed with a valid `base-test-failures` record, and the record's
+- The latest `build` statement after the base boundary passed with a valid `base-test-failures` record, and the record's
   tree is the tree at `HEAD`.
 - The baseline command is, word for word, a command of that record.
 - The baseline gives a complete report, and each failed test, with its target, name and failure lines, is in the
@@ -8522,7 +8524,7 @@ the block starts with one line for it (§6, "Tests that fail the same way on the
 
 | Step | The line |
 |---|---|
-| `build` | `` ⚠️ Build failed, only in tests that fail the same way on the run base `<base>`: <tests>. `` Then it says that the core ran the same command there and compared the failures, and that the gate stays red until a fix on the base branch reaches this change. |
+| `build` | `` ⚠️ Build failed, only in tests that fail the same way on the run base `<base>`: <tests>. `` Then it says that the core ran the same command there and compared the failures, that the build passes with this record, and to fix those tests on the base branch. |
 
 `<base>` is the first 7 characters of the run base commit. `<tests>` names the first 10 failed tests as
 `` `<name>` in `<target>` ``, joined with `, `, then `and N more, listed below` for the others. A folded `<details>`
@@ -23643,8 +23645,8 @@ Unknown or repeated fields, another schema, malformed values or a record that di
 The record has no timestamp, so a retry with the same inputs can reuse the statement.
 
 A step that failed only in tests that fail the same way on the run base (§6, "Tests that fail the same way on the run
-base") has one `base-test-failures` evidence entry. It appears only on a `build` or `mutation` statement with result
-`fail`, so it never rides on a pass. The chain check refuses another placement or a repeated entry as `bad-result`.
+base") has one `base-test-failures` evidence entry. It appears only on a `build` statement with result `pass` or a
+`mutation` statement with result `fail`. The chain check refuses another placement or a repeated entry as `bad-result`.
 The `statements.base-test-failures-*` vectors in
 [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin this.
 
@@ -25139,21 +25141,23 @@ When the team rule text differs between the base and head of the pull request, t
 
 #### Tests that fail on the run base
 
-A `build` or `mutation` statement with `base-test-failures` evidence (§6, "Tests that fail the same way on the run
-base") has result `fail`. The gate keeps it red:
+A statement with `base-test-failures` evidence (§6, "Tests that fail the same way on the run base") is a passing
+`build` or a failing `mutation`. The chain check refuses the evidence on any other statement (§9.2).
 
-- Such a statement never makes its step pass. The step passes only when a later statement of the step passes.
-- No waiver applies to it. A `not-run-waiver` binds only a `not-run` statement (§9.2).
-- So a run with such a statement as the latest of a required step fails the check under `enforce`, and gets the
-  comment under `warn`, as any required step without a pass does.
-- The chain check refuses the evidence on any other statement (§9.2). No record can make a check pass.
-- The status comment names each such step in one line: the step, the number of failed tests and the run base commit,
-  such as ``Step `build` failed in 1 test that fails the same way on the run base `c0ffee0`.``. The gate reads the
-  record for this line only, when its digest, shape, step and tree match the statement. A record that does not match
-  gives no line; the step still fails.
+- A passing `build` statement with the evidence passes only when the record matches it. The gate reads the blob, and
+  its digest, shape, step and tree must match the statement. Otherwise the gate reports a finding: the check fails
+  under `enforce` and gets the comment under `warn`.
+- A failing `mutation` statement with the evidence never makes its step pass, and no `not-run-waiver` applies to it
+  (§9.2). The step passes only when a later statement of the step passes.
+- The status comment names the latest such statement of each step in one line: the step, the number of failed tests,
+  the run base commit and the first 10 test names, such as
+  ``Step `build` failed in 1 test that fails the same way on the run base `c0ffee0`: `feed > orders posts`.``. The
+  line then names the evidence and says that the `build` step passes with the record, or that the `mutation` step
+  still fails the gate. A record that does not match gives no line.
 
-The `base failures` row of `not_run_step_without_a_waiver_fails_enforce_and_warns` in
-[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pins the red gate and the line.
+`a_passing_build_with_base_failures_needs_a_matching_record` and the `base failures` row of
+`not_run_step_without_a_waiver_fails_enforce_and_warns` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pin
+the finding and the lines.
 
 #### Continued build failures
 

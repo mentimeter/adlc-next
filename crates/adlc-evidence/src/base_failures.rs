@@ -1,6 +1,6 @@
 //! Test failures that the core verified on the run base (contract §6, "Tests that fail the
-//! same way on the run base"). The record makes no check pass: it rides only on a `fail`
-//! statement of `build` or `mutation`.
+//! same way on the run base"). The record rides only on a `pass` statement of `build` or a
+//! `fail` statement of `mutation`.
 use crate::{Statement, StepResult, object_id};
 use serde::{Deserialize, Serialize};
 
@@ -94,15 +94,14 @@ impl BaseFailures {
 }
 
 /// Whether `statement` is a `build` that failed only in tests that fail the same way on the
-/// run base. Such a build built and tested its tree, so later steps read that tree as built.
-/// It never counts as a pass.
+/// run base. Such a build built and tested its tree, and it passes.
 pub fn built_with_base_failures(statement: &Statement) -> bool {
     statement.predicate.step == "build" && failed_on_base(statement)
 }
 
 /// Whether `statement` is a `build` or `mutation` that failed only in tests that fail the same
-/// way on the run base, with its one record. The step ran and its result is recorded; it never
-/// counts as a pass.
+/// way on the run base, with its one record. The `build` statement passes; the `mutation`
+/// statement fails.
 pub fn failed_on_base(statement: &Statement) -> bool {
     valid_reference(statement)
 }
@@ -116,12 +115,16 @@ pub fn base_failures_log(text: &str) -> String {
     text[start..].to_string()
 }
 
-/// The reserved evidence name occurs once, only on a `fail` statement of `build` or
-/// `mutation`. So it can never ride on a pass.
+/// The reserved evidence name occurs once, only on a `pass` statement of `build` or a `fail`
+/// statement of `mutation`.
 pub(crate) fn valid_reference(statement: &Statement) -> bool {
     let predicate = &statement.predicate;
-    matches!(predicate.step.as_str(), "build" | "mutation")
-        && predicate.result == StepResult::Fail
+    let result = match predicate.step.as_str() {
+        "build" => StepResult::Pass,
+        "mutation" => StepResult::Fail,
+        _ => return false,
+    };
+    predicate.result == result
         && predicate
             .evidence
             .iter()

@@ -5119,7 +5119,7 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         assert_eq!(report.verdict, expected, "{case}: {}", report.text);
         assert_eq!(
             report.text.contains(
-                "Step `mutation` failed in 1 test that fails the same way on the run base `ccccccc`."
+                "Step `mutation` failed in 1 test that fails the same way on the run base `ccccccc`: `pipe::case`. The core reran the same command there; the `base-test-failures` evidence lists each test. The step still fails the gate."
             ),
             case == "base failures",
             "{case}: {}",
@@ -5923,6 +5923,77 @@ fn flaky_evidence_must_match_its_statement() {
             r.text
         );
         assert!(!r.text.contains("Flaky pass at build"), "{}", r.text);
+    }
+}
+
+/// A passing `build` that failed only in tests that fail the same way on the run base keeps
+/// the gate green with a notice that names the tests. The record must match the statement's
+/// digest, step and tree (contract §10, "Tests that fail on the run base").
+#[test]
+fn a_passing_build_with_base_failures_needs_a_matching_record() {
+    // (case, edit of the record, whether the blob digest is wrong, expected verdict)
+    type Edit = fn(&mut serde_json::Value);
+    let rows: [(&str, Edit, bool, Verdict); 4] = [
+        ("matching", |_| {}, false, Verdict::Pass),
+        (
+            "another tree",
+            |r| r["tree"] = json!("0".repeat(40)),
+            false,
+            Verdict::Fail,
+        ),
+        (
+            "another step",
+            |r| r["step"] = json!("mutation"),
+            false,
+            Verdict::Fail,
+        ),
+        ("another digest", |_| {}, true, Verdict::Fail),
+    ];
+    for (case, edit, wrong_digest, expected) in rows {
+        let f = Fixture::standard();
+        let tree = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().git_tree;
+        let mut record = json!({
+            "schema":"adlc.base-test-failures/1", "step":"build", "tree":tree,
+            "base":"c".repeat(40), "baseTree":"d".repeat(40),
+            "commands":[{"command":"pnpm run test","exit":1,"baseExit":1,
+                "tests":[{"target":"packages/feed/src/feed.test.ts","name":"feed > orders posts","lines":["expected 1 to be 2"]}],
+                "log":"log","baseLog":"base log"}]
+        });
+        edit(&mut record);
+        let mut evidence = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .unwrap();
+        evidence.name = "base-test-failures".into();
+        if wrong_digest {
+            evidence.digest = format!("sha256:{}", "f".repeat(64));
+        }
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "build" {
+                st.predicate.evidence.push(evidence.clone());
+            }
+        });
+        let report = f.report(Mode::Enforce);
+        assert_eq!(report.verdict, expected, "{case}: {}", report.text);
+        assert_eq!(
+            report.text.contains(
+                "Step `build` failed in 1 test that fails the same way on the run base `ccccccc`: `feed > orders posts`. The core reran the same command there; the `base-test-failures` evidence lists each test. The step passes with this record."
+            ),
+            expected == Verdict::Pass,
+            "{case}: {}",
+            report.text
+        );
+        assert_eq!(
+            report.text.contains(
+                "records tests that fail on the run base, but its `base-test-failures` evidence"
+            ),
+            expected == Verdict::Fail,
+            "{case}: {}",
+            report.text
+        );
     }
 }
 

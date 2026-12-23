@@ -73,7 +73,7 @@ pub(crate) fn check(
     lines.extend(
         ["build", "mutation"]
             .into_iter()
-            .filter_map(|step| on_base(reader, top, run, statements, step)),
+            .filter_map(|step| on_base(reader, top, run, statements, step, secret)),
     );
     lines.extend(
         ["build", "mutation"]
@@ -136,15 +136,71 @@ fn continued_failure(
     }
 }
 
+/// The most bytes of a `base-test-failures` record that the gate reads.
+const BASE_RECORD_BYTES: usize = 1024 * 1024;
+
+/// The record of a statement's `base-test-failures` evidence, when the blob matches the digest
+/// and the record names the statement's step and tree.
+fn base_record(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statement: &Statement,
+) -> Option<adlc_evidence::BaseFailures> {
+    let bytes = checks::evidence_blob_up_to(
+        reader,
+        top,
+        run,
+        statement,
+        adlc_evidence::BASE_FAILURES_EVIDENCE,
+        BASE_RECORD_BYTES,
+    )
+    .ok()?;
+    let record: adlc_evidence::BaseFailures = serde_json::from_slice(&bytes).ok()?;
+    record.matches_statement(statement).then_some(record)
+}
+
+/// A passing `build` statement that names `base-test-failures` evidence passes only with a
+/// matching record (contract §10, "Tests that fail on the run base"). Each other one is a
+/// finding.
+pub(crate) fn base_failures(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    findings: &mut Vec<String>,
+) {
+    for statement in statements {
+        if statement.predicate.step != "build"
+            || statement.predicate.result != StepResult::Pass
+            || !statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|entry| entry.name == adlc_evidence::BASE_FAILURES_EVIDENCE)
+        {
+            continue;
+        }
+        if base_record(reader, top, run, statement).is_none() {
+            findings.push(format!(
+                "A passing build statement records tests that fail on the run base, but its `{}` evidence is missing, does not match its digest, or names another step or tree; publish the run's original evidence ref, then retry verify.",
+                adlc_evidence::BASE_FAILURES_EVIDENCE,
+            ));
+        }
+    }
+}
+
 /// The line of a latest `build` or `mutation` statement that failed only in tests that fail
 /// the same way on the run base (contract §10, "Tests that fail on the run base"): the step,
-/// how many tests and the run base commit. The statement still fails the gate.
+/// the tests and the run base commit. A `build` statement with the record passes; a `mutation`
+/// statement still fails the gate. Test names are untrusted text.
 fn on_base(
     reader: &dyn git::GitRead,
     top: &Path,
     run: &str,
     statements: &[Statement],
     step: &str,
+    secret: &Secret,
 ) -> Option<String> {
     let statement = statements
         .iter()
@@ -152,17 +208,7 @@ fn on_base(
     if !adlc_evidence::failed_on_base(statement) {
         return None;
     }
-    let bytes = checks::evidence_blob(
-        reader,
-        top,
-        run,
-        statement,
-        adlc_evidence::BASE_FAILURES_EVIDENCE,
-    )?;
-    let record: adlc_evidence::BaseFailures = serde_json::from_slice(&bytes).ok()?;
-    if !record.matches_statement(statement) {
-        return None;
-    }
+    let record = base_record(reader, top, run, statement)?;
     let mut tests: Vec<(&str, &str)> = record
         .commands
         .iter()
@@ -172,14 +218,31 @@ fn on_base(
     tests.sort_unstable();
     tests.dedup();
     let count = tests.len();
+    let mut names: Vec<String> = tests
+        .iter()
+        .take(NAMED_BASE_TESTS)
+        .map(|(_, name)| report::name(&secret.scrub(name)))
+        .collect();
+    if count > NAMED_BASE_TESTS {
+        names.push(format!("and {} more", count - NAMED_BASE_TESTS));
+    }
     let base = record.base.get(..7).unwrap_or(&record.base);
+    let result = if step == "build" {
+        "The step passes with this record."
+    } else {
+        "The step still fails the gate."
+    };
     Some(format!(
-        "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`. The core reran the same command there; the `{}` evidence lists each test.",
+        "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`: {}. The core reran the same command there; the `{}` evidence lists each test. {result}",
         if count == 1 { "test" } else { "tests" },
         if count == 1 { "fails" } else { "fail" },
+        names.join(", "),
         adlc_evidence::BASE_FAILURES_EVIDENCE,
     ))
 }
+
+/// The most failed tests that the line of a step names.
+const NAMED_BASE_TESTS: usize = 10;
 
 /// One line for a review statement: its step and each reviewer with its model and counts.
 /// Reviewer ids and models are untrusted text.

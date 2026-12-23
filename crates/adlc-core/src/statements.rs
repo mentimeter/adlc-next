@@ -166,11 +166,15 @@ pub(crate) fn current_continued_failures(
         .collect()
 }
 
-/// Whether the run currently has any latest `build` or `mutation` statement that failed on the
-/// run base or continued with an owner-acknowledged build failure. Both hold the PR as a draft
-/// and keep the gate red.
+/// Whether the run currently has any latest `mutation` statement that failed on the run base,
+/// or a latest `build` or `mutation` statement that continued with an owner-acknowledged build
+/// failure. Both hold the PR as a draft and keep the gate red. A `build` that failed only on the
+/// run base passes, so it holds nothing.
 pub(crate) fn has_continued_failed_step(top: &Path, run: &str) -> bool {
-    !current_base_failures(top, run).is_empty() || !current_continued_failures(top, run).is_empty()
+    current_base_failures(top, run)
+        .iter()
+        .any(|record| record.step != "build")
+        || !current_continued_failures(top, run).is_empty()
 }
 
 /// The ADLC block lines of [`current_continued_failures`], one for each failed build step.
@@ -211,7 +215,7 @@ pub(crate) fn continued_failure_line(record: &adlc_evidence::ContinuedFailure) -
     )
 }
 
-/// The ADLC block lines of [`current_base_failures`], one for each failed build step.
+/// The ADLC block lines of [`current_base_failures`], one for a build that passed with them.
 /// The pull request never says anything about mutation, so a mutation record has no line.
 pub(crate) fn base_failure_lines(top: &Path, run: &str) -> Vec<String> {
     current_base_failures(top, run)
@@ -242,7 +246,7 @@ pub(crate) fn base_failure_line(record: &adlc_evidence::BaseFailures) -> String 
         )
     } else {
         format!(
-            "⚠️ Build failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command there and compared the failures. The gate stays red until a fix on the base branch reaches this change."
+            "⚠️ Build failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command there and compared the failures. The build passes with this record. Fix those tests on the base branch."
         )
     };
     if !rest.is_empty() {
@@ -1777,8 +1781,8 @@ pub(crate) fn record_mutation_incomplete(
     )
 }
 
-/// Record a `fail` statement of `build` or `mutation` whose check failed only in tests that
-/// fail the same way on the run base (contract §6, "Tests that fail the same way on the run
+/// Record a `pass` statement of `build` or a `fail` statement of `mutation` whose check failed
+/// only in tests that fail the same way on the run base (contract §6, "Tests that fail the same way on the run
 /// base"). The check's record must name the step and the checked tree.
 pub(crate) fn record_failed_on_base(
     repo: &Repo,
@@ -2004,8 +2008,8 @@ fn record_inner(
             reason: reason.into(),
         };
     }
-    // The check failed, only in tests that fail the same way on the run base. The statement
-    // records the failure; it never passes.
+    // The check failed, only in tests that fail the same way on the run base. A `build`
+    // statement passes with the record; a `mutation` statement records the failure.
     let on_base = if on_base {
         let record = adlc_packs::base_failures::statement_record(
             &state::run_dir(&repo.common_dir, &st.run),
@@ -2021,7 +2025,11 @@ fn record_inner(
                 format!("Call done to run {step} again."),
             )
         })?;
-        result = StepResult::Fail;
+        result = if step == "build" {
+            StepResult::Pass
+        } else {
+            StepResult::Fail
+        };
         Some(record)
     } else {
         None
@@ -2486,8 +2494,13 @@ pub(crate) fn on_base_notice(step: &str, record: &adlc_evidence::BaseFailures) -
     } else {
         "Step `build` failed"
     };
+    let result = if step == "mutation" {
+        "records `mutation` as failed, so the gate stays red and the pull request stays a draft"
+    } else {
+        "records `build` as passed with the record of those tests, so the gate names them in a notice"
+    };
     format!(
-        "{what}, only in tests that fail the same way on the run base `{}`: {tests}. The core ran the same command there and compared the failures. The run goes on and records `{step}` as failed, so the gate stays red and the pull request stays a draft. Fix those tests on the base branch in a separate pull request.",
+        "{what}, only in tests that fail the same way on the run base `{}`: {tests}. The core ran the same command there and compared the failures. The run goes on and {result}. Fix those tests on the base branch in a separate pull request.",
         record.base
     )
 }
@@ -2798,7 +2811,13 @@ mod tests {
             );
             let statement: Statement = serde_json::from_slice(&chain().last().unwrap().1).unwrap();
             assert_eq!(statement.predicate.step, step, "{name}");
-            assert_eq!(statement.predicate.result, StepResult::Fail, "{name}");
+            // A build that fails only on the run base passes; mutation still fails.
+            let result = if step == "build" {
+                StepResult::Pass
+            } else {
+                StepResult::Fail
+            };
+            assert_eq!(statement.predicate.result, result, "{name}");
             assert!(adlc_evidence::failed_on_base(&statement), "{name}");
         }
         adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
