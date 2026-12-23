@@ -20,6 +20,7 @@ fn modified(path: &str, old: &str, new: &str) -> FileChange {
         old_link: false,
         new_link: false,
         generated: false,
+        same_bytes: false,
     }
 }
 

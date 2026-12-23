@@ -1,0 +1,172 @@
+{
+  "decisions": [
+    {
+      "answer": "PR 0 only",
+      "answeredAt": 1798053576283,
+      "askedAt": 1798053288031,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "PR 0 only",
+        "PR 0 and PR 1",
+        "All eight pull requests"
+      ],
+      "question": "Issue 2643 lists eight pull requests. Which must this run ship?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798053833131,
+      "id": "approval-dfc8e5be1574",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "relatedTests": [
+    {
+      "commands": [
+        {
+          "command": "cargo test -p adlc-evidence --offline",
+          "count": 356,
+          "reason": "changed Rust packages and the tested packages that depend on them",
+          "tests": [
+            {
+              "name": null,
+              "path": "crates/adlc-evidence/src/memo.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        }
+      ],
+      "runTimePathGaps": null,
+      "source": "deterministic",
+      "step": "build",
+      "tree": "ef5e9416684057e1d4300ff1fb22f2ca1e804ef8",
+      "uncertainty": null
+    },
+    {
+      "commands": [
+        {
+          "command": "cargo test -p adlc-evidence --offline",
+          "count": 356,
+          "reason": "changed Rust packages and the tested packages that depend on them",
+          "tests": [
+            {
+              "name": null,
+              "path": "crates/adlc-evidence/src/memo.rs"
+            }
+          ],
+          "verified": false,
+          "warning": null
+        }
+      ],
+      "runTimePathGaps": null,
+      "source": "deterministic",
+      "step": "build",
+      "tree": "6a13a5871ab26f4175d52c1a6339f52da5c1d9db",
+      "uncertainty": null
+    }
+  ],
+  "run": "T-01MAJ4ZVFK4H45Z0F6D2NF5JK8",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "This run adds the guard to the one test in crates/adlc-evidence/src/memo.rs. The other seven pull requests get their own runs.",
+            "label": "PR 0 only"
+          },
+          {
+            "effect": "This run also changes the git config that test commands get in crates/adlc-packs, with a new setting and contract text. The run grows to a full change.",
+            "label": "PR 0 and PR 1"
+          },
+          {
+            "effect": "This run takes on the whole issue in one pull request, against the issue's rule of one change per pull request.",
+            "label": "All eight pull requests"
+          }
+        ],
+        "reason": "The request names PR 0 alone, and the issue keeps one change per pull request.",
+        "recommended": "PR 0 only",
+        "scopeOnly": true,
+        "text": "Issue 2643 lists eight pull requests. Which must this run ship?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "crates/adlc-evidence/src/memo.rs changes code or executable data",
+        "signal": "behavior-change"
+      }
+    ],
+    "cores": [
+      {
+        "build": "0.1.0-alpha.6+commit.3797dd435eb583c364fd52d0fe05b4a302217b75",
+        "commitTime": 1798041438,
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "build": "0.1.0-alpha.6+commit.69ea2517b3e22a2af78b49f3796bdf685f3e6288",
+        "commitTime": 1798052461,
+        "step": "plan",
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "correctness"
+          },
+          {
+            "id": "security"
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "scope": {
+      "changed": 7
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "most"
+      }
+    ],
+    "steps": [
+      {"conditions":{"start":{"loadPerCpu":2.1,"otherActive":0,"otherChecks":1}},"coreMs":4427,"phase":1,"refusals":{"existing-tests-hint":1,"plan-rules":1},"startedAt":1798053038264,"step":"plan","usage":[{"costUsd":0.5224795400000001,"model":"vercel/anthropic/claude-opus-5.5","role":"main","tokens":{"cacheRead":677030,"cacheWrite":48941,"input":8686,"output":10042,"reasoning":2059}}],"wallMs":249804},
+      {"conditions":{"start":{"loadPerCpu":0.7,"otherActive":0,"otherChecks":1}},"coreMs":5112,"ownerWaitMs":289870,"phase":1,"startedAt":1798053288068,"step":"questions","usage":[{"costUsd":0.17569775,"model":"vercel/anthropic/claude-opus-5.5","role":"main","tokens":{"cacheRead":570904,"cacheWrite":12546,"input":20775,"output":4951,"reasoning":472}}],"wallMs":325623},
+      {"conditions":{"start":{"loadPerCpu":0.7,"otherActive":1,"otherChecks":0}},"coreMs":1465,"ownerWaitMs":221571,"phase":1,"startedAt":1798053613691,"step":"plan-approval","usage":[{"costUsd":0.029330400000000003,"role":"main","tokens":{"cacheRead":293817,"cacheWrite":3061,"input":3694,"output":1790,"reasoning":23}}],"wallMs":221571},
+      {"conditions":{"start":{"loadPerCpu":0.2,"otherActive":1,"otherChecks":0}},"coreMs":111076,"phase":4,"rounds":[{"startedAt":1798053835262,"wallMs":83260},{"startedAt":1798053953613,"wallMs":71318}],"step":"build","usage":[{"costUsd":0.0832753,"model":"vercel/anthropic/claude-sonnet-5.5","role":"main","tokens":{"cacheRead":209541,"cacheWrite":26028,"input":1670,"output":1777}}],"wallMs":154578},
+      {"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":1}},"coreMs":3612,"phase":1,"startedAt":1798053918522,"step":"premortem","usage":[{"costUsd":0.0101644,"role":"main","tokens":{"cacheRead":600748,"cacheWrite":476,"input":2490,"output":1144}},{"costUsd":0.002638405,"model":"vercel/openai/gpt-6-luna","role":"premortem","speed":{"messages":3,"ms":5206,"tokens":508},"tokens":{"cacheRead":43558,"cacheWrite":15497,"input":12,"output":192,"reasoning":337}}],"wallMs":20964},
+      {"conditions":{"start":{"loadPerCpu":0.6,"otherActive":1,"otherChecks":1}},"coreMs":8552,"phase":3,"startedAt":1798053939486,"step":"test-first","usage":[{"costUsd":0.0016217999999999998,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":14076,"tokens":88},"tokens":{"cacheRead":72960,"input":4676,"output":88}}],"wallMs":14127},
+      {"conditions":{"start":{"loadPerCpu":1.5,"otherActive":1,"otherChecks":1}},"coreMs":142785,"phase":4,"startedAt":1798054024931,"step":"static-checks","usage":[{"costUsd":0.0083591,"model":"vercel/anthropic/claude-sonnet-5.5","role":"main","tokens":{"cacheRead":24826,"cacheWrite":2153,"input":2,"output":49}}],"wallMs":144699},
+      {"conditions":{"start":{"loadPerCpu":1.2,"otherActive":1,"otherChecks":1}},"coreMs":10838,"phase":4,"startedAt":1798054169630,"step":"mutation","usage":[{"costUsd":0.0040744,"model":"vercel/anthropic/claude-sonnet-5.5","role":"main","tokens":{"cacheRead":26979,"cacheWrite":353,"input":2,"output":49}}],"wallMs":12412},
+      {"conditions":{"start":{"loadPerCpu":1.4,"otherActive":1,"otherChecks":1}},"coreMs":5295,"phase":5,"startedAt":1798054182042,"step":"review","usage":[{"costUsd":0.010727200000000001,"role":"main","tokens":{"cacheRead":603332,"cacheWrite":350,"input":3470,"output":1514}},{"costUsd":0.006184330000000001,"model":"vercel/deepseek/deepseek-v4.1-flash-1214","role":"reviewer.correctness","speed":{"messages":2,"ms":9724,"tokens":1740},"tokens":{"cacheRead":41216,"input":16865,"output":1762}},{"costUsd":0.0587885,"model":"vercel/openai/gpt-6.2-sol","role":"reviewer.security","speed":{"messages":2,"ms":3207,"tokens":113},"tokens":{"cacheRead":35655,"cacheWrite":21534,"input":9,"output":137}},{"costUsd":0.024556799999999997,"model":"vercel/openai/gpt-6.2-sol","role":"reviewer.tests","speed":{"messages":2,"ms":3581,"tokens":140},"tokens":{"cacheRead":49338,"cacheWrite":7186,"input":9,"output":139,"reasoning":25}}],"wallMs":38726}
+    ]
+  }
+}

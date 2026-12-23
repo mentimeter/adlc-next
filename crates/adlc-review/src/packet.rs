@@ -474,11 +474,6 @@ pub(crate) fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<Str
     }
     snapshot::text(top, &["show", &format!("{base}:{path}")]).map(Some)
 }
-/// The scrub-ready diff of one path. Git reads every file as text and ignores attributes.
-/// Bytes that are not UTF-8 become the replacement character.
-fn diff_text(plain: &snapshot::Plain, from: &str, to: &str, path: &str) -> Result<String> {
-    Ok(String::from_utf8_lossy(&plain.diff(from, to, Some(path))?).into_owned())
-}
 /// Which sides of a diff hold bytes that a reviewer cannot read as text: a NUL byte or
 /// bytes that are not UTF-8. The answer is `(added, removed)`.
 fn unreadable_sides(diff: &[u8]) -> (bool, bool) {
@@ -884,6 +879,27 @@ impl Packet {
             .into_iter()
             .filter(|path| !path.starts_with(&run_dir))
             .partition(|path| fixed(path));
+        // The diffs that the entries may show, read together; a path that the budget stops
+        // before still costs no git start of its own.
+        let sources: BTreeSet<_> = self.test_move_candidates.values().flatten().collect();
+        let wanted: Vec<String> = touched
+            .iter()
+            .chain(&others)
+            .filter(|path| {
+                (frozen.contains(path) || fixed(path) || sources.contains(path)) && !core_file(path)
+            })
+            .cloned()
+            .collect();
+        let mut diffs = plain.diffs(base, &self.from, &wanted)?;
+        // The scrub-ready diff of one path. Git reads every file as text and ignores
+        // attributes. Bytes that are not UTF-8 become the replacement character.
+        let mut diff_text = |path: &str| -> Result<String> {
+            let raw = match diffs.remove(path) {
+                Some(raw) => raw,
+                None => plain.diff(base, &self.from, Some(path))?,
+            };
+            Ok(String::from_utf8_lossy(&raw).into_owned())
+        };
         for (path, in_fix) in touched
             .into_iter()
             .map(|path| (path, true))
@@ -908,7 +924,7 @@ impl Packet {
                 break;
             }
             if include_diff {
-                entry.diff = Some(scrub(&diff_text(&plain, base, &self.from, &entry.path)?));
+                entry.diff = Some(scrub(&diff_text(&entry.path)?));
                 let with_diff = size(&entry)?;
                 if with_diff <= room && with_diff <= diff_room {
                     bytes = with_diff;
@@ -924,14 +940,13 @@ impl Packet {
         // Candidate source diffs are useful for judging a possible move, but
         // never displace fixed-file or frozen-test context.
         if !dropped {
-            let sources: BTreeSet<_> = self.test_move_candidates.values().flatten().collect();
             for entry in &mut earlier {
                 if entry.diff.is_some() || !sources.contains(&entry.path) || core_file(&entry.path)
                 {
                     continue;
                 }
                 let before = serde_json::to_string(&entry).map_err(|_| "Cannot encode earlier review context. Restore the run documents and retry done.".to_string())?.len();
-                entry.diff = Some(scrub(&diff_text(&plain, base, &self.from, &entry.path)?));
+                entry.diff = Some(scrub(&diff_text(&entry.path)?));
                 let after = serde_json::to_string(&entry).map_err(|_| "Cannot encode earlier review context. Restore the run documents and retry done.".to_string())?.len();
                 let extra = after.saturating_sub(before);
                 // Reserve a separator even if sorting later makes this entry first.
@@ -970,9 +985,15 @@ impl Packet {
         let generated = adlc_signals::generated_paths(top, base, &paths);
         let plain = snapshot::Plain::open(top)?;
         let builtin = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+        for path in &paths {
+            check_path(path)?;
+        }
+        let mut diffs = plain.diffs(from, to, &paths)?;
         for path in paths {
-            check_path(&path)?;
-            let raw = plain.diff(from, to, Some(&path))?;
+            let raw = match diffs.remove(&path) {
+                Some(raw) => raw,
+                None => plain.diff(from, to, Some(&path))?,
+            };
             // The lint reads the changed lines of the text diff, also when the packet shows a
             // binary stub in its place.
             let mut lint_lines = changed_lines(&String::from_utf8_lossy(&raw))?;

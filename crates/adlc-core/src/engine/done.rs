@@ -1372,7 +1372,16 @@ impl Engine {
         if open.id == "test-first" {
             crate::test_command::verify_repair(repo, st)?;
         }
-        if open.id == "test-first"
+        // A light run without `test-first` checks its outside states at the `done` that would
+        // open `review`.
+        let light_run = crate::signals::load(&dir)
+            .ok()
+            .flatten()
+            .is_some_and(|run| run.derived.size == "light");
+        let opens_review = light_run
+            && steps.get(st.open + 1).is_some_and(|id| id == "review")
+            && !steps.iter().any(|id| id == "test-first");
+        if (open.id == "test-first" || opens_review)
             && self.table.signal_driven()
             && let Some(head) = checked_head.as_deref()
             && let Err(refusal) =

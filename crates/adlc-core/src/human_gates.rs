@@ -374,7 +374,8 @@ pub(crate) fn lapsed(
             .filter(|decision| decision["question"] == question)
             .filter_map(|decision| decision["gate"].as_str().map(str::to_owned))
             .collect();
-        for gate in adlc_signals::gates::approval_gates(signals) {
+        let (changed_tests, outside_states) = plan_sections(repo, st);
+        for gate in adlc_signals::gates::approval_gates(signals, changed_tests, outside_states) {
             if !gates.contains(&gate) {
                 gates.push(gate);
             }
@@ -412,6 +413,17 @@ pub(crate) fn lapsed(
         ));
     }
     gates.iter().find_map(|gate| policy.decision_lapse(gate))
+}
+
+/// Whether the run's covered plan has a `## Changed tests` and an `## Outside states` section.
+/// A plan that cannot be read has neither.
+fn plan_sections(repo: &Repo, st: &RunState) -> (bool, bool) {
+    crate::planning::covered_plan(&repo.top, &st.run).map_or((false, false), |covered| {
+        (
+            covered.changed_tests.is_some(),
+            covered.outside_states.is_some(),
+        )
+    })
 }
 
 /// Whether the changed `path` is under `.adlc/`, outside the run's own folder `own` and outside
@@ -1153,7 +1165,9 @@ impl Engine {
             let signals =
                 crate::signals::signal_ids(&state::run_dir(&repo.common_dir, &st.run), &self.table)
                     .unwrap_or_default();
-            let gates = crate::approve::approval_gates(&signals).unwrap_or_default();
+            let (changed_tests, outside_states) = plan_sections(repo, st);
+            let gates = crate::approve::approval_gates_of(&signals, changed_tests, outside_states)
+                .unwrap_or_default();
             let open: Vec<String> = gates
                 .iter()
                 .filter(|gate| !policy.decides(gate))

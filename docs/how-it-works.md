@@ -104,10 +104,11 @@ Some examples:
 | `trust-root-change` | The change touches CI, agent instructions or other files that control the process. | Plan approval, a second opinion. |
 | `instruction-change` | The change only adds instruction lines that pass fixed checks. | Plan approval, without a second opinion for this signal. |
 | `ownership-change` | The change edits CODEOWNERS beyond lines for new paths. | Plan approval by a person. With no other trust-root file, no second opinion. |
-| `unclear-request` | The request is ambiguous. | Questions for the owner, plan approval. |
+| `unclear-request` | The request is ambiguous, or the planner has low confidence. | Questions for the owner, plan approval. The level is at least full. |
+| `owner-decision` | The planner asks the owner a question. | Questions for the owner, plan approval. It leaves the level as it is. |
 | `retroactive` | The work is already on the branch, made without `adlc-next`. | An automatic plan approval by the pull request author, a base proof instead of failing tests first, a review against the spec. |
 | `wide-change` | The counted diff has more than 500 lines, 20 files or 3 modules. A repository can lower these limits. | A review against the spec; the level is at least full. |
-| `wide-change-deep` | The counted diff has more than 2,000 lines or 40 files. A moved file counts once, with only its edited lines. It comes with `wide-change`. | A premortem; size is deep. |
+| `wide-change-deep` | The counted diff has more than 2,000 lines or 40 files. A moved file counts once, with only its edited lines. A move without edits between production paths counts nothing. It comes with `wide-change`. | A premortem; size is deep. |
 | `dependency-change` | Each changed file only moves dependency versions: a lockfile, a version in a manifest, a pnpm catalog or an override. | A lookup of known advisories. No plan and no failing test. |
 | `existing-test-change` | The change edits an existing test. | The `tests` reviewer. No plan and no failing test. |
 

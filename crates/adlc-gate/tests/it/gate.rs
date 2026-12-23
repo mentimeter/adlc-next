@@ -1420,7 +1420,9 @@ fn verify_reads_each_statement_object_once() {
         std::fs::write(&trace, "").unwrap();
         let r = f.report(Mode::Enforce);
         assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-        repo::assert_batch_trace(std::path::Path::new(&trace), &expected);
+        // One batch for each repository and read phase (contract §9.2): the clone answers the
+        // ref reads, and the gate's view of the chain answers the statement objects.
+        repo::assert_batch_trace_phases(std::path::Path::new(&trace), &expected, 2);
         return;
     }
     let home = Repo::new();
@@ -2620,6 +2622,31 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             Some("Missing passing `plan-approval`"),
             CEILING,
         ),
+        // A planner question, `## Changed tests` or `## Outside states` gives a light run its
+        // questions and plan approval. A person's approval before the build still counts.
+        (
+            "light owner decision with a plan approval",
+            "light",
+            None,
+            "light",
+            "before",
+            "second-opinion",
+            "",
+            None,
+            STANDARD,
+        ),
+        // The same steps with a risk signal need the full level.
+        (
+            "light owner decision with a risk signal",
+            "light",
+            None,
+            "light",
+            "before",
+            "second-opinion",
+            "",
+            Some("recorded run size is below the required full size"),
+            STANDARD,
+        ),
     ] {
         let mut f = Fixture::new(config);
         if name.contains("organisation cap") {
@@ -2647,6 +2674,34 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             ticket["tests"] = json!({"required": false, "skipReason": "light change"});
             ticket["scope"] = json!(["src.rs"]);
             ticket["steps"] = json!(["plan", "build", "static-checks", "mutation", "review"]);
+        }
+        if name.starts_with("light owner decision") {
+            let mut signals = vec![
+                json!({"id": "behavior-change", "from": "request", "reason": "Synthetic behavior"}),
+                json!({"id": "owner-decision", "from": "request", "reason": "The planner needs an owner decision"}),
+            ];
+            if name.ends_with("risk signal") {
+                signals.push(
+                    json!({"id": "wide-change", "from": "request", "reason": "Synthetic risk"}),
+                );
+            }
+            ticket["signals"] = json!(signals);
+            ticket["steps"] = json!([
+                "plan",
+                "questions",
+                "plan-approval",
+                "build",
+                "static-checks",
+                "mutation",
+                "review"
+            ]);
+            ticket["decisions"] = json!([{
+                "answer": "CSV",
+                "by": "owner",
+                "id": "D1",
+                "question": "Which format?",
+                "specSection": "Intent"
+            }]);
         }
         let ticket = ticket.to_string();
         if ticket.as_bytes() != original {

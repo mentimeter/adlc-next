@@ -1520,7 +1520,8 @@ The starting list of signals:
 | `instruction-change` | `plan-approval`, without a second opinion. See "Instruction documents" below |
 | `team-rule-change` | `review`, to record a review eval for an additive `REVIEW.md` change |
 | `ownership-change` | `plan-approval`. A CODEOWNERS-only trust-root change: see "Ownership-only changes" below |
-| `unclear-request` | `questions`, `plan-approval` |
+| `unclear-request` | `questions`, `plan-approval`. The level is at least `full` |
+| `owner-decision` | `questions`, `plan-approval`. The level stays as it is. Raised when the planner asks a question |
 | `dependency-change` | `advisory-check`. The run keeps the `minimal` path: no `plan`, `build` or `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
 | `retroactive` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
@@ -1841,8 +1842,8 @@ Rules for the reply check:
 - A harness judge is an agent that the run controls. So its `none` never leaves out a signal that gates an owner or
   security step. Such a signal adds `questions`, `plan-approval`, `second-opinion` or `consent`, or the `security`
   reviewer. The core adds it even after `none`.
-- `unclear-request` is an exception: a harness `none` leaves it out. The planner can still raise it with open
-  questions or its own hint.
+- `unclear-request` is an exception: a harness `none` leaves it out. The planner can still raise it with its own
+  hint of low confidence. A planner question raises `owner-decision`, not `unclear-request`.
 - A practice signal (see "Practice signals") is the second exception. A harness `none` leaves out a practice that no
   rule raised, even when the practice adds a gated step or a reviewer. The pack names judgment as the deciding source
   for the margin that its rules leave open. The rules are the floor, and no judgment drops what they raise.
@@ -1942,7 +1943,8 @@ Limits of this rule:
 - It applies only to `unclear-request`. Every other undecided signal is added conservatively, as before.
 - Without a judge, the code facts in scope decide `outside-dependency` by their own rule (§5, "`outside-dependency`").
 - A harness judge decides `unclear-request`. Its `none` leaves the signal out.
-- The planner can still raise `unclear-request` with open questions or its own hint.
+- The planner can still raise `unclear-request` with its own hint of low confidence. A planner question raises
+  `owner-decision` instead.
 
 The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "none"` pin this rule.
 
@@ -2243,12 +2245,35 @@ it (§6). The vectors in `conformance/vectors/signals/` pin these rules.
 
 #### Run levels
 
-A behavior change can be `light` when it has no signal that adds an owner step and no `sensitive-code` signal. At
-`plan`, each scope entry must name a concrete file, and the counted scope must cover one module. The diff confirms the
-limit when it has at most 50 counted lines in one module and no `wide-change`. A repository can set the line limit
+The level describes risk. Each signal declares one level effect: none, at least `full`, or `deep`. A signal with no
+effect leaves the level to the diff and to the other signals. These signals have an effect:
+
+| Level effect | Signals |
+|---|---|
+| At least `full` | `instruction-change`, `unclear-request`, `retroactive`, `wide-change`, `gate-policy-change` |
+| `deep` | `sensitive-code`, `trust-root-change`, `ownership-change`, `wide-change-deep` |
+
+Every other signal has no effect. In particular, `owner-decision` asks for an owner step and has no effect on the level.
+The core and the gate read the same table, [`level_effect`](../crates/adlc-signals/src/steps.rs).
+
+A behavior change can be `light` when it has no signal with a level effect. At
+`plan`, each scope entry must name a concrete file, and the counted scope must cover one module, or none when every
+counted file is a move. The diff confirms the
+limit when it has at most 50 counted lines in one module, or in no module when the diff is a pure move, and no
+`wide-change`. A repository can set the line limit
 within a fixed bound ("Level limits" below). The gate checks the scope against the
 committed trees and the diff again. A plan that names a CODEOWNERS edit still needs approval before build. The
 new-path exception applies to a CODEOWNERS change first found in the diff.
+
+A light run can hold `questions` and `plan-approval` when the plan has a planner question (`owner-decision`), a
+`## Changed tests` section or an `## Outside states` section. These causes add owner steps, not risk. The run stays
+`light` and shows no raise notice. The human gates `planApproval.owner-decision`, `planApproval.changed-tests` and
+`planApproval.outside-states` settle these approvals (§12). A light run has no `test-first`, so the check of
+`## Outside states` runs before `review`: each state needs a changed test file or a reason in the plan. Any
+signal with a level effect still gives the run `full` or `deep`, with its approvals.
+
+At planning, the plan lists files, not moves. A planned file that is absent from the base and has the file name of another
+planned file that is present there counts as a move, with no module. The diff confirms it.
 
 At `start`, the core prints `🚦 **This run is <level>:** <what it skips or adds>.` It asks no question about the
 level. A quick run's message says that the run has no plan step, that the agent makes the change, and that the checks
@@ -2291,7 +2316,8 @@ Signals can add more requirements.
 
 When a run grows to `full` or `deep`, the gate requires a person's approval. In a retroactive run, the confirmed
 approval of the pull request author stands for it (§6, "`plan-approval`: GitHub approval of a retroactive run"). If a
-person already approved the same plan, that approval carries over. Otherwise the run asks for one approval (§5,
+person already approved the same plan, that approval carries over, also when the person approved it before the build of
+a light run. A rules approval never stands for a person's approval. Otherwise the run asks for one approval (§5,
 "Signals after approval").
 
 - At planning, a light change omits `premortem` and `test-first`. Other signals can still add their own steps.
@@ -2407,9 +2433,14 @@ within fixed bounds ("Level limits" above).
 A diff with more than 2,000 counted lines or more than 40 counted files also raises the separate `wide-change-deep`
 signal, alongside `wide-change`. It adds `premortem` and makes size `deep`.
 
-A **move** is a rename whose old and new paths both count. For `wide-change-deep`, a move counts as one modified file
-at its new path. Its lines are only the lines that differ between the two sides. So a move without edits does not make
-the size `deep`. A move still counts both sides for `wide-change`, so `spec-diff` still reviews it.
+A **pure move** is a rename with the same bytes on both sides between two production paths, with no mode or link change.
+It counts toward no level limit: not for `wide-change`, not for `wide-change-deep`, and not for the `light` limits.
+It still raises `behavior-change`, because the diff changes code paths. A move with an edit, and a move from or to a
+path that does not count, are not pure moves.
+
+A **move** is a rename whose old and new paths both count. For `wide-change-deep`, a move with edits counts as one
+modified file at its new path. Its lines are only the lines that differ between the two sides. A move with edits
+still counts both sides for `wide-change`, so `spec-diff` still reviews it.
 
 The core counts this way:
 
@@ -2426,7 +2457,8 @@ The core counts this way:
   adds none (see "Binary files").
 - A module is the nearest folder that holds a `package.json` or `Cargo.toml`, in the run base or the diff. When only
   the root holds one, the module is the root. Otherwise, the module is the path's first folder.
-- A rename counts both sides, except for a move in the `wide-change-deep` count (see above).
+- A rename counts both sides, except for a pure move, which counts nothing, and for a move with edits in the
+  `wide-change-deep` count (see above).
 - If the core cannot read the manifests, it adds `wide-change`.
 
 #### `test-setup-change`
@@ -2881,7 +2913,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 |---|---|---|---|
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check`, and `review` for `existing-test-change` |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder clean after core updates | Any signal |
-| `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
+| `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `owner-decision` |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | `full` and `deep` levels, and approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the builder | `behavior-change` except a light change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
@@ -3152,8 +3184,8 @@ With personal `approval.express` on and team review off, the core can approve th
 The core approves the plan itself only when all of these hold:
 
 - The ticket's `size` is `full`.
-- The run has none of `sensitive-code`, `trust-root-change`, `ownership-change`, `unclear-request`, `retroactive`,
-  `existing-test-change` and `gate-policy-change`.
+- The run has none of `sensitive-code`, `trust-root-change`, `ownership-change`, `unclear-request`,
+  `owner-decision`, `retroactive`, `existing-test-change` and `gate-policy-change`.
 - The covered spec has no `## Changed tests` section and no `## Outside states` section.
 - The plan and decision checks that a person's approval runs all pass.
 
@@ -3174,14 +3206,20 @@ request that opens the approval. The reply then says that the policy approved th
 
 The rules approve the plan only when all of these hold:
 
-- The run has at least one signal that adds `plan-approval`.
+- The run has at least one signal that adds `plan-approval`, or its covered plan has a `## Changed tests` or an
+  `## Outside states` section.
+- The run level is `light`. A `full` or `deep` run needs a person's approval, and a rules approval never
+  stands for it (§5, "Run levels").
 - For each such signal, the human gate `planApproval.<signal>` has the value `policy` in the run's effective table,
   or the value `grant` with a valid grant that names it (§12, "Run grants"). `gate-policy-change` maps to
-  `policyChange`, which is always `person`. `ownership-change` maps to `ownershipChange`.
+  `policyChange`, which is always `person`. `ownership-change` maps to `ownershipChange`. A `## Changed tests`
+  section maps to `planApproval.changed-tests`, and an `## Outside states` section to `planApproval.outside-states`.
 - The run has no unchecked commits, and team review is off and not open.
 - The plan and decision checks that a person's approval runs all pass.
 
-At level `standard`, only `unclear-request` meets these rules. Otherwise the request opens for a person as usual.
+At level `standard`, the gates `planApproval.unclear-request`, `planApproval.owner-decision`,
+`planApproval.changed-tests` and `planApproval.outside-states` meet the gate rule. Otherwise the request opens for a
+person as usual.
 
 Rules, then model: when the grant opened at least one of the plan's gates, the model approver must also approve the
 plan (§7.2, "Policy answers"). Otherwise the request opens for a person.
@@ -3577,7 +3615,8 @@ that holds the reason.
 
 #### `test-first`: outside states
 
-Before `test-first` can pass, each state in `## Outside states` must do one of these:
+Before `test-first` can pass, and on a `light` run before `review` can open when the run has no `test-first`,
+each state in `## Outside states` must do one of these:
 
 - name a test file changed in the committed diff, which matches a pack's `testFiles` or `test.dataFiles` globs,
 - give a reason it cannot happen.
@@ -13685,7 +13724,8 @@ used.
 
 Other rules for the Git deadline:
 
-- The core disables the long-lived `cat-file --batch` reader while a Git deadline is active.
+- The core does not read objects through the long-lived `cat-file --batch-command` reader while a Git deadline is
+  active. Ref reads still use it, because git answers them at once.
 - After publication or during cleanup, that reader has no such deadline.
 - The core kills only the direct Git child. Processes that Git starts may continue. These include fsmonitor and
   credential helpers.
@@ -15314,7 +15354,7 @@ A reader that finds no file reads the copy in the record of the run folder, with
 |---|---|
 | `premortem-cover.json` | The `build` step of a feedback round checks the cover record there, as it checks a file |
 | `mutation.json` | The `mutation` step keeps the folded explanations. A new `mutation.json` adds to them, and its own explanation of a mutant comes first |
-| `questions.json` | Plan checks, the shown-question check, the `unclear-request` signal, the lost-path check of a move onto a newer base, the question ids of the start context and of a retroactive run, the agent's own questions and the plain-words hint |
+| `questions.json` | Plan checks, the shown-question check, the `owner-decision` signal, the lost-path check of a move onto a newer base, the question ids of the start context and of a retroactive run, the agent's own questions and the plain-words hint |
 
 The helpers are [`run_data::folds`, `folded_value` and `read_run_file`](../crates/adlc-evidence/src/run_data.rs).
 
@@ -18645,22 +18685,38 @@ Rules for kept answers:
 - These reads stay live, because their decision must see a ref that another process may move during the request:
   - the check that `HEAD` is still the run's branch commit, before a push;
   - the check that a fetched ref still names the object that `ls-remote` listed;
-  - the snapshots of a run's evidence refs that a failed `start` or `done` compares, to find and remove the refs that
-    it created.
+  - the two snapshots of a run's evidence refs that a failed `start` compares, to find and remove the refs that it
+    created ([`local_refs_live`](../crates/adlc-evidence/src/evidence.rs)). A git process that the request starts,
+    such as a stuck read, can create a ref without a ref change of the request's own.
 
-One process for the ref reads of a read phase:
+One process for the ref reads between check boundaries:
 
-- In one read phase, the ref reads of the hardened reader share one `git cat-file --batch-check` process for each
-  repository ([`batched_rev`](../crates/adlc-evidence/src/refs.rs)). The process starts at the first such read and
-  ends with the read phase. Git reads the ref again for each name, so a live read through it sees a ref that another
-  process moved.
-- A ref update through the request's ref writer (see "Trusted git for evidence writes") ends the read phase for the
-  kept answers, but the `cat-file --batch-check` process stays open. Its next read sees the update.
-- The process answers a name only with an object id. For any other answer, the reader runs `rev-parse --verify` as
-  before. This keeps the answer for a missing ref, an unborn `HEAD` and a ref that names a missing object, because the
-  process says `missing` for all three.
-- The live snapshot of a run's evidence refs reads all of its refs with one `git for-each-ref`. Each name takes the
-  first ref in git's lookup order, as `rev-parse --verify` does.
+- The ref reads of the hardened reader use the request's object batch, one `git cat-file --batch-command` process for
+  each repository and read phase (see "Object reads within a request"). The batch asks `info <name>` for a ref
+  ([`batched_rev`](../crates/adlc-evidence/src/refs.rs)). The process starts at the first object or ref read. It ends
+  at the next check boundary or at the end of the request, so a person's check never inherits it.
+- The shared git runner gives the batch's answer to each `rev-parse --verify` of one name that the hardened reader
+  starts, with or without `--quiet`, `-q` and `--end-of-options`
+  ([`verify_answer`](../crates/adlc-evidence/src/refs.rs)). No git process starts for it. The runner does not do this
+  for a command that names another repository, sets other repository environment, or does not turn off replace
+  objects, and not when the core itself runs with repository environment such as `GIT_DIR`.
+- Git reads the ref again for each name. So a read through the process sees a ref that another process moved, and a
+  ref that the request itself changed. The answer is as live as a new `rev-parse`, so the live reads below take it
+  too.
+- A ref change by the request's thread ends the read phase for the kept answers, but the process stays open. This
+  holds for a git command that can change refs and for an update through the request's ref writer (see "Trusted git
+  for evidence writes"). The next read through the process sees the change.
+- The process answers a name with an object id. It answers a peeled name, such as `HEAD^{commit}` or `<ref>^{tree}`,
+  also when the name names nothing: git must read the object to peel it, so `rev-parse --verify` fails too. With
+  `--quiet` or `-q` that is exit code 1 and no output; without them, git runs and gives its own error. For any other
+  answer, the reader runs `rev-parse --verify` as before. This keeps the answer for a missing ref, an unborn `HEAD`
+  and a ref that names a missing object, because the process says `missing` for all three.
+- A snapshot of a run's evidence refs reads all of its refs with one `git for-each-ref`. Each name takes the first
+  ref in git's lookup order, as `rev-parse --verify` does.
+- The other snapshots of a run's evidence refs decide publication: whether a step changed the refs, and whether origin
+  has them. Such a snapshot lasts its read phase, as other kept answers do. So the snapshots between two ref changes of
+  the request share one `for-each-ref`. A ref change by the request's thread, a check boundary and the end of the
+  request read again ([`resolve_live_refs`](../crates/adlc-evidence/src/git.rs)).
 
 Limits:
 
@@ -18681,12 +18737,17 @@ phases. The helpers are in [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
   reads again each time.
 - The shared object readers of the core, the run record, the change pack, the lint of the reviewed tree, the review
   config and the evidence store all take this path. A failed read is not kept.
-- The request's object batch, one `git cat-file --batch` for each repository and read phase, answers most of these
-  reads without a new git process. It builds the bytes that git prints in
+- The request's object batch, one `git cat-file --batch-command` for each repository and read phase, answers most of
+  these reads without a new git process. The same process answers the ref reads of the read phase (see "Ref reads
+  within a request"). It builds the bytes that git prints in
   [`object_answer.rs`](../crates/adlc-evidence/src/object_answer.rs):
   - a blob, a commit or the type of an object, also at a path in a tree;
-  - an entry at a plain path, and a tree listing with `-z`, as `git ls-tree` prints them;
+  - an entry at a plain path, and a tree listing with `-z`, as `git ls-tree` prints them, also with
+    `--end-of-options` before the id;
   - the tree or commit id of a full id, as `git rev-parse` prints it;
+  - the object format, as `git rev-parse --show-object-format` prints it;
+  - the raw diff of two trees or commits, as `git diff --raw --no-abbrev -z --no-renames` prints it for changes of
+    content and mode. Git prints a change of type, such as a file that becomes a link;
   - the blobs that `reuse_blob_bytes` reads by full id.
 - The batch answers in the top folder of a checkout and in a bare git folder, such as the gate's view. A bare folder
   reads the objects of its alternates too. Git prints the same full paths in both. In a folder below the top of a
@@ -24205,6 +24266,10 @@ What counts as a change:
   delete the file or its folder.
 - The core matches ignore file names case-insensitively. An untracked ignore file under any case is a change.
 - The core does not read ignore files inside ignored directories.
+- One `git ls-files --others` lists the untracked changes and the untracked ignore files
+  ([`untracked`](../crates/adlc-evidence/src/git.rs)). A command-line rule keeps each ignore file in the listing.
+  When a listed path is inside a folder named `.gitignore`, the core lists the two kinds apart instead, so such a
+  folder that git ignores stays hidden.
 - Submodule changes count, whatever the configured ignore settings.
 
 The core tests exercise this working-tree rule. The statement vectors check the stored bytes without a repository.
@@ -24903,7 +24968,8 @@ global config reaches the write.
 Limits:
 
 - A build runs project code that can write `.git/config`. So before a signed write, trusted git refuses these keys in
-  clone-local or worktree config, including included config files:
+  clone-local or worktree config, including included config files. The check uses the same read of the keys as the
+  write. Inside a request, that read lasts until the next check boundary, so a check reads the keys again:
   - `gpg.program` and `gpg.<format>.program`, when the value is a path.
   - `gpg.ssh.defaultKeyCommand`, with any value.
 - The error names the key and the next actions of clone-local config: move it to global config, optionally under
@@ -30720,6 +30786,9 @@ The human gates, in the order of the table, with the value of each level preset:
 | `questions` | Planning questions | `person` | `policy` | `policy` |
 | `planApproval.unclear-request` | Plan approval for `unclear-request` | `person` | `policy` | `policy` |
 | `handover` | A handover to a person. After planning, the core first gives the agent automatic rounds, so this gate sees only the try handover after them (§7.2, "Rules for `done`: the automatic retry"). At `standard`, a step can thus get the core's rounds and the policy's retry. For a cause with the automatic retry, the run then ends without a person (§7.2, "Rules for `done`: an unresolved end") | `person` | `policy` | `policy` |
+| `planApproval.owner-decision` | Plan approval for `owner-decision`, a planner question | `person` | `policy` | `policy` |
+| `planApproval.changed-tests` | Plan approval for a plan with a `## Changed tests` section | `person` | `policy` | `policy` |
+| `planApproval.outside-states` | Plan approval for a plan with an `## Outside states` section | `person` | `policy` | `policy` |
 | `planApproval.sensitive-code` | Plan approval for `sensitive-code` | `person` | `person` | `grant` |
 | `planApproval.retroactive` | Plan approval for `retroactive` | `person` | `person` | `grant` |
 | `planApproval.existing-test-change` | None: `existing-test-change` asks for no plan approval. The key stays valid so older files parse | `person` | `person` | `grant` |
@@ -30732,7 +30801,7 @@ The human gates, in the order of the table, with the value of each level preset:
 | `reviewDecision` | Accepting or restarting a review. No policy decision uses it | `person` | `person` | `person` |
 | `policyChange` | A change to the policy itself (`gate-policy-change`) | `person` | `person` | `person` |
 
-The first three rows are the low-risk human gates. The next four are the risky ones. The last seven are the floor.
+The first six rows are the low-risk human gates. The next four are the risky ones. The last seven are the floor.
 
 The gate name `refreeze` is obsolete. `gates.refreeze` and the grant scope `refreeze` still parse, and they change
 nothing. `doctor` names `gates.refreeze` as obsolete, as it does `promptRefreeze` (`OBSOLETE_GATES` in

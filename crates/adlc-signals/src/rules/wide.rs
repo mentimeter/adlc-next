@@ -20,7 +20,8 @@ pub struct WideCounts {
 }
 
 /// Count the diff with added-file lines at half weight, rounded up per file.
-/// A rename counts as a deletion at the old path and an addition at the new path.
+/// A rename counts as a deletion at the old path and an addition at the new path. A pure move
+/// (see [`pure_move`]) counts nothing.
 pub fn wide_counts(
     diff: &Diff,
     repo: &RepoRules,
@@ -58,6 +59,9 @@ fn counts(
     };
     for file in &diff.files {
         if let Some(from) = file.status.renamed_from() {
+            if pure_move(file, repo, is_test) && !diff.generated_rename_sources.contains(from) {
+                continue;
+            }
             let mut old = file.clone();
             old.path = from.into();
             old.status = Status::Deleted;
@@ -250,6 +254,37 @@ pub fn production_path(path: &str, repo: &RepoRules, is_test: &dyn Fn(&str) -> b
         || non_production::non_production(path, repo))
 }
 
+/// Whether `file` is a pure move: a rename with the same bytes on both sides between two
+/// production paths, with no mode or link change (contract §5, "`wide-change`"). A pure move
+/// counts toward no level limit. A move with an edit, and a move from or to a path that is not
+/// production code, count as before.
+pub fn pure_move(file: &FileChange, repo: &RepoRules, is_test: &dyn Fn(&str) -> bool) -> bool {
+    let Some(from) = file.status.renamed_from() else {
+        return false;
+    };
+    let same_bytes = if file.binary {
+        file.same_bytes
+    } else {
+        file.old.is_some() && file.old == file.new
+    };
+    same_bytes
+        && !file.generated
+        && !(file.mode_changed || file.symlink_changed || file.old_link || file.new_link)
+        && production_path(from, repo, is_test)
+        && production_path(&file.path, repo, is_test)
+}
+
+/// Whether `diff` holds a pure move whose source no generated mark of the base touches.
+pub(crate) fn has_pure_move(diff: &Diff, repo: &RepoRules, is_test: &dyn Fn(&str) -> bool) -> bool {
+    diff.files.iter().any(|file| {
+        pure_move(file, repo, is_test)
+            && file
+                .status
+                .renamed_from()
+                .is_some_and(|from| !diff.generated_rename_sources.contains(from))
+    })
+}
+
 fn counted(file: &FileChange, repo: &RepoRules, is_test: &dyn Fn(&str) -> bool) -> bool {
     if file.generated || !production_path(&file.path, repo, is_test) {
         return false;
@@ -392,6 +427,7 @@ mod tests {
             old_link: false,
             new_link: false,
             generated: false,
+            same_bytes: false,
         };
         assert_eq!(changed_lines(&file(&old, &new)), 8);
         // Moved and replaced lines count on both sides.
@@ -430,6 +466,60 @@ mod tests {
             }
         );
 
+        let moved = |from: &str, to: &str, new: &str, mode_changed: bool| FileChange {
+            path: to.into(),
+            status: Status::Renamed { from: from.into() },
+            old: Some("one\n".into()),
+            new: Some(new.into()),
+            binary: false,
+            mode_changed,
+            symlink_changed: false,
+            old_link: false,
+            new_link: false,
+            generated: false,
+            same_bytes: false,
+        };
+        // A pure move counts nothing; an edit, a mode change or a path that is not production
+        // code makes it count both sides.
+        for (name, file, expected) in [
+            (
+                "pure move",
+                moved("a/x.ts", "b/x.ts", "one\n", false),
+                (0, 0, 0),
+            ),
+            (
+                "move with an edit",
+                moved("a/x.ts", "b/x.ts", "two\n", false),
+                (2, 2, 2),
+            ),
+            (
+                "move with a mode change",
+                moved("a/x.ts", "b/x.ts", "one\n", true),
+                (2, 2, 2),
+            ),
+            (
+                "move out of a test path",
+                moved("tests/x.ts", "b/x.ts", "one\n", false),
+                (1, 1, 1),
+            ),
+        ] {
+            let diff = Diff {
+                files: vec![file],
+                ..Diff::default()
+            };
+            let counts = wide_counts(
+                &diff,
+                &RepoRules::default(),
+                &|path| path.starts_with("tests/"),
+                Some(&BTreeSet::new()),
+            );
+            assert_eq!(
+                (counts.lines, counts.files, counts.modules),
+                (expected.0, expected.1, Some(expected.2)),
+                "{name}"
+            );
+        }
+
         let added = |path: &str, generated: bool, count: usize| FileChange {
             path: path.into(),
             status: Status::Added,
@@ -441,6 +531,7 @@ mod tests {
             old_link: false,
             new_link: false,
             generated,
+            same_bytes: false,
         };
         let manifests = BTreeSet::new();
         let mut legacy_rules = RepoRules::default();

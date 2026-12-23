@@ -1239,7 +1239,8 @@ impl Engine {
         );
         // This fresh ticket's folder was created exclusively by this start, so its
         // new refs belong to it. Refs already present in the snapshot are never touched.
-        let before = adlc_evidence::local_refs(&repo.top, &run);
+        // Both snapshots read live: a git process of this start can create a ref.
+        let before = adlc_evidence::local_refs_live(&repo.top, &run);
         let id = run.clone();
         let mut result: Result<_, Refusal> = (|| {
             check_start_git_deadline(phased)?;
@@ -1661,14 +1662,16 @@ impl Engine {
             if phased {
                 adlc_evidence::set_git_deadline(None);
             }
-            match adlc_evidence::local_refs(&repo.top, &id) {
+            match adlc_evidence::local_refs_live(&repo.top, &id) {
                 Ok(seen) => {
                     if let Ok(before) = &before {
                         let created = created_start_refs(before, &seen);
                         let remaining =
                             adlc_evidence::remove_created_refs(&repo.top, &id, before, &seen)
                                 .err()
-                                .map(|_| adlc_evidence::local_refs(&repo.top, &id).map_err(|_| ()));
+                                .map(|_| {
+                                    adlc_evidence::local_refs_live(&repo.top, &id).map_err(|_| ())
+                                });
                         refusal.next.push_str(&failed_start_refs_note(
                             &created,
                             remaining

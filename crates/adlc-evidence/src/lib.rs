@@ -93,7 +93,7 @@ pub use close::{
 pub use evidence::{
     Namespace, PUBLICATION_PROBE_LIMIT, PublicationProbe, RunBranchPush, UsageCheck, UsageError,
     check_usage, check_usage_entries, fetch_branch_tip, in_branch_mirror, kept_probe_ref,
-    local_refs, mirror_clash, mirror_name, origin_head_branch, probe_publication,
+    local_refs, local_refs_live, mirror_clash, mirror_name, origin_head_branch, probe_publication,
     probe_publication_cache, probe_publication_reading, probe_publication_with, publish,
     publish_plan_branch, publish_to, push, push_run_branch, put_evidence, remove_created_refs,
     set_reviewed, unreferenced_usage, usage_bytes_safe,

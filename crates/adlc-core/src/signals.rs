@@ -227,6 +227,10 @@ fn bounded_scope(top: &Path, base: Option<&str>, paths: &[String], rules: &RepoR
                 }
                 && top.join(path).parent().is_some_and(Path::is_dir)
         },
+        |path| {
+            crate::git::git_read(top, &["ls-tree", "-z", base, "--", path])
+                .is_ok_and(|tree| tree.starts_with("100644 ") || tree.starts_with("100755 "))
+        },
     )
 }
 
@@ -2904,11 +2908,14 @@ fn reopens_approval(
     st: &RunState,
     table: &StepTable,
     run: &RunSignals,
-    derived: &[String],
+    derived: &adlc_signals::steps::RunSteps,
 ) -> Result<bool, Refusal> {
     let steps = &run.derived.steps;
+    let covered_sections = crate::planning::covered_plan(&repo.top, &st.run)
+        .ok()
+        .is_some_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some());
     if table.index_of("plan-approval").is_none()
-        || !derived.iter().any(|id| id == "plan-approval")
+        || (!derived.steps.iter().any(|id| id == "plan-approval") && !covered_sections)
         || !steps
             .iter()
             .take(st.open + 1)
@@ -2919,6 +2926,16 @@ fn reopens_approval(
             .any(|id| id == "plan-approval")
     {
         return Ok(false);
+    }
+    // A full or deep size needs a person's approval of the plan, also when the run reached
+    // that size after a light plan was approved by policy (contract §5, "Run levels").
+    let needs_person = adlc_signals::steps::size_requirements(&derived.size)
+        .is_none_or(|requirements| requirements.steps.contains(&"plan-approval"));
+    if !st.eval && needs_person {
+        let digest = crate::planning::covered_plan(&repo.top, &st.run)?.hash();
+        if !crate::planning::person_approval_covers(&repo.top, &st.run, &digest)? {
+            return Ok(true);
+        }
     }
     // A policy decision that a capped or floor path, changed since, no longer covers
     // reopens the approval, so a person sees it before the end gate does.
@@ -4304,16 +4321,28 @@ pub(crate) fn after_with_eval(
     }
     let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
     let candidate = run.derived.size == "light";
+    // A light run holds `questions` and `plan-approval` only for a low-risk cause: an owner
+    // decision, `## Changed tests` or `## Outside states` (contract §5, "Run levels"). Any other
+    // reason for a plan or a question keeps the run off the light path.
+    let covered = crate::planning::covered_plan(&repo.top, &st.run).ok();
+    let owner_decision = run.signals.contains(SignalId::OwnerDecision);
+    let plan_asks = owner_decision
+        || covered
+            .as_ref()
+            .is_some_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some());
+    let decisions_ok = ticket["decisions"]
+        .as_array()
+        .is_some_and(|decisions| decisions.is_empty() || owner_decision);
     let plan_ungated = mode.is_none()
-        && question_ids.is_empty()
+        && covered.is_some()
         && !retracted_now(&run)
-        && !run
-            .derived
-            .steps
-            .iter()
-            .any(|id| id == "plan-approval" || id == "questions")
-        && crate::planning::covered_plan(&repo.top, &st.run)
-            .is_ok_and(|plan| plan.changed_tests.is_none() && plan.outside_states.is_none());
+        && !run.signals.practices().any(|practice| practice.plan)
+        && decisions_ok
+        && run.derived.steps.iter().all(|id| match id.as_str() {
+            "questions" => owner_decision,
+            "plan-approval" => plan_asks,
+            _ => true,
+        });
     let rules = config(&repo.top)
         .ok()
         .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok())
@@ -4478,7 +4507,7 @@ pub(crate) fn after_with_eval(
     if !matches!(step, "plan" | "questions" | "plan-approval") {
         log_added_after_approval(repo, st, &dir, &run, &earlier);
     }
-    if reopens_approval(repo, st, table, &run, &derived.steps)? {
+    if reopens_approval(repo, st, table, &run, &derived)? {
         log_reopened_approval(&dir);
         run.derived
             .steps
@@ -5019,6 +5048,7 @@ mod existing_test_change_tests {
                 old_link: false,
                 new_link: false,
                 generated: false,
+                same_bytes: false,
             }],
         }
     }

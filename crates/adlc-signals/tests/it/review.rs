@@ -18,6 +18,7 @@ fn deterministic_behavior(path: &str, old: &str, new: &str) {
                 old_link: false,
                 new_link: false,
                 generated: false,
+                same_bytes: false,
             }],
         },
         &RepoRules::default(),

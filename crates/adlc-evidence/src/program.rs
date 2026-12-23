@@ -764,6 +764,25 @@ pub struct CheckoutSettings {
     /// The clone's own config sets `core.worktree`. `None` when the scan fell back to the
     /// plain scan, so the caller must read the key itself.
     pub core_worktree: Option<bool>,
+    /// The clone's own config turns on `core.sparseCheckout`, as `git config --bool --get`
+    /// reads it with the hardened reader. `None` when the scan fell back to the plain scan,
+    /// so the caller must read the key itself.
+    pub sparse_checkout: Option<bool>,
+}
+
+/// How `git config --bool` reads the value `value`: a word or a plain whole number. `None` for
+/// any other value, such as a number with a unit, which git reads in its own way.
+fn config_bool(value: &[u8]) -> Option<bool> {
+    let value = value.to_ascii_lowercase();
+    match value.as_slice() {
+        b"true" | b"yes" | b"on" => Some(true),
+        b"false" | b"no" | b"off" | b"" => Some(false),
+        _ => std::str::from_utf8(&value)
+            .ok()?
+            .parse::<i64>()
+            .ok()
+            .map(|number| number != 0),
+    }
 }
 
 impl GitReader {
@@ -811,7 +830,7 @@ impl GitReader {
                 "--null",
                 "--show-scope",
                 "--get-regexp",
-                "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event)|core\\.(autocrlf|worktree)|i18n\\.(logoutputencoding|commitencoding))$",
+                "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event)|core\\.(autocrlf|worktree|sparsecheckout)|i18n\\.(logoutputencoding|commitencoding))$",
             ]);
         } else {
             command.args([
@@ -831,6 +850,7 @@ impl GitReader {
         let mut drivers = std::collections::BTreeSet::new();
         let mut autocrlf = false;
         let mut core_worktree = false;
+        let mut sparse_checkout = Some(false);
         // The last value of each key wins, as for `git config --get`.
         let (mut log_encoding, mut commit_encoding) = (None, None);
         let fields: Vec<_> = output.stdout.split(|b| *b == 0).collect();
@@ -857,6 +877,7 @@ impl GitReader {
                     let settings = CheckoutSettings {
                         autocrlf,
                         core_worktree: None,
+                        sparse_checkout: None,
                     };
                     return Ok((reader, settings));
                 }
@@ -877,6 +898,18 @@ impl GitReader {
                 // `git config --get core.worktree` makes.
                 if name == b"core.worktree" {
                     core_worktree |= !matches!(entry[0], b"system" | b"global");
+                    continue;
+                }
+                // Like `core.worktree`, only the clone's own config counts. A key without a
+                // value is true.
+                if name == b"core.sparsecheckout" {
+                    if !matches!(entry[0], b"system" | b"global") {
+                        sparse_checkout = if entry[1].contains(&b'\n') {
+                            config_bool(value)
+                        } else {
+                            Some(true)
+                        };
+                    }
                     continue;
                 }
                 // The object reader reads these keys without system and global config.
@@ -940,6 +973,7 @@ impl GitReader {
             CheckoutSettings {
                 autocrlf,
                 core_worktree: checkout.then_some(core_worktree),
+                sparse_checkout: sparse_checkout.filter(|_| checkout),
             },
         ))
     }
@@ -1233,9 +1267,11 @@ pub fn git_write_command(repo: &Path) -> Result<Command, Error> {
 }
 
 /// Refuse a signed evidence write when clone-local or worktree config names a signing program
-/// path or `gpg.ssh.defaultKeyCommand`. A build can write `.git/config`.
+/// path or `gpg.ssh.defaultKeyCommand`. A build can write `.git/config`, so the check reads the
+/// settings of the write itself: one read for the request's read phase, as
+/// [`git_write_command`] shares it. A check boundary reads them again.
 pub fn signing_programs(repo: &Path) -> Result<(), Error> {
-    Writer::new(repo)?.signing_programs()
+    crate::memo::writer(repo, || Writer::new(repo))?.signing_programs()
 }
 
 /// Resolve the host CLI with the same checkout exclusions as other inspection tools.
@@ -1873,5 +1909,49 @@ mod bundled_tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::os::unix::fs::symlink(target, bin.join("ssh-keygen")).unwrap();
         assert!(bundled_ssh_keygen(&repo.0, &tools.0.join("cmd/git.exe")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod sparse_setting_tests {
+    use super::*;
+
+    /// The checkout scan reads `core.sparseCheckout` as `git config --bool --get` reads it with
+    /// the hardened reader, or names no answer, so that the caller asks git. Each row is the
+    /// clone's config text for the key.
+    #[test]
+    fn the_checkout_scan_reads_sparse_checkout_like_git() {
+        let rows: &[(&str, Option<bool>)] = &[
+            ("", Some(false)),
+            ("\tsparseCheckout = true\n", Some(true)),
+            ("\tsparseCheckout = false\n", Some(false)),
+            ("\tsparseCheckout = Yes\n", Some(true)),
+            ("\tsparseCheckout = off\n", Some(false)),
+            ("\tsparseCheckout = 0\n", Some(false)),
+            ("\tsparseCheckout = 2\n", Some(true)),
+            ("\tsparseCheckout =\n", Some(false)),
+            ("\tsparseCheckout\n", Some(true)),
+            (
+                "\tsparseCheckout = true\n\tsparseCheckout = false\n",
+                Some(false),
+            ),
+            ("\tsparseCheckout = 1k\n", None),
+        ];
+        for (text, expected) in rows {
+            let repo = crate::git::fixtures::Repo::new();
+            let config = repo.0.join(".git/config");
+            let mut bytes = std::fs::read_to_string(&config).unwrap();
+            bytes.push_str(&format!("[core]\n{text}"));
+            std::fs::write(&config, bytes).unwrap();
+            let (_, settings) = GitReader::open_with_settings(&repo.0).unwrap();
+            assert_eq!(settings.sparse_checkout, *expected, "{text:?}");
+            let mut command = crate::git_read_command(&repo.0).unwrap();
+            command.args(["config", "--bool", "--get", "core.sparseCheckout"]);
+            let git = crate::git_output(&mut command, &[]).unwrap();
+            let git = git.status.success() && git.stdout == b"true\n";
+            if let Some(expected) = expected {
+                assert_eq!(*expected, git, "{text:?} as git reads it");
+            }
+        }
     }
 }

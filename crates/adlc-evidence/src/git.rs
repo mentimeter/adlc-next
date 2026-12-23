@@ -308,11 +308,20 @@ pub(crate) fn resolve_live(repo: &Path, reference: &str) -> Result<Option<String
 /// `refs/<name>`, `refs/tags/<name>`, `refs/heads/<name>`, `refs/remotes/<name>` and
 /// `refs/remotes/<name>/HEAD`. Like `rev-parse --verify`, `for-each-ref` gives the id of a ref
 /// that names a missing object and skips a broken ref. A name that is not a plain full ref
-/// name, or a failed listing, reads each name with [`resolve_live`].
+/// name, or a failed listing, reads each name with [`resolve_live`]. Inside a request, the
+/// answer for the same names lasts the read phase: a ref change by this thread, a check
+/// boundary and the end of the request read again.
 pub(crate) fn resolve_live_refs(
     repo: &Path,
     names: &[String],
 ) -> Result<Vec<Option<String>>, Error> {
+    // One listing answers the read phase: it ends at each ref change by this thread
+    // (contract §9.2, "Ref reads within a request").
+    crate::refs::reuse_listing(repo, names, || read_live_refs(repo, names))
+}
+
+/// [`resolve_live_refs`] with a new listing on every call, also inside a request.
+pub(crate) fn read_live_refs(repo: &Path, names: &[String]) -> Result<Vec<Option<String>>, Error> {
     let lookup = |name: &str| {
         [
             name.to_string(),
@@ -338,38 +347,40 @@ pub(crate) fn resolve_live_refs(
     if !names.iter().all(|name| plain(name)) {
         return each();
     }
-    let patterns: Vec<String> = names.iter().flat_map(|name| lookup(name)).collect();
-    let mut args = vec![
-        "for-each-ref",
-        "--format=%(objectname) %(refname)",
-        "--end-of-options",
-    ];
-    args.extend(patterns.iter().map(String::as_str));
-    let out = output(repo, &args, &[])?;
-    if !out.status.success() {
-        return each();
-    }
-    let Ok(listing) = String::from_utf8(out.stdout) else {
-        return each();
-    };
-    let mut found = std::collections::HashMap::new();
-    for line in listing.lines() {
-        match line.split_once(' ') {
-            Some((oid, name)) if crate::object_id(oid) => {
-                found.insert(name, oid);
-            }
-            _ => return each(),
+    {
+        let patterns: Vec<String> = names.iter().flat_map(|name| lookup(name)).collect();
+        let mut args = vec![
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "--end-of-options",
+        ];
+        args.extend(patterns.iter().map(String::as_str));
+        let out = output(repo, &args, &[])?;
+        if !out.status.success() {
+            return each();
         }
+        let Ok(listing) = String::from_utf8(out.stdout) else {
+            return each();
+        };
+        let mut found = std::collections::HashMap::new();
+        for line in listing.lines() {
+            match line.split_once(' ') {
+                Some((oid, name)) if crate::object_id(oid) => {
+                    found.insert(name, oid);
+                }
+                _ => return each(),
+            }
+        }
+        Ok(names
+            .iter()
+            .map(|name| {
+                lookup(name)
+                    .iter()
+                    .find_map(|candidate| found.get(candidate.as_str()))
+                    .map(|oid| (*oid).to_string())
+            })
+            .collect())
     }
-    Ok(names
-        .iter()
-        .map(|name| {
-            lookup(name)
-                .iter()
-                .find_map(|candidate| found.get(candidate.as_str()))
-                .map(|oid| (*oid).to_string())
-        })
-        .collect())
 }
 
 /// Read an exact, current commit ref locally and within the caller's deadline.
@@ -494,9 +505,44 @@ pub fn untracked(repo: &Path) -> Result<Vec<String>, Error> {
     crate::GitReader::open(repo)?.untracked()
 }
 
+/// A command-line exclude that lists every ignore file that `.gitignore` rules hide. Command-line
+/// rules come before the `.gitignore` files, and git matches the name in any case here.
+const KEEP_IGNORE_FILES: &str = "--exclude=!.[gG][iI][tT][iI][gG][nN][oO][rR][eE]";
+
+/// Whether `path` is inside a folder named `.gitignore`, in any case.
+fn in_ignore_named_folder(path: &str) -> bool {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop();
+    parts
+        .iter()
+        .any(|part| part.eq_ignore_ascii_case(".gitignore"))
+}
+
 impl crate::GitReader {
+    /// The untracked paths that committed `.gitignore` rules do not hide, and every untracked
+    /// `.gitignore` file outside a hidden folder, also one that its own rules hide.
+    ///
+    /// One `ls-files --others` reads both: a command-line rule keeps each ignore file. That rule
+    /// would also open a hidden folder named `.gitignore`. When the listing has a path inside
+    /// such a folder, two listings read the paths as before: the visible paths, and the hidden
+    /// paths with each hidden folder as one entry.
     pub fn untracked(&self) -> Result<Vec<String>, Error> {
-        let list = |ignored: bool| -> Result<Vec<String>, Error> {
+        let one = self.untracked_listing(Some(KEEP_IGNORE_FILES))?;
+        if !one.iter().any(|path| in_ignore_named_folder(path)) {
+            return Ok(one);
+        }
+        let mut paths = self.untracked_listing(None)?;
+        paths.extend(self.untracked_listing(Some("--ignored"))?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    /// One `ls-files --others` with `form`: the ignore-file rule, `--ignored` for the hidden
+    /// ignore files, or none for the visible paths.
+    fn untracked_listing(&self, form: Option<&str>) -> Result<Vec<String>, Error> {
+        let ignored = form == Some("--ignored");
+        let list = || -> Result<Vec<String>, Error> {
             let mut command = self.command();
             command.args([
                 "-c",
@@ -512,10 +558,16 @@ impl crate::GitReader {
                 "-z",
                 "--exclude-per-directory=.gitignore",
             ]);
-            if ignored {
+            match form {
                 // Git does not read ignore rules inside an ignored directory.
                 // Collapse it instead of walking generated trees for ignore files.
-                command.args(["--ignored", "--directory"]);
+                Some("--ignored") => {
+                    command.args(["--ignored", "--directory"]);
+                }
+                Some(rule) => {
+                    command.arg(rule);
+                }
+                None => {}
             }
             let out = crate::git_output(&mut command, &[]).map_err(io_error)?;
             if !out.status.success() {
@@ -526,8 +578,7 @@ impl crate::GitReader {
             }
             untracked_paths(&out.stdout, ignored)
         };
-        let mut paths = list(false)?;
-        paths.extend(list(true)?);
+        let mut paths = list()?;
         paths.sort();
         paths.dedup();
         Ok(paths)
@@ -710,8 +761,9 @@ mod tests {
             let diff = subcommands(|| {
                 crate::run_data::change_diff(&repo.0, &head, change).unwrap();
             });
-            // The object batch peels the full head and base ids to commits.
-            assert_eq!(diff.len(), 6, "{diff:?}");
+            // The object batch peels the full head and base ids to commits, and lists the
+            // folder of the change's tree with sizes.
+            assert_eq!(diff.len(), 5, "{diff:?}");
             let shared = subcommands(|| {
                 assert_eq!(
                     super::subject(&repo.0, &head, Some(change)).unwrap(),
@@ -840,6 +892,20 @@ mod tests {
                 4,
                 "a check boundary reads the settings again"
             );
+            // The signing check shares the write's settings read. A build can write a
+            // signing program into the clone's config: only the next read phase sees it.
+            crate::program::signing_programs(&repo.0).unwrap();
+            assert_eq!(WRITER_READS.get(), 4, "the signing check shares the read");
+            fixtures::git(&repo.0, &["config", "gpg.program", "/synthetic/signer"]);
+            crate::program::signing_programs(&repo.0).unwrap();
+            crate::reset_request_reads();
+            assert!(
+                crate::program::signing_programs(&repo.0).is_err(),
+                "a check boundary reads the signing keys again"
+            );
+            assert_eq!(WRITER_READS.get(), 5);
+            fixtures::git(&repo.0, &["config", "--unset", "gpg.program"]);
+            crate::reset_request_reads();
         });
         assert_eq!(
             crate::memo::writer_count(),
@@ -1113,20 +1179,82 @@ mod tests {
         assert_eq!(SPAWNS.get(), 3);
     }
 
+    /// Each row writes untracked files and lists them. The listing has each path that the
+    /// `.gitignore` rules do not hide, and each ignore file outside a hidden folder, also one
+    /// that hides itself. Git does not walk into a hidden folder.
     #[test]
     fn untracked_self_ignores_are_reported_without_walking_ignored_folders() {
-        let repo = fixtures::Repo::new();
-        std::fs::write(repo.0.join(".gitignore"), "*\n!sub/\n").unwrap();
-        std::fs::create_dir(repo.0.join("sub")).unwrap();
-        std::fs::write(repo.0.join("sub/.gitignore"), "*\n").unwrap();
-        std::fs::write(repo.0.join("sub/hidden.rs"), "synthetic\n").unwrap();
-        std::fs::create_dir(repo.0.join("target")).unwrap();
-        std::fs::write(repo.0.join("target/.gitignore"), "*\n").unwrap();
-        std::fs::write(repo.0.join("target/output"), "generated\n").unwrap();
-        assert_eq!(
-            untracked(&repo.0).unwrap(),
-            [".gitignore", "sub/.gitignore"]
-        );
+        /// A row: its name, the files to write with their text, and the listing.
+        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+        let rows: &[Row] = &[
+            (
+                "self-ignoring folders",
+                &[
+                    (".gitignore", "*\n!sub/\n"),
+                    ("sub/.gitignore", "*\n"),
+                    ("sub/hidden.rs", "synthetic\n"),
+                    ("target/.gitignore", "*\n"),
+                    ("target/output", "generated\n"),
+                ],
+                &[".gitignore", "sub/.gitignore"],
+            ),
+            (
+                "visible and hidden files",
+                &[
+                    (".gitignore", "*.log\n"),
+                    ("a.txt", "a\n"),
+                    ("x.log", "x\n"),
+                ],
+                &[".gitignore", "a.txt"],
+            ),
+            (
+                "an ignore file that names itself",
+                &[("sub/.gitignore", ".gitignore\n"), ("sub/kept.txt", "k\n")],
+                &["sub/.gitignore", "sub/kept.txt"],
+            ),
+            (
+                "an ignore file in a hidden folder",
+                &[(".gitignore", "build/\n"), ("build/.gitignore", "*\n")],
+                &[".gitignore"],
+            ),
+            (
+                "a folder whose files are hidden",
+                &[
+                    (".gitignore", "build/*\n"),
+                    ("build/.gitignore", "x\n"),
+                    ("build/y", "y\n"),
+                ],
+                &[".gitignore", "build/.gitignore"],
+            ),
+            (
+                "an ignore file in another case",
+                &[
+                    (".gitignore", "*\n!s/\n"),
+                    ("s/.GitIgnore", "*\n"),
+                    ("s/q", "q\n"),
+                ],
+                &[".gitignore", "s/.GitIgnore"],
+            ),
+            (
+                "a hidden folder named .gitignore",
+                &[(".gitignore", ".gitignore/\n"), ("sub/.gitignore/z", "z\n")],
+                &[".gitignore"],
+            ),
+            (
+                "a visible folder named .gitignore",
+                &[("sub/.gitignore/z", "z\n")],
+                &["sub/.gitignore/z"],
+            ),
+        ];
+        for (name, files, expected) in rows {
+            let repo = fixtures::Repo::new();
+            for (path, text) in *files {
+                let path = repo.0.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            assert_eq!(untracked(&repo.0).unwrap(), *expected, "{name}");
+        }
     }
 
     #[test]
@@ -1193,8 +1321,57 @@ mod tests {
         let mixed = vec!["HEAD".to_string(), names[0].clone()];
         assert_eq!(
             resolve_live_refs(top, &mixed).unwrap(),
-            [Some(head.clone()), Some(head)],
+            [Some(head.clone()), Some(head.clone())],
             "a name that is not a full ref name is read alone"
         );
+        // Inside a request, one listing answers the read phase. Each point where the kept
+        // answer must drop reads again and sees the moved ref.
+        let other = repo.commit("other.txt", "other\n");
+        let first = names[..1].to_vec();
+        let moved = |oid: &str| fixtures::git(top, &["update-ref", "refs/adlc/cert/T-1", oid]);
+        crate::reuse_object_reads(|| {
+            SPAWNS.set(0);
+            assert_eq!(
+                resolve_live_refs(top, &first).unwrap(),
+                [Some(head.clone())]
+            );
+            moved(&other);
+            assert_eq!(
+                resolve_live_refs(top, &first).unwrap(),
+                [Some(head.clone())],
+                "a ref that another process moves is not seen inside the read phase"
+            );
+            assert_eq!(SPAWNS.get(), 1, "one listing answers the read phase");
+            {
+                let mut write = std::process::Command::new("synthetic-never-started");
+                write.args(["update-ref", "refs/adlc/cert/T-1", &head]);
+                let _refs = crate::git_runs(&write);
+                moved(&head);
+            }
+            assert_eq!(
+                resolve_live_refs(top, &first).unwrap(),
+                [Some(head.clone())],
+                "a ref change by this thread reads again"
+            );
+            assert_eq!(SPAWNS.get(), 2);
+            moved(&other);
+            crate::check_boundary(|| {
+                assert_eq!(
+                    resolve_live_refs(top, &first).unwrap(),
+                    [Some(other.clone())],
+                    "a check boundary reads again"
+                );
+            });
+            assert_eq!(SPAWNS.get(), 3);
+        });
+        moved(&head);
+        crate::reuse_object_reads(|| {
+            assert_eq!(
+                resolve_live_refs(top, &first).unwrap(),
+                [Some(head.clone())],
+                "a new request reads again"
+            );
+        });
+        assert_eq!(SPAWNS.get(), 4);
     }
 }

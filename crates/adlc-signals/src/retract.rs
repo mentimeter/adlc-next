@@ -251,6 +251,14 @@ mod tests {
             ),
             (
                 set(&[(
+                    SignalId::OwnerDecision,
+                    Source::Request,
+                    "The planner needs an owner decision",
+                )]),
+                json!({"id": "owner-decision", "reason": "no"}),
+            ),
+            (
+                set(&[(
                     SignalId::OutsideDependency,
                     Source::Diff,
                     "judge: diff adds a fetch",
@@ -280,7 +288,7 @@ mod tests {
         let rule = Signal {
             id: SignalId::UnclearRequest,
             from: Source::Request,
-            reason: "The planner has open questions or low confidence".into(),
+            reason: "The planner has low confidence".into(),
         };
         let mut signals = judged();
         assert!(retract(&mut signals, &entry, &[rule], &[], &[], true).is_err());

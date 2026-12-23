@@ -169,40 +169,55 @@ fn standard_answers_planner_questions_by_rules() {
 }
 
 #[test]
-fn standard_approves_an_unclear_request_plan_by_rules() {
-    let (mut model, run) = start("gates-approval", standard());
-    ask(&mut model, &run, &["unclear-request"]);
-    let reply = link(&mut model, &run);
-    assert_eq!(reply["step"], "plan-approval", "{reply}");
-    assert!(reply["questions"].is_null(), "{reply}");
-    assert_eq!(
-        reply["instruction"],
-        "The human gate policy approved the plan by rules; no person approved it. Do not ask a person and do not dispatch the planner. Call done."
-    );
-    assert_eq!(
-        approval_actor(&model.repo, &run),
-        ("policy".into(), Some("rules"))
-    );
-    let st = state(&model, &run);
-    let approval = st["answers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["question"].as_str().unwrap().starts_with("approval-"))
-        .unwrap();
-    assert_eq!(approval["by"], "policy");
-    let log = model.log(&run);
-    let approved = log.iter().find(|e| e["event"] == "plan-approved").unwrap();
-    assert_eq!(approved["source"], "policy");
-    assert_eq!(approved["gates"], json!(["planApproval.unclear-request"]));
-    let status = model.one(Call::send("status"));
-    let automated = status["automated"].as_array().unwrap();
-    assert_eq!(automated.len(), 2, "{status}");
-    assert_eq!(automated[1]["gate"], "planApproval.unclear-request");
-    assert_eq!(automated[1]["answer"], "approve");
-    // The plan step passes on the policy approval.
-    let next = model.one(Call::send("done"));
-    assert_ne!(next["step"], "plan-approval", "{next}");
+fn standard_approves_a_low_risk_plan_by_rules() {
+    for (label, signal, gate) in [
+        (
+            "gates-approval-unclear",
+            "unclear-request",
+            "planApproval.unclear-request",
+        ),
+        (
+            "gates-approval-owner-decision",
+            "owner-decision",
+            "planApproval.owner-decision",
+        ),
+    ] {
+        let (mut model, run) = start(label, standard());
+        ask(&mut model, &run, &[signal]);
+        let reply = link(&mut model, &run);
+        assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
+        assert!(reply["questions"].is_null(), "{label}: {reply}");
+        assert_eq!(
+            reply["instruction"],
+            "The human gate policy approved the plan by rules; no person approved it. Do not ask a person and do not dispatch the planner. Call done.",
+            "{label}"
+        );
+        assert_eq!(
+            approval_actor(&model.repo, &run),
+            ("policy".into(), Some("rules")),
+            "{label}"
+        );
+        let st = state(&model, &run);
+        let approval = st["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["question"].as_str().unwrap().starts_with("approval-"))
+            .unwrap();
+        assert_eq!(approval["by"], "policy", "{label}");
+        let log = model.log(&run);
+        let approved = log.iter().find(|e| e["event"] == "plan-approved").unwrap();
+        assert_eq!(approved["source"], "policy", "{label}");
+        assert_eq!(approved["gates"], json!([gate]), "{label}");
+        let status = model.one(Call::send("status"));
+        let automated = status["automated"].as_array().unwrap();
+        assert_eq!(automated.len(), 2, "{label}: {status}");
+        assert_eq!(automated[1]["gate"], gate, "{label}");
+        assert_eq!(automated[1]["answer"], "approve", "{label}");
+        // The plan step passes on the policy approval.
+        let next = model.one(Call::send("done"));
+        assert_ne!(next["step"], "plan-approval", "{label}: {next}");
+    }
 }
 
 /// The base config of a team that lets the rules settle an ownership-only plan.

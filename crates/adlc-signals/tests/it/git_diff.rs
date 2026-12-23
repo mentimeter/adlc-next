@@ -1974,26 +1974,39 @@ fn generated_marks_come_from_the_base_only() {
     assert!(generated_paths(&top, "not-a-commit", &changed).is_empty());
 
     // A rename has a separate generated mark on each path in the trusted base.
-    for (from, to, lines, files, modules) in [
-        ("dist/old.js", "src/new.js", 2, 1, 1),
-        ("src/old.js", "dist/new.js", 3, 1, 1),
-        ("dist/old.js", "dist/new.js", 0, 0, 0),
-        ("src/old.js", "src/new.js", 5, 2, 1),
-        ("gen/types.ts", "src/new.js", 5, 2, 2),
-        ("src/old.js", "gen/new.ts", 5, 2, 2),
+    // A move with the same bytes between production paths counts nothing. A move with an edit
+    // counts both sides.
+    for (from, to, edited, lines, files, modules) in [
+        ("dist/old.js", "src/new.js", false, 2, 1, 1),
+        ("src/old.js", "dist/new.js", false, 3, 1, 1),
+        ("dist/old.js", "dist/new.js", false, 0, 0, 0),
+        ("src/old.js", "src/new.js", false, 0, 0, 0),
+        ("gen/types.ts", "src/new.js", false, 0, 0, 0),
+        ("src/old.js", "gen/new.ts", false, 0, 0, 0),
+        ("src/old.js", "src/new.js", true, 5, 2, 1),
+        ("gen/types.ts", "src/new.js", true, 5, 2, 2),
+        ("src/old.js", "gen/new.ts", true, 5, 2, 2),
     ] {
         let mut diff = Diff {
             files: vec![FileChange {
                 path: to.into(),
                 status: Status::Renamed { from: from.into() },
                 old: Some("one\ntwo\nthree\n".into()),
-                new: Some("one\ntwo\nthree\n".into()),
+                new: Some(
+                    if edited {
+                        "one\ntwo\nchanged\n"
+                    } else {
+                        "one\ntwo\nthree\n"
+                    }
+                    .into(),
+                ),
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
                 old_link: false,
                 new_link: false,
                 generated: false,
+                same_bytes: false,
             }],
             ..Diff::default()
         };

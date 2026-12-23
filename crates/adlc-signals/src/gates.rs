@@ -21,8 +21,20 @@ const ADJUSTABLE_FLOOR: &[&str] = &[TRUST_ROOT, "waiver", "reviewDecision"];
 /// change nothing. `doctor` names them as obsolete.
 pub const OBSOLETE_GATES: &[&str] = &["refreeze"];
 
+/// The plan-approval gate of a plan that has a `## Changed tests` section.
+pub const CHANGED_TESTS_APPROVAL: &str = "planApproval.changed-tests";
+/// The plan-approval gate of a plan that has an `## Outside states` section.
+pub const OUTSIDE_STATES_APPROVAL: &str = "planApproval.outside-states";
+
 /// The low-risk gates: `standard` and `autonomous` let the rules settle them.
-const LOW_RISK: &[&str] = &["questions", "planApproval.unclear-request", "handover"];
+const LOW_RISK: &[&str] = &[
+    "questions",
+    "planApproval.unclear-request",
+    "handover",
+    "planApproval.owner-decision",
+    CHANGED_TESTS_APPROVAL,
+    OUTSIDE_STATES_APPROVAL,
+];
 
 /// The plan-approval gate of a retroactive run. The GitHub author of the run's pull request
 /// settles it automatically (see [`github_approval`]).
@@ -598,8 +610,13 @@ pub fn why_person(signals: &[crate::SignalId]) -> Option<String> {
 }
 
 /// The plan-approval gates of a set of signals: one for each signal that adds
-/// `plan-approval`, in signal order, without repeats.
-pub fn approval_gates<'a>(signals: impl IntoIterator<Item = &'a crate::SignalId>) -> Vec<String> {
+/// `plan-approval`, in signal order, without repeats. A plan with a `## Changed tests` or an
+/// `## Outside states` section needs plan approval too, so each section adds its gate.
+pub fn approval_gates<'a>(
+    signals: impl IntoIterator<Item = &'a crate::SignalId>,
+    changed_tests: bool,
+    outside_states: bool,
+) -> Vec<String> {
     let mut gates = Vec::new();
     for id in signals {
         if crate::steps::added_by(*id).contains(&"plan-approval") {
@@ -607,6 +624,14 @@ pub fn approval_gates<'a>(signals: impl IntoIterator<Item = &'a crate::SignalId>
             if !gates.contains(&gate) {
                 gates.push(gate);
             }
+        }
+    }
+    for (needed, gate) in [
+        (changed_tests, CHANGED_TESTS_APPROVAL),
+        (outside_states, OUTSIDE_STATES_APPROVAL),
+    ] {
+        if needed {
+            gates.push(gate.to_string());
         }
     }
     gates
@@ -1668,13 +1693,56 @@ mod tests {
     fn approval_gates_follow_the_signals_that_add_plan_approval() {
         use crate::SignalId;
         assert_eq!(
-            approval_gates(&[SignalId::UnclearRequest, SignalId::BehaviorChange]),
+            approval_gates(
+                &[SignalId::UnclearRequest, SignalId::BehaviorChange],
+                false,
+                false
+            ),
             ["planApproval.unclear-request"]
         );
         assert_eq!(
-            approval_gates(&[SignalId::UnclearRequest, SignalId::GatePolicyChange]),
+            approval_gates(
+                &[SignalId::UnclearRequest, SignalId::GatePolicyChange],
+                false,
+                false
+            ),
             ["planApproval.unclear-request", POLICY_CHANGE]
         );
+        for (signals, changed_tests, outside_states, expected) in [
+            (
+                vec![SignalId::OwnerDecision, SignalId::BehaviorChange],
+                false,
+                false,
+                vec!["planApproval.owner-decision"],
+            ),
+            (
+                vec![SignalId::BehaviorChange],
+                true,
+                false,
+                vec![CHANGED_TESTS_APPROVAL],
+            ),
+            (
+                vec![SignalId::BehaviorChange],
+                false,
+                true,
+                vec![OUTSIDE_STATES_APPROVAL],
+            ),
+            (
+                vec![SignalId::OwnerDecision],
+                true,
+                true,
+                vec![
+                    "planApproval.owner-decision",
+                    CHANGED_TESTS_APPROVAL,
+                    OUTSIDE_STATES_APPROVAL,
+                ],
+            ),
+        ] {
+            assert_eq!(
+                approval_gates(&signals, changed_tests, outside_states),
+                expected
+            );
+        }
         let table = effective(
             Some(&parse(json!({"level": "autonomous"})).unwrap().unwrap()),
             None,

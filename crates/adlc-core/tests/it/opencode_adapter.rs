@@ -2169,7 +2169,7 @@ impl StuckGit {
             r##"#!/bin/sh
 printf '%s\n' "$*" >> "{}"
 case " $* " in
- *" rev-parse --verify -q HEAD^{{commit}} "*)
+ *" cat-file -t "*)
   if /bin/rm "{}" 2>/dev/null; then
    for folder in "$PWD"/.git/adlc-next/runs/T-*; do
     test -d "$folder" || exit 3
@@ -2374,12 +2374,14 @@ fn opencode_start_refuses_a_signaled_head_read() {
         wrapper.dir.display(),
         std::env::var("PATH").unwrap()
     );
+    // A request answers this read from its object batch, with no git process to signal. A core that
+    // runs with a variable that steers git's ref reads leaves the read to its own git process.
     let Some(replies) = drive(
         "signaled-head",
         Path::new(BIN),
         &repo,
         &[
-            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture"}}}),
+            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture","GIT_REF_PARANOIA":"1"}}}),
         ],
     ) else {
         return;
