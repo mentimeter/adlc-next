@@ -1,5 +1,13 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Remove cost everywhere",
+      "by": "owner",
+      "id": "D1",
+      "question": "The dashboard's JSON output (`adlc-next dashboard --json`) also gives each run's session cost, in `session.cost` and `costPartial`. Scripts can read it. Should it stay when the Cost column goes?",
+      "specSection": "Done when"
+    }
+  ],
   "id": "T-01MAHA4AJ1CEJT725WDNT8C54E",
   "links": {
     "issue": null,
@@ -17,6 +25,10 @@
   "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/dashboard/render.rs",
+    "crates/adlc-core/src/dashboard/mod.rs",
+    "crates/adlc-core/src/dashboard/opencode.rs",
+    "crates/adlc-core/src/dashboard/claude_code.rs",
+    "crates/adlc-core/src/dashboard/live.rs",
     "docs/contract.md",
     "crates/adlc-core/tests/it/dashboard_render.rs",
     "crates/adlc-core/tests/it/dashboard.rs",
