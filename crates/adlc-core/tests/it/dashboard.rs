@@ -1924,6 +1924,49 @@ mod opencode_data {
     }
 
     #[test]
+    fn a_live_refresh_shows_the_server_session_name_as_the_last_cell() {
+        let (path, _, _) = fixture("dashboard-opencode-live-name");
+        let mut snap = snapshot(&path, false);
+        let open = snap.runs[0].session.open.clone();
+        let wanted = format!("/api/session/{open}");
+        let (port, _) = fake(move |p| {
+            Some(match p {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                p if p == wanted => reply(
+                    "200 OK",
+                    &json!({"data":{"title":"Synthetic live name","cost":1200.43}}),
+                ),
+                _ => reply("500 Internal Server Error", &json!({})),
+            })
+        });
+        let file = register(&path.join("state"), port, pid(), None);
+        let ids = opencode::session_ids(&snap.runs);
+        assert_eq!(ids, std::slice::from_ref(&open));
+        let infos = opencode::load_info_at(&file, &ids).unwrap();
+        opencode::apply(&mut snap.runs, &infos);
+        let mut view = dashboard::view::View::new(snap, false);
+        view.set_titles(opencode::titles(&infos));
+        let style = dashboard::render::Style {
+            color: false,
+            bold: false,
+            emoji: false,
+            cursor_moves: false,
+        };
+        let screen = view.draw(200, 24, style);
+        let header = screen.lines().find(|l| l.contains("Branch")).unwrap();
+        assert!(header.trim_end().ends_with("Session"), "{screen:?}");
+        assert!(
+            !screen.contains("Cost") && !screen.contains("1,200"),
+            "{screen:?}"
+        );
+        let line = screen
+            .lines()
+            .find(|l| l.contains("Synthetic live name"))
+            .unwrap_or_else(|| panic!("{screen:?}"));
+        assert!(line.trim_end().ends_with("Synthetic live name"), "{line:?}");
+    }
+
+    #[test]
     fn activity_comes_from_the_session_reply_and_the_status_list() {
         let (port, heads) = fake(|path| {
             Some(match path {
