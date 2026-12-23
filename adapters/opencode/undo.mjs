@@ -1030,15 +1030,33 @@ export function sessionTitles(ctx, signal) {
   return { apply, release, begin };
 }
 
-// The chat size at start: input, cache-read and cache-write tokens of the latest completed assistant message before
-// the current one. The core decides what the size means. Without a complete count, the adapter sends nothing.
-function contextTokens(messages, current) {
+// The chat size at start: the prompt tokens of the latest completed assistant message before the current one,
+// minus the setup size of the session's first call under the same model. The core decides what the size means.
+// Without a complete count, the adapter sends nothing.
+function promptTokens(message) {
   const count = n => Number.isSafeInteger(n) && n >= 0;
-  const last = Array.isArray(messages) ? messages.findLast(message => message?.type === "assistant"
-    && message.id !== current && typeof message.time?.completed === "number" && message.tokens) : undefined;
+  const tokens = message?.tokens;
+  if (!tokens) return undefined;
+  const input = tokens.input, read = tokens.cache?.read ?? 0, write = tokens.cache?.write ?? 0;
+  return [input, read, write].every(count) ? input + read + write : undefined;
+}
+
+function sameModel(a, b) {
+  const left = a?.model, right = b?.model;
+  if (!left || !right) return true;
+  return left.providerID === right.providerID && left.id === right.id;
+}
+
+function contextTokens(messages, current) {
+  if (!Array.isArray(messages)) return {};
+  const completed = messages.filter(message => message?.type === "assistant"
+    && message.id !== current && typeof message.time?.completed === "number" && message.tokens)
+    .map(message => ({ message, tokens: promptTokens(message) }))
+    .filter(entry => entry.tokens !== undefined);
+  const last = completed.at(-1);
   if (!last) return {};
-  const input = last.tokens.input, read = last.tokens.cache?.read ?? 0, write = last.tokens.cache?.write ?? 0;
-  return [input, read, write].every(count) ? { contextTokens: input + read + write } : {};
+  const setup = completed.find(entry => sameModel(entry.message, last.message));
+  return { contextTokens: Math.max(0, last.tokens - (setup?.tokens ?? 0)) };
 }
 
 function snapshot(messages) {

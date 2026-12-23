@@ -130,14 +130,20 @@ test("sends the chat size of the latest completed assistant message with start",
   syncBuiltinESMExports();
   const plugin = await loadPlugin();
   const fake = fakeContext(process.cwd());
-  const done = (id, tokens) => ({ type: "assistant", id, time: { created: 1, completed: 2 }, tokens });
+  const modelA = { providerID: "pool", id: "example" };
+  const modelB = { providerID: "pool", id: "example-b" };
+  const done = (id, tokens, model = modelA) => ({ type: "assistant", id, model, time: { created: 1, completed: 2 }, tokens });
   const full = { input: 1000, output: 50, reasoning: 9, cache: { read: 60000, write: 2000 } };
+  const setup = { input: 1000, cache: { read: 2000, write: 3000 } };
   const current = { type: "assistant", id: "m-1", time: { created: 3 }, tokens: { input: 90000, cache: { read: 0, write: 0 } } };
-  // Each row: the session's messages, then the expected size, or undefined when the adapter sends none.
+  // Each row: the session's messages, then the expected chat size after subtracting the
+  // setup size of the first call under the current model, or undefined when none is sent.
   const rows = [
-    [[{ type: "user", id: "u" }, done("a", full), { type: "user", id: "start" }, current], 63000],
-    [[done("old", { input: 5 }), done("a", { input: 7, cache: null }), current], 7],
-    [[done("a", full), { type: "assistant", id: "b", time: { created: 2 }, tokens: { input: 1 } }, current], 63000],
+    [[{ type: "user", id: "u" }, done("setup", setup), done("a", full), { type: "user", id: "start" }, current], 57000],
+    [[done("a", full), current], 0],
+    [[done("setup", setup, modelB), done("a", full), current], 0],
+    [[done("old", { input: 5 }), done("a", { input: 7, cache: null }), current], 2],
+    [[done("setup", setup), done("a", full), { type: "assistant", id: "b", time: { created: 2 }, tokens: { input: 1 } }, current], 57000],
     [[done("a", { input: 10, cache: { read: -1, write: 0 } }), current], undefined],
     [[done("a", { output: 10 }), current], undefined],
     [[{ type: "user", id: "start" }, current], undefined],

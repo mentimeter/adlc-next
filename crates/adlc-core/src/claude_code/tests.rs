@@ -1721,7 +1721,7 @@ fn the_owner_texts_are_the_main_thread_words_and_a_relay_must_quote_them() {
 }
 
 #[test]
-fn the_chat_size_is_the_usage_of_the_last_main_thread_message() {
+fn the_chat_size_is_the_growth_of_the_last_main_thread_message() {
     let session = "s-1";
     let line = |usage: Value, sidechain: bool, model: &str| {
         json!({"type":"assistant","sessionId":session,"isSidechain":sidechain,
@@ -1735,30 +1735,45 @@ fn the_chat_size_is_the_usage_of_the_last_main_thread_message() {
         (
             "all three counts",
             line(full.clone(), false, "model-a"),
-            Some(62005),
+            Some(0),
+        ),
+        (
+            "subtracts the setup size of the first call under the model",
+            line(
+                json!({"input_tokens":1000,"cache_read_input_tokens":5000}),
+                false,
+                "model-a",
+            ) + &line(full.clone(), false, "model-a"),
+            Some(56005),
+        ),
+        (
+            "another model does not set the setup size",
+            line(json!({"input_tokens":100000}), false, "model-b")
+                + &line(full.clone(), false, "model-a"),
+            Some(0),
         ),
         (
             "the last message counts",
             line(json!({"input_tokens":1}), false, "model-a")
                 + &line(full.clone(), false, "model-a"),
-            Some(62005),
+            Some(62004),
         ),
         (
             "a subagent's and a synthetic message do not count",
             line(full.clone(), false, "model-a")
                 + &line(json!({"input_tokens":1}), true, "model-a")
                 + &line(json!({"input_tokens":0}), false, "<synthetic>"),
-            Some(62005),
+            Some(0),
         ),
         (
             "a message without usage does not count",
             line(full.clone(), false, "model-a") + &line(Value::Null, false, "model-a"),
-            Some(62005),
+            Some(0),
         ),
         (
             "missing cache counts are zero",
             line(json!({"input_tokens":7}), false, "model-a"),
-            Some(7),
+            Some(0),
         ),
         (
             "no input count",

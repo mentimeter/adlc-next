@@ -9461,13 +9461,9 @@ first line of doctor is:
 - Any other probe result adds no remote line.
 - The line does not fail doctor.
 
-**A run branch inside the branch mirror.** When the probe chose the branch mirror (§9.1), and the current branch is
-`adlc` or lies under `adlc/`, doctor prints this line right after the `publication` line:
-
-`run-branch: warning: the current branch `<branch>` is inside the branch mirror refs/heads/adlc/*, where runs on this remote publish their evidence. So adlc-next start refuses on it with publication-refused. Fix: git branch -m <new name>, with a name outside adlc/`
-
-- Any other probe result, or a branch outside `adlc/`, adds no `run-branch` line.
-- The line does not fail doctor.
+**A run branch inside the branch mirror.** A branch named `adlc` or under `adlc/` is allowed unless it clashes with
+a mirror ref folder. `start` renames such a branch automatically (§7.1, "The run branch"). Doctor prints no
+`run-branch` line.
 
 **A shallow clone.** In a shallow clone, doctor prints
 `git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin`.
@@ -15902,7 +15898,7 @@ The vectors are the `dispatch.run-model-` lines of [`dispatch.jsonl`](../conform
 Every call of the main agent rereads the whole chat. So a run that starts in a long chat pays for that chat on every
 later call. The adapter sends the chat size at `start` in `contextTokens` (§8, "The chat size at `start`").
 
-- When `contextTokens` is at least 60,000, `LONG_CHAT_TOKENS` in [`long_chat.rs`](../crates/adlc-core/src/long_chat.rs),
+- When `contextTokens` is at least 200,000, `LONG_CHAT_TOKENS` in [`long_chat.rs`](../crates/adlc-core/src/long_chat.rs),
   the core chooses where the run starts. It never asks the owner.
 - The judge chooses only when the harness can open a fresh session without the owner: `OPENCHAMBER_RUNTIME` is set
   and the adapter reports `judgeDispatch`. The judge (see the [glossary](glossary.md)) answers through the harness
@@ -15980,8 +15976,8 @@ and a successful entry decision, the core checks whether the request is about th
 A go-ahead request (§7.2, "The start context") names no work, so it acts as a start with no request:
 
 - Without a start context, it selects retroactive mode with no relation check.
-- With a start context, the judge packet also holds the context as `chatContext`, and the judge classifies the work
-  that the context says the chat agreed. The answer follows the rules below.
+- With a start context, the judge classifies the work that the context says the chat agreed. The answer follows the
+  rules below.
 - When it selects retroactive mode, the intent source is not `request`. The intent rules and `D1` apply as for a start
   with no request.
 
@@ -15995,8 +15991,11 @@ A go-ahead request (§7.2, "The start context") names no work, so it acts as a s
 
 The core recognizes explicit directions about these commits or new, unrelated work. For other requests it asks a
 harness judge in the `start · judge` handoff (§5, "The judge through the harness"). The packet holds the request,
-commit subjects and changed paths, as data. The core makes no model call for the relation. Missing, partial or
-unusable context, a missing harness judge or an unusable reply leaves the relation unclear.
+commit subjects and changed paths, as data. When the agent passed a start context, the packet also holds it as
+`chatContext`. The packet explains that requests to check, review, certify or finish the commits on the branch,
+including informal words such as "retro", are related, and that "unclear" is only for a real new change that could
+go either way. The core makes no model call for the relation. Missing, partial or unusable context, a missing
+harness judge or an unusable reply leaves the relation unclear.
 
 The check happens before a run folder, evidence or an ignore-file repair commit is created. The question is not a run.
 The core binds it to the session, worktree, branch, request and committed work. `next` or a repeated start with the same
@@ -19324,13 +19323,14 @@ guessing.
 #### The chat size at `start`
 
 At `start`, the adapter may send `contextTokens`, the size of the main chat in tokens. The core uses it only for the
-long-chat choice (§7.2, "A long chat at `start`"). Adapters only send the number. When the harness does not give it,
-they send nothing.
+long-chat choice (§7.2, "A long chat at `start`"). Adapters subtract the setup size of the session's first call
+under the current model, so the harness's own prompt and tool list do not count as chat. Adapters only send the
+number. When the harness does not give it, they send nothing.
 
 | Harness | Source |
 |---|---|
-| OpenCode | The latest completed assistant message of the session before the current one: `tokens.input` plus `tokens.cache.read` and `tokens.cache.write`. A missing cache count is 0. Without a message or a valid input count, the adapter sends nothing. |
-| Claude Code | The core reads the session's transcript, as in "The session model under Claude Code". The size is `input_tokens` plus `cache_read_input_tokens` and `cache_creation_input_tokens` of `message.usage` of the last main-thread `assistant` entry with usage. A missing cache count is 0. The `adlc_next` tool and `start` in the shell both add it. The agent cannot pass the field. |
+| OpenCode | The latest completed assistant message of the session before the current one: `tokens.input` plus `tokens.cache.read` and `tokens.cache.write`, minus the same sum of the earliest completed assistant message with the same model. A missing cache count is 0. Without a message or a valid input count, the adapter sends nothing. |
+| Claude Code | The core reads the session's transcript, as in "The session model under Claude Code". The size is `input_tokens` plus `cache_read_input_tokens` and `cache_creation_input_tokens` of `message.usage` of the last main-thread `assistant` entry with usage, minus the same sum of the earliest entry with usage under the same model. A missing cache count is 0. The `adlc_next` tool and `start` in the shell both add it. The agent cannot pass the field. |
 
 #### Session titles
 
@@ -23185,7 +23185,12 @@ Some remotes refuse every ref outside `refs/heads/*`. A run on such a remote pub
 - A normal clone downloads the mirror, because it is under `refs/heads/*`.
 - A workflow that runs on every push also runs on the mirror. Teams add `branches-ignore: ['adlc/**']` to such
   workflows. A workflow with a `branches` filter that leaves out `adlc/**` needs no change.
-- A local or remote branch named `adlc` blocks the mirror. The probe then refuses.
+- A local or remote branch named `adlc` clashes with the mirror folders. `start` renames the local branch to
+  `adlc-run` before the run records it. Likewise, a branch under `adlc/<kind>/…`, where `<kind>` is a mirror folder
+  (`cert`, `countersign`, `evidence`, `grants`, `probe`, `remote`, `review-snapshots`, `reviewed` or `signer`), is
+  renamed to `adlc-run/<kind>/…`. If that name exists, a `-2`, `-3`, … suffix is added. Other `adlc/` names, such
+  as `adlc/repository-checks`, stay as they are. The start reply notes a rename. Workflows that ignore `adlc/**` on
+  push skip an `adlc/` run branch.
 - The mirror probe uses one ref per remote, `refs/heads/adlc/probe/<key>` (§9.3). It never adds a second one.
 
 A remote that accepts only one branch, such as a session branch, can hold neither namespace. A route that carries the
@@ -24521,8 +24526,9 @@ branch is the run's branch.
 - Earlier publications never push the branch. The exceptions are team review (§6) and the `approveElsewhere` packet
   field (§7.2). Each pushes the branch fast-forward only, to the plan commit.
 - Run state's published tips cover only `refs/adlc/…`.
-- `start` refuses with `publication-refused` for the owner on a branch named `adlc` or under `adlc/`, whatever
-  namespace origin accepts. Such a branch would be pushed into the branch mirror.
+- `start` accepts any branch name. Before the run records its branch, it renames a branch that clashes with a
+  branch-mirror ref folder, as described in §9.1, "The branch mirror", and notes the new name in the reply. A later
+  rename of an open run into such a clashing name still refuses `publication-refused`.
 - The core never forces the branch.
 - Origin's branch can exist without being contained in the certified commit. When it is an update merge (§9.1,
   "Update merges"), the core writes a merge of the certified commit and origin's tip with `git merge-tree

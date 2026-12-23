@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const FIELD: &str = "contextTokens";
 
 /// The chat size from which `start` chooses where the run starts.
-pub(crate) const LONG_CHAT_TOKENS: u64 = 60_000;
+pub(crate) const LONG_CHAT_TOKENS: u64 = 200_000;
 
 /// The refusal code.
 pub(crate) const CODE: &str = "long-chat";

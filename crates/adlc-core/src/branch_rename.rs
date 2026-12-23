@@ -149,6 +149,44 @@ pub(crate) fn matches_renamed(
         && !branch_exists(common_dir, old)
 }
 
+/// Renames a start branch that clashes with a branch-mirror evidence ref, before a run
+/// records it. Returns the branch to use and a notice for the start reply.
+pub(crate) fn prepare_start(repo: &Repo) -> Result<(Repo, Option<String>), Refusal> {
+    let Some(old) = repo.branch.clone() else {
+        return Ok((repo.clone(), None));
+    };
+    if !adlc_evidence::mirror_clash(&old) {
+        return Ok((repo.clone(), None));
+    }
+    let stem = if old == "adlc" {
+        "adlc-run".to_owned()
+    } else {
+        format!("adlc-run/{}", old.trim_start_matches("adlc/"))
+    };
+    let mut new = stem.clone();
+    let mut suffix = 2;
+    while branch_exists(&repo.common_dir, &new) {
+        new = format!("{stem}-{suffix}");
+        suffix += 1;
+        if suffix > 100 {
+            return Err(Refusal::new(
+                "git-failed",
+                format!("Could not find a free branch name to replace `{old}`."),
+                "Rename the branch with `git branch -m <new name>`, then call start again.",
+            ));
+        }
+    }
+    crate::git::git(&repo.top, &["branch", "-m", &old, &new])?;
+    let mut renamed = repo.clone();
+    renamed.branch = Some(new.clone());
+    Ok((
+        renamed,
+        Some(format!(
+            "The branch `{old}` would clash with adlc-next's evidence refs, so start renamed it to `{new}`."
+        )),
+    ))
+}
+
 /// True when `repo.branch` is `st`'s recorded branch, or an open run's renamed branch.
 pub(crate) fn is_run_branch(repo: &Repo, st: &RunState) -> bool {
     if repo.branch == st.branch {
@@ -160,7 +198,7 @@ pub(crate) fn is_run_branch(repo: &Repo, st: &RunState) -> bool {
     let (Some(old), Some(new)) = (st.branch.as_deref(), repo.branch.as_deref()) else {
         return false;
     };
-    if adlc_evidence::in_branch_mirror(new) || branch_exists(&repo.common_dir, old) {
+    if adlc_evidence::mirror_clash(new) || branch_exists(&repo.common_dir, old) {
         return false;
     }
     let ancestors = rename_ancestors(&repo.common_dir, new);
@@ -206,14 +244,14 @@ fn sync_with(
     {
         return Ok(false);
     }
-    if !allow_mirror && adlc_evidence::in_branch_mirror(new) {
+    if !allow_mirror && adlc_evidence::mirror_clash(new) {
         return Err(Refusal::new(
             "publication-refused",
             format!(
-                "The run branch `{}` is inside the branch mirror refs/heads/adlc/*, which holds run evidence.",
+                "The run branch `{}` clashes with the branch mirror refs/heads/adlc/*, which holds run evidence.",
                 crate::remote_run::one_line(new)
             ),
-            "Rename the branch outside adlc/, for example with `git branch -m <new name>`, then retry.",
+            "Rename the branch with `git branch -m <new name>`, then retry.",
         )
         .for_owner());
     }
@@ -362,19 +400,29 @@ mod tests {
         let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
         assert!(log.contains("\"event\":\"branch-renamed\""), "{log}");
 
-        // 2. Rename into the branch mirror refuses publication-refused, while sync_for_stop allows it.
+        // 2. A non-clashing adlc/ branch is followed, while a real mirror clash refuses
+        // sync and sync_for_stop still allows it.
         crate::testutil::git(&top, &["branch", "-m", "feat/task", "adlc/bad"]).unwrap();
         let mirror_repo = Repo {
             top: top.clone(),
             common_dir: common_dir.clone(),
             branch: Some("adlc/bad".into()),
         };
-        assert!(!is_run_branch(&mirror_repo, &st));
-        let err = sync(&mirror_repo, &dir, &mut st).unwrap_err();
-        assert_eq!(err.code, "publication-refused");
-        assert!(sync_for_stop(&mirror_repo, &dir, &mut st).unwrap());
+        assert!(is_run_branch(&mirror_repo, &st));
+        assert!(sync(&mirror_repo, &dir, &mut st).unwrap());
         assert_eq!(st.branch.as_deref(), Some("adlc/bad"));
-        crate::testutil::git(&top, &["branch", "-m", "adlc/bad", "feat/task"]).unwrap();
+        crate::testutil::git(&top, &["branch", "-m", "adlc/bad", "adlc/cert/bad"]).unwrap();
+        let clash_repo = Repo {
+            top: top.clone(),
+            common_dir: common_dir.clone(),
+            branch: Some("adlc/cert/bad".into()),
+        };
+        assert!(!is_run_branch(&clash_repo, &st));
+        let err = sync(&clash_repo, &dir, &mut st).unwrap_err();
+        assert_eq!(err.code, "publication-refused");
+        assert!(sync_for_stop(&clash_repo, &dir, &mut st).unwrap());
+        assert_eq!(st.branch.as_deref(), Some("adlc/cert/bad"));
+        crate::testutil::git(&top, &["branch", "-m", "adlc/cert/bad", "feat/task"]).unwrap();
         assert!(sync(&repo, &dir, &mut st).unwrap());
 
         // 3. Recreated old branch ref prevents adoption.
@@ -465,5 +513,45 @@ mod tests {
         );
         assert!(sync(&wt_repo, &dir6, &mut st6).unwrap());
         assert_eq!(st6.branch.as_deref(), Some("feat/wt-task"));
+    }
+
+    #[test]
+    fn prepare_start_allows_adlc_names_and_renames_only_a_mirror_clash() {
+        let make = |label: &str, branch: &str| {
+            let scratch = crate::testutil::temp_repo(label);
+            let top = scratch.to_path_buf();
+            std::fs::write(top.join("a.txt"), "base\n").unwrap();
+            crate::testutil::git(&top, &["add", "a.txt"]).unwrap();
+            crate::testutil::git(&top, &["commit", "--quiet", "-m", "base"]).unwrap();
+            crate::testutil::git(&top, &["switch", "--quiet", "-c", branch]).unwrap();
+            let repo = Repo {
+                top: top.clone(),
+                common_dir: top.join(".git"),
+                branch: Some(branch.into()),
+            };
+            (scratch, repo)
+        };
+
+        let (_scratch, repo) = make("branch-rename-start-wide", "adlc/repository-checks");
+        let (unchanged, notice) = prepare_start(&repo).unwrap();
+        assert_eq!(unchanged.branch.as_deref(), Some("adlc/repository-checks"));
+        assert_eq!(notice, None);
+
+        let (_scratch, clash) = make("branch-rename-start-clash", "adlc/cert/x");
+        let (renamed, notice) = prepare_start(&clash).unwrap();
+        assert_eq!(renamed.branch.as_deref(), Some("adlc-run/cert/x"));
+        assert!(notice.unwrap().contains("renamed it to `adlc-run/cert/x`"));
+        assert_eq!(
+            crate::testutil::git(&clash.top, &["branch", "--show-current"])
+                .unwrap()
+                .trim(),
+            "adlc-run/cert/x"
+        );
+
+        let (_scratch, bare) = make("branch-rename-start-bare", "adlc");
+        crate::testutil::git(&bare.top, &["branch", "adlc-run"]).unwrap();
+        let (renamed, notice) = prepare_start(&bare).unwrap();
+        assert_eq!(renamed.branch.as_deref(), Some("adlc-run-2"));
+        assert!(notice.unwrap().contains("`adlc-run-2`"));
     }
 }

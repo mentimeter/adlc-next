@@ -234,14 +234,14 @@ pub(crate) fn probe(
                 );
             }
             if let Some(branch) = st.branch.as_deref()
-                && adlc_evidence::in_branch_mirror(branch)
+                && adlc_evidence::mirror_clash(branch)
             {
                 return Err(Refusal::new(
                     "publication-refused",
                     format!(
-                        "The run branch `{branch}` is inside the branch mirror refs/heads/adlc/*, where this run must publish its evidence."
+                        "The run branch `{branch}` clashes with the branch mirror refs/heads/adlc/*, where this run must publish its evidence."
                     ),
-                    "Rename the branch outside adlc/, for example with `git branch -m <new name>`, then start again.",
+                    "Rename the branch with `git branch -m <new name>`, then start again.",
                 )
                 .for_owner());
             }
