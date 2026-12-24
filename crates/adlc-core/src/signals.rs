@@ -1728,7 +1728,25 @@ pub(crate) fn rederive_at(
             .filter(|id| SignalId::parse(id).is_none() && !adlc_signals::is_practice_id(id)),
     );
     practices::close(&mut signals, &rules_after);
-    let derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
+    let mut derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
+    // A light run keeps the light path while its signals stay bounded: its plan and its diff do
+    // not change with the base (contract §7.1, "Move an approved run onto a newer base").
+    if old.derived.size == "light" {
+        let available = available(table, mode, &st.overrides)?;
+        let bounded = adlc_signals::steps::derive_bounded(&signals, &available, true);
+        derived.size = bounded.size;
+        derived.steps = bounded.steps;
+        // `## Changed tests` and `## Outside states` add plan-approval to a light plan.
+        if old.derived.steps.iter().any(|id| id == "plan-approval")
+            && !derived.steps.iter().any(|id| id == "plan-approval")
+            && let Some(at) = derived
+                .steps
+                .iter()
+                .position(|id| matches!(id.as_str(), "premortem" | "test-first" | "build"))
+        {
+            derived.steps.insert(at, "plan-approval".into());
+        }
+    }
     let open = st.open + 1;
     if derived.steps.get(..open) != old.derived.steps.get(..open) {
         return Err(Refusal::new(

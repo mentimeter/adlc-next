@@ -2063,7 +2063,7 @@ impl Engine {
             )),
             "build" if noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) => Some(immediate(
                 "The test command of step `build` failed only in tests that already failed at test-first, before the change. The agent did not write or change them, so it has nothing to fix.",
-                "- Fix the tests on the base branch in a separate pull request.\n- If this machine or its setup is the cause, fix it.",
+                "- Fix the tests on the base branch in a separate pull request.\n- If this machine or its setup is the cause, fix it.\n- When the fix is on the default branch, move the run onto the newer base: on the core's page in a chat (`confirm` kind `move`), or with `adlc-next move`. The run goes back to plan-approval.",
                 "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "static-checks" if noted(adlc_packs::steps::STATIC_BASE_CAUSE) => Some(immediate(
@@ -2310,11 +2310,12 @@ impl Engine {
         } else {
             Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Decision)
         };
-        Some(Refusal::new(
-            code,
-            failure.message.clone(),
-            Self::handover_next(st, &id, &text),
-        ))
+        // A fix on the default branch reaches the run only by a move, so the next action names it.
+        let mut next = Self::handover_next(st, &id, &text);
+        if crate::repeat_failure::default_ahead(repo, &run_dir, st) {
+            next = format!("{} {next}", crate::repeat_failure::MOVE_NEXT);
+        }
+        Some(Refusal::new(code, failure.message.clone(), next))
     }
 
     /// A plan-rules refusal adds no try when none of its problems was seen at

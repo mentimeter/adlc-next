@@ -5517,7 +5517,7 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
         &'a [(&'a str, &'a str)],
         bool,
     );
-    let rows: [Row; 6] = [
+    let rows: [Row; 10] = [
         (
             "the same failure on the base",
             Some("boom"),
@@ -5568,6 +5568,44 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
             &[("tests/passing/lock.rs", "// Synthetic change.\n")],
             false,
         ),
+        // A shared test helper is no target and no test module of its own, so any target
+        // can use it, and the core cannot sort the failure.
+        (
+            "a change that edits a shared test helper",
+            Some("boom"),
+            &[],
+            &[("tests/support/helper.rs", "pub fn help() {}\n")],
+            true,
+        ),
+        (
+            "a shared test helper and another failure on the base",
+            Some("boom"),
+            &[],
+            &[
+                ("tests/support/helper.rs", "pub fn help() {}\n"),
+                ("fail.txt", "bang\n"),
+            ],
+            false,
+        ),
+        (
+            "a shared test helper that defines a function of the failed test's name",
+            Some("boom"),
+            &[],
+            &[("tests/support/helper.rs", "pub fn free() {}\n")],
+            false,
+        ),
+        // Without a frozen commit, this scenario records changed test files as tests of
+        // test-first.
+        (
+            "a shared test helper and a failed test of test-first",
+            Some("boom"),
+            &[],
+            &[
+                ("tests/support/helper.rs", "pub fn help() {}\n"),
+                ("tests/passing.rs", "// Synthetic change.\n"),
+            ],
+            false,
+        ),
     ];
     let command = "./cargo test --offline -p shipping --test passing";
     for (name, base, base_files, change, verified) in rows {
@@ -5593,7 +5631,9 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
         for (path, text) in change {
-            std::fs::write(s.top.join(path), text).unwrap();
+            let path = s.top.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
         }
         support::commit(&s.top);
         assert_eq!(
@@ -5625,7 +5665,18 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
         );
         let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
         let failure = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
-        assert!(failure.unclassified.is_empty(), "{name}: {failure:?}");
+        let helper = change
+            .iter()
+            .any(|(path, _)| path.starts_with("tests/support/"));
+        assert_eq!(
+            failure.unclassified,
+            if helper {
+                vec!["tests/support/helper.rs".to_string()]
+            } else {
+                Vec::new()
+            },
+            "{name}: {failure:?}"
+        );
         if name == "a failure in a module that uses a changed module" {
             assert_eq!(
                 failure.tests.untouched,

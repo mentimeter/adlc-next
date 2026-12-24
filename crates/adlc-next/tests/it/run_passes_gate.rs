@@ -58,6 +58,9 @@ enum Start {
     Planned,
     /// A bounded behavior change with no approval or test-first at planning.
     Light,
+    /// A bounded behavior change with no test-first, whose plan has an `## Outside states`
+    /// section, so the owner approves it.
+    LightApproved,
     Minimal,
     Deferred,
     TestsOnly,
@@ -340,8 +343,14 @@ impl Run {
     ) -> Self {
         let minimal = !matches!(
             start,
-            Start::Planned | Start::Light | Start::Schema2 | Start::Answered | Start::ScopedRoot
+            Start::Planned
+                | Start::Light
+                | Start::LightApproved
+                | Start::Schema2
+                | Start::Answered
+                | Start::ScopedRoot
         );
+        let light = matches!(start, Start::Light | Start::LightApproved);
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         if behavior_change {
@@ -419,7 +428,7 @@ impl Run {
         git(&repo.0, &["checkout", "-q", "-b", "change"]);
         let mut judge = HarnessJudge::answering([json!({"verdicts":[
             {"signal":"behavior-change","verdict":if behavior_change && !minimal { "add" } else { "none" },"reason":"synthetic request"},
-            {"signal":"unclear-request","verdict":if minimal || start == Start::Light { "none" } else { "add" },"reason":"synthetic request"}
+            {"signal":"unclear-request","verdict":if minimal || light { "none" } else { "add" },"reason":"synthetic request"}
         ]})]);
         if start == Start::Deferred {
             for verdict in ["none", "add"] {
@@ -480,6 +489,7 @@ impl Run {
                 }
                 Start::Planned
                 | Start::Light
+                | Start::LightApproved
                 | Start::Schema2
                 | Start::Answered
                 | Start::ScopedRoot => {
@@ -512,18 +522,21 @@ impl Run {
         }
         if start == Start::ScopedRoot {
             ticket["scope"] = json!([".github/copilot-instructions.md"]);
-        } else if start == Start::Light {
+        } else if light {
             ticket["scope"] = json!(["src/lib.rs"]);
         }
         if start == Start::RepoRule && behavior_change {
             ticket["signals"] = json!([{"id":"behavior-change","from":"request","reason":"The guide controls the expected mode."}]);
         }
         std::fs::write(path, ticket.to_string()).unwrap();
-        std::fs::write(
-            folder.join("spec.md"),
-            support::planning::SPEC.replace("cargo test", "git version"),
-        )
-        .unwrap();
+        let mut spec = support::planning::SPEC.replace("cargo test", "git version");
+        if start == Start::LightApproved {
+            spec = spec.replace(
+                "\n---\n",
+                "\n## Outside states\n- Export input — closed: Export nothing. Cannot happen: The caller opens the input first.\n\n---\n",
+            );
+        }
+        std::fs::write(folder.join("spec.md"), spec).unwrap();
         if start == Start::Answered {
             std::fs::write(
                 folder.join("questions.json"),
@@ -543,7 +556,7 @@ impl Run {
         } else {
             run.call(&["done"])
         };
-        if !minimal && start != Start::Light {
+        if !minimal && !light {
             assert_eq!(packet["step"], "questions", "{packet}");
             if start == Start::Answered {
                 assert_eq!(packet["questions"][0]["id"], "D1", "{packet}");
@@ -572,7 +585,10 @@ impl Run {
                 support::signing::approve_signal_plan(&run.repo.0, &run.id);
                 packet = run.call(&["done"]);
             }
-        } else if start == Start::RepoRule || (behavior_change && start != Start::Light) {
+        } else if start == Start::RepoRule
+            || start == Start::LightApproved
+            || (behavior_change && !light)
+        {
             // A full run waits for a person's plan approval (contract §6).
             assert_eq!(packet["step"], "plan-approval", "{packet}");
             support::signing::approve_signal_plan(&run.repo.0, &run.id);
@@ -583,7 +599,7 @@ impl Run {
         }
         assert_eq!(
             packet["step"],
-            if behavior_change && start != Start::Light {
+            if behavior_change && !light {
                 "test-first"
             } else {
                 "build"
@@ -1615,7 +1631,10 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     }
     // A report with no safe later step still asks the owner (the eval and human-gate runs
     // keep their questions too).
-    // With no base verdict for the tree at HEAD, ADLC records the failure and goes on.
+    // With no base verdict for the tree at HEAD, ADLC records the failure and goes on. The
+    // build check above compared its failure with the run base, so start again from a tree
+    // that no build check saw.
+    at_build.restore(&run);
     failed_at_build(&run, &[], &["report"]);
     let report = "tests/report.rs fails on this machine; this change does not touch it.";
     let went_on = run.call(&["done", "--test-report", report]);
@@ -9596,6 +9615,29 @@ fn move_at_build() -> Run {
     run
 }
 
+/// A light run at build with its tests and build work committed, whose base gate enforces.
+/// It has no test-first: one builder writes the tests and the code at build.
+fn move_light_at_build() -> Run {
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("gate".into(), json!({"mode":"enforce"}))
+    });
+    let run = Run::open_with_mode(
+        true,
+        Run::test_config(true, None),
+        Run::default_static_checks(),
+        |_| {},
+        Start::LightApproved,
+    );
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    run.repo.commit("tests/expected.rs", MINIMAL_TEST);
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    git(&run.repo.0, &["push", "--quiet", "origin", "change"]);
+    run
+}
+
 /// Proves the test of a run at test-first, then commits the build work at build.
 fn build_after_test_first(run: &Run) {
     run.repo.commit("tests/expected.rs", MINIMAL_TEST);
@@ -9853,14 +9895,25 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
             at_mutation = Some(Snapshot::take(&run));
         }
         run.base = base.clone();
-        moved_run_case(&mut run, name, open, config, NEWER);
+        moved_run_case(&mut run, name, open, config, NEWER, false);
     }
+    // A light run has no test-first: the move replays all its commits, as before build.
+    let mut light = move_light_at_build();
+    moved_run_case(
+        &mut light,
+        "a light run at build",
+        "build",
+        false,
+        NEWER,
+        true,
+    );
 }
 
 /// Moves `run` from its open step `open`. The case ends with `run` back in its source checkout.
-fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &str) {
+/// A `light` run has no test-first step: one builder writes its tests and code at build.
+fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &str, light: bool) {
     // Before the first test-first pass, the run has no build work to hold back.
-    let holds = open != "test-first";
+    let holds = open != "test-first" && !light;
     assert_eq!(run.call(&["next"])["step"], open, "{name}");
     let head = run.repo.head();
     let mut upstream = vec![
@@ -9930,10 +9983,15 @@ fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &s
         ),
         ""
     );
+    // A light run holds no work back: its build work is on the branch at once.
     assert_eq!(
         std::fs::read_to_string(worktree.join("src/lib.rs")).unwrap(),
-        "pub fn answer() -> u32 { 0 }\n",
-        "the build work waits until test-first passes again"
+        if light {
+            "pub fn answer() -> u32 { 42 }\n"
+        } else {
+            "pub fn answer() -> u32 { 0 }\n"
+        },
+        "{name}: the build work waits until test-first passes again"
     );
     // The core never forces origin's branch; it names the owner's push.
     let published = git(&run.repo.0, &["rev-parse", "refs/remotes/origin/change"]);
@@ -9994,6 +10052,12 @@ fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &s
     if packet["step"] == "premortem" {
         packet = run.call(&["done"]);
     }
+    if light {
+        // The light run goes on at build with its replayed tests and code.
+        assert_eq!(packet["step"], "build", "{name}: {packet}");
+        finish_moved(run, published, to, source, parent);
+        return;
+    }
     assert_eq!(packet["step"], "test-first", "{packet}");
     if !holds {
         std::fs::create_dir_all(run.repo.0.join("tests")).unwrap();
@@ -10023,6 +10087,18 @@ fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &s
                 .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
         }
     }
+    finish_moved(run, published, to, source, parent);
+}
+
+/// Pushes the moved branch, finishes the run in the new worktree and checks that it passes the
+/// gate on the newer base `to`. Then `run` goes back to its `source` checkout.
+fn finish_moved(
+    run: &mut Run,
+    published: String,
+    to: String,
+    source: Repo,
+    parent: std::path::PathBuf,
+) {
     git(
         &run.repo.0,
         &[
