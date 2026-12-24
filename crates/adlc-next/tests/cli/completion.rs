@@ -135,6 +135,17 @@ fn complete_outside_a_repository_offers_only_static_words() {
 }
 
 #[test]
+fn init_help_and_completion_show_agent_models() {
+    let dir = adlc_conformance::fixture::outside_git_scratch("complete-agent-models");
+    let flags = lines(&adlc(&dir, &["__complete", "init", "--agent-"]));
+    assert_eq!(flags, ["--agent-checks", "--agent-models"]);
+    // The value of a file flag is free text, not a flag name.
+    assert!(lines(&adlc(&dir, &["__complete", "init", "--agent-models", ""])).is_empty());
+    let help = String::from_utf8(adlc(&dir, &["--help"]).stdout).unwrap();
+    assert!(help.contains("--agent-models <file>"), "{help}");
+}
+
+#[test]
 fn completion_prints_a_script_per_shell_and_refuses_others() {
     let dir = scratch_repo("completion-script");
     for shell in ["zsh", "bash", "fish"] {

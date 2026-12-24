@@ -292,6 +292,119 @@ fn doctor_marks_virtual_families_and_unused_prefixes() {
     assert!(!text.contains("lists virt,"), "{text}");
 }
 
+/// The built-in `models` sets of earlier releases, as `init` once copied them into a repository.
+fn earlier_model_defaults() -> Vec<(&'static str, serde_json::Value)> {
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    let first = json(
+        r#"{"strengths":{"cheap":"openai/gpt-6-luna","mid":["openai/gpt-6.1-sol","anthropic/claude-sonnet-5.5"],"frontier":"anthropic/claude-opus-5.5"}}"#,
+    );
+    let mut second = first.clone();
+    second["strengths"]["mid"][0] = "openai/gpt-6.2-sol".into();
+    let mut third = second.clone();
+    third["virtualFamilies"] = serde_json::json!([]);
+    let mut fourth = third.clone();
+    fourth["strengths"]["mid"] =
+        serde_json::json!(["anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol"]);
+    let mut fifth = fourth.clone();
+    fifth["roles"] = json(
+        r#"{
+        "planner": "anthropic/claude-opus-5.5",
+        "builder": "anthropic/claude-sonnet-5.5",
+        "reviewer.security": {"model": "anthropic/claude-sonnet-5.5", "fallback": "openai/gpt-6.2-sol"},
+        "reviewer.tests": {"model": "google/gemini-4-argon", "fallback": "openai/gpt-6.2-sol"},
+        "reviewer.dismissal": {"model": "openai/gpt-6.2-sol", "fallback": "google/gemini-4-argon"},
+        "verifier": "openai/gpt-6.2-sol",
+        "fixer": "anthropic/claude-sonnet-5.5",
+        "second-opinion": {"model": "google/gemini-4-argon", "fallback": "openai/gpt-6.2-sol"},
+        "premortem": "openai/gpt-6.1-terra",
+        "approver": "openai/gpt-6.2-sol",
+        "tour": "anthropic/claude-sonnet-5.5"
+    }"#,
+    );
+    let mut sixth = fifth.clone();
+    sixth["roles"]["reviewer.correctness"] =
+        json(r#"{"model": "deepseek/deepseek-v4.1-flash-1214", "fallback": "openai/gpt-6.2-sol"}"#);
+    sixth["roles"]["reviewer.contract"] = sixth["roles"]["reviewer.correctness"].clone();
+    sixth["roles"]["verifier"] = "deepseek/deepseek-v4.1-flash-1214".into();
+    let mut seventh = sixth.clone();
+    seventh["roles"]["reviewer.fix"] = "mid".into();
+    vec![
+        ("first", first),
+        ("second", second),
+        ("third", third),
+        ("fourth", fourth),
+        ("fifth", fifth),
+        ("sixth", sixth),
+        ("seventh", seventh),
+    ]
+}
+
+#[test]
+fn doctor_notes_an_old_copy_of_the_model_defaults() {
+    let marker = "earlier built-in set";
+    let mut rows = vec![];
+    for (name, set) in earlier_model_defaults() {
+        rows.push((format!("{name} set"), set.clone(), true));
+        rows.push((format!("{name} set, pretty printed"), set.clone(), true));
+        let mut changed = set.clone();
+        changed["virtualFamilies"] = serde_json::json!(["virt"]);
+        rows.push((
+            format!("{name} set with virtualFamilies changed"),
+            changed,
+            false,
+        ));
+        if set.get("roles").is_some() {
+            let mut changed = set.clone();
+            changed["roles"]["builder"] = "anthropic/claude-opus-5.5".into();
+            rows.push((format!("{name} set with a changed role"), changed, false));
+        } else {
+            let mut changed = set.clone();
+            changed["strengths"]["frontier"] = "anthropic/claude-opus-6".into();
+            rows.push((
+                format!("{name} set with a changed strength"),
+                changed,
+                false,
+            ));
+        }
+    }
+    let last = earlier_model_defaults().pop().unwrap().1;
+    let mut extra = last.clone();
+    extra["effort"] = serde_json::json!({"mid":"high"});
+    rows.push(("an added effort".into(), extra, false));
+    let mut shorter = last.clone();
+    shorter["roles"].as_object_mut().unwrap().remove("tour");
+    rows.push(("a removed role".into(), shorter, false));
+    rows.push((
+        "only families".into(),
+        serde_json::json!({"families":["anthropic"]}),
+        false,
+    ));
+    rows.push(("an empty section".into(), serde_json::json!({}), false));
+    for (label, models, noted) in rows {
+        let root = scratch_repo("doctor-earlier-models");
+        std::fs::create_dir_all(root.join(".adlc")).unwrap();
+        let config = serde_json::json!({"models": models});
+        let text = if label.contains("pretty printed") {
+            serde_json::to_string_pretty(&config).unwrap()
+        } else {
+            config.to_string()
+        };
+        std::fs::write(root.join(".adlc/config.json"), text).unwrap();
+        let output = model_doctor(&root);
+        assert!(output.status.success(), "{label}: {output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let notes: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("models: note:") && line.contains(marker))
+            .collect();
+        assert_eq!(notes.len(), usize::from(noted), "{label}\n{text}");
+        if noted {
+            assert!(notes[0].contains("Fix:"), "{}", notes[0]);
+            assert!(notes[0].contains("models.families"), "{}", notes[0]);
+        }
+    }
+}
+
 #[cfg(unix)]
 fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
     let root = scratch_repo(label);
