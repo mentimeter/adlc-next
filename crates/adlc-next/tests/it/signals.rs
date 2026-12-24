@@ -7193,6 +7193,15 @@ fn version_only_dependency_bump_takes_the_minimal_path() {
     .unwrap();
     assert_eq!(record["decisions"], json!([]), "{record}");
     assert!(record["stats"]["steps"].is_array(), "{record}");
+    assert_eq!(record["level"]["start"], "quick", "{record}");
+    assert_eq!(record["level"]["final"], "quick", "{record}");
+    assert!(record["level"].get("changes").is_none(), "{record}");
+    assert_eq!(record["level"]["diff"]["lightLines"], 50, "{record}");
+    assert_eq!(
+        record["level"]["gates"],
+        json!({"person": 0, "policy": 0}),
+        "{record}"
+    );
 }
 
 #[test]
@@ -8494,6 +8503,12 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
         let started = r.call(&["start", "Improve the export"]);
         let id = started["run"].as_str().unwrap().to_string();
         assert_eq!(r.saved(&id)["size"], "light", "{label}: {started}");
+        assert_eq!(r.saved(&id)["startLevel"], "light", "{label}: {started}");
+        assert!(
+            r.saved(&id).get("levelChanges").is_none(),
+            "{label}: {}",
+            r.saved(&id)
+        );
         support::planning::write_plan(&r.repo, &id);
         let folder = support::planning::folder(&r.repo, &id);
         std::fs::write(
@@ -8532,7 +8547,25 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
             packet = r.call(&["done"]);
         }
         assert_eq!(r.saved(&id)["size"], expected, "{label}: {packet}");
+        let saved = r.saved(&id);
+        let level = &saved["levelChanges"];
+        let state: Value =
+            serde_json::from_slice(&std::fs::read(state_dir.join("state.json")).unwrap()).unwrap();
+        assert_eq!(state["level"]["start"], "light", "{label}: {state}");
+        assert_eq!(state["level"]["final"], expected, "{label}: {state}");
         if lines == 51 {
+            assert_eq!(level.as_array().unwrap().len(), 1, "{label}: {level}");
+            assert_eq!(level[0]["from"], "light", "{label}: {level}");
+            assert_eq!(level[0]["to"], "full", "{label}: {level}");
+            assert_eq!(level[0]["at"], "build", "{label}: {level}");
+            assert_eq!(level[0]["origin"], "light line limit", "{label}: {level}");
+            assert_eq!(level[0]["lines"], 51, "{label}: {level}");
+            assert_eq!(level[0]["lightLines"], 50, "{label}: {level}");
+            let shown = level.to_string();
+            assert!(
+                !shown.contains("Improve") && !shown.contains("export"),
+                "{label}: {shown}"
+            );
             assert_eq!(packet["step"], "plan-approval", "{label}: {packet}");
             support::signing::approve_signal_plan(&r.repo, &id);
             packet = r.call(&["done"]);
@@ -8555,6 +8588,7 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
                     .all(|s| s["predicate"]["step"] != "test-first")
             );
         } else {
+            assert!(level.is_null(), "{label}: {level}");
             assert_eq!(packet["step"], "static-checks", "{label}: {packet}");
         }
     }

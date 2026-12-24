@@ -574,6 +574,45 @@ fn one_module(
         || (counts.modules == Some(0) && crate::rules::wide::has_pure_move(diff, rules, is_test))
 }
 
+/// The facts of a diff that decide whether the counted diff confirms the provisional bounded
+/// limit (contract §5, "Run levels"). The core records these facts when a limit raises the level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LightFit {
+    pub counts: crate::WideCounts,
+    pub one_module: bool,
+    pub wide: Vec<SignalId>,
+    pub light_lines: u64,
+}
+
+impl LightFit {
+    /// One counted module, or none when the diff holds a pure move; at most the `light` line
+    /// limit; and no `wide-change` signal.
+    pub fn fits(&self) -> bool {
+        self.one_module && self.counts.lines <= self.light_lines && self.wide.is_empty()
+    }
+}
+
+/// The counted diff facts that decide the bounded limit. The `light` line limit is the one
+/// that applies to `rules`.
+pub fn light_fit(
+    diff: &crate::Diff,
+    rules: &crate::RepoRules,
+    is_test: &dyn Fn(&str) -> bool,
+    manifests: Option<&std::collections::BTreeSet<String>>,
+) -> LightFit {
+    let counts = crate::wide_counts(diff, rules, is_test, manifests);
+    let wide = crate::wide_signals(diff, rules, is_test, manifests)
+        .into_iter()
+        .map(|signal| signal.id)
+        .collect();
+    LightFit {
+        one_module: one_module(&counts, diff, rules, is_test),
+        counts,
+        wide,
+        light_lines: rules.light_lines(),
+    }
+}
+
 /// Whether the counted diff confirms the provisional bounded limit.
 pub fn bounded_diff(
     diff: &crate::Diff,
@@ -581,10 +620,7 @@ pub fn bounded_diff(
     is_test: &dyn Fn(&str) -> bool,
     manifests: Option<&std::collections::BTreeSet<String>>,
 ) -> bool {
-    let counts = crate::wide_counts(diff, rules, is_test, manifests);
-    one_module(&counts, diff, rules, is_test)
-        && counts.lines <= rules.light_lines()
-        && crate::wide_signals(diff, rules, is_test, manifests).is_empty()
+    light_fit(diff, rules, is_test, manifests).fits()
 }
 
 /// Whether signals permit the provisional bounded path: a behavior change and no signal that

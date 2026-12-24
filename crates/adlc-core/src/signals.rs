@@ -2,6 +2,9 @@
 use crate::{
     engine::ReplyBudget,
     git::Repo,
+    level_history::{
+        self, Candidate, Facts, LevelChange, SignalOrigin, origin_for_practice, origin_for_signal,
+    },
     refusal::Refusal,
     state::{self, Question, RunState, SignalBase, WaitingFor},
     steps::{CheckCtx, Outcome, Step, StepTable},
@@ -65,6 +68,12 @@ pub struct RunSignals {
     /// The repository floor that raised the run's level, when it did (§5, "Level floors").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level_rule: Option<adlc_signals::LevelRule>,
+    /// The level that `start` chose (§7.2, "Level in the record"). Older runs have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_level: Option<String>,
+    /// Each later change of the level, in order, with its cause (§7.2, "Level in the record").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level_changes: Vec<LevelChange>,
 }
 
 /// The unmerged parent branch of a run and the tip that the run started from.
@@ -234,27 +243,28 @@ fn bounded_scope(top: &Path, base: Option<&str>, paths: &[String], rules: &RepoR
     )
 }
 
-/// The real diff must confirm the provisional limit; unreadable manifests fail closed.
-fn bounded_diff(
+/// The counted diff facts that decide the provisional light limit; unreadable manifests count
+/// as an unknown module count, which fails closed. `None` without a run base.
+pub(crate) fn light_fit_at(
     top: &Path,
     dir: &Path,
     base: Option<&str>,
     rules: &RepoRules,
-) -> Result<bool, Refusal> {
+) -> Result<Option<adlc_signals::steps::LightFit>, Refusal> {
     let Some(base) = base else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut diff = adlc_signals::read_diff(top, Some(base)).map_err(diff_failure)?;
     crate::ignore_baseline::drop_exempt(top, dir, &mut diff)?;
     adlc_signals::mark_generated(top, base, &mut diff);
     let manifests = adlc_signals::manifests(top, base, &diff);
     let is_test = test_path_matcher()?;
-    Ok(adlc_signals::steps::bounded_diff(
+    Ok(Some(adlc_signals::steps::light_fit(
         &diff,
         rules,
         &is_test,
         manifests.as_ref(),
-    ))
+    )))
 }
 
 /// The repository limit above its built-in value that keeps the diff from `base` at the run's
@@ -573,6 +583,7 @@ pub(crate) fn check_existing_tests(
     table: &StepTable,
     head: &str,
     mode: Option<&crate::eval::EvalMode>,
+    at: &str,
 ) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let tests = TestFiles::of_run(&repo.top, &dir)?;
@@ -601,6 +612,30 @@ pub(crate) fn check_existing_tests(
         }
         derived.steps =
             adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
+        if adlc_signals::steps::size_rank(&derived.size)
+            > adlc_signals::steps::size_rank(&run.derived.size)
+        {
+            let facts = Facts {
+                from: run.derived.size.as_str(),
+                to: derived.size.as_str(),
+                at,
+                candidates: vec![Candidate {
+                    id: "existing-test-change".into(),
+                    origin: "diff rule".into(),
+                    tag: None,
+                    effect: adlc_signals::steps::LevelEffect::None,
+                    breaks_minimal: false,
+                }],
+                floor_raised: false,
+                plan_ungated: true,
+                plan_practice: None,
+                rules_unavailable: false,
+                scope_failed: false,
+                fit: None,
+            };
+            let change = level_history::cause(&facts);
+            level_history::push(&mut run.level_changes, change);
+        }
         run.derived = derived;
         save(&dir, &run, st)?;
     }
@@ -617,6 +652,7 @@ fn save(dir: &Path, run: &RunSignals, st: &mut RunState) -> Result<(), Refusal> 
     let temp = dir.join("signals.json.tmp");
     let bytes = serde_json::to_vec_pretty(run).map_err(failure)?;
     std::fs::write(&temp, &bytes).map_err(failure)?;
+    level_history::mirror(st, run);
     st.previous_signals_sha256 = match std::fs::read(dir.join("signals.json")) {
         Ok(previous) => Some(adlc_evidence::lower_hex(&Sha256::digest(previous))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -631,6 +667,7 @@ fn save(dir: &Path, run: &RunSignals, st: &mut RunState) -> Result<(), Refusal> 
             let mut saved: RunState = serde_json::from_slice(&bytes).map_err(failure)?;
             saved.signals_sha256 = st.signals_sha256.clone();
             saved.previous_signals_sha256 = st.previous_signals_sha256.clone();
+            saved.level = st.level.clone();
             state::save_atomic(dir, &saved).map_err(failure)?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1725,9 +1762,34 @@ pub(crate) fn rederive_at(
     }
     let changed =
         signals.ids() != old.signals.ids() || as_value(&derived) != as_value(&old.derived);
+    let from_size = old.derived.size.clone();
+    let to_size = derived.size.clone();
     let mut run = old;
     run.signals = signals;
     run.derived = derived;
+    if from_size != to_size {
+        let at = table
+            .ids()
+            .get(st.open)
+            .copied()
+            .unwrap_or("start")
+            .to_owned();
+        level_history::push(
+            &mut run.level_changes,
+            LevelChange {
+                from: from_size,
+                to: to_size,
+                at,
+                origin: "rebase".into(),
+                signal: None,
+                tag: None,
+                lines: None,
+                files: None,
+                modules: None,
+                light_lines: None,
+            },
+        );
+    }
     run.base = Some(to.to_owned());
     run.start_head = Some(to.to_owned());
     Ok((run, changed))
@@ -2416,6 +2478,7 @@ pub(crate) fn start(
         base: base.clone(),
         start_head: start_head.clone(),
     });
+    let start_level = Some(derived.size.clone());
     let run = RunSignals {
         base,
         base_ref,
@@ -2432,6 +2495,8 @@ pub(crate) fn start(
         stack_parent,
         stack_base: stack,
         level_rule: None,
+        start_level,
+        level_changes: vec![],
     };
     crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
     save(&dir, &run, st)?;
@@ -4120,8 +4185,16 @@ pub(crate) fn planned_approval_signals(repo: &Repo, st: &RunState) -> Vec<(Strin
         .collect()
 }
 
+/// A review tag that adds `sensitive-code`, with the finding id and the tag that the level
+/// history records.
+struct ReviewedSignal {
+    signal: Signal,
+    origin: String,
+    tag: String,
+}
+
 /// A confirmed tag in the checked review statements, including earlier review passes.
-fn review_signal(repo: &Repo, st: &RunState) -> Result<Option<Signal>, Refusal> {
+fn review_signal(repo: &Repo, st: &RunState) -> Result<Option<ReviewedSignal>, Refusal> {
     let entries = adlc_evidence::checked_chain(&repo.top, &st.run)
         .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
     let invalid = || {
@@ -4166,10 +4239,14 @@ fn review_signal(repo: &Repo, st: &RunState) -> Result<Option<Signal>, Refusal> 
             adlc_evidence::review_tags::ReviewTag::Contract => "contract",
             adlc_evidence::review_tags::ReviewTag::HardToUndo => "hard-to-undo",
         };
-        signal.get_or_insert_with(|| Signal {
-            id: SignalId::SensitiveCode,
-            from: Source::Chain,
-            reason: format!("review: {} ({tag}) {}", finding.id, finding.reason),
+        signal.get_or_insert_with(|| ReviewedSignal {
+            signal: Signal {
+                id: SignalId::SensitiveCode,
+                from: Source::Chain,
+                reason: format!("review: {} ({tag}) {}", finding.id, finding.reason),
+            },
+            origin: level_history::clean_finding(&finding.id).unwrap_or_else(|| "review".into()),
+            tag: tag.into(),
         });
     }
     Ok(signal)
@@ -4279,6 +4356,7 @@ pub(crate) fn after_with_eval(
     let changes = repo.top.join(format!(".adlc/changes/{}", st.folder()));
     let spec = std::fs::read_to_string(changes.join("spec.md")).ok();
     let planned = crate::human_gates::planned_paths(repo, st);
+    let mut origins: Vec<SignalOrigin> = Vec::new();
     if matches!(step, "plan" | "questions") && (spec.is_some() || !planned.is_empty()) {
         let current = config(&repo.top)
             .ok()
@@ -4286,25 +4364,59 @@ pub(crate) fn after_with_eval(
         let unavailable = current.is_none();
         let rules = base_rules(&repo.top, base)?.union(current.unwrap_or_default());
         if let Some(spec) = &spec {
-            added.extend(adlc_signals::spec_path_signals(spec, &rules));
-            practice_added.raised.extend(practice::at_paths(
+            let found = adlc_signals::spec_path_signals(spec, &rules);
+            for signal in &found {
+                origins.push(SignalOrigin::new(
+                    signal.id.as_str(),
+                    &signal.reason,
+                    "spec",
+                    None,
+                ));
+            }
+            added.extend(found);
+            let practices = practice::at_paths(
                 &practice_rules,
                 &adlc_signals::spec_scan_paths(spec),
                 "The spec names",
+            );
+            for signal in &practices {
+                origins.push(SignalOrigin::new(&signal.id, &signal.reason, "spec", None));
+            }
+            practice_added.raised.extend(practices);
+        }
+        let hits = scope_hits(&repo.top, &planned, base, &rules)?;
+        for (_, signal) in &hits {
+            origins.push(SignalOrigin::new(
+                signal.id.as_str(),
+                &signal.reason,
+                "scope rule",
+                None,
             ));
         }
-        added.extend(
-            scope_hits(&repo.top, &planned, base, &rules)?
-                .into_iter()
-                .map(|(_, signal)| signal),
-        );
-        practice_added.raised.extend(practice::at_paths(
+        added.extend(hits.into_iter().map(|(_, signal)| signal));
+        let scope_practices = practice::at_paths(
             &practice_rules,
             &scope_expanded(&repo.top, &planned, base, &rules)?,
             "The plan scope names",
-        ));
+        );
+        for signal in &scope_practices {
+            origins.push(SignalOrigin::new(
+                &signal.id,
+                &signal.reason,
+                "scope rule",
+                None,
+            ));
+        }
+        practice_added.raised.extend(scope_practices);
         if unavailable {
-            added.push(adlc_signals::config_unavailable());
+            let signal = adlc_signals::config_unavailable();
+            origins.push(SignalOrigin::new(
+                signal.id.as_str(),
+                &signal.reason,
+                "repo config",
+                None,
+            ));
+            added.push(signal);
         }
     }
     // Raise the config's ordinary diff signals before approval, even when the
@@ -4322,7 +4434,16 @@ pub(crate) fn after_with_eval(
         let current =
             repository_rules(config(&repo.top).map_err(config_error)?.as_deref(), st.eval)?;
         let rules = base_rules(&repo.top, base)?.union(current);
-        added.extend(adlc_signals::diff_rules(&diff, &rules).raised);
+        let found = adlc_signals::diff_rules(&diff, &rules).raised;
+        for signal in &found {
+            origins.push(SignalOrigin::new(
+                signal.id.as_str(),
+                &signal.reason,
+                "diff rule",
+                None,
+            ));
+        }
+        added.extend(found);
     }
     let questions: Value = adlc_evidence::run_data::read_run_file(&changes, "questions.json")
         .and_then(|s| serde_json::from_slice(&s).ok())
@@ -4342,7 +4463,24 @@ pub(crate) fn after_with_eval(
         &adlc_signals::retract::fresh_hints(&ticket["signals"], &run.signals, &run.retracted),
         &run.signals,
     );
-    plan_added.extend(adlc_signals::plan_rules(&question_ids, &[]));
+    for signal in &plan_added {
+        origins.push(SignalOrigin::new(
+            signal.id.as_str(),
+            &signal.reason,
+            "planner",
+            None,
+        ));
+    }
+    let plan_questions = adlc_signals::plan_rules(&question_ids, &[]);
+    for signal in &plan_questions {
+        origins.push(SignalOrigin::new(
+            signal.id.as_str(),
+            &signal.reason,
+            "plan questions",
+            None,
+        ));
+    }
+    plan_added.extend(plan_questions);
     // Late diff signals that arrive when `plan-approval` is the closing step live in
     // `signals.json` and later statements, never in `ticket.json` (contract §5, "Signals after
     // approval"): rewriting `ticket.json` from them can flip `tests.required` and invalidate the
@@ -4363,7 +4501,14 @@ pub(crate) fn after_with_eval(
         )
         .is_empty()
     {
-        added.push(existing_test_signal());
+        let signal = existing_test_signal();
+        origins.push(SignalOrigin::new(
+            signal.id.as_str(),
+            &signal.reason,
+            "diff rule",
+            None,
+        ));
+        added.push(signal);
     }
     let earlier: Vec<SignalId> = run.signals.iter().map(|signal| signal.id).collect();
     let size_before = run.derived.size.clone();
@@ -4384,8 +4529,14 @@ pub(crate) fn after_with_eval(
     if review_signal_added || has_review_reason {
         added.retain(|signal| signal.id != SignalId::SensitiveCode);
     }
-    if let Some(signal) = review_signal {
-        added.insert(0, signal);
+    if let Some(review) = review_signal {
+        origins.push(SignalOrigin::new(
+            review.signal.id.as_str(),
+            &review.signal.reason,
+            &review.origin,
+            Some(&review.tag),
+        ));
+        added.insert(0, review.signal);
     }
     run.signals.merge(added);
     let earlier_practices: Vec<String> = run
@@ -4439,17 +4590,24 @@ pub(crate) fn after_with_eval(
         .map(|current| base_rules(&repo.top, base).map(|base| base.union(current)))
         .transpose()?;
     let floor = level_floor(repo, &dir, base, &planned)?;
+    let bounded_signals = adlc_signals::steps::bounded_signals(&run.signals);
     let mut bounded = candidate
         && plan_ungated
-        && adlc_signals::steps::bounded_signals(&run.signals)
+        && bounded_signals
         && floor.as_ref().is_none_or(|floor| {
             adlc_signals::steps::size_rank(&floor.level) <= adlc_signals::steps::size_rank("light")
         });
+    let mut scope_failed = false;
     if bounded && step == "plan" && run.bounded_pending {
-        bounded = rules
+        let fits_scope = rules
             .as_ref()
             .is_some_and(|rules| bounded_scope(&repo.top, base, &planned, rules));
+        if !fits_scope {
+            scope_failed = true;
+        }
+        bounded = fits_scope;
     }
+    let mut light_fit = None;
     if bounded
         && run
             .derived
@@ -4459,7 +4617,14 @@ pub(crate) fn after_with_eval(
             .any(|id| id == "build")
     {
         bounded = match &rules {
-            Some(rules) => bounded_diff(&repo.top, &dir, base, rules)?,
+            Some(rules) => match light_fit_at(&repo.top, &dir, base, rules)? {
+                Some(fit) => {
+                    let fits = fit.fits();
+                    light_fit = Some(fit);
+                    fits
+                }
+                None => false,
+            },
             None => false,
         };
     }
@@ -4614,6 +4779,60 @@ pub(crate) fn after_with_eval(
         >= adlc_signals::steps::size_rank(&run.derived.size)
     {
         run.derived.size = derived.size;
+    }
+    if adlc_signals::steps::size_rank(&run.derived.size)
+        > adlc_signals::steps::size_rank(&size_before)
+    {
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for signal in run
+            .signals
+            .iter()
+            .filter(|signal| !earlier.contains(&signal.id))
+        {
+            let (origin, tag) = origin_for_signal(signal, &origins);
+            candidates.push(Candidate {
+                id: signal.id.as_str().to_owned(),
+                origin,
+                tag,
+                effect: adlc_signals::steps::level_effect(signal.id),
+                breaks_minimal: !adlc_signals::steps::keeps_minimal(signal.id),
+            });
+        }
+        for practice in run
+            .signals
+            .practices()
+            .filter(|practice| !earlier_practices.contains(&practice.id))
+        {
+            let (origin, tag) = origin_for_practice(practice, &origins);
+            candidates.push(Candidate {
+                id: practice.id.clone(),
+                origin,
+                tag,
+                effect: adlc_signals::steps::LevelEffect::None,
+                breaks_minimal: practice.plan
+                    || practice.review
+                    || (practice.measure && !practice.static_only),
+            });
+        }
+        let plan_practice = run
+            .signals
+            .practices()
+            .find(|practice| practice.plan)
+            .map(|practice| practice.id.clone());
+        let facts = Facts {
+            from: size_before.as_str(),
+            to: run.derived.size.as_str(),
+            at: step,
+            candidates,
+            floor_raised: floor_raised.is_some(),
+            plan_ungated,
+            plan_practice,
+            rules_unavailable: rules.is_none(),
+            scope_failed,
+            fit: light_fit.as_ref(),
+        };
+        let change = level_history::cause(&facts);
+        level_history::push(&mut run.level_changes, change);
     }
     // The level line names the floor only while the floor, not the signals, sets the level.
     if floor_raised.is_some() {
@@ -5566,7 +5785,7 @@ mod planted_tests {
                     &adlc_evidence::Signer::Unsigned,
                 )
                 .unwrap();
-                let signal = review_signal(&discovered, &st).unwrap().unwrap();
+                let signal = review_signal(&discovered, &st).unwrap().unwrap().signal;
                 assert_eq!(signal.from, Source::Chain);
                 assert_eq!(
                     signal.reason,

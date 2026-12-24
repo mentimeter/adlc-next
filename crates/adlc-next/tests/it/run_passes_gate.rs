@@ -5176,6 +5176,13 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
         state["reviewLevel"],
         json!({"from": "light", "to": "deep", "raised": true})
     );
+    let finding = light.evidence("review", "review-tags")["findings"][0]["id"].clone();
+    assert_eq!(
+        state["level"]["changes"],
+        json!([{"from": "light", "to": "deep", "at": "review",
+            "signal": "sensitive-code", "origin": finding, "tag": "sensitive"}]),
+        "{state}"
+    );
     assert_eq!(std::fs::read(&ticket).unwrap(), sealed);
     support::signing::approve_signal_plan(&light.repo.0, &light.id);
     let mut packet = light.call(&["done"]);

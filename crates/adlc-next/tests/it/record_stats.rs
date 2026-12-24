@@ -28,8 +28,15 @@ fn usage(slim: bool, alias: &str, input: u64, cost: Option<f64>) -> Value {
 }
 
 /// Commits a record for `run` on the current branch at `date`, with the `reviewLevel` that
-/// `review` holds.
-fn commit_record(dir: &Path, run: &str, stats: Option<Value>, review: Option<Value>, date: &str) {
+/// `review` holds and the `level` that `level` holds.
+fn commit_record(
+    dir: &Path,
+    run: &str,
+    stats: Option<Value>,
+    review: Option<Value>,
+    level: Option<Value>,
+    date: &str,
+) {
     let folder = dir.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&folder).unwrap();
     let mut record = json!({"schema": "adlc.run-record/1", "run": run, "decisions": []});
@@ -38,6 +45,9 @@ fn commit_record(dir: &Path, run: &str, stats: Option<Value>, review: Option<Val
     }
     if let Some(review) = review {
         record["reviewLevel"] = review;
+    }
+    if let Some(level) = level {
+        record["level"] = level;
     }
     std::fs::write(folder.join("run-record.json"), record.to_string()).unwrap();
     git(dir, &["add", "-A"]);
@@ -111,6 +121,7 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
         "T-1",
         Some(section(2000, Some(0.5), "0.10.0")),
         None,
+        None,
         "2026-11-20T10:00:00Z",
     );
     // A record without stats and a run without a record add nothing.
@@ -121,6 +132,7 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
         "T-2",
         None,
         light("light", false),
+        None,
         "2026-11-25T10:00:00Z",
     );
     // The same run again: the newest record with stats counts, once.
@@ -129,13 +141,25 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
         "T-3",
         Some(section(4000, None, "0.9.0")),
         light("light", false),
+        None,
         "2026-12-02T10:00:00Z",
     );
+    let level = json!({
+        "start": "light",
+        "final": "deep",
+        "changes": [
+            {"from":"light","to":"full","at":"build","origin":"light line limit","lines":63,"files":2,"modules":1,"lightLines":50},
+            {"from":"full","to":"deep","at":"review","signal":"sensitive-code","origin":"R1-correctness-2","tag":"hard-to-undo"}
+        ],
+        "diff": {"lines":63,"files":2,"modules":1,"lightLines":50},
+        "gates": {"person":1,"policy":0}
+    });
     commit_record(
         dir,
         "T-3",
         Some(section(4500, None, "0.9.0")),
         light("deep", true),
+        Some(level),
         "2026-12-03T10:00:00Z",
     );
 
@@ -154,6 +178,18 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
     assert_eq!(
         (&by_step["runs"], &by_step["records"]),
         (&json!(2), &json!(3))
+    );
+    assert_eq!(
+        &by_step["levels"],
+        &json!({
+            "runs": 1,
+            "final": {"quick": 0, "light": 0, "full": 0, "deep": 1},
+            "raises": [
+                {"from":"light","to":"full","changes":1,"runs":1,"cause":"light line limit","causeChanges":1},
+                {"from":"full","to":"deep","changes":1,"runs":1,"cause":"sensitive-code (hard-to-undo)","causeChanges":1}
+            ],
+            "lightMisses": {"lightStarts":1,"lines":0,"modules":0,"both":0}
+        })
     );
     let plan = &by_step["rows"][0];
     assert_eq!(plan["key"], "plan");
@@ -219,6 +255,15 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
     );
     assert!(
         text.contains("review raises: 1 of 2 light runs (50%)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "levels: 1 runs, quick 0 (0%), light 0 (0%), full 0 (0%), deep 1 (100%)\n\
+raise light to full: 1 in 1 runs, most often light line limit (1)\n\
+raise full to deep: 1 in 1 runs, most often sensitive-code (hard-to-undo) (1)\n\
+missed light only by the line limit: 0 of 1 runs (0%); only by the module limit: 0 of 1 runs (0%); by both: 0 of 1 runs (0%)\n"
+        ),
         "{text}"
     );
     assert!(text.contains("+ Some values are unknown."), "{text}");

@@ -694,6 +694,15 @@
   "signals": {
     "base": "<hex>",
     "baseRef": "HEAD",
+    "levelChanges": [
+      {
+        "at": "minimal",
+        "from": "quick",
+        "origin": "diff rule",
+        "signal": "behavior-change",
+        "to": "full"
+      }
+    ],
     "notRun": [
       {
         "reason": "premortem is not built in this version of adlc-next",
@@ -731,6 +740,7 @@
     "size": "full",
     "startHead": "<hex>",
     "startJudge": "harness",
+    "startLevel": "quick",
     "steps": [
       "minimal",
       "plan",
