@@ -3129,26 +3129,113 @@ fn counts_add_up_when_a_call_reuses_outcomes_of_the_same_build() {
 }
 
 /// With `test.broadTests: "ci"`, the selected command of mutation, which its classic baseline
-/// runs, is the chain of the selected scope commands, never `test.command`. Run data in the
-/// change selects nothing.
+/// runs, is the chain of the selected scope commands, never `test.command`, when every
+/// uncovered file is no mutable code file. An uncovered mutable code file keeps `test.command`
+/// for its mutants, and the covered files keep their scopes.
 #[test]
 fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests() {
-    let full = "pnpm run test:affected";
-    let derived = "pnpm --silent --filter alpha test && pnpm --silent --filter beta test";
-    // Each row: the name, the `test` config beyond the command, and the selected command.
-    let rows: [(&str, Value, &str); 2] = [
-        ("the broad tests run locally", json!({}), full),
+    const FULL: &str = "pnpm run test:affected";
+    const ALPHA: &str = "pnpm --silent --filter alpha test";
+    const BETA: &str = "pnpm --silent --filter beta test";
+    const DERIVED: &str = "pnpm --silent --filter alpha test && pnpm --silent --filter beta test";
+    const GAMMA_FILE: &str = "packages/gamma/src/value.ts";
+    const LOCKFILE: &str = "pnpm-lock.yaml";
+    // Each row: name, `test` config beyond the command, changed files, selected command,
+    // selected scope commands, the fallback after `prepare` for pending mutants, and whether
+    // the scope baseline fails.
+    type Row = (
+        &'static str,
+        Value,
+        &'static [&'static str],
+        &'static str,
+        &'static [&'static str],
+        Value,
+        bool,
+    );
+    let rows: [Row; 8] = [
+        (
+            "the broad tests run locally",
+            json!({}),
+            &["packages/alpha/src/value.ts", "packages/beta/src/value.ts"],
+            FULL,
+            &[ALPHA, BETA],
+            Value::Null,
+            false,
+        ),
         (
             "CI runs the broad tests",
             json!({"broadTests":"ci","ciChecks":["test"]}),
-            derived,
+            &["packages/alpha/src/value.ts", "packages/beta/src/value.ts"],
+            DERIVED,
+            &[ALPHA, BETA],
+            Value::Null,
+            false,
+        ),
+        (
+            "a lockfile keeps test.command when the broad tests run locally",
+            json!({}),
+            &["packages/alpha/src/value.ts", LOCKFILE],
+            FULL,
+            &[],
+            json!({"reason":"uncovered","files":[LOCKFILE]}),
+            false,
+        ),
+        (
+            "a lockfile keeps the package scope when CI runs the broad tests",
+            json!({"broadTests":"ci","ciChecks":["test"]}),
+            &["packages/alpha/src/value.ts", LOCKFILE],
+            ALPHA,
+            &[ALPHA],
+            Value::Null,
+            false,
+        ),
+        (
+            "a manifest of a package without tests keeps the package scope when CI runs the broad tests",
+            json!({"broadTests":"ci","ciChecks":["test"]}),
+            &["packages/alpha/src/value.ts", "packages/gamma/package.json"],
+            ALPHA,
+            &[ALPHA],
+            Value::Null,
+            false,
+        ),
+        (
+            "a mutated code file in a package without tests falls back to test.command when CI runs the broad tests",
+            json!({"broadTests":"ci","ciChecks":["test"]}),
+            &["packages/alpha/src/value.ts", GAMMA_FILE],
+            FULL,
+            &[ALPHA],
+            json!({"reason":"uncovered","files":[GAMMA_FILE],"scoped":true}),
+            false,
+        ),
+        (
+            "a mutated code file in a package without tests keeps test.command when the broad tests run locally",
+            json!({}),
+            &["packages/alpha/src/value.ts", GAMMA_FILE],
+            FULL,
+            &[],
+            json!({"reason":"uncovered","files":[GAMMA_FILE]}),
+            false,
+        ),
+        (
+            "a scope baseline failure with an uncovered code file records both fallbacks",
+            json!({"broadTests":"ci","ciChecks":["test"]}),
+            &["packages/alpha/src/value.ts", GAMMA_FILE],
+            FULL,
+            &[ALPHA],
+            json!({
+                "reason":"uncovered",
+                "files":[GAMMA_FILE],
+                "scoped":true,
+                "scopeBaseline":["packages/alpha/src/value.ts"],
+            }),
+            true,
         ),
     ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for (row, extra, expected) in rows {
+    for (row, extra, changed, expected, expected_scopes, expected_fallback, fail_scope) in rows {
         let scratch = Scratch::new(&root.join("target/tmp"), "ci-baseline-scopes").unwrap();
         let top = &scratch.path;
-        let mut test = json!({"command":full});
+        let mut test = json!({"command":FULL});
         test.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
@@ -3166,8 +3253,14 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
                 "packages/beta/package.json",
                 r#"{"name":"beta","scripts":{"test":"vitest run"}}"#.to_owned(),
             ),
+            (
+                "packages/gamma/package.json",
+                r#"{"name":"gamma","scripts":{"build":"tsc"}}"#.to_owned(),
+            ),
             ("packages/alpha/src/value.ts", "export const value = 1;\n".to_owned()),
             ("packages/beta/src/value.ts", "export const value = 1;\n".to_owned()),
+            (GAMMA_FILE, "export const value = 1;\n".to_owned()),
+            ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n".to_owned()),
             (".adlc/config.json", json!({"test":test}).to_string()),
         ] {
             let path = top.join(path);
@@ -3220,14 +3313,106 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
             later_review: false,
             round_base: None,
         };
-        // Both packages and the committed run folder changed.
-        let before = json!({"files":[
-            {"path":format!(".adlc/changes/{RUN}/spec.md")},
-            {"path":"packages/alpha/src/value.ts"},
-            {"path":"packages/beta/src/value.ts"},
-        ]});
-        let chosen = crate::mutation::choose_command(&ctx, &before).unwrap();
+        let mut before_files = vec![json!({"path":format!(".adlc/changes/{RUN}/spec.md")})];
+        before_files.extend(changed.iter().map(|path| json!({"path":path})));
+        let before = json!({"files":before_files});
+        let packs = manifest::builtin().unwrap();
+        let chosen = crate::mutation::choose_command(&ctx, packs, &before).unwrap();
         assert_eq!(chosen.choice.command, expected, "{row}");
-        assert_eq!(chosen.choice.scopes.len(), 2, "{row}");
+        let scopes: Vec<&str> = chosen
+            .choice
+            .scopes
+            .iter()
+            .map(|(command, _)| command.as_str())
+            .collect();
+        assert_eq!(scopes, expected_scopes, "{row}");
+        // Pending mutants of the changed code files; every scope baseline already passed.
+        let mutants: Vec<adlc_mutator::Mutant> = changed
+            .iter()
+            .filter(|path| path.ends_with(".ts"))
+            .map(|file| {
+                serde_json::from_value(json!({
+                    "id": format!("m-{file}"),
+                    "file": file,
+                    "line": 1,
+                    "column": 1,
+                    "rule": "synthetic",
+                    "original": "1",
+                    "replacement": "2",
+                    "outcome": "pending",
+                    "ms": 0,
+                }))
+                .unwrap()
+            })
+            .collect();
+        let mut records = serde_json::Map::new();
+        for (command, _) in &chosen.choice.scopes {
+            records.insert(
+                command.clone(),
+                json!({
+                    "baselineMs": 1,
+                    "passed": !fail_scope,
+                    "scope": true,
+                    "key": "key",
+                    "command": command,
+                }),
+            );
+        }
+        let mut related = std::collections::BTreeMap::new();
+        let fallback = crate::mutation::scope_fallback::prepare(
+            &chosen.choice,
+            &mutants,
+            crate::mutation::scope_fallback::Prepare {
+                top,
+                packs,
+                key: "key",
+                deadline: Instant::now() + Duration::from_secs(15),
+                records: &mut records,
+                related: &mut related,
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(fallback, expected_fallback, "{row}");
+        let covered: Vec<&str> = changed
+            .iter()
+            .copied()
+            .filter(|path| path.ends_with(".ts") && path.starts_with("packages/alpha/"))
+            .collect();
+        if expected_scopes.is_empty() || fail_scope {
+            assert!(related.is_empty(), "{row}: {related:?}");
+        } else {
+            for file in covered {
+                assert_eq!(related.get(file).map(String::as_str), Some(ALPHA), "{row}");
+            }
+        }
+        assert!(!related.contains_key(GAMMA_FILE), "{row}");
+        if row.contains("falls back") {
+            assert_eq!(
+                chosen.choice.fallback,
+                json!({"reason":"uncovered","files":[GAMMA_FILE],"scoped":true}),
+                "{row}: preview"
+            );
+            let summary = crate::mutation::scope_fallback::summary(&json!({
+                "testCommand": FULL,
+                "testCommandFallback": fallback,
+            }));
+            assert!(
+                summary.contains("because no test.scopes entry covers them"),
+                "{row}: {summary}"
+            );
+        }
+        if fail_scope {
+            let summary = crate::mutation::scope_fallback::summary(&json!({
+                "testCommand": FULL,
+                "testCommandFallback": fallback,
+            }));
+            assert!(
+                summary.contains(
+                    "because the baseline of their test.scopes command did not pass in time"
+                ),
+                "{row}: {summary}"
+            );
+        }
     }
 }

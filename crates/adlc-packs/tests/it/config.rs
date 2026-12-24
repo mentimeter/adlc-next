@@ -782,6 +782,12 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
         json!({"name":"@repo/admin","scripts":{"test":"vitest run"}}).to_string(),
     )
     .unwrap();
+    std::fs::create_dir_all(mono.join("apps/notest/src")).unwrap();
+    std::fs::write(
+        mono.join("apps/notest/package.json"),
+        json!({"name":"@repo/notest","scripts":{"build":"tsc"}}).to_string(),
+    )
+    .unwrap();
     std::fs::write(
         mono.join(".adlc/config.json"),
         json!({"test":{"command":"pnpm -r test"}}).to_string(),
@@ -834,7 +840,7 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
             assert_eq!(fallback.uncovered, [file], "{file}");
         }
 
-        // Package files with an inert file run test.command, and keep the package entries.
+        // Package files with an uncovered file run test.command, and keep the package entries.
         let web = "pnpm --silent --filter @repo/web test";
         let admin = "pnpm --silent --filter @repo/admin test";
         let package = ["apps/web/src/page.ts", "apps/web/src/form.ts"];
@@ -846,7 +852,7 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
             &'a [&'a str],
             &'a [&'a str],
         );
-        let rows: [Row; 5] = [
+        let rows: [Row; 6] = [
             (
                 "a document",
                 "guide.md",
@@ -874,7 +880,14 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
                 "Cargo.toml",
                 &["pnpm -r test"],
                 &["Cargo.toml"],
-                &[],
+                &[web],
+            ),
+            (
+                "a file of a package without tests",
+                "apps/notest/src/util.ts",
+                &["pnpm -r test"],
+                &["apps/notest/src/util.ts"],
+                &[web],
             ),
         ];
         for (row, extra, commands, uncovered, partial) in rows {
