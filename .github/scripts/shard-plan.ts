@@ -53,10 +53,12 @@ function median(values: number[]): number {
 // .config/nextest.toml with some of the tests runs those one at a time, so only the first of
 // them waits.
 export const TOGETHER: RegExp[] = [
-  // The templates of scoped_mutation_open, scoped_review_open and scoped_review_fixed with the default config, in
-  // crates/adlc-next/tests/it/run_passes_gate.rs. Each template is built from the one before it. The four reopen
-  // tests are in the test group review-fixed-template.
+  // The templates of scoped_mutation_open, scoped_review_open, scoped_review_fixed and the
+  // default-config test_first_open with the default config, in
+  // crates/adlc-next/tests/it/run_passes_gate.rs. Each template is built from the one before it.
+  // The four reopen tests are in the test group review-fixed-template.
   new RegExp("^adlc-next::it run_passes_gate::(" + [
+    "a_merge_of_the_default_branch_in_an_open_run_refuses_run_merge",
     "chat_reopen_by_the_owners_relayed_words",
     "chat_reopen_needs_the_requesting_chats_page_and_binds_the_round",
     "feedback_round_reopens_a_certified_run_and_passes_gate",
@@ -82,7 +84,6 @@ export const TOGETHER: RegExp[] = [
   // The template of the documentation run at build, in the same file.
   new RegExp("^adlc-next::it run_passes_gate::(" + [
     "a_late_signal_keeps_the_plan_approval_and_run_passes_verify",
-    "a_merge_of_the_default_branch_in_an_open_run_refuses_run_merge",
     "certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs",
     "checked_done_reads_once_and_runs_the_check_without_live_batches",
     "evidence_failures_keep_the_step_open_until_a_retry_records_it_once",

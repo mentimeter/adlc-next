@@ -6151,16 +6151,7 @@ fn prepared_run(
     let repo = std::mem::ManuallyDrop::new(Repo(template.path)).copy();
     crate::template::relocate(&repo.0, old_folder);
     // The copy has new file times, so git checks each file again once, as after a checkout.
-    let refresh = adlc_conformance::test_env::git()
-        .args(["update-index", "-q", "--refresh"])
-        .current_dir(&repo.0)
-        .output()
-        .unwrap();
-    assert!(
-        refresh.status.success(),
-        "git update-index --refresh: {}",
-        String::from_utf8_lossy(&refresh.stderr)
-    );
+    git(&repo.0, &["update-index", "-q", "--refresh"]);
     let new_folder = repo.0.file_name().unwrap().to_str().unwrap();
     let mut judge = HarnessJudge::default();
     judge.packets = note["judgePackets"]
