@@ -32658,7 +32658,9 @@ value clears the rule.
   time, it is about six scrubbed words from the request.
 
 A title is `[⏳ ][<issue> · ]<state> · <label>`. When the label starts with `#N` or an upper-case Linear key, the
-issue goes first and the rest of the label goes last. While the run is open, the state is the phase of the open step (below), its wait and its round.
+issue goes first and the rest of the label goes last. While the run is open, the state is the phase of the open step (below), its wait and its round. While one builder writes the tests and the
+code, the open `test-first` step shows `P4 Build`; the `stepPhase` and the other places that read the table keep
+`P3 Test`.
 
 | State | Title |
 |---|---|

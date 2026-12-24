@@ -128,6 +128,9 @@ pub(crate) struct Open<'a> {
     /// a check runs, the title has no label. It has no `⏳`: that mark is only for a wait for a
     /// person.
     pub check: Option<&'a str>,
+    /// The open step is `test-first` and one builder goes on to write the code too. The title
+    /// then names `P4 Build`, as in the build step.
+    pub joined: bool,
 }
 
 /// The numeric progress of a running check: the mutant count of `mutation`, then the finished
@@ -325,6 +328,9 @@ pub(crate) fn root_title(label: &str, open: Open, end: Option<End>) -> String {
         ),
         None => {
             let mut state = match open.step {
+                Some("test-first") if open.joined => {
+                    phase("build").unwrap_or_else(|| "build".to_owned())
+                }
                 Some(step) => phase(step).unwrap_or_else(|| step.to_owned()),
                 None => "Finished".to_owned(),
             };
