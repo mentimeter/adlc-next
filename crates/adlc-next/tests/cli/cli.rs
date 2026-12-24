@@ -244,11 +244,14 @@ fn a_run_goes_on_with_the_kept_build_after_an_update() {
     use std::os::unix::fs::PermissionsExt;
     let repo = scratch_repo("cli-kept-forward");
     let tools = support::tool_dir("cli-kept-forward");
-    let installed = tools.path.join("adlc-next");
+    // ADLC resolves the paths that it reads and names. On macOS the temporary folder is under
+    // `/var`, a link to `/private/var`, so the test uses the resolved folder.
+    let folder = tools.path.canonicalize().unwrap();
+    let installed = folder.join("adlc-next");
     std::fs::copy(BIN, &installed).unwrap();
     // The new build is the old one with one more byte, so its hash differs. The folder of the
     // binary is the folder of kept builds, so it belongs to this test.
-    let new_build = tools.path.join("adlc-next.new");
+    let new_build = folder.join("adlc-next.new");
     let mut bytes = std::fs::read(BIN).unwrap();
     bytes.push(0);
     std::fs::write(&new_build, bytes).unwrap();
@@ -389,7 +392,7 @@ fn a_run_goes_on_with_the_kept_build_after_an_update() {
     assert_eq!(table["name"], "stubs", "{table}");
 
     // An eval process never runs a kept copy: this build answers, and the copy is not named.
-    let eval_config = tools.path.join("eval.json");
+    let eval_config = folder.join("eval.json");
     std::fs::write(&eval_config, json!({"schema": "adlc.eval/1"}).to_string()).unwrap();
     let out = command(&installed)
         .arg("next")
