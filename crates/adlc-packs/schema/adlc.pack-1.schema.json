@@ -390,7 +390,8 @@
                   "results": { "enum": ["jest-json", "junit-file", "go-json"] },
                   "files": { "$ref": "#/$defs/globs" },
                   "failureSummary": { "enum": ["pytest"] },
-                  "narrowOptions": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+                  "narrowOptions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                  "folderOption": { "type": "string", "pattern": "^-[A-Za-z][A-Za-z0-9-]*$" }
                 }
               }
             }

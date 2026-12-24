@@ -32,6 +32,8 @@ go version
   `gofmt` wants. The check changes no file.
 - The vet check runs `go vet` on one `./<folder>` argument for each folder that holds a changed Go file. `go vet`
   checks a whole package, not only the changed lines.
+- `go vet` runs from the repository root, so it runs only when the root holds a `go.mod` or a `go.work`. Otherwise the
+  instruction of `static-checks` says that it does not run. See [Go code in a subfolder](#go-code-in-a-subfolder).
 - `go vet` does not run at `test-first`. Its output has no `file:row:col: error:` lines that the core can read.
 - The core starts commands without a shell.
 
@@ -44,10 +46,13 @@ The core adds `-json` to your test command, copies its standard output into a re
 - A test file counts as proven when each test function that it declares passed. A skipped test is refused.
 - A `_test.go` file that declares no test function, such as a helper or a file with only `TestMain`, needs no
   results. The run records it as unproven.
-- The core finds the test file of a test from the `module` line of the root `go.mod` and the `func TestName(`,
-  `func ExampleName(` and `func FuzzName(` declarations in the `_test.go` files of the package folder.
+- The core finds the folder of a package from the modules that `go` uses: the `use` folders of a `go.work`, or else
+  a `go.mod`, in the folder where `go` runs or a folder above it. Then it finds the test file from the
+  `func TestName(`, `func ExampleName(` and `func FuzzName(` declarations in the `_test.go` files of that folder.
+- Without a module, such as in GOPATH mode, the core cannot name the test file of a test. The run then records the
+  tests of `test-first` as unproven.
 - `build` refuses a results file that is missing, older than the start of the run, not JSON, or from a package outside
-  the module.
+  the modules.
 - The core refuses a test command that sets `-json`, `-c`, `-list` or `-exec` itself. [The contract](../../docs/contract.md#per-test-results-at-build)
   has the exact rule.
 
@@ -60,8 +65,11 @@ With `test.selection` set to `related`, or to `auto` when the core picks related
 - A changed `_test.go` file selects only its own package.
 - When the change reaches every package, the core runs the command as you wrote it.
 - A change to `go.mod`, `go.sum`, `go.work` or a non-Go file needs a plan: the core asks for a test plan.
-- The core keeps these options: `-race`, `-short`, `-v`, `-count=1`, `-failfast`, `-cover` and `-shuffle=on`.
-  A command with another option, or with named packages, needs a plan.
+- The core keeps these options: `-race`, `-short`, `-v`, `-count=1`, `-failfast`, `-cover` and `-shuffle=on`, and
+  `-timeout=`, `-tags=`, `-coverprofile=`, `-covermode=`, `-p=` and `-parallel=` with any value. Write the value after
+  `=`: `-timeout 5m`, as two words, needs a plan. A command with another option, or with named packages, needs a plan.
+- Related selection needs a `go.mod` at the root and the command `go test ./...`. A command with `-C` or a workspace
+  command, such as `go test ./backend/...`, needs a plan.
 
 The core reads the `import` declarations of the Go files. It does not run `go list`. [The contract](../../docs/contract.md#import-related-changes)
 has the exact rule.
@@ -78,7 +86,12 @@ has the exact rule.
   select a package that the build would leave out. It never leaves a package out that it should select.
 - **`gofmt` also runs on `testdata` files.** `go` skips those folders. `gofmt` does not, because the core names each
   file.
-- **No workspace mode.** A folder with its own `go.mod` is a separate module. The scan skips it.
+- **No related selection in a workspace.** The import scan reads one module at the root. A folder with its own
+  `go.mod` is a separate module, and the scan skips it.
+- **No task runners or wrappers.** The core cannot see the `go test` command inside `make test`, `task test`,
+  `just test` or a script. `gotestsum` needs `--` before its `go test` options, and the core does not add options
+  after `--`. With such a command, `build` checks the exit code and records the tests of `test-first` as unproven.
+  Set a `go test` command for per-test proof.
 - **Tested on Linux.** CI runs the Go tests on Linux. The macOS and Windows suites run only on request.
 
 ## Repository settings
@@ -98,6 +111,20 @@ Set your test command, and add a linter if you use one:
   command. Choose the commands before the run starts.
 - `{packages}` expands to one `./<folder>` argument for each folder that holds a changed Go file.
   [Contract 11.1](../../docs/contract.md#static-checks) gives the rules.
+
+### Go code in a subfolder
+
+The core runs commands from the repository root, without a shell. When your module is in a subfolder, such as
+`backend/go.mod`, pick one of these:
+
+| Root files | Test command | `go vet` |
+| --- | --- | --- |
+| A `go.work` with `use ./backend` | `go test ./backend/...` | Runs as the pack check. |
+| None | `go -C backend test ./...` | Does not run. Add `go -C backend vet ./...` as a repository check. |
+
+`build` proves the tests of `test-first` with both commands. For a repository with Go code and other code, put the
+command in a `test.scopes` entry with `"paths": ["backend/**"]`. See [scoped test commands](../../docs/contract.md#scoped-test-commands).
+`adlc-next init` detects only a `go.mod` at the root, so set these commands yourself.
 
 ## Test files
 

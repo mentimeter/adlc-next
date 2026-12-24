@@ -202,6 +202,8 @@ pub struct RunnerResults<'a> {
     pub format: &'a str,
     /// The arguments that the core added, for the next action.
     pub args: &'a str,
+    /// The folder where the runner ran, `""` for the repository root.
+    pub dir: &'a str,
 }
 
 /// One frozen test file that runner results must prove.
@@ -273,7 +275,7 @@ fn runner_files(
     }
     let files = String::from_utf8(bytes)
         .map_err(|_| "The results are not UTF-8.".to_string())
-        .and_then(|text| read_runner(run.format, &text, top))
+        .and_then(|text| read_runner(run.format, &text, top, run.dir))
         .map_err(|error| format!("the core cannot read the results file of the runner. {error}"))?;
     files
         .into_iter()
@@ -433,11 +435,11 @@ fn relative(name: &str) -> Option<String> {
 }
 
 /// Read runner results in the named format, one entry for each test file.
-fn read_runner(format: &str, text: &str, top: &Path) -> Result<Vec<FileResult>, String> {
+fn read_runner(format: &str, text: &str, top: &Path, dir: &str) -> Result<Vec<FileResult>, String> {
     match format {
         JEST_JSON => read_jest_json(text),
         JUNIT_FILE => read_junit_file(text),
-        GO_JSON => crate::go_results::read(text, top),
+        GO_JSON => crate::go_results::read(text, top, dir),
         other => Err(format!("The core cannot read `{other}` runner results.")),
     }
 }
@@ -958,7 +960,7 @@ pub fn read_libtest_json(text: &str) -> Result<Vec<Case>, String> {
 /// and unique. The core refuses a failed file that names no failed test, such as a file that
 /// did not load, because it cannot tell which test of it the rerun must include.
 pub(crate) fn failed_files(top: &Path, text: &str, format: &str) -> Result<Vec<String>, String> {
-    let files = read_runner(format, text, top)?;
+    let files = read_runner(format, text, top, "")?;
     let mut tops = vec![slashes(&top.to_string_lossy())];
     if let Ok(real) = top.canonicalize() {
         let real = slashes(&real.to_string_lossy());

@@ -7870,6 +7870,7 @@ fn prove_runner(
                 file,
                 format: &ask.format,
                 args,
+                dir: &ask.dir,
             },
         )
         .collect();

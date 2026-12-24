@@ -15,7 +15,10 @@
     "imports": {
       "manifest": "go.mod",
       "words": ["go", "test"],
-      "keep": ["-race", "-short", "-v", "-count=1", "-failfast", "-cover", "-shuffle=on"],
+      "keep": [
+        "-race", "-short", "-v", "-count=1", "-failfast", "-cover", "-shuffle=on",
+        "-timeout=", "-tags=", "-coverprofile=", "-covermode=", "-p=", "-parallel="
+      ],
       "all": "./...",
       "buildFiles": ["**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum"]
     },
@@ -27,6 +30,7 @@
           "args": ["-json"],
           "refuseArgs": ["-json", "-test.json", "-c", "-list", "-exec"],
           "results": "go-json",
+          "folderOption": "-C",
           "files": ["**/*_test.go"]
         }
       ]
@@ -41,7 +45,8 @@
     {
       "id": "vet",
       "command": "go vet {packages}",
-      "compilesLike": [["go", "vet"], ["go", "build"]]
+      "compilesLike": [["go", "vet"], ["go", "build"]],
+      "configuredBy": [{ "file": "go.mod" }, { "file": "go.work" }]
     }
   ],
   "versionChecks": [

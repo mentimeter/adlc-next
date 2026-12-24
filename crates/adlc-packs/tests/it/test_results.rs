@@ -211,6 +211,11 @@ fn runner_results_vectors_pass() {
             file: &file,
             format: case.str("format"),
             args: ARGS,
+            dir: case
+                .value
+                .get("dir")
+                .and_then(|dir| dir.as_str())
+                .unwrap_or(""),
         }];
         // The repository of a vector with `files`, or a folder that does not exist.
         let top = match case.value.get("files").and_then(|files| files.as_object()) {
@@ -272,6 +277,7 @@ fn runner_results_of_several_commands_prove_the_files_that_each_covers() {
         file,
         format: "jest-json",
         args: "--json --outputFile={results}",
+        dir: "",
     };
     let runs = [run("npx jest web", &first), run("npx jest api", &second)];
     let top = Path::new("/repo");
@@ -319,6 +325,7 @@ fn a_results_file_without_a_start_mark_is_refused() {
         file: &file,
         format: "jest-json",
         args: "--json --outputFile={results}",
+        dir: "",
     }];
     let error = test_results::prove_runner(Path::new("/repo"), &[], &runs).unwrap_err();
     assert!(

@@ -1400,7 +1400,7 @@ fn copies_names_env_variables_and_kept_folders() {
 fn go_manifest_fields_for_imports_results_and_version_probes_are_checked() {
     assert!(parse("go", GO).is_ok());
     // Each row: the field to set, its value and the text that the error names.
-    let rows: [(&str, Value, &str); 8] = [
+    let rows: [(&str, Value, &str); 12] = [
         (
             "/test/imports/manifest",
             json!("sub/go.mod"),
@@ -1433,6 +1433,27 @@ fn go_manifest_fields_for_imports_results_and_version_probes_are_checked() {
             "/versionChecks/0/minimumMinor",
             json!("21"),
             "/versionChecks",
+        ),
+        // A folder option is one option that takes its folder as the next word or after `=`.
+        (
+            "/test/runners/forms/0/folderOption",
+            json!("C"),
+            "folderOption",
+        ),
+        (
+            "/test/runners/forms/0/folderOption",
+            json!("-C={dir}"),
+            "folderOption",
+        ),
+        (
+            "/test/runners/forms/0/folderOption",
+            json!("--"),
+            "folderOption",
+        ),
+        (
+            "/test/runners/forms/0/words",
+            json!(["go"]),
+            "/test/runners",
         ),
     ];
     for (pointer, value, names) in rows {
