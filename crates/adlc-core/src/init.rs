@@ -694,6 +694,36 @@ fn verify_ci_line(top: &Path, version: Option<&str>) -> Result<(String, bool), R
     ))
 }
 
+const AGENT_FILE_LIMIT: u64 = 1024 * 1024;
+
+/// Reads an agent proposal file. It must be a regular file of at most [`AGENT_FILE_LIMIT`]
+/// bytes, so a pipe or a huge file cannot hang or exhaust `init`.
+fn read_agent_file(cwd: &Path, file: &Path, flag: &str, next: &str) -> Result<String, Refusal> {
+    use std::io::Read;
+    let refuse = |why: String| {
+        Refusal::new(
+            "init-config",
+            format!("Cannot read the {flag} file {}: {why}.", file.display()),
+            next,
+        )
+    };
+    let path = cwd.join(file);
+    let metadata = fs::metadata(&path).map_err(|e| refuse(e.to_string()))?;
+    if !metadata.is_file() {
+        return Err(refuse("it is not a regular file".into()));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .and_then(|file| file.take(AGENT_FILE_LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|e| refuse(e.to_string()))?;
+    if bytes.len() as u64 > AGENT_FILE_LIMIT {
+        return Err(refuse(format!(
+            "it is larger than {AGENT_FILE_LIMIT} bytes"
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| refuse("it is not UTF-8 text".into()))
+}
+
 fn initialize(
     cwd: &Path,
     learn_ci: Option<crate::learn::ci::Signing>,
@@ -703,23 +733,21 @@ fn initialize(
     let apply_proposals = proposing.apply;
     let repo = crate::git::discover(cwd)?;
     let agent_checks = match &proposing.agent_checks {
-        Some(file) => Some(fs::read_to_string(cwd.join(file)).map_err(|e| {
-            Refusal::new(
-                "init-config",
-                format!("Cannot read the --agent-checks file {}: {e}.", file.display()),
-                "Write the agent's {\"repositoryChecks\": [...]} to a readable file, then run adlc-next init --agent-checks <file> again.",
-            )
-        })?),
+        Some(file) => Some(read_agent_file(
+            cwd,
+            file,
+            "--agent-checks",
+            "Write the agent's {\"repositoryChecks\": [...]} to a readable file, then run adlc-next init --agent-checks <file> again.",
+        )?),
         None => None,
     };
     let agent_models = match &proposing.agent_models {
-        Some(file) => Some(fs::read_to_string(cwd.join(file)).map_err(|e| {
-            Refusal::new(
-                "init-config",
-                format!("Cannot read the --agent-models file {}: {e}.", file.display()),
-                "Write the agent's {\"available\": [...], \"families\": [...]} to a readable file, then run adlc-next init --agent-models <file> again.",
-            )
-        })?),
+        Some(file) => Some(read_agent_file(
+            cwd,
+            file,
+            "--agent-models",
+            "Write the agent's {\"available\": [...], \"families\": [...]} to a readable file, then run adlc-next init --agent-models <file> again.",
+        )?),
         None => None,
     };
     let folder = repo.top.join(".adlc");

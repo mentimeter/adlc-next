@@ -510,13 +510,15 @@ the models, so the repository follows each new release of the built-in defaults.
 - `virtualFamilies` does not count toward `families`.
 - With two or more families, reviewers still use a family other than the builder's. With one family, reviewers stay in
   the builder's family and each review statement records `reviewer-other-family` as missing. The approver has no other
-  family, so a person decides each approval.
+  family, so a person decides each approval. A family that `virtualFamilies` lists is not one family, so doctor and
+  `init` print no such note for it.
 
 `adlc-next init` writes no `models` section, so a new repository follows the built-in defaults. Without
 `models.families`, `init` prints one `agent: models` line. The agent lists the models that it can reach and the
 families that you want, writes them to a file as `{"available": [...], "families": [...]}`, and runs
 `adlc-next init --agent-models <file>`. The core checks the answer and proposes `models.families`.
-`adlc-next init --apply-proposals` writes it.
+`adlc-next init --agent-models <file> --apply-proposals` writes it. The core accepts the families only when the first
+model of each strength for them is in `available`, because roles resolve to that model.
 
 `adlc-next doctor` prints the allowed families. It also notes a `models` section that equals an earlier copy of the
 built-in defaults. Remove such a section, or replace it with `families`.

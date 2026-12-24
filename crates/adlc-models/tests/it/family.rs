@@ -518,3 +518,13 @@ fn families_keep_the_reviewer_family_rule() {
         }
     }
 }
+
+#[test]
+fn a_single_family_drops_a_reviewer_pin_whose_fallback_is_outside_it() {
+    for (family, id) in [("openai", "dismissal"), ("deepseek", "correctness")] {
+        let cfg = families_config(&[family]);
+        let resolved = resolve(&cfg, &Role::Reviewer(id.into()));
+        assert!(resolved.strength.is_some(), "{family} {id}");
+        assert_eq!(resolved.family, family, "{family} {id}");
+    }
+}
