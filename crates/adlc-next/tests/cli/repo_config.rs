@@ -115,6 +115,31 @@ fn repository_config_is_accepted_by_every_reader() {
             "{crate_dir}"
         );
     }
+    // A change to an inline test module in the library and a shared test file that an
+    // integration test includes by path narrows to both targets without a whole suite.
+    let changed = [
+        "crates/adlc-core/src/session_title.rs".to_string(),
+        "crates/adlc-next/tests/support/builder_session.rs".to_string(),
+    ];
+    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
+        .unwrap()
+        .unwrap();
+    let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
+    assert_eq!(
+        narrowed.command,
+        "cargo test --offline -p adlc-core -p adlc-next --lib --test it -- session_title:: full_lifecycle::"
+    );
+    // A shared test file that the library includes under `#[cfg(test)]` runs in the library
+    // test target, with the filter of the module that includes it.
+    let changed = ["crates/adlc-packs/tests/support/hostile_config_unit.rs".to_string()];
+    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
+        .unwrap()
+        .unwrap();
+    let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
+    assert_eq!(
+        narrowed.command,
+        "cargo test --offline -p adlc-packs --lib -- hostile_config_unit::"
+    );
     let checks = adlc_packs::config::repository_checks_from(&text).unwrap();
     let root_clippy: Vec<_> = checks
         .iter()

@@ -1,12 +1,14 @@
 //! The `test-first` form of a Cargo test command: the same command, limited to the
-//! integration test targets of the changed test files (contract §11.1).
+//! integration test targets, library test modules and included test support files of
+//! the changed test files (contract §11.1).
 //!
 //! `test-first` needs the new tests to fail. Running only their targets proves that
 //! in seconds instead of running the whole scope suite. Any form this module cannot
 //! prove safe keeps the configured command: a missing target would make Cargo exit
 //! with an error, which must never count as the failing test.
 use crate::config::{SelectedScope, SelectedTest};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 /// Why a selected test command could not be narrowed to the changed test files.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -630,22 +632,23 @@ fn script_js_test_targets(
     Some(narrowed)
 }
 
-/// `command` with one `--test <name>` per changed integration test file, or `None`.
+/// `command` with one `--test <name>` per changed integration test file and one `--lib`
+/// for changed library test modules, or `None`.
 ///
 /// Every condition must hold:
 /// - the command is `cargo test` with only package, feature, profile and network
 ///   options, and no target, filter or `--` arguments;
-/// - each file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, or a test
-///   module `<crate>/tests/<name>/<module>.rs` (see [`module_of`]);
+/// - each file is one of the forms that [`covered_targets`] names;
 /// - that crate's `Cargo.toml` is a plain package without `[[test]]` or `autotests`;
 /// - the command selects that package.
 ///
 /// When the command also selects a package that owns no file, its package selection
 /// becomes one `-p <package>` per owner (see [`with_packages`]).
 ///
-/// When every file is a test module, the command ends with `--` and one `<module>::`
-/// filter per module. libtest runs a test that matches any filter. When one file is a
-/// whole target, the command has no filter, so that target runs all its tests.
+/// When every covered file is limited to a module filter, the command ends with `--`
+/// and one `<module>::` filter per file. libtest runs a test that matches any filter.
+/// When one file is a whole target, the command has no filter, so every target runs all
+/// its tests.
 pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
     cargo_test_targets_why(top, command, files).ok()
 }
@@ -677,38 +680,47 @@ fn cargo_test_targets_why(
     };
     let selection = packages(args).ok_or_else(runner_form)?;
     let mut owners: Vec<String> = Vec::new();
+    let mut lib = false;
     let mut targets: Vec<String> = Vec::new();
     let mut filters: Vec<String> = Vec::new();
     let mut whole = false;
     for file in files {
-        let (dir, target) = match target_of(file) {
-            Some(found) => {
-                whole = true;
-                found
+        for covered in covered_targets(top, file).ok_or_else(file_category)? {
+            let dir = covered.dir.as_str();
+            let package =
+                package_name(&top.join(dir).join("Cargo.toml")).ok_or_else(file_category)?;
+            let selected = match &selection {
+                Selection::Packages(names) => names.contains(&package.as_str()),
+                Selection::Workspace => true,
+                Selection::Current => dir.is_empty(),
+            };
+            if !selected {
+                return Err(NarrowFallback::PackageNotSelected);
             }
-            None => {
-                let (dir, target, module) = module_of(top, file).ok_or_else(file_category)?;
-                let filter = format!("{module}::");
-                if !filters.contains(&filter) {
-                    filters.push(filter);
+            if !owners.contains(&package) {
+                owners.push(package);
+            }
+            match covered.target {
+                NarrowTarget::Lib { filter } => {
+                    lib = true;
+                    if !filters.contains(&filter) {
+                        filters.push(filter);
+                    }
                 }
-                (dir, target)
+                NarrowTarget::Integration { target, filter } => {
+                    if !targets.contains(&target) {
+                        targets.push(target);
+                    }
+                    match filter {
+                        Some(filter) => {
+                            if !filters.contains(&filter) {
+                                filters.push(filter);
+                            }
+                        }
+                        None => whole = true,
+                    }
+                }
             }
-        };
-        let package = package_name(&top.join(dir).join("Cargo.toml")).ok_or_else(file_category)?;
-        let selected = match &selection {
-            Selection::Packages(names) => names.contains(&package.as_str()),
-            Selection::Workspace => true,
-            Selection::Current => dir.is_empty(),
-        };
-        if !selected {
-            return Err(NarrowFallback::PackageNotSelected);
-        }
-        if !owners.contains(&package) {
-            owners.push(package);
-        }
-        if !targets.contains(&target) {
-            targets.push(target);
         }
     }
     let only_owners = match &selection {
@@ -721,6 +733,9 @@ fn cargo_test_targets_why(
     } else {
         with_packages(command, &owners).ok_or(NarrowFallback::RunnerForm)?
     };
+    if lib {
+        narrowed.push_str(" --lib");
+    }
     for target in targets {
         narrowed.push_str(" --test ");
         narrowed.push_str(&target);
@@ -733,6 +748,999 @@ fn cargo_test_targets_why(
         }
     }
     Ok(narrowed)
+}
+
+/// A narrowed target for one covered test file.
+#[derive(Clone, PartialEq, Eq)]
+enum NarrowTarget {
+    /// An integration test target with an optional module filter. `None` runs every test
+    /// of the target.
+    Integration {
+        target: String,
+        filter: Option<String>,
+    },
+    /// The library test target with a module filter.
+    Lib { filter: String },
+}
+
+/// A covered file's crate folder and the target that runs its tests.
+struct CoveredTarget {
+    dir: String,
+    target: NarrowTarget,
+}
+
+/// The narrowed targets that run the tests of `file`.
+///
+/// The forms are the integration targets and test modules that [`module_of`] reads, a
+/// library source file whose module path Cargo finds from `src/lib.rs`, and a file under
+/// `tests/support/` that a test target or library file includes with `#[path]` or
+/// `include!`.
+fn covered_targets(top: &Path, file: &str) -> Option<Vec<CoveredTarget>> {
+    if let Some((dir, target)) = target_of(file) {
+        return Some(vec![CoveredTarget {
+            dir: dir.to_string(),
+            target: NarrowTarget::Integration {
+                target,
+                filter: None,
+            },
+        }]);
+    }
+    if let Some((dir, target, module)) = module_of(top, file) {
+        return Some(vec![CoveredTarget {
+            dir: dir.to_string(),
+            target: NarrowTarget::Integration {
+                target,
+                filter: Some(format!("{module}::")),
+            },
+        }]);
+    }
+    include_targets(top, file)
+}
+
+/// Whether `file` is a Rust file that a crate target cannot include without its path.
+fn include_targets(top: &Path, file: &str) -> Option<Vec<CoveredTarget>> {
+    let (dir, rest) = crate_split(file)?;
+    let lib_source = rest.starts_with("src/");
+    let shared = rest.starts_with("tests/support/");
+    if !lib_source && !shared {
+        return None;
+    }
+    if !top.join(file).is_file() {
+        return None;
+    }
+    let crate_root = top.join(&dir);
+    package_name(&crate_root.join("Cargo.toml"))?;
+    let graph = include_graph(top, &dir)?;
+    if graph.unknown {
+        return None;
+    }
+    let lib_ok = lib_eligible(top, &dir);
+    let mut context = IdentityContext {
+        top,
+        dir: &dir,
+        graph: &graph,
+        lib_ok,
+        base: BTreeMap::new(),
+        memo: BTreeMap::new(),
+    };
+    let identities = context.identities(file, &mut BTreeSet::new())?;
+    let mut covered: Vec<CoveredTarget> = Vec::new();
+    for identity in identities {
+        match identity.zone {
+            Zone::Lib => {
+                if identity.prefix.is_empty() || !lib_prefix_has_tests(top, &dir, &identity.prefix)
+                {
+                    continue;
+                }
+                let filter = format!("{}::", identity.prefix.join("::"));
+                push_covered(&mut covered, &dir, NarrowTarget::Lib { filter });
+            }
+            Zone::Integration(target) => {
+                let filter = match identity.prefix.first() {
+                    None => None,
+                    Some(_) => {
+                        if !integration_prefix_has_tests(top, &dir, &target, &identity.prefix) {
+                            continue;
+                        }
+                        Some(format!("{}::", identity.prefix[0]))
+                    }
+                };
+                push_covered(
+                    &mut covered,
+                    &dir,
+                    NarrowTarget::Integration { target, filter },
+                );
+            }
+        }
+    }
+    (!covered.is_empty()).then_some(covered)
+}
+
+fn push_covered(covered: &mut Vec<CoveredTarget>, dir: &str, target: NarrowTarget) {
+    if !covered
+        .iter()
+        .any(|other| other.dir == dir && other.target == target)
+    {
+        covered.push(CoveredTarget {
+            dir: dir.to_string(),
+            target,
+        });
+    }
+}
+
+/// The crate folder and the part of `file` inside it, or `None` for a file outside `src/`
+/// and `tests/`.
+fn crate_split(file: &str) -> Option<(String, String)> {
+    let src = file.find("/src/").map(|at| (at, "/src/"));
+    let tests = file.find("/tests/").map(|at| (at, "/tests/"));
+    let hit = match (src, tests) {
+        (Some(a), Some(b)) => Some(if a.0 < b.0 { a } else { b }),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    };
+    if let Some((at, _)) = hit {
+        let dir = &file[..at];
+        if dir.is_empty() || dir.contains("/src/") || dir.contains("/tests/") {
+            return None;
+        }
+        return Some((dir.to_string(), file[at + 1..].to_string()));
+    }
+    if file.starts_with("src/") || file.starts_with("tests/") {
+        return Some((String::new(), file.to_string()));
+    }
+    None
+}
+
+/// A module path that a test file's tests live under, in one target.
+#[derive(Clone, PartialEq, Eq)]
+struct Identity {
+    zone: Zone,
+    prefix: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Zone {
+    Integration(String),
+    Lib,
+}
+
+/// How another file includes a changed file.
+#[derive(Clone)]
+enum EdgeKind {
+    /// A plain `mod <name>;` declaration. Its child module is `<name>`.
+    Plain(String),
+    /// A `#[path = "…"] mod <name>;` declaration.
+    Path(String),
+    /// An `include!("…")` call.
+    Include,
+}
+
+/// The module declarations and includes of the crate's Rust files, as edges from the
+/// included file to its including files.
+struct IncludeGraph {
+    edges: BTreeMap<String, Vec<(String, EdgeKind)>>,
+    scans: BTreeMap<String, RustScan>,
+    unknown: bool,
+}
+
+/// A parsed Rust file's top-level `mod` declarations and `include!` paths.
+#[derive(Clone, Default)]
+struct RustScan {
+    mods: Vec<ScannedMod>,
+    includes: Vec<String>,
+    unknown: bool,
+}
+
+#[derive(Clone)]
+struct ScannedMod {
+    name: String,
+    path: Option<String>,
+}
+
+struct IdentityContext<'a> {
+    top: &'a Path,
+    dir: &'a str,
+    graph: &'a IncludeGraph,
+    lib_ok: bool,
+    base: BTreeMap<String, Vec<Identity>>,
+    memo: BTreeMap<String, Option<Vec<Identity>>>,
+}
+
+impl IdentityContext<'_> {
+    /// The identities that a file has by its own place in a crate target.
+    fn base_identities(&mut self, file: &str) -> Vec<Identity> {
+        if let Some(found) = self.base.get(file) {
+            return found.clone();
+        }
+        let mut found = Vec::new();
+        if let Some((dir, target)) = target_of(file) {
+            if dir == self.dir {
+                found.push(Identity {
+                    zone: Zone::Integration(target),
+                    prefix: Vec::new(),
+                });
+            }
+        } else if let Some((dir, target, module)) = module_of(self.top, file) {
+            if dir == self.dir {
+                found.push(Identity {
+                    zone: Zone::Integration(target),
+                    prefix: vec![module],
+                });
+            }
+        } else if self.lib_ok {
+            let rest = if self.dir.is_empty() {
+                Some(file)
+            } else {
+                file.strip_prefix(&format!("{}/", self.dir))
+            };
+            if let Some(rest) = rest
+                && rest.starts_with("src/")
+                && let Some(prefix) = standard_lib_module(self.top, self.dir, rest)
+            {
+                found.push(Identity {
+                    zone: Zone::Lib,
+                    prefix,
+                });
+            }
+        }
+        self.base.insert(file.to_string(), found.clone());
+        found
+    }
+
+    /// Every identity of `file`: its own place, and each place that an including file
+    /// gives it, transitively.
+    fn identities(&mut self, file: &str, visiting: &mut BTreeSet<String>) -> Option<Vec<Identity>> {
+        if let Some(done) = self.memo.get(file) {
+            return done.clone();
+        }
+        if !visiting.insert(file.to_string()) {
+            return None;
+        }
+        let mut found = self.base_identities(file);
+        if let Some(parents) = self.graph.edges.get(file).cloned() {
+            for (parent, edge) in parents {
+                for identity in self.identities(&parent, visiting)? {
+                    let prefix = match &edge {
+                        EdgeKind::Plain(name) => {
+                            let mut path = identity.prefix.clone();
+                            path.push(name.clone());
+                            path
+                        }
+                        EdgeKind::Path(name) => {
+                            if identity.prefix.is_empty() {
+                                vec![name.clone()]
+                            } else {
+                                identity.prefix.clone()
+                            }
+                        }
+                        EdgeKind::Include => identity.prefix.clone(),
+                    };
+                    let next = Identity {
+                        zone: identity.zone.clone(),
+                        prefix,
+                    };
+                    if !found.contains(&next) {
+                        found.push(next);
+                    }
+                }
+            }
+        }
+        visiting.remove(file);
+        self.memo.insert(file.to_string(), Some(found.clone()));
+        Some(found)
+    }
+}
+
+/// Whether the crate in `dir` has a plain library target at `src/lib.rs` that Cargo
+/// discovers, with no binary that may compile the same source files.
+fn lib_eligible(top: &Path, dir: &str) -> bool {
+    let root = top.join(dir);
+    if !root.join("src/lib.rs").is_file() {
+        return false;
+    }
+    if root.join("src/main.rs").exists() || root.join("src/bin").is_dir() {
+        return false;
+    }
+    let Ok(manifest) = std::fs::read_to_string(root.join("Cargo.toml")) else {
+        return false;
+    };
+    let mut section = "";
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            if line.starts_with("[[bin]]") {
+                return false;
+            }
+            section = line;
+            continue;
+        }
+        if section == "[lib]"
+            && line
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "path")
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// The module path of the library source file `rest` (such as `src/area/mod.rs`), when
+/// every parent from `src/lib.rs` down declares its part with a plain `mod` line.
+fn standard_lib_module(top: &Path, dir: &str, rest: &str) -> Option<Vec<String>> {
+    let rel = rest.strip_prefix("src/")?.strip_suffix(".rs")?;
+    if rel == "lib" {
+        return Some(Vec::new());
+    }
+    let mut parts: Vec<&str> = rel.split('/').collect();
+    if parts.last() == Some(&"mod") {
+        parts.pop();
+    }
+    if parts.is_empty() || !parts.iter().all(|part| identifier(part)) {
+        return None;
+    }
+    let src = top.join(dir).join("src");
+    for depth in 0..parts.len() {
+        let parent = if depth == 0 {
+            src.join("lib.rs")
+        } else {
+            let ancestors = parts[..depth].join("/");
+            let flat = src.join(format!("{ancestors}.rs"));
+            let nested = src.join(&ancestors).join("mod.rs");
+            match (flat.is_file(), nested.is_file()) {
+                (true, false) => flat,
+                (false, true) => nested,
+                _ => return None,
+            }
+        };
+        let text = std::fs::read_to_string(&parent).ok()?;
+        let scan = scan_rust(&text);
+        let declared = scan
+            .mods
+            .iter()
+            .any(|item| item.name == parts[depth] && item.path.is_none());
+        if !declared {
+            return None;
+        }
+    }
+    Some(parts.into_iter().map(str::to_owned).collect())
+}
+
+/// The declarations and includes of every Rust file of the crate, with each file mapped
+/// to the files that include it.
+fn include_graph(top: &Path, dir: &str) -> Option<IncludeGraph> {
+    let root = top.join(dir);
+    let mut files = Vec::new();
+    collect_rust_files(&root.join("src"), &mut files);
+    collect_rust_tests(&root.join("tests"), &mut files);
+    files.sort();
+    let mut graph = IncludeGraph {
+        edges: BTreeMap::new(),
+        scans: BTreeMap::new(),
+        unknown: false,
+    };
+    let mut path_files: BTreeSet<String> = BTreeSet::new();
+    for path in &files {
+        let Some(rel) = rel_path(top, path) else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let scan = scan_rust(&text);
+        if scan.unknown {
+            graph.unknown = true;
+        }
+        let folder = path.parent().unwrap_or(top).to_path_buf();
+        for item in &scan.mods {
+            if let Some(value) = &item.path {
+                let target = crate::module_paths::normalize(&folder.join(value));
+                let Some(target_rel) = rel_path(top, &target) else {
+                    continue;
+                };
+                let is_mod = target.file_name().and_then(|name| name.to_str()) == Some("mod.rs");
+                if !is_mod && !is_root_rust_file(&target_rel) {
+                    path_files.insert(target_rel.clone());
+                }
+                graph
+                    .edges
+                    .entry(target_rel)
+                    .or_default()
+                    .push((rel.clone(), EdgeKind::Path(item.name.clone())));
+            }
+        }
+        for value in &scan.includes {
+            let target = crate::module_paths::normalize(&folder.join(value));
+            if let Some(target_rel) = rel_path(top, &target) {
+                graph
+                    .edges
+                    .entry(target_rel)
+                    .or_default()
+                    .push((rel.clone(), EdgeKind::Include));
+            }
+        }
+        graph.scans.insert(rel, scan);
+    }
+    for (rel, scan) in &graph.scans {
+        let Some(child_dir) = plain_child_dir(top, rel) else {
+            if scan.mods.iter().any(|item| item.path.is_none()) {
+                graph.unknown = true;
+            }
+            continue;
+        };
+        if path_files.contains(rel) && !rel.ends_with("/mod.rs") && !is_root_rust_file(rel) {
+            if scan.mods.iter().any(|item| item.path.is_none()) {
+                graph.unknown = true;
+            }
+            continue;
+        }
+        for item in &scan.mods {
+            if item.path.is_some() {
+                continue;
+            }
+            let single = child_dir.join(format!("{}.rs", item.name));
+            let nested = child_dir.join(&item.name).join("mod.rs");
+            let target = match (single.is_file(), nested.is_file()) {
+                (true, false) => single,
+                (false, true) => nested,
+                (true, true) => {
+                    graph.unknown = true;
+                    continue;
+                }
+                (false, false) => continue,
+            };
+            if let Some(target_rel) = rel_path(top, &target) {
+                graph
+                    .edges
+                    .entry(target_rel)
+                    .or_default()
+                    .push((rel.clone(), EdgeKind::Plain(item.name.clone())));
+            }
+        }
+    }
+    Some(graph)
+}
+
+fn rel_path(top: &Path, path: &Path) -> Option<String> {
+    let base = crate::module_paths::normalize(top);
+    let full = crate::module_paths::normalize(path);
+    full.strip_prefix(&base)
+        .ok()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+}
+
+fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if kind.is_dir() {
+            if name.starts_with('.') || name == "target" || path.join("Cargo.toml").exists() {
+                continue;
+            }
+            collect_rust_files(&path, out);
+        } else if kind.is_file() && name.ends_with(".rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The Rust files of the test targets of `tests`, and of `tests/support`.
+fn collect_rust_tests(tests: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(tests) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if kind.is_file() && name.ends_with(".rs") {
+            out.push(path);
+        } else if kind.is_dir() && (name == "support" || path.join("main.rs").is_file()) {
+            collect_rust_files(&path, out);
+        }
+    }
+}
+
+/// Where the plain child modules of `file` sit.
+fn plain_child_dir(top: &Path, file: &str) -> Option<PathBuf> {
+    let path = top.join(file);
+    let folder = path.parent()?.to_path_buf();
+    let name = path.file_name()?.to_str()?;
+    if matches!(name, "mod.rs" | "main.rs" | "lib.rs") || target_of(file).is_some() {
+        return Some(folder);
+    }
+    let stem = name.strip_suffix(".rs")?;
+    Some(folder.join(stem))
+}
+
+fn is_root_rust_file(file: &str) -> bool {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    matches!(name, "lib.rs" | "main.rs") || target_of(file).is_some()
+}
+
+fn identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The name of a top-level `mod <name>;` declaration line, with optional `pub` or
+/// `pub(...)`, or `None`.
+fn plain_mod_decl(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let line = if let Some(after) = line.strip_prefix("pub") {
+        if after.starts_with('(') {
+            let close = after.find(')')?;
+            after[close + 1..].trim_start()
+        } else if after.starts_with(|c: char| c.is_whitespace()) {
+            after.trim_start()
+        } else {
+            return None;
+        }
+    } else {
+        line
+    };
+    let after = line.strip_prefix("mod")?;
+    if !after.starts_with(|c: char| c.is_whitespace()) {
+        return None;
+    }
+    let name = after.trim_start().strip_suffix(';')?.trim();
+    identifier(name).then_some(name)
+}
+
+enum PathAttr {
+    None,
+    Path(String),
+    Unknown,
+}
+
+fn attribute_has_path(attribute: &str) -> bool {
+    let code = attribute.trim();
+    let Some(inner) = code
+        .strip_prefix("#[")
+        .and_then(|rest| rest.strip_suffix(']'))
+    else {
+        return contains_word(code, "path");
+    };
+    let inner = inner.trim();
+    let name: String = inner
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    name == "path" || (name == "cfg_attr" && contains_word(inner, "path"))
+}
+
+fn path_attribute(code: &str, original: &str) -> PathAttr {
+    let code = code.trim();
+    if !code.starts_with("#[") || !code.ends_with(']') {
+        return PathAttr::None;
+    }
+    let inner_code = code[2..code.len() - 1].trim();
+    let name: String = inner_code
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    if name == "cfg_attr" {
+        return if contains_word(inner_code, "path") {
+            PathAttr::Unknown
+        } else {
+            PathAttr::None
+        };
+    }
+    if name != "path" {
+        return PathAttr::None;
+    }
+    let original = original.trim();
+    if !original.starts_with("#[") || !original.ends_with(']') {
+        return PathAttr::Unknown;
+    }
+    let inner = original[2..original.len() - 1].trim();
+    let Some(rest) = inner.strip_prefix("path") else {
+        return PathAttr::Unknown;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix('=') else {
+        return PathAttr::Unknown;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix('"') else {
+        return PathAttr::Unknown;
+    };
+    let Some(end) = rest.find('"') else {
+        return PathAttr::Unknown;
+    };
+    let value = &rest[..end];
+    if value.is_empty() || value.contains('\\') || !rest[end + 1..].trim().is_empty() {
+        return PathAttr::Unknown;
+    }
+    PathAttr::Path(value.to_string())
+}
+
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn contains_word(text: &str, word: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.match_indices(word).any(|(at, _)| {
+        let before = at
+            .checked_sub(1)
+            .map(|index| !is_word_byte(bytes[index]))
+            .unwrap_or(true);
+        let after = bytes
+            .get(at + word.len())
+            .map(|byte| !is_word_byte(*byte))
+            .unwrap_or(true);
+        before && after
+    })
+}
+
+/// The top-level `mod` declarations and `include!` paths of a Rust file, and whether it
+/// has a path attribute or include that the narrowing cannot resolve.
+fn scan_rust(text: &str) -> RustScan {
+    let code = crate::test_imports::code_only(text);
+    let mut scan = RustScan::default();
+    let mut depth = 0i32;
+    let mut attrs: Vec<(String, String)> = Vec::new();
+    for (code_line, original_line) in code.split_inclusive('\n').zip(text.split_inclusive('\n')) {
+        let mut rest_code = code_line;
+        let mut rest_original = original_line;
+        loop {
+            let lead = rest_code.len() - rest_code.trim_start().len();
+            let trimmed = &rest_code[lead..];
+            if !trimmed.starts_with("#[") {
+                break;
+            }
+            let mut brackets = 0usize;
+            let mut end = None;
+            for (index, c) in trimmed.char_indices() {
+                match c {
+                    '[' => brackets += 1,
+                    ']' => {
+                        brackets -= 1;
+                        if brackets == 0 {
+                            end = Some(index);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let original_lead = rest_original.len() - rest_original.trim_start().len();
+            let Some(end) = end else {
+                let attribute_code = trimmed.trim_end().to_string();
+                let attribute_original = rest_original[original_lead..].trim_end().to_string();
+                if attribute_has_path(&attribute_code) {
+                    scan.unknown = true;
+                }
+                attrs.push((attribute_code, attribute_original));
+                rest_code = "";
+                break;
+            };
+            let attribute_code = trimmed[..=end].to_string();
+            let attribute_original =
+                rest_original[original_lead..original_lead + end + 1].to_string();
+            attrs.push((attribute_code, attribute_original));
+            rest_code = &rest_code[lead + end + 1..];
+            rest_original = &rest_original[original_lead + end + 1..];
+        }
+        let trimmed = rest_code.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if depth == 0 {
+            if let Some(name) = plain_mod_decl(trimmed) {
+                let mut path: Option<String> = None;
+                let mut bad = false;
+                for (attribute_code, attribute_original) in &attrs {
+                    match path_attribute(attribute_code, attribute_original) {
+                        PathAttr::None => {}
+                        PathAttr::Path(value) => {
+                            if path.is_some() {
+                                bad = true;
+                            } else {
+                                path = Some(value);
+                            }
+                        }
+                        PathAttr::Unknown => bad = true,
+                    }
+                }
+                if bad {
+                    scan.unknown = true;
+                } else {
+                    scan.mods.push(ScannedMod {
+                        name: name.to_string(),
+                        path,
+                    });
+                }
+            } else {
+                for (attribute_code, attribute_original) in &attrs {
+                    if !matches!(
+                        path_attribute(attribute_code, attribute_original),
+                        PathAttr::None
+                    ) {
+                        scan.unknown = true;
+                    }
+                }
+            }
+        } else {
+            for (attribute_code, attribute_original) in &attrs {
+                if !matches!(
+                    path_attribute(attribute_code, attribute_original),
+                    PathAttr::None
+                ) {
+                    scan.unknown = true;
+                }
+            }
+        }
+        attrs.clear();
+        for byte in trimmed.bytes() {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    scan_includes(&code, text, &mut scan);
+    scan
+}
+
+fn scan_includes(code: &str, text: &str, scan: &mut RustScan) {
+    let bytes = code.as_bytes();
+    let mut at = 0usize;
+    while let Some(found) = code[at..].find("include") {
+        let start = at + found;
+        let end = start + "include".len();
+        let before_ok = start
+            .checked_sub(1)
+            .map(|index| !is_word_byte(bytes[index]))
+            .unwrap_or(true);
+        let after_ok = bytes
+            .get(end)
+            .map(|byte| !is_word_byte(*byte))
+            .unwrap_or(true);
+        at = end;
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let mut index = end;
+        while bytes
+            .get(index)
+            .is_some_and(|byte| byte.is_ascii_whitespace())
+        {
+            index += 1;
+        }
+        if bytes.get(index) != Some(&b'!') {
+            continue;
+        }
+        index += 1;
+        while bytes
+            .get(index)
+            .is_some_and(|byte| byte.is_ascii_whitespace())
+        {
+            index += 1;
+        }
+        let open = match bytes.get(index) {
+            Some(b'(') => b')',
+            Some(b'[') => b']',
+            Some(b'{') => b'}',
+            _ => continue,
+        };
+        let mut nest = 0i32;
+        let mut close = None;
+        for (offset, byte) in bytes.iter().enumerate().skip(index) {
+            if *byte == bytes[index] {
+                nest += 1;
+            } else if *byte == open {
+                nest -= 1;
+                if nest == 0 {
+                    close = Some(offset);
+                    break;
+                }
+            }
+        }
+        let Some(close) = close else {
+            scan.unknown = true;
+            at = index + 1;
+            continue;
+        };
+        let inner_code = &code[index + 1..close];
+        let inner_original = &text[index + 1..close];
+        let trimmed = inner_code.trim_start();
+        if trimmed.starts_with('"') {
+            let lead = inner_original.len() - inner_original.trim_start().len();
+            if let Some((value, tail)) = plain_string(&inner_original[lead..])
+                && tail.trim().is_empty()
+            {
+                scan.includes.push(value.to_string());
+            } else {
+                scan.unknown = true;
+            }
+        } else {
+            let compact: String = inner_original
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let build_output = compact.starts_with("concat!(env!(\"OUT_DIR\"),")
+                && compact.ends_with(')')
+                && !compact.contains("..");
+            if !build_output {
+                scan.unknown = true;
+            }
+        }
+        at = close + 1;
+    }
+}
+
+fn plain_string(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    let value = &rest[..end];
+    if value.contains('\\') {
+        return None;
+    }
+    Some((value, &rest[end + 1..]))
+}
+
+/// Whether the module subtree of `prefix` in the library of the crate in `dir` holds a
+/// test that libtest names.
+fn lib_prefix_has_tests(top: &Path, dir: &str, prefix: &[String]) -> bool {
+    if prefix.is_empty() {
+        return false;
+    }
+    let root = top.join(dir);
+    let mut file = root.join("src/lib.rs");
+    let mut child_dir = Some(root.join("src"));
+    let mut custom = false;
+    for segment in prefix {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            return false;
+        };
+        let scan = scan_rust(&text);
+        let Some(item) = scan.mods.iter().find(|item| &item.name == segment) else {
+            return false;
+        };
+        let folder = file.parent().unwrap_or(&root).to_path_buf();
+        let (next, next_dir, next_custom) = if let Some(value) = &item.path {
+            let path = crate::module_paths::normalize(&folder.join(value));
+            let is_mod = path.file_name().and_then(|name| name.to_str()) == Some("mod.rs");
+            let next_dir =
+                is_mod.then(|| path.parent().map_or_else(PathBuf::new, Path::to_path_buf));
+            (path, next_dir, !is_mod)
+        } else {
+            if custom {
+                return false;
+            }
+            let Some(folder) = &child_dir else {
+                return false;
+            };
+            let single = folder.join(format!("{segment}.rs"));
+            let nested = folder.join(segment).join("mod.rs");
+            let path = match (single.is_file(), nested.is_file()) {
+                (true, false) => single,
+                (false, true) => nested,
+                _ => return false,
+            };
+            let next_dir = Some(folder.join(segment));
+            (path, next_dir, false)
+        };
+        file = next;
+        child_dir = next_dir;
+        custom = next_custom;
+    }
+    subtree_has_tests(&file, child_dir.as_deref(), custom, &mut BTreeSet::new())
+}
+
+/// Whether the top-level module `prefix[0]` of the integration target `target` in the
+/// crate in `dir` holds a test that libtest names.
+fn integration_prefix_has_tests(top: &Path, dir: &str, target: &str, prefix: &[String]) -> bool {
+    let Some(first) = prefix.first() else {
+        return false;
+    };
+    let tests = top.join(dir).join("tests");
+    let single = tests.join(format!("{target}.rs"));
+    let main = tests.join(target).join("main.rs");
+    let (root_file, root_dir) = if single.is_file() {
+        (single, tests.clone())
+    } else if main.is_file() {
+        (main, tests.join(target))
+    } else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(&root_file) else {
+        return false;
+    };
+    let scan = scan_rust(&text);
+    let Some(item) = scan.mods.iter().find(|item| &item.name == first) else {
+        return false;
+    };
+    let folder = root_file.parent().unwrap_or(&tests).to_path_buf();
+    let (file, child_dir, custom) = if let Some(value) = &item.path {
+        let path = crate::module_paths::normalize(&folder.join(value));
+        let is_mod = path.file_name().and_then(|name| name.to_str()) == Some("mod.rs");
+        let next_dir = is_mod.then(|| path.parent().map_or_else(PathBuf::new, Path::to_path_buf));
+        (path, next_dir, !is_mod)
+    } else {
+        let flat = root_dir.join(format!("{first}.rs"));
+        let nested = root_dir.join(first).join("mod.rs");
+        let path = match (flat.is_file(), nested.is_file()) {
+            (true, false) => flat,
+            (false, true) => nested,
+            _ => return false,
+        };
+        let next_dir = Some(root_dir.join(first));
+        (path, next_dir, false)
+    };
+    subtree_has_tests(&file, child_dir.as_deref(), custom, &mut BTreeSet::new())
+}
+
+/// Whether a module file or any module or include under it holds a test that libtest
+/// names.
+fn subtree_has_tests(
+    file: &Path,
+    child_dir: Option<&Path>,
+    custom: bool,
+    visited: &mut BTreeSet<PathBuf>,
+) -> bool {
+    let path = crate::module_paths::normalize(file);
+    if !visited.insert(path.clone()) {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        return false;
+    };
+    if !crate::test_proof::test_names(&bytes).is_empty() {
+        return true;
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return false;
+    };
+    let scan = scan_rust(&text);
+    let folder = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+    for item in &scan.mods {
+        let (next, next_dir, next_custom) = if let Some(value) = &item.path {
+            let file = crate::module_paths::normalize(&folder.join(value));
+            let is_mod = file.file_name().and_then(|name| name.to_str()) == Some("mod.rs");
+            let dir = is_mod.then(|| file.parent().map_or_else(PathBuf::new, Path::to_path_buf));
+            (file, dir, !is_mod)
+        } else {
+            if custom {
+                continue;
+            }
+            let Some(dir) = child_dir else {
+                continue;
+            };
+            let flat = dir.join(format!("{}.rs", item.name));
+            let nested = dir.join(&item.name).join("mod.rs");
+            let file = match (flat.is_file(), nested.is_file()) {
+                (true, false) => flat,
+                (false, true) => nested,
+                _ => continue,
+            };
+            (file, Some(dir.join(&item.name)), false)
+        };
+        if subtree_has_tests(&next, next_dir.as_deref(), next_custom, visited) {
+            return true;
+        }
+    }
+    for value in &scan.includes {
+        let next = crate::module_paths::normalize(&folder.join(value));
+        if subtree_has_tests(&next, None, true, visited) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `command` with its package selection replaced by one `-p <package>` per owner, at the
@@ -2272,15 +3280,49 @@ mod tests {
                 "crates/manual",
                 "[package]\nname = \"demo-manual\"\nautotests = false\n",
             ),
+            (
+                "crates/app",
+                "[package]\nname = \"demo-app\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "crates/dynamic",
+                "[package]\nname = \"demo-dynamic\"\nversion = \"0.1.0\"\n",
+            ),
         ] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             std::fs::write(root.join(dir).join("Cargo.toml"), manifest).unwrap();
         }
-        // A test target whose test files are modules of `tests/it/main.rs`.
+        // A test target whose test files are modules of `tests/it/main.rs`, a library with
+        // inline and separate test modules, and shared files included by path.
         for (file, text) in [
             (
+                "crates/core/src/lib.rs",
+                "pub mod session_title;\nmod area;\nmod plain;\n#[cfg(test)]\n#[path = \"lib_support.rs\"]\nmod lib_support;\n#[cfg(test)]\nmod lib_tests {\n    #[test]\n    fn lib_test() {}\n}\n",
+            ),
+            (
+                "crates/core/src/session_title.rs",
+                "pub fn title() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn title_is_short() {}\n}\n",
+            ),
+            (
+                "crates/core/src/area/mod.rs",
+                "#[cfg(test)]\nmod tests;\n#[cfg(test)]\n#[path = \"other_tests.rs\"]\nmod other;\n#[cfg(test)]\nmod inline_tests {\n    #[test]\n    fn inline_test() {}\n}\n",
+            ),
+            (
+                "crates/core/src/area/tests.rs",
+                "#[test]\nfn area_test() {}\n",
+            ),
+            (
+                "crates/core/src/area/other_tests.rs",
+                "#[test]\nfn other_test() {}\n",
+            ),
+            ("crates/core/src/plain.rs", "pub fn plain() {}\n"),
+            (
+                "crates/core/src/lib_support.rs",
+                "#[test]\nfn support_test() {}\n",
+            ),
+            (
                 "crates/core/tests/it/main.rs",
-                "//! Tests.\nmod foo;\nmod bar;\nmod support;\n#[path = \"other.rs\"]\nmod pathed;\n#[cfg(unix)]\nmod gated;\nmod deep;\nmod inline {\n    mod inner;\n}\nmod doctor;\nmod external;\nmod bare;\nmod parent;\nmod own;\n",
+                "//! Tests.\nmod foo;\nmod bar;\nmod support;\n#[path = \"other.rs\"]\nmod pathed;\n#[cfg(unix)]\nmod gated;\nmod deep;\nmod inline {\n    mod inner;\n}\nmod doctor;\nmod external;\nmod bare;\nmod parent;\nmod own;\nmod full_lifecycle;\n",
             ),
             // `doctor` shares its name with a module of the crate under test.
             ("crates/core/tests/it/doctor.rs", "#[test]\nfn four() {}\n"),
@@ -2298,12 +3340,61 @@ mod tests {
             ),
             (
                 "crates/core/tests/it/foo.rs",
-                "use crate::support::helper;\n#[test]\nfn one() {}\n",
+                "#[path = \"../support/shared.rs\"]\nmod shared;\n#[path = \"../support/outer.rs\"]\nmod outer;\nuse crate::support::helper;\n#[test]\nfn one() {}\n",
             ),
-            ("crates/core/tests/it/bar.rs", "#[test]\nfn two() {}\n"),
+            (
+                "crates/core/tests/it/bar.rs",
+                "#[path = \"../support/shared.rs\"]\nmod shared;\n#[test]\nfn two() {}\n",
+            ),
+            (
+                "crates/core/tests/it/full_lifecycle.rs",
+                "#[path = \"../support/builder_session.rs\"]\nmod builder_session;\n#[test]\nfn full_test() {}\n",
+            ),
+            (
+                "crates/core/tests/support/shared.rs",
+                "#[test]\nfn shared_test() {}\n",
+            ),
+            (
+                "crates/core/tests/support/outer.rs",
+                "#[path = \"inner.rs\"]\nmod inner;\n",
+            ),
+            (
+                "crates/core/tests/support/inner.rs",
+                "#[test]\nfn inner_test() {}\n",
+            ),
+            (
+                "crates/core/tests/support/builder_session.rs",
+                "#[test]\nfn builder_test() {}\n",
+            ),
+            (
+                "crates/core/tests/support/unused.rs",
+                "#[test]\nfn unused_test() {}\n",
+            ),
             ("crates/core/tests/it/support.rs", "pub fn helper() {}\n"),
             ("crates/core/tests/it/deep/mod.rs", "mod x;\n"),
             ("crates/core/tests/it/deep/x.rs", "#[test]\nfn three() {}\n"),
+            (
+                "crates/gate/tests/gate/main.rs",
+                "#[path = \"../support/mod.rs\"]\nmod support;\n",
+            ),
+            ("crates/gate/tests/support/mod.rs", "pub mod helper;\n"),
+            (
+                "crates/gate/tests/support/helper.rs",
+                "#[test]\nfn helper_test() {}\n",
+            ),
+            ("crates/app/src/main.rs", "mod thing;\n"),
+            (
+                "crates/app/src/thing.rs",
+                "pub fn thing() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn thing_test() {}\n}\n",
+            ),
+            (
+                "crates/dynamic/tests/it/main.rs",
+                "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/generated.rs\"));\n",
+            ),
+            (
+                "crates/dynamic/tests/support/file.rs",
+                "#[test]\nfn dynamic_test() {}\n",
+            ),
             ("crates/custom/tests/it/main.rs", "mod foo;\n"),
         ] {
             let path = root.join(file);
@@ -2390,6 +3481,82 @@ mod tests {
                 &["crates/gate/tests/gate.rs"],
                 "cargo test -p demo-gate --offline --test gate",
             ),
+            // A library source file gets `--lib` and a filter for its module path.
+            (
+                core,
+                &["crates/core/src/session_title.rs"],
+                "cargo test --offline -p demo-core --lib -- session_title::",
+            ),
+            (
+                core,
+                &["crates/core/src/area/mod.rs"],
+                "cargo test --offline -p demo-core --lib -- area::",
+            ),
+            (
+                core,
+                &["crates/core/src/area/tests.rs"],
+                "cargo test --offline -p demo-core --lib -- area::tests::",
+            ),
+            (
+                core,
+                &["crates/core/src/area/other_tests.rs"],
+                "cargo test --offline -p demo-core --lib -- area::",
+            ),
+            (
+                core,
+                &["crates/core/src/lib_support.rs"],
+                "cargo test --offline -p demo-core --lib -- lib_support::",
+            ),
+            // A shared test file gets the module of each file that includes it, through
+            // `#[path]`, `include!` or a plain `mod` line.
+            (
+                core,
+                &["crates/core/tests/support/shared.rs"],
+                "cargo test --offline -p demo-core --test it -- bar:: foo::",
+            ),
+            (
+                core,
+                &["crates/core/tests/support/outer.rs"],
+                "cargo test --offline -p demo-core --test it -- foo::",
+            ),
+            (
+                core,
+                &["crates/core/tests/support/inner.rs"],
+                "cargo test --offline -p demo-core --test it -- foo::",
+            ),
+            (
+                core,
+                &["crates/core/tests/support/builder_session.rs"],
+                "cargo test --offline -p demo-core --test it -- full_lifecycle::",
+            ),
+            (
+                "cargo test --offline -p demo-gate",
+                &["crates/gate/tests/support/helper.rs"],
+                "cargo test --offline -p demo-gate --test gate -- support::",
+            ),
+            (
+                "cargo test --offline -p demo-gate",
+                &["crates/gate/tests/support/mod.rs"],
+                "cargo test --offline -p demo-gate --test gate -- support::",
+            ),
+            // Library and integration filters combine in one command, and packages that
+            // own no covered file leave the package selection.
+            (
+                core,
+                &[
+                    "crates/core/src/session_title.rs",
+                    "crates/core/tests/support/builder_session.rs",
+                ],
+                "cargo test --offline -p demo-core --lib --test it -- session_title:: full_lifecycle::",
+            ),
+            (
+                both,
+                &[
+                    "crates/core/src/session_title.rs",
+                    "crates/core/tests/support/builder_session.rs",
+                ],
+                "cargo test --offline -p demo-core --lib --test it -- session_title:: full_lifecycle::",
+            ),
         ] {
             assert_eq!(
                 cargo_test_targets(&top, command, files).as_deref(),
@@ -2450,8 +3617,12 @@ mod tests {
         }
         for files in [
             &["crates/core/tests/support/mod.rs"][..],
+            &["crates/core/tests/support/unused.rs"],
             &["crates/core/src/tests.rs"],
             &["crates/core/src/lib.rs"],
+            &["crates/core/src/plain.rs"],
+            &["crates/app/src/thing.rs"],
+            &["crates/dynamic/tests/support/file.rs"],
             &["crates/custom/tests/a.rs"],
             &["crates/manual/tests/a.rs"],
             &["crates/missing/tests/a.rs"],
