@@ -18,6 +18,7 @@ pub mod practices;
 mod report;
 mod retroactive;
 mod review_eval;
+mod round_scope;
 pub mod stack;
 mod ticket;
 mod times;
@@ -212,6 +213,7 @@ fn verify_scoped(
         flaky,
         unproven,
         reviews,
+        rounds,
         practices,
         checks_not_frozen,
         waived,
@@ -430,6 +432,7 @@ fn verify_scoped(
         .iter()
         .chain(&unproven)
         .chain(&reviews)
+        .chain(&rounds)
         .chain(&practices)
         .chain(&broad_tests)
     {

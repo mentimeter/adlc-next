@@ -3144,7 +3144,18 @@ pub(crate) fn schedule_feedback_round(
     st: &mut RunState,
     table: &StepTable,
 ) -> Result<Vec<String>, Refusal> {
-    schedule_round(repo, st, table, |_| true)
+    schedule_round(repo, st, table, |_| true, false)
+}
+
+/// Schedules a feedback round whose adopted commits or broken commitments changed the approved
+/// plan: `plan-approval` comes before `build`, so the owner signs the revised plan before the
+/// builder starts (contract §6, "Plan revision in a feedback round").
+pub(crate) fn schedule_feedback_round_with_plan(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<Vec<String>, Refusal> {
+    schedule_round(repo, st, table, |_| true, true)
 }
 
 /// The checks of a resolution round: `build` and the run's `static-checks`, `mutation`,
@@ -3165,7 +3176,7 @@ pub(crate) fn schedule_resolution_round(
     st: &mut RunState,
     table: &StepTable,
 ) -> Result<Vec<String>, Refusal> {
-    schedule_round(repo, st, table, resolution_keeps)
+    schedule_round(repo, st, table, resolution_keeps, false)
 }
 
 /// Whether a resolution round may hold the step `id`. `measure` is in the round when the run's
@@ -3192,6 +3203,7 @@ fn schedule_round(
     st: &mut RunState,
     table: &StepTable,
     keep: impl Fn(&str) -> bool,
+    plan_first: bool,
 ) -> Result<Vec<String>, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
@@ -3200,9 +3212,15 @@ fn schedule_round(
             "the finished run's open step is not past its schedule",
         ));
     }
-    let round = round_steps(&run.derived.steps, |id| table.index_of(id).is_some(), keep);
+    let mut round = round_steps(&run.derived.steps, |id| table.index_of(id).is_some(), keep);
     if round.first().map(String::as_str) != Some("build") {
         return Err(failure("the step table has no build step"));
+    }
+    if plan_first {
+        if table.index_of("plan-approval").is_none() {
+            return Err(failure("the step table has no plan-approval step"));
+        }
+        round.insert(0, "plan-approval".into());
     }
     run.derived.steps.extend(round.iter().cloned());
     save(&dir, &run, st)?;
@@ -3241,17 +3259,25 @@ pub(crate) fn resume_feedback_round(
     st: &mut RunState,
     table: &StepTable,
     resolution: bool,
+    plan: bool,
 ) -> Result<Vec<String>, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let run = verified(&repo.top, &dir, st, &table.ids())?;
     if run.derived.steps.len() <= st.open {
         return if resolution {
             schedule_resolution_round(repo, st, table)
+        } else if plan {
+            schedule_feedback_round_with_plan(repo, st, table)
         } else {
             schedule_feedback_round(repo, st, table)
         };
     }
-    if run.derived.steps.get(st.open).map(String::as_str) != Some("build") {
+    let first = run.derived.steps.get(st.open).map(String::as_str);
+    let valid = first == Some("build")
+        || (plan
+            && first == Some("plan-approval")
+            && run.derived.steps.get(st.open + 1).map(String::as_str) == Some("build"));
+    if !valid {
         return Err(failure(
             "the steps past the finished run's open step are not a feedback round",
         ));

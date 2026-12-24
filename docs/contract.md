@@ -7694,7 +7694,7 @@ The owner decides on the pull request, after the run:
 | --- | --- |
 | The change as built | Marks the pull request ready. The pull request keeps the finding in its footer. |
 | A fix inside the approved plan | Picks the finding for a feedback round (§6, "`pull-request`: a feedback round"). Its item has `designChange: true`. The build instruction says that the pick does not approve the change of a commitment. The round may fix the code, but the design change stays listed, and the pull request stays a draft, until the owner marks it ready. |
-| A change of an approved commitment | Approves a revised plan, or starts a new run. A feedback round never changes the approved plan or its approval source. |
+| A change of an approved commitment | Approves a revised plan, or starts a new run. A builder in a feedback round never changes the approved plan. |
 
 `verify --mode enforce` can pass a certified draft pull request that holds a design change. The gate shows the
 reviewer's `needsPerson` count in its comment (§10, "Reviews and missing capabilities").
@@ -9420,10 +9420,24 @@ and to the risks that the change carries from earlier work.
   reads both narrows to the round's change. A script that ignores them runs its full scope.
 - **Plan files.** The builder of a feedback round does not change the approved plan. The core refuses a round whose
   commit changes `spec.md` above the `---` line or a covered field of `ticket.json` (`not-ready`), and names the
-  certified commit to restore from.
+  certified commit to restore from. A change that the owner must approve takes the path of "Plan revision in a
+  feedback round".
 - **Round limit.** Scoped rounds still count against `pullRequest.feedbackRounds` (§12). The default is 10.
 
 The [step vectors](../conformance/vectors/signals/steps.jsonl) pin the work of a round scope.
+
+##### Plan revision in a feedback round
+
+A feedback round changes the plan only through a signed plan revision. The owner signs the revised plan on the same
+surfaces as the first plan approval, in this order: the chat prompt, a chat reply, the core's page or the terminal, or
+`approve --remote` from another device.
+
+- **Adopted commits.** When commits that the round adopts change the covered plan or the Appendix checks, the round
+  record holds `planRevision: {"cause": "adopted-commits"}`. The core queues `plan-approval` before the round's
+  `build`, so the builder starts only after the owner signs the revised plan. The approval covers every covered field
+  of `spec.md` and `ticket.json`.
+- **Approval in the gate.** The gate requires a signed plan approval after a change to the covered plan or to the
+  Appendix checks inside a feedback round, before that round's first `build` (§10, "Feedback round scope at the gate").
 
 ##### Commits made after the certificate
 
@@ -9449,6 +9463,7 @@ refusing them:
 - The round record then also holds `defaultTip`, the tip of origin's default branch that the reopen checked. The core
   moves the local `refs/remotes/origin/<default branch>` forward to it, as `git fetch` would. So the round's statements
   and its certificate take their patch ids from the merged default-branch commit, as the gate does.
+- Adopted commits that change the approved plan start a plan revision (see "Plan revision in a feedback round").
 - The round's `build`, `static-checks`, `mutation` and `review` check the adopted commits with the builder's own
   changes, as one diff since the certificate. Its certificate covers them.
 - Each source binds the adopted commits:
@@ -25527,6 +25542,23 @@ The gate reads the `unproven-tests` evidence of each passing `build` and `static
 present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
 the gate reports a finding. The checks are `gate_comment_names_tests_of_test_first_not_proven_at_build` and
 `unproven_tests_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
+
+#### Feedback round scope at the gate
+
+The gate re-derives the scope of each feedback round from the round record and the statement chain. It names the
+round's scope, signals, carried risks and second opinion in its comment.
+
+- A `second-opinion` statement in a round that records `missingCapabilities: ["round-scoped"]` passes only when the
+  gate derives a non-deep scope with no carried risk. When the gate derives `deep` or a carried risk (a changed test
+  file, or a path of a review fix), it fails the gate and names the round.
+- A `round-scoped` mark outside a feedback round fails the gate.
+- **Plan revisions.** For each feedback round, the gate compares the covered plan digest and the Appendix checks hash
+  at the round's baseline and at the round's certificate. When they differ, a passing person-signed `plan-approval`
+  must sit between the round statement and the round's first `build`. Its evidence must cover the head plan. The gate
+  otherwise fails with "changed the covered plan without a signed plan revision before its build".
+
+The gate does not see confirmed findings or an Appendix check failure from a run folder. The core records those
+carried risks; the gate trusts the core for them.
 
 #### Reviews and missing capabilities
 
