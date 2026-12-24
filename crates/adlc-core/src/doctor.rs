@@ -1270,13 +1270,13 @@ fn install_plugin_with_temp_names(
     config_dir: &Path,
     temp_name: impl Fn(&Path) -> PathBuf,
 ) -> io::Result<PluginState> {
-    install_plugin_files(config_dir, &encode_pin(&running_binary()?)?, temp_name)
+    let pin = adapter_pin()?;
+    install_plugin_files(config_dir, &encode_pin(&pin)?, temp_name)
 }
 
 pub(crate) fn running_binary() -> io::Result<PathBuf> {
     std::env::current_exe()
         .and_then(|path| path.canonicalize())
-        .map(crate::git::plain_path)
         .map_err(|e| {
             io::Error::other(format!(
                 "Cannot locate the running binary: {e}. Run doctor from an installed adlc-next binary"
@@ -1671,9 +1671,18 @@ fn remove_integration(config: &Path) -> io::Result<()> {
 /// else the running binary.
 pub(crate) fn adapter_pin() -> io::Result<PathBuf> {
     let running = running_binary()?;
+    let running_plain = crate::git::plain_path(running.clone());
     Ok(match check_binary(std::env::var_os("PATH"), &running) {
-        BinaryCheck::Found(path) if path.is_absolute() => path,
-        _ => running,
+        BinaryCheck::Found(path) if path.is_absolute() => {
+            // Keep a PATH spelling that names another file, such as a symlink. A plain and a
+            // verbatim spelling of the same running binary get the same pin on every run.
+            if crate::git::plain_path(path.clone()) == running_plain {
+                running_plain
+            } else {
+                path
+            }
+        }
+        _ => running_plain,
     })
 }
 
@@ -1759,10 +1768,8 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
     let running = running_binary()?;
     let path_check = check_binary(std::env::var_os("PATH"), &running);
-    let pin = match &path_check {
-        BinaryCheck::Found(path) if path.is_absolute() => path,
-        _ => &running,
-    };
+    let pin_path = adapter_pin()?;
+    let pin = pin_path.as_path();
     // Doctor refreshes the harnesses that `setup` connected, and only those.
     let states = crate::harness_setup::states()?;
     let opencode_state = states.get(crate::harness_setup::Harness::OpenCode);
