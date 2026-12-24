@@ -25,7 +25,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 /// All dashboard clock values and thresholds are Unix milliseconds.
@@ -938,15 +938,119 @@ pub fn enrich_from_opencode(view: &mut Dashboard) {
     }
 }
 
-/// Archive a finished run for the live view's `d` key (contract §7.2, "Archive"). The run's
-/// state folder moves to `<git common dir>/adlc-next/archive/`.
-pub fn archive_finished(row: &Row) -> Result<(), Refusal> {
-    let repo = crate::git::Repo {
-        top: row.folder.clone().unwrap_or_else(|| row.common_dir.clone()),
-        common_dir: row.common_dir.clone(),
-        branch: row.branch.clone(),
+/// Git for a delete action on the shared git folder `common`.
+fn delete_git(common: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("--git-dir")
+        .arg(common)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+    command
+}
+
+fn delete_git_error(output: &std::process::Output, what: &str) -> Refusal {
+    let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let detail = if detail.is_empty() {
+        "git failed".into()
+    } else {
+        detail
     };
-    crate::confirm::archive_from_dashboard(&repo, &row.run).map(|_| ())
+    Refusal::new(
+        "delete-run",
+        format!("Could not {what}: {detail}."),
+        "Fix the worktree or branch, then press d again.",
+    )
+}
+
+fn delete_command_error(action: &str, error: std::io::Error) -> Refusal {
+    Refusal::new(
+        "delete-run",
+        format!("Could not {action}: {error}."),
+        "Check git and the folder permissions, then press d again.",
+    )
+}
+
+fn remove_run_state(row: &Row) -> Result<(), Refusal> {
+    let dir = state::run_dir(&row.common_dir, &row.run);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(Refusal::new(
+                "delete-run",
+                format!(
+                    "{} is not a real folder, so it was not removed.",
+                    dir.display()
+                ),
+                "Inspect that path by hand, then remove the run folder.",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(delete_command_error(
+                &format!("read {}", dir.display()),
+                error,
+            ));
+        }
+    }
+    let lock = state::archive_lock(&dir)?;
+    drop(lock);
+    std::fs::remove_dir_all(&dir)
+        .map_err(|error| delete_command_error(&format!("remove {}", dir.display()), error))
+}
+
+/// Delete one run for the live view's `d` key: its worktree, its local branch and its state
+/// folder. The live view stops an open run before it calls this.
+pub fn delete_run(row: &Row) -> Result<(), Refusal> {
+    let common = &row.common_dir;
+    let main = worktrees(common).into_iter().next().map(|(path, _)| path);
+    let main_checkout = row.folder.as_deref().is_some_and(|folder| {
+        main.as_deref()
+            .and_then(|main| Some((folder.canonicalize().ok()?, main.canonicalize().ok()?)))
+            .is_some_and(|(folder, main)| folder == main)
+    });
+    if let Some(folder) = row.folder.as_deref().filter(|_| !main_checkout) {
+        if folder.exists() {
+            let output = delete_git(common)
+                .args(["worktree", "remove", "--force"])
+                .arg(folder)
+                .output()
+                .map_err(|error| delete_command_error("run git worktree remove", error))?;
+            if !output.status.success() {
+                return Err(delete_git_error(&output, "remove the run worktree"));
+            }
+            if let Some(parent) = folder.parent()
+                && parent
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().ends_with(".worktrees"))
+            {
+                let _ = std::fs::remove_dir(parent);
+            }
+        } else {
+            // The worktree folder is already gone. Drop any stale admin record.
+            let _ = delete_git(common).args(["worktree", "prune"]).output();
+        }
+    }
+    if !main_checkout
+        && let Some(branch) = row.branch.as_deref()
+        && !branch.is_empty()
+    {
+        let reference = format!("refs/heads/{branch}");
+        let check = delete_git(common)
+            .args(["rev-parse", "--verify", "--quiet", &reference])
+            .output()
+            .map_err(|error| delete_command_error("run git rev-parse", error))?;
+        if check.status.success() {
+            let output = delete_git(common)
+                .args(["branch", "-D", "--", branch])
+                .output()
+                .map_err(|error| delete_command_error("run git branch", error))?;
+            if !output.status.success() {
+                return Err(delete_git_error(&output, "delete the local branch"));
+            }
+        }
+    }
+    remove_run_state(row)
 }
 
 /// A deterministic, unstyled 80-column table for embedded callers.

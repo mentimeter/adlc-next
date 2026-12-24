@@ -363,28 +363,38 @@ mod unix {
         message
     }
 
-    /// Archive each finished run in order. One result line names the deleted runs and the
+    fn delete_one(row: &Row, eval: Option<&crate::eval::EvalMode>) -> Result<(), String> {
+        let open = match crate::state::load(&row.common_dir, &row.run) {
+            Ok(st) => st.status == crate::state::RunStatus::Open,
+            Err(error) if error.code == "unknown-run" => false,
+            Err(error) => return Err(format!("{} {}", error.message, error.next)),
+        };
+        if open {
+            stop_one(row, eval)?;
+        }
+        super::super::delete_run(row).map_err(|error| format!("{} {}", error.message, error.next))
+    }
+
+    /// Stop and delete each run in order. One result line names the deleted runs and the
     /// first failure.
-    fn delete_all(rows: &[Row]) -> String {
+    fn delete_all(rows: &[Row], eval: Option<&crate::eval::EvalMode>) -> String {
         let mut deleted = vec![];
         let mut failed = vec![];
         for row in rows {
-            match super::super::archive_finished(row) {
+            match delete_one(row, eval) {
                 Ok(()) => deleted.push(format!("#{}", row.n)),
-                Err(error) => failed.push(format!("#{}: {} {}", row.n, error.message, error.next)),
+                Err(error) => failed.push(format!("#{}: {error}", row.n)),
             }
         }
         let mut message = match deleted.as_slice() {
             [] => String::new(),
-            [one] => format!("Deleted run {one}. Its state folder is in the archive."),
-            many => format!(
-                "Deleted {} runs ({}). Their state folders are in the archive.",
-                many.len(),
-                many.join(", ")
-            ),
+            [one] => format!("Deleted run {one}."),
+            many => format!("Deleted {} runs ({}).", many.len(), many.join(", ")),
         };
         if let Some(first) = failed.first() {
-            if !message.is_empty() {
+            if message.is_empty() {
+                message.push_str("Deleted nothing. ");
+            } else {
                 message.push(' ');
             }
             message.push_str(&format!("Not deleted: {first}"));
@@ -841,7 +851,7 @@ mod unix {
                         last_refresh = Instant::now() - Duration::from_secs(2);
                     }
                     Action::Delete(rows) => {
-                        view.message = delete_all(&rows);
+                        view.message = delete_all(&rows, eval);
                         last_refresh = Instant::now() - Duration::from_secs(2);
                     }
                     // These wait on the OpenCode server or write files, so they run on worker

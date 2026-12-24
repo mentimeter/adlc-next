@@ -40,14 +40,6 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// The last agent message.
-    pub fn last_agent(&self) -> Option<&Message> {
-        self.messages
-            .iter()
-            .rev()
-            .find(|message| message.speaker == Speaker::Agent)
-    }
-
     /// The last `count` messages, oldest first.
     pub fn last(&self, count: usize) -> &[Message] {
         &self.messages[self.messages.len().saturating_sub(count)..]

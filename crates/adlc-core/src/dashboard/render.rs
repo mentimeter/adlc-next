@@ -150,7 +150,11 @@ fn occupied(cells: &[usize]) -> usize {
     cells.iter().sum::<usize>() + cells.iter().filter(|w| **w > 0).count().saturating_sub(1)
 }
 
-fn layout_with(cols: usize, mut base: [usize; 8]) -> Widths {
+fn layout_with(cols: usize, base: [usize; 8]) -> Widths {
+    layout_with_repo(cols, base, 0)
+}
+
+fn layout_with_repo(cols: usize, mut base: [usize; 8], repo_width: usize) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
     base[1] = base[1].max(3);
     base[3] = base[3].max(REQUEST_MIN);
@@ -159,13 +163,13 @@ fn layout_with(cols: usize, mut base: [usize; 8]) -> Widths {
     base[6] = base[6].max(7);
     base[7] = base[7].max(RUN_TIME_MIN);
     Widths {
-        cells: fit(base, cols),
+        cells: fit(base, cols, repo_width),
     }
 }
 
 /// Keep the Repo header when it fits alongside the state symbol and the least
 /// Request. The state symbol is never shortened or dropped.
-fn fit(mut cells: [usize; 8], cols: usize) -> [usize; 8] {
+fn fit(mut cells: [usize; 8], cols: usize, repo_width: usize) -> [usize; 8] {
     let repo_min = "Repo".len();
     let request_min = cells[3];
     let reserve_repo = if occupied(&[cells[0], repo_min, request_min]) <= cols {
@@ -179,8 +183,11 @@ fn fit(mut cells: [usize; 8], cols: usize) -> [usize; 8] {
             cells[index] = 0;
         }
     }
-    // Each of Repo and Request needs one separator when it has width.
-    cells[2] = cols.saturating_sub(occupied(&cells) + 1).min(12);
+    // Each of Repo and Request needs one separator when it has width. A long repository
+    // name takes spare width before Request does.
+    cells[2] = cols
+        .saturating_sub(occupied(&cells) + 1)
+        .min(repo_width.max(12));
     // Request takes the rest, after Repo has its share.
     cells[3] = 0;
     cells[3] = cols.saturating_sub(occupied(&cells) + 1).max(request_min);
@@ -263,10 +270,12 @@ fn osc8(text: &str, target: Option<&str>) -> String {
     }
 }
 
-/// Where expanded content starts.
+/// Where expanded content starts when the Session column cannot hold it.
 const SECTION_INDENT: usize = 6;
+/// The least room that expanded content keeps beside its labels.
+const MIN_CONTENT: usize = 24;
 /// Section labels are padded to this width, so the contents line up.
-const LABEL_WIDTH: usize = "Request".len();
+const LABEL_WIDTH: usize = "Session id".len();
 /// The ANSI colour of the owner's messages in Chat: blue.
 const YOU_COLOUR: &str = "34";
 /// The ANSI colour of the agent's messages in Chat: magenta.
@@ -277,20 +286,27 @@ const AGENT_COLOUR: &str = "35";
 ///
 /// Terminals differ in how wide they draw some emoji, such as `🏷️`. So on a capable terminal
 /// absolute cursor moves place the label and the content, as they place the table's columns.
-fn label_cell(emoji: &str, label: &str, first: bool, cols: usize, style: Style) -> (String, usize) {
+fn label_cell(
+    emoji: &str,
+    label: &str,
+    first: bool,
+    cols: usize,
+    style: Style,
+    indent: usize,
+) -> (String, usize) {
     let emoji_cells = if style.emoji { 3 } else { 0 };
-    let cells = SECTION_INDENT + emoji_cells + LABEL_WIDTH + 2;
+    let cells = indent + emoji_cells + LABEL_WIDTH + 2;
     if !first {
         return (" ".repeat(cells), cells);
     }
     // No move goes beyond the terminal edge.
     let moves = style.cursor_moves && cells < cols;
-    let mut text = " ".repeat(SECTION_INDENT);
+    let mut text = " ".repeat(indent);
     if style.emoji {
         // Each section emoji takes two cells and a space.
         text.push_str(emoji);
         if moves {
-            text.push_str(&format!("\x1b[{}G", SECTION_INDENT + emoji_cells + 1));
+            text.push_str(&format!("\x1b[{}G", indent + emoji_cells + 1));
         } else {
             text.push(' ');
         }
@@ -314,14 +330,15 @@ fn section(
     target: Option<&str>,
     cols: usize,
     style: Style,
+    indent: usize,
 ) -> Vec<String> {
-    let (_, cells) = label_cell(emoji, label, false, cols, style);
+    let (_, cells) = label_cell(emoji, label, false, cols, style, indent);
     let room = cols.saturating_sub(cells).max(1);
     width::wrap(value, room, usize::MAX, style.ellipsis())
         .into_iter()
         .enumerate()
         .map(|(i, part)| {
-            let (left, _) = label_cell(emoji, label, i == 0, cols, style);
+            let (left, _) = label_cell(emoji, label, i == 0, cols, style, indent);
             format!("{left}{}", osc8(&part, target))
         })
         .collect()
@@ -329,12 +346,19 @@ fn section(
 
 /// The Chat section of an expanded row: speaker, age and message columns. `None` lines when
 /// the row has no session.
-fn chat_lines(row: &Row, extra: &Extra<'_>, open: bool, cols: usize, style: Style) -> Vec<String> {
+fn chat_lines(
+    row: &Row,
+    extra: &Extra<'_>,
+    open: bool,
+    cols: usize,
+    style: Style,
+    indent: usize,
+) -> Vec<String> {
     use super::chat::{self, Speaker};
     let id = (row.common_dir.clone(), row.run.clone());
     let dim = |text: &str| style.paint(text, "2", style.bold || style.color);
     let Some(found) = extra.chats.get(&id) else {
-        let (left, _) = label_cell("💬", "Chat", true, cols, style);
+        let (left, _) = label_cell("💬", "Chat", true, cols, style, indent);
         let note = if extra.chat_rows.contains(&id) {
             format!("loading{}", style.ellipsis())
         } else {
@@ -343,7 +367,7 @@ fn chat_lines(row: &Row, extra: &Extra<'_>, open: bool, cols: usize, style: Styl
         return vec![format!("{left}{}", dim(&note))];
     };
     if found.messages.is_empty() {
-        let (left, _) = label_cell("💬", "Chat", true, cols, style);
+        let (left, _) = label_cell("💬", "Chat", true, cols, style, indent);
         return vec![format!("{left}{}", dim("no messages yet"))];
     }
     let (count, most) = if open {
@@ -370,7 +394,16 @@ fn chat_lines(row: &Row, extra: &Extra<'_>, open: bool, cols: usize, style: Styl
             }
         })
         .collect();
-    let age_width = ages.iter().map(|age| age.len()).max().unwrap_or(0);
+    let widest_age = ages
+        .iter()
+        .map(|age| width::display_width(age))
+        .max()
+        .unwrap_or(0);
+    let age_width = if widest_age == 0 {
+        0
+    } else {
+        widest_age.max("59m ago".len())
+    };
     let speaker_width = if messages.iter().any(|m| m.speaker == Speaker::Agent) {
         "Agent".len()
     } else {
@@ -378,7 +411,7 @@ fn chat_lines(row: &Row, extra: &Extra<'_>, open: bool, cols: usize, style: Styl
     };
     let mut lines = Vec::new();
     for (i, (message, age)) in messages.iter().zip(&ages).enumerate() {
-        let (left, cells) = label_cell("💬", &label, i == 0, cols, style);
+        let (left, cells) = label_cell("💬", &label, i == 0, cols, style, indent);
         let (name, colour) = match message.speaker {
             Speaker::You => ("You", YOU_COLOUR),
             Speaker::Agent => ("Agent", AGENT_COLOUR),
@@ -410,29 +443,118 @@ fn chat_lines(row: &Row, extra: &Extra<'_>, open: bool, cols: usize, style: Styl
             lines.push(format!(
                 "{:column$}{}",
                 "",
-                dim(&format!(
-                    "{length} characters {} v reads all",
-                    style.separator()
-                ))
+                dim(&format!("{length} characters"))
             ));
         }
     }
     lines
 }
 
+/// The name and colour of the harness that started a run, when it is known.
+fn harness_label(harness: Option<&str>) -> Option<(&'static str, &'static str)> {
+    match harness {
+        Some(crate::claude_code::HARNESS) => Some(("Claude", "35")),
+        Some("opencode") => Some(("OpenCode", "36")),
+        _ => None,
+    }
+}
+
+/// The lines of the Session id item, with the harness name after the id.
+fn session_id_lines(
+    emoji: &str,
+    value: &str,
+    harness: Option<&str>,
+    cols: usize,
+    style: Style,
+    indent: usize,
+) -> Vec<String> {
+    let label = "Session id";
+    let (_, cells) = label_cell(emoji, label, false, cols, style, indent);
+    let room = cols.saturating_sub(cells).max(1);
+    let parts = width::wrap(value, room, usize::MAX, style.ellipsis());
+    let mut lines: Vec<String> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let (left, _) = label_cell(emoji, label, i == 0, cols, style, indent);
+            format!("{left}{part}")
+        })
+        .collect();
+    let Some((name, colour)) = harness_label(harness) else {
+        return lines;
+    };
+    let suffix_plain = format!(" ({name})");
+    let suffix = format!(" ({})", style.coloured(name, colour));
+    let fits = parts.last().is_some_and(|last| {
+        width::display_width(last) + width::display_width(&suffix_plain) <= room
+    });
+    if fits {
+        if let Some(last) = lines.last_mut() {
+            last.push_str(&suffix);
+        }
+    } else {
+        let (left, _) = label_cell(emoji, label, false, cols, style, indent);
+        lines.push(format!("{left}{suffix}"));
+    }
+    lines
+}
+
+/// The Status section of an expanded row: the state, phase, run time and time in step.
+fn status_lines(row: &Row, cols: usize, style: Style, now: u64, indent: usize) -> Vec<String> {
+    if row.placeholder.is_some() {
+        return vec![];
+    }
+    let symbol = state_symbol(row.state, style.emoji);
+    let run_time = run_time_cell(row, now);
+    let text = if row.state == State::Done {
+        format!("{symbol} Status: {} ({run_time})", row.state.name())
+    } else {
+        let Some(phase) = row
+            .step
+            .as_ref()
+            .map(|step| width::clean(&step.label))
+            .filter(|label| !label.trim().is_empty())
+        else {
+            return vec![];
+        };
+        let (clock, _) = clock_cell(row, now);
+        let mut text = format!(
+            "{symbol} Status: {} in {phase} ({run_time})",
+            row.state.name()
+        );
+        if clock != "--" && clock != "session gone" {
+            text.push_str(&format!(", in step for {clock}"));
+        }
+        text
+    };
+    let room = cols.saturating_sub(indent).max(1);
+    let prefix = " ".repeat(indent);
+    width::wrap(&text, room, usize::MAX, style.ellipsis())
+        .into_iter()
+        .map(|line| format!("{prefix}{line}"))
+        .collect()
+}
+
 /// The lines below an expanded live row. Each section has its emoji and label on the left
 /// and its content on the right, in this order:
 ///
 /// - Title: the full session name, when known.
-/// - Request: the request, cut at 150 characters.
-/// - Questions: the open questions, one line each.
+/// - Session: the request, cut at 150 characters.
+/// - Status: the state, phase, run time and time in step.
+/// - Asks: the open questions, one line each.
 /// - Chat: the last messages of the session (see [`chat_lines`]).
-/// - Session, Branch, Folder and Tokens: where the run is.
+/// - Session id, Branch and Folder: where the run is.
 ///
 /// Together they take at most `max_lines` lines. Sections that do not fit are left out: the
-/// extra Chat messages first, then Chat, Title, Questions and the location rows. The request
+/// extra Chat messages first, then Chat, Title, Asks, the location rows and Status. The request
 /// then takes the lines that are left.
-fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Vec<String> {
+fn expanded_lines(
+    row: &Row,
+    cols: usize,
+    style: Style,
+    extra: &Extra<'_>,
+    indent: usize,
+) -> Vec<String> {
     let cursor = style.cursor_moves;
     let max_lines = extra.max_lines;
     let id = (row.common_dir.clone(), row.run.clone());
@@ -444,14 +566,14 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Ve
         .map(|name| super::chat::clean(name))
         .filter(|name| !name.is_empty())
     {
-        title = section("🏷️", "Title", &name, None, cols, style);
+        title = section("🏷️", "Title", &name, None, cols, style, indent);
     }
     let mut questions = Vec::new();
     if row.status == crate::state::RunStatus::Open {
-        let (_, cells) = label_cell("", "", false, cols, style);
+        let (_, cells) = label_cell("", "", false, cols, style, indent);
         let room = cols.saturating_sub(cells).max(1);
         for (i, question) in row.questions.iter().enumerate() {
-            let (left, _) = label_cell("❓", "Asks", i == 0, cols, style);
+            let (left, _) = label_cell("❓", "Asks", i == 0, cols, style, indent);
             let text = super::chat::clean(&question.text);
             questions.push(format!(
                 "{left}{}",
@@ -459,30 +581,41 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Ve
             ));
         }
     }
+    let status = status_lines(row, cols, style, extra.now, indent);
     let has_session = !row.session.open.trim().is_empty();
     let open = extra.chat_open.contains(&id);
     let chat_full = if has_session {
-        chat_lines(row, extra, open, cols, style)
+        chat_lines(row, extra, open, cols, style, indent)
     } else {
         vec![]
     };
     let chat_few = if has_session && open {
-        chat_lines(row, extra, false, cols, style)
+        chat_lines(row, extra, false, cols, style, indent)
     } else {
         chat_full.clone()
     };
     let mut place = Vec::new();
     let mut first_place = true;
+    let session = width::clean(&row.session.open);
+    if !session.trim().is_empty() {
+        // Only the first location row shows the pin.
+        let emoji = if first_place { "📍" } else { "  " };
+        first_place = false;
+        place.extend(session_id_lines(
+            emoji,
+            &session,
+            row.harness,
+            cols,
+            style,
+            indent,
+        ));
+    }
     let mut add_place = |label: &str, value: &str, target: Option<&str>| {
         // Only the first location row shows the pin.
         let emoji = if first_place { "📍" } else { "  " };
         first_place = false;
-        place.extend(section(emoji, label, value, target, cols, style));
+        place.extend(section(emoji, label, value, target, cols, style, indent));
     };
-    let session = width::clean(&row.session.open);
-    if !session.trim().is_empty() {
-        add_place("Session", &session, None);
-    }
     if let Some(url) = &row.branch_url {
         let target = Some(url.as_str()).filter(|_| cursor);
         add_place("Branch", url, target);
@@ -492,11 +625,9 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Ve
         let text = width::clean(&folder.to_string_lossy());
         add_place("Folder", &text, target.as_deref());
     }
-    if let Some(tokens) = row.session.tokens {
-        add_place("Tokens", &tokens_text(tokens), None);
-    }
     // Sections after the request in the order they are shown, and how soon each gives way.
-    let mut sections: Vec<(Vec<String>, usize)> = vec![(questions, 2), (chat_full, 5), (place, 1)];
+    let mut sections: Vec<(Vec<String>, usize)> =
+        vec![(status, 0), (questions, 2), (chat_full, 5), (place, 1)];
     let used = |title: &[String], sections: &[(Vec<String>, usize)]| {
         title.len() + sections.iter().map(|(lines, _)| lines.len()).sum::<usize>()
     };
@@ -506,7 +637,7 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Ve
         if used(&title, &sections) < max_lines {
             break;
         }
-        // The extra Chat messages give way first, then Chat, Title, Questions and Where.
+        // The extra Chat messages give way first, then Chat, Title, Asks, Where and Status.
         let worst = sections
             .iter()
             .map(|(_, rank)| *rank)
@@ -543,7 +674,7 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Ve
         super::chat::SHOWN,
         style.ellipsis(),
     );
-    let (_, cells) = label_cell("", "", false, cols, style);
+    let (_, cells) = label_cell("", "", false, cols, style, indent);
     let request = width::wrap_pieces(
         &request,
         cols.saturating_sub(cells).max(1),
@@ -552,26 +683,13 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Ve
     );
     let mut lines = title;
     for (i, pieces) in request.iter().enumerate() {
-        let (left, _) = label_cell("📝", "Request", i == 0, cols, style);
+        let (left, _) = label_cell("📝", "Session", i == 0, cols, style, indent);
         lines.push(format!("{left}{}", request_text(pieces, style)));
     }
     for (content, _) in sections {
         lines.extend(content);
     }
     lines
-}
-
-/// A token count with thousands grouped, such as `1,234,567`.
-pub fn tokens_text(tokens: u64) -> String {
-    let digits = tokens.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
 }
 
 /// The terminal tab title of the live view. A waiting, failed or stalled run puts its state
@@ -651,12 +769,15 @@ fn elapsed(age: u64) -> String {
 
 fn clock_cell(row: &Row, now: u64) -> (String, u64) {
     let done = row.state == State::Done;
-    let age = row
-        .times
-        .finished
-        .filter(|_| done)
-        .unwrap_or(now)
-        .saturating_sub(row.times.step_since);
+    let age = if done {
+        row.times
+            .finished
+            .filter(|_| done)
+            .unwrap_or(now)
+            .saturating_sub(row.times.step_since)
+    } else {
+        super::step_elapsed(row.state, &row.times, now)
+    };
     let clock = if row.session.gone == Some(true) {
         "session gone".into()
     } else if row.times.step_since == 0 || (done && row.times.finished.is_none()) {
@@ -976,9 +1097,13 @@ fn table_inner(
         .map(|row| width::display_width(&run_time_cell(row, view.now)))
         .max()
         .unwrap_or(0);
+    let repo = selected_rows()
+        .map(|row| width::display_width(&width::clean(&row.repo)))
+        .max()
+        .unwrap_or(0);
     // The live view puts the expand mark and a space before the state symbol.
     let state = if style.emoji { 2 } else { 1 } + if live { 2 } else { 0 };
-    let widths = layout_with(
+    let widths = layout_with_repo(
         cols,
         [
             state,
@@ -990,6 +1115,7 @@ fn table_inner(
             clock,
             run_time,
         ],
+        repo,
     )
     .cells;
     let mut output = String::new();
@@ -1084,7 +1210,10 @@ fn table_inner(
             output.push_str(&header);
             output.push('\n');
         }
-        for row in view.runs.iter().filter(|r| r.group == group.id) {
+        let group_rows: Vec<&Row> = view.runs.iter().filter(|r| r.group == group.id).collect();
+        for (row_index, row) in group_rows.iter().enumerate() {
+            let row = *row;
+            let has_next_in_group = row_index + 1 < group_rows.len();
             let done = row.state == State::Done;
             let (clock, age) = clock_cell(row, view.now);
             let gone = row.session.gone == Some(true);
@@ -1104,6 +1233,8 @@ fn table_inner(
                     url: false,
                     link: None,
                 }]]
+            } else if expanded {
+                vec![vec![]]
             } else if let Some(extra) = extra {
                 let name = extra
                     .titles
@@ -1211,7 +1342,7 @@ fn table_inner(
                 ),
                 _ => line,
             };
-            // Further request lines sit in the Request column, under the first.
+            // Further request lines sit in the Session column, under the first.
             let column = 1 + widths[..3]
                 .iter()
                 .map(|w| w + usize::from(*w > 0))
@@ -1229,7 +1360,18 @@ fn table_inner(
                 })
                 .collect::<Vec<_>>();
             if let Some(extra) = extra.filter(|_| expanded) {
-                more = expanded_lines(row, cols, style, extra);
+                let session_indent = column.saturating_sub(1);
+                let emoji_cells = if style.emoji { 3 } else { 0 };
+                let details_cells = session_indent + emoji_cells + LABEL_WIDTH + 2;
+                let indent = if widths[3] == 0 || cols.saturating_sub(details_cells) < MIN_CONTENT {
+                    SECTION_INDENT
+                } else {
+                    session_indent
+                };
+                more = expanded_lines(row, cols, style, extra, indent);
+                if has_next_in_group {
+                    more.push(String::new());
+                }
             }
             if let Some(row) = live_options.as_mut().and_then(|o| o.rows.last_mut()) {
                 row.lines = 1 + more.len();

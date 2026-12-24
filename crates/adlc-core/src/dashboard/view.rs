@@ -51,10 +51,10 @@ enum Mode {
     ConfirmOpen {
         row: Box<Row>,
     },
-    /// The full last agent message of a run, from line `scroll`.
-    Read {
-        row: Box<Row>,
-        scroll: usize,
+    /// `d` asks before it deletes these runs and their worktrees and branches.
+    ConfirmDelete {
+        rows: Vec<Row>,
+        retry: bool,
     },
     /// The owner types a message for the OpenCode sessions of `rows`.
     Message {
@@ -137,8 +137,6 @@ pub struct View {
     home: Option<PathBuf>,
     /// The time stamp of export names; `None` takes the local time.
     stamp: Option<String>,
-    /// The text lines that the read view shows on one screen.
-    read_page: usize,
     /// The frame of the spinner of working rows.
     spinner: usize,
     /// Requests sent from the view that ADLC has not saved yet.
@@ -202,7 +200,6 @@ impl View {
             export_folder: None,
             home: export::home(),
             stamp: None,
-            read_page: 10,
             spinner: 0,
             pending: Vec::new(),
             next_pending: 1,
@@ -268,7 +265,7 @@ impl View {
 
     /// Whether the view asks a question or takes typed text.
     pub fn is_asking(&self) -> bool {
-        !matches!(self.mode, Mode::Normal | Mode::Read { .. })
+        !matches!(self.mode, Mode::Normal)
     }
 
     /// Why an action has no run to act on: no current row, or every selected run is hidden.
@@ -461,6 +458,22 @@ impl View {
         self.expanded.insert(id);
     }
 
+    /// The visible runs that `a` expands: the active group, and the cursor's section when it
+    /// is Stalled and failed or Stopped.
+    fn expand_ids(&self) -> Vec<Id> {
+        let cursor_group = self.current().map(|row| row.state.group());
+        self.visible()
+            .into_iter()
+            .filter(|row| {
+                let group = row.state.group();
+                group == "active"
+                    || (Some(group) == cursor_group
+                        && matches!(group, "stalled-failed" | "stopped"))
+            })
+            .map(identity)
+            .collect()
+    }
+
     fn collapse(&mut self, id: &Id) {
         self.expanded.remove(id);
         self.expand_order.retain(|other| other != id);
@@ -496,11 +509,6 @@ impl View {
             }
             _ => {}
         }
-    }
-
-    /// The current row's last agent message, for the read view.
-    fn read_text(&self, row: &Row) -> Option<String> {
-        self.chat(row)?.last_agent().map(|m| m.text.clone())
     }
 
     /// Ask where the export of the target runs goes.
@@ -680,35 +688,32 @@ impl View {
                 }
                 return Action::None;
             }
-            Mode::Read { row, scroll } => {
-                let page = self.read_page.max(1);
+            Mode::ConfirmDelete { rows, retry } => {
+                self.message.clear();
                 match key {
-                    Key::Escape | Key::Char('q') => {}
-                    Key::Up | Key::Char('k') => {
-                        self.mode = Mode::Read {
-                            row,
-                            scroll: scroll.saturating_sub(1),
-                        }
+                    Key::Escape => {
+                        self.input.clear();
+                        self.message = "Deleted nothing.".into();
                     }
-                    Key::Down | Key::Char('j') | Key::Enter => {
-                        self.mode = Mode::Read {
-                            row,
-                            scroll: scroll + 1,
+                    Key::Enter => match stop_answer(&std::mem::take(&mut self.input)) {
+                        Some(true) => {
+                            for row in &rows {
+                                self.selected.remove(&identity(row));
+                            }
+                            return Action::Delete(rows);
                         }
-                    }
-                    Key::Char(' ') => {
-                        self.mode = Mode::Read {
-                            row,
-                            scroll: scroll + page,
+                        Some(false) => {
+                            self.message = match rows.as_slice() {
+                                [row] => format!("Kept run #{}.", row.n),
+                                _ => format!("Kept {} runs.", rows.len()),
+                            };
                         }
+                        None => self.mode = Mode::ConfirmDelete { rows, retry: true },
+                    },
+                    _ => {
+                        self.edit_input(&key);
+                        self.mode = Mode::ConfirmDelete { rows, retry };
                     }
-                    Key::Char('b') => {
-                        self.mode = Mode::Read {
-                            row,
-                            scroll: scroll.saturating_sub(page),
-                        }
-                    }
-                    _ => self.mode = Mode::Read { row, scroll },
                 }
                 return Action::None;
             }
@@ -843,10 +848,14 @@ impl View {
                 });
             }
             Key::Char('a') => {
-                // Expand every visible row when any is collapsed, else collapse them all.
-                let ids: Vec<_> = self.visible().into_iter().map(identity).collect();
-                if ids.iter().all(|id| self.expanded.contains(id)) {
-                    for id in &ids {
+                // Expand the active runs and the cursor's Stalled/Stopped section when any is
+                // collapsed, else collapse them all.
+                let ids = self.expand_ids();
+                if ids.is_empty() {
+                    self.message = "No Working, Stalled and failed, or Stopped runs to expand. Press e or Right to expand the current row.".into();
+                } else if ids.iter().all(|id| self.expanded.contains(id)) {
+                    let visible: Vec<_> = self.visible().into_iter().map(identity).collect();
+                    for id in &visible {
                         self.collapse(id);
                     }
                 } else {
@@ -907,21 +916,6 @@ impl View {
                     None => self.message = "No matching row. Move to a row and press o.".into(),
                 }
             }
-            Key::Char('v') => match self.current().cloned() {
-                Some(row) if self.read_text(&row).is_some() => {
-                    self.mode = Mode::Read {
-                        row: Box::new(row),
-                        scroll: 0,
-                    };
-                }
-                Some(row) => {
-                    self.message = format!(
-                        "No agent message of run #{} is loaded. Expand the row and wait for its chat.",
-                        row.n
-                    );
-                }
-                None => {}
-            },
             Key::Char('s') => {
                 self.start_export();
                 self.clear_number();
@@ -1057,28 +1051,20 @@ impl View {
                 let targets = self.targets();
                 let delete: Vec<Row> = targets
                     .iter()
-                    .filter(|row| row.status == RunStatus::Finished)
+                    .filter(|row| row.placeholder.is_none())
                     .cloned()
                     .collect();
                 if delete.is_empty() {
                     self.message = match targets.as_slice() {
                         [] => self.no_target("delete", 'd'),
-                        [row] if row.status == RunStatus::Stopped => format!(
-                            "Run #{} is stopped. Resume it with r; d deletes only finished runs.",
-                            row.n
-                        ),
-                        [row] => format!(
-                            "Run #{} is open. Stop it with x; d deletes only finished runs.",
-                            row.n
-                        ),
-                        _ => "No selected run is finished, so there is nothing to delete.".into(),
+                        _ => "No saved run to delete. Wait for the request to start first.".into(),
                     };
                 } else {
-                    for row in &delete {
-                        self.selected.remove(&identity(row));
-                    }
-                    self.clear_number();
-                    return Action::Delete(delete);
+                    self.mode = Mode::ConfirmDelete {
+                        rows: delete,
+                        retry: false,
+                    };
+                    self.input.clear();
                 }
                 self.clear_number();
             }
@@ -1176,10 +1162,6 @@ impl View {
         style: render::Style,
         try_heading: bool,
     ) -> String {
-        if let Mode::Read { row, scroll } = &self.mode {
-            let (row, scroll) = (row.clone(), *scroll);
-            return self.draw_read(&row, scroll, cols, height, style);
-        }
         let visible_count = self.visible().len();
         let chat_rows: BTreeSet<Id> = self.chat_rows().iter().map(identity).collect();
         let without_heading = self.viewport(height);
@@ -1225,7 +1207,6 @@ impl View {
         };
         let prompt = match &self.mode {
             Mode::Search => format!("Search: {}", self.input),
-            Mode::Read { .. } => String::new(),
             Mode::ConfirmOpen { row } => {
                 let head = format!("Open #{} ", row.n);
                 let target = width::clean(&format!(
@@ -1257,6 +1238,35 @@ impl View {
                     _ => (
                         format!("{again}Stop {} selected runs ", rows.len()),
                         format!("({})", numbers(rows)),
+                    ),
+                };
+                let tail = format!("? y/n: {}", width::clean(&self.input));
+                let target = width::clean(&target);
+                let room =
+                    cols.saturating_sub(width::display_width(&head) + width::display_width(&tail));
+                format!("{head}{}{tail}", width::cut_middle(&target, room))
+            }
+            Mode::ConfirmDelete { rows, retry } => {
+                let again = if *retry {
+                    "Type y or n, then press Enter. "
+                } else {
+                    ""
+                };
+                let (head, target) = match rows.as_slice() {
+                    [row] => (
+                        format!("{again}Delete #{} ", row.n),
+                        format!(
+                            "in {} on {}; removes its worktree, branch and run folder",
+                            row.repo,
+                            row.branch.as_deref().unwrap_or("(detached)")
+                        ),
+                    ),
+                    _ => (
+                        format!("{again}Delete {} selected runs ", rows.len()),
+                        format!(
+                            "({}); removes their worktrees, branches and run folders",
+                            numbers(rows)
+                        ),
                     ),
                 };
                 let tail = format!("? y/n: {}", width::clean(&self.input));
@@ -1637,8 +1647,14 @@ impl View {
             let (view, adlc) = self.key_items();
             if key_lines == 3 {
                 lines.push(width::cut_end_with(&width::clean(&count), cols, ellipsis));
-                lines.push(key_row(Some("View"), &view, cols, style));
-                lines.push(key_row(Some("ADLC"), &adlc, cols, style));
+                lines.extend(key_rows(
+                    &[
+                        (Some("View"), view.as_slice()),
+                        (Some("ADLC"), adlc.as_slice()),
+                    ],
+                    cols,
+                    style,
+                ));
             } else {
                 // One line: the count, the View keys, then the ADLC keys that apply.
                 let mut items = view;
@@ -1762,9 +1778,21 @@ pub fn key_row(
     cols: usize,
     style: render::Style,
 ) -> String {
+    key_rows(&[(label, items)], cols, style)
+        .pop()
+        .unwrap_or_default()
+}
+
+/// Key lines built together. A column takes the width of its widest key in any line, so each
+/// key of a later line sits under the key above it. All lines drop the key names together on
+/// a narrow screen.
+fn key_rows(rows: &[(Option<&str>, &[KeyItem])], cols: usize, style: render::Style) -> Vec<String> {
     let dim = style.bold || style.color;
-    let shown: Vec<&KeyItem> = items.iter().filter(|item| item.on || dim).collect();
-    let text = |item: &KeyItem, names: bool| {
+    let shown: Vec<Vec<&KeyItem>> = rows
+        .iter()
+        .map(|(_, items)| items.iter().filter(|item| item.on || dim).collect())
+        .collect();
+    let item_text = |item: &KeyItem, names: bool| {
         let mut text = String::new();
         if style.emoji {
             text.push_str(item.emoji);
@@ -1777,57 +1805,84 @@ pub fn key_row(
         }
         text
     };
-    let label_text = label
-        .map(|label| format!("{label:<4}  "))
-        .unwrap_or_default();
-    let plain = |names: bool| {
+    let label_plain = |label: Option<&str>| {
+        label
+            .map(|label| format!("{label:<4}  "))
+            .unwrap_or_default()
+    };
+    let plain_row = |index: usize, names: bool| {
         format!(
-            "{label_text}{}",
-            shown
+            "{}{}",
+            label_plain(rows[index].0),
+            shown[index]
                 .iter()
-                .map(|item| text(item, names))
+                .map(|item| width::clean(&item_text(item, names)))
                 .collect::<Vec<_>>()
                 .join(" | ")
         )
     };
-    let names = width::display_width(&plain(true)) <= cols;
-    if !names && width::display_width(&plain(false)) > cols {
-        let ellipsis = if style.emoji { '…' } else { '~' };
-        return width::cut_end_with(&plain(false), cols, ellipsis);
+    let names = (0..rows.len()).all(|i| width::display_width(&plain_row(i, true)) <= cols);
+    let ellipsis = if style.emoji { '…' } else { '~' };
+    if !names && (0..rows.len()).any(|i| width::display_width(&plain_row(i, false)) > cols) {
+        return (0..rows.len())
+            .map(|i| width::cut_end_with(&plain_row(i, false), cols, ellipsis))
+            .collect();
     }
-    let label = label
-        .map(|label| {
-            format!(
-                "{}{}",
-                style.strong(label),
-                " ".repeat(6 - label.len().min(4))
-            )
+    let column_count = shown.iter().map(Vec::len).max().unwrap_or(0);
+    let mut widths = vec![0; column_count];
+    for items in &shown {
+        for (column, item) in items.iter().enumerate() {
+            widths[column] =
+                widths[column].max(width::display_width(&width::clean(&item_text(item, names))));
+        }
+    }
+    rows.iter()
+        .enumerate()
+        .map(|(index, (raw_label, _))| {
+            let label_text = label_plain(*raw_label);
+            let label = raw_label
+                .map(|label| {
+                    format!(
+                        "{}{}",
+                        style.strong(label),
+                        " ".repeat(6 - label.len().min(4))
+                    )
+                })
+                .unwrap_or_default();
+            // Terminals differ in how wide they draw some emoji, such as `☑️`. So on a capable
+            // terminal an absolute move places the text after each emoji. `at` is the column of
+            // the next key.
+            let mut at = width::display_width(&label_text) + 1;
+            let keys = shown[index]
+                .iter()
+                .enumerate()
+                .map(|(column, item)| {
+                    let plain = width::clean(&item_text(item, names));
+                    let width = widths[column];
+                    let item_width = width::display_width(&plain);
+                    let text = match plain.strip_prefix(&format!("{} ", item.emoji)) {
+                        Some(rest) if style.emoji && style.cursor_moves && at + 3 <= cols => {
+                            format!("{}\x1b[{}G{rest}", item.emoji, at + 3)
+                        }
+                        _ => plain,
+                    };
+                    let padding = if column + 1 < shown[index].len() {
+                        " ".repeat(width.saturating_sub(item_width))
+                    } else {
+                        String::new()
+                    };
+                    at += width + " | ".len();
+                    if item.on {
+                        format!("{text}{padding}")
+                    } else {
+                        format!("\x1b[2m{text}\x1b[0m{padding}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+            format!("{label}{keys}")
         })
-        .unwrap_or_default();
-    // Terminals differ in how wide they draw some emoji, such as `☑️`. So on a capable terminal
-    // an absolute move places the text after each emoji. `at` is the column of the next key.
-    let mut at = width::display_width(&label_text) + 1;
-    let keys = shown
-        .iter()
-        .map(|item| {
-            let plain = width::clean(&text(item, names));
-            let width = width::display_width(&plain);
-            let text = match plain.strip_prefix(&format!("{} ", item.emoji)) {
-                Some(rest) if style.emoji && style.cursor_moves && at + 3 <= cols => {
-                    format!("{}\x1b[{}G{rest}", item.emoji, at + 3)
-                }
-                _ => plain,
-            };
-            at += width + " | ".len();
-            if item.on {
-                text
-            } else {
-                format!("\x1b[2m{text}\x1b[0m")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" | ");
-    format!("{label}{keys}")
+        .collect()
 }
 
 impl View {
@@ -1842,17 +1897,11 @@ impl View {
                 format!("{name} {count}")
             }
         };
-        let visible: Vec<Id> = self.visible().into_iter().map(identity).collect();
+        let expandable = self.expand_ids();
         let all_expanded =
-            !visible.is_empty() && visible.iter().all(|id| self.expanded.contains(id));
+            !expandable.is_empty() && expandable.iter().all(|id| self.expanded.contains(id));
         let exportable = targets.iter().filter(|row| export::exportable(row)).count();
         let view = vec![
-            key_item(
-                "📜",
-                "v",
-                "read",
-                current.is_some_and(|row| self.read_text(row).is_some()),
-            ),
             key_item(
                 "📂",
                 "o",
@@ -1865,7 +1914,7 @@ impl View {
             if all_expanded {
                 key_item("📕", "a", "collapse", true)
             } else {
-                key_item("📖", "a", "expand", !visible.is_empty())
+                key_item("📖", "a", "expand", !expandable.is_empty())
             },
             key_item("👋", "q", "quit", true),
         ];
@@ -1880,7 +1929,7 @@ impl View {
             .count();
         let delete = targets
             .iter()
-            .filter(|row| row.status == RunStatus::Finished)
+            .filter(|row| row.placeholder.is_none())
             .count();
         let adlc = vec![
             key_item("💬", "m", &counted("message", message), message > 0),
@@ -1913,7 +1962,7 @@ impl View {
         }
     }
 
-    /// The count line: the shown runs, the selected runs and the hidden older runs.
+    /// The count line: the shown runs, the selected runs and the hidden older runs toggle.
     fn count_text(&self, visible_count: usize, style: render::Style) -> String {
         let mut text = if self.filtered() {
             format!("{visible_count} of {} runs", self.dashboard.runs.len())
@@ -1924,82 +1973,13 @@ impl View {
             text.push_str(&format!(", {} selected", self.selected.len()));
         }
         let separator = if style.emoji { '·' } else { '|' };
-        let hidden = &self.dashboard.hidden;
-        let older = hidden.done + hidden.stopped + hidden.abandoned;
         if self.all {
             text.push_str(&format!(" {separator} A hides older runs"));
-        } else if older > 0 {
-            text.push_str(&format!(" {separator} {older} older hidden, A shows them"));
         }
         if self.filtered() || !self.selected.is_empty() {
             text.push_str(&format!(" {separator} Esc clears"));
         }
         text
-    }
-
-    /// The read view: the full last agent message of `row`, from line `scroll`.
-    fn draw_read(
-        &mut self,
-        row: &Row,
-        scroll: usize,
-        cols: usize,
-        height: usize,
-        style: render::Style,
-    ) -> String {
-        let ellipsis = if style.emoji { '…' } else { '~' };
-        let message = self
-            .chat(row)
-            .and_then(Chat::last_agent)
-            .cloned()
-            .unwrap_or(chat::Message {
-                speaker: chat::Speaker::Agent,
-                at: 0,
-                text: String::new(),
-            });
-        let text: Vec<String> = width::wrap(
-            &message.text,
-            cols.saturating_sub(2).max(1),
-            usize::MAX,
-            ellipsis,
-        )
-        .into_iter()
-        .map(|line| format!("  {line}"))
-        .collect();
-        let page = height.saturating_sub(4).max(1);
-        self.read_page = page;
-        let scroll = scroll.min(text.len().saturating_sub(page));
-        if let Mode::Read { scroll: kept, .. } = &mut self.mode {
-            *kept = scroll;
-        }
-        let mark = if style.emoji { "📜 " } else { "" };
-        let separator = if style.emoji { '·' } else { '|' };
-        let when = if message.at == 0 {
-            String::new()
-        } else {
-            format!(
-                " {separator} {}",
-                render::ago(self.dashboard.now, message.at)
-            )
-        };
-        let title = format!("{mark}Run #{} {separator} Agent{when}", row.n);
-        let mut lines = vec![
-            style.strong(&width::cut_end_with(&width::clean(&title), cols, ellipsis)),
-            String::new(),
-        ];
-        lines.extend(text.iter().skip(scroll).take(page).cloned());
-        while lines.len() < page + 2 {
-            lines.push(String::new());
-        }
-        let last = (scroll + page).min(text.len());
-        let footer = format!(
-            "Lines {}-{last} of {} | Up and down scroll | Space next page | b back a page | Esc or q returns",
-            (scroll + 1).min(last),
-            text.len()
-        );
-        lines.push(String::new());
-        lines.push(width::cut_end_with(&footer, cols, ellipsis));
-        lines.truncate(height);
-        lines.join("\r\n")
     }
 }
 

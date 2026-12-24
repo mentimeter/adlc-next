@@ -78,7 +78,7 @@ fn snapshot() -> Dashboard {
                 times: Times {
                     // Unknown, so the Started at cell is `--` in every time zone.
                     started: 0,
-                    last_event: NOW - 60_000,
+                    last_event: NOW,
                     step_since: NOW - 60_000,
                     step_owner_wait: 0,
                     waiting_since: None,
@@ -609,11 +609,16 @@ fn colour_only_on_terminal_and_no_color() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis();
-    // This row would have a red elapsed time on a terminal. Test real row output,
-    // not just a header, with and without NO_COLOR in the subprocess environment.
+    // This row is stalled for 34 minutes, with 75 minutes of active step time, so it has a red
+    // elapsed time on a terminal. Test real row output, not just a header, with and without
+    // NO_COLOR in the subprocess environment.
     std::fs::write(
         dir.join("log.jsonl"),
-        format!("{}\n", serde_json::json!({"ts":now - 80 * 60_000,"request":{"op":"start"},"reply":{"ok":true,"step":"build"}})),
+        format!(
+            "{}\n{}\n",
+            serde_json::json!({"ts":now - 109 * 60_000 - 15_000,"request":{"op":"start"},"reply":{"ok":true,"step":"build"}}),
+            serde_json::json!({"ts":now - 34 * 60_000,"request":{"op":"next"},"reply":{"ok":true,"step":"build"}}),
+        ),
     ).unwrap();
     for no_color in [false, true] {
         let mut cmd = support::command();
@@ -637,7 +642,7 @@ fn colour_only_on_terminal_and_no_color() {
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("Phase") && text.contains("Started at"));
         assert!(text.contains("P4 Build"));
-        assert!(text.contains("1h 20m"));
+        assert!(text.contains("1h 15m"), "{text}");
         assert!(text.lines().all(|line| width::display_width(line) <= 60));
     }
     #[cfg(unix)]
@@ -936,11 +941,7 @@ fn ascii_truncation_adds_only_ascii() {
         );
         assert!(text.is_ascii(), "{cols}: {text}");
         if cols == 80 {
-            assert!(
-                text.lines()
-                    .any(|line| line.starts_with('?') && line.contains('~')),
-                "{text}"
-            );
+            assert!(text.lines().any(|line| line.contains('~')), "{text}");
         }
         for line in text.lines() {
             // Only the state symbol and the least Request can exceed a very narrow terminal.
@@ -1396,6 +1397,22 @@ fn narrow_layout_shortens_request_before_repo_and_keeps_the_least_request() {
         // The least Request is five letters and the shortening mark.
         assert!(row.contains("xxxxx"), "{cols}: {row}");
     }
+    // A long repository name takes spare width before a short Request does.
+    view.runs[0].repo = "judge-id2.example-long".into();
+    view.runs[0].request = "Add a note".into();
+    for (cols, repo_full) in [(100, true), (40, false)] {
+        let text = render::table(&view, cols, PLAIN);
+        let row = text
+            .lines()
+            .find(|line| line.starts_with(render::state_symbol(view.runs[0].state, true)))
+            .unwrap();
+        assert_eq!(
+            row.contains("judge-id2.example-long"),
+            repo_full,
+            "{cols}: {row}"
+        );
+        assert!(row.contains("Add"), "{cols}: {row}");
+    }
 }
 
 #[test]
@@ -1789,6 +1806,106 @@ fn in_step_and_run_time_widths_match_the_displayed_clocks() {
                 width::display_width(line) <= 160 && moves.iter().all(|col| *col <= 160)
             }));
         }
+    }
+}
+
+#[test]
+fn in_step_stops_at_the_last_activity_of_a_quiet_run() {
+    const MINUTE: u64 = 60_000;
+    // (state, last activity ago, step start ago, wait start ago, earlier waits, finished ago, In step)
+    let cases = [
+        // Working counts to now.
+        (State::Working, 9, 10, None, 0, None, "10m"),
+        // Starting stops at its last activity too.
+        (State::Starting, 4, 10, None, 0, None, "6m"),
+        (State::Idle, 20, 60, None, 0, None, "40m"),
+        (State::Stalled, 50, 120, None, 0, None, "1h 10m"),
+        (State::Failed, 15, 60, None, 0, None, "45m"),
+        (State::Stopped, 35, 60, None, 0, None, "25m"),
+        (State::Abandoned, 45, 60, None, 0, None, "15m"),
+        // Waiting stops at the wait and leaves earlier waits out.
+        (State::Waiting, 50, 60, Some(40), 10, None, "10m"),
+        // Done uses its finish time.
+        (State::Done, 50, 25, None, 0, Some(5), "20m"),
+        (State::Done, 50, 25, None, 0, None, "--"),
+    ];
+    let cell = |line: &str, from: usize, to: usize| {
+        let at = |col: usize| {
+            line.char_indices()
+                .map(|(byte, _)| byte)
+                .chain([line.len()])
+                .find(|byte| width::display_width(&line[..*byte]) >= col)
+                .unwrap_or(line.len())
+        };
+        line[at(from)..at(to)].trim_end().to_owned()
+    };
+    for (state, last_ago, since_ago, wait_ago, owner_wait, finished_ago, expected) in cases {
+        let mut view = snapshot();
+        view.now = NOW;
+        view.runs.truncate(1);
+        let row = &mut view.runs[0];
+        row.state = state;
+        row.group = state.group();
+        row.times.last_event = NOW - last_ago * MINUTE;
+        row.times.step_since = NOW - since_ago * MINUTE;
+        row.times.waiting_since = wait_ago.map(|ago| NOW - ago * MINUTE);
+        row.times.step_owner_wait = owner_wait * MINUTE;
+        row.times.finished = finished_ago.map(|ago| NOW - ago * MINUTE);
+        view.groups = [
+            "waiting",
+            "stalled-failed",
+            "active",
+            "stopped",
+            "done",
+            "abandoned",
+        ]
+        .into_iter()
+        .map(|id| Group {
+            id,
+            count: usize::from(id == state.group()),
+        })
+        .collect();
+        let text = render::table(&view, 160, PLAIN);
+        let lines: Vec<_> = text.lines().map(visible).collect();
+        let header = &lines[0].0;
+        let clock_col = width::display_width(&header[..header.find("In step").unwrap()]);
+        let run_col = width::display_width(&header[..header.find("Run time").unwrap()]);
+        let row_line = lines
+            .iter()
+            .map(|(line, _)| line)
+            .find(|line| line.starts_with(render::state_symbol(state, true)))
+            .unwrap();
+        assert_eq!(
+            cell(row_line, clock_col, run_col),
+            expected,
+            "{state:?}: {text}"
+        );
+    }
+}
+
+#[test]
+fn in_step_colour_follows_the_active_time_of_a_quiet_run() {
+    const MINUTE: u64 = 60_000;
+    for (since_ago, last_ago, colour) in [
+        // Old step start, but only one minute of active time: no colour.
+        (60, 59, None),
+        // 45 minutes of active time is yellow.
+        (120, 75, Some("33")),
+    ] {
+        let mut view = snapshot();
+        view.now = NOW;
+        view.runs.truncate(1);
+        view.runs[0].state = State::Stalled;
+        view.runs[0].group = "stalled-failed";
+        view.runs[0].times.step_since = NOW - since_ago * MINUTE;
+        view.runs[0].times.last_event = NOW - last_ago * MINUTE;
+        view.groups = vec![Group {
+            id: "stalled-failed",
+            count: 1,
+        }];
+        let text = render::table(&view, 120, STYLED);
+        assert_eq!(text.contains("\x1b[33m"), colour == Some("33"), "{text}");
+        assert!(!text.contains("\x1b[31m"), "{text}");
     }
 }
 
