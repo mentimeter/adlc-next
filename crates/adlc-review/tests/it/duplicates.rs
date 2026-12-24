@@ -358,6 +358,10 @@ fn merge_keeps_only_findings_with_the_same_path_line_and_normalized_text() {
     let item = &schema["properties"]["findings"]["items"];
     assert!(item["properties"]["tag"].is_object());
     assert!(!item["required"].as_array().unwrap().contains(&json!("tag")));
+    assert_eq!(
+        item["properties"]["severity"]["description"],
+        json!(adlc_review::findings::SEVERITY_RULE)
+    );
     // Only the three defined tags are accepted.
     for (tag, valid) in [
         (None, true),

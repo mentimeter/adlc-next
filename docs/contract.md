@@ -7472,6 +7472,30 @@ The pinning tests are `a_dismissal_never_waits_for_the_owner_and_stays_disputed_
 [`round.rs`](../crates/adlc-review/tests/it/round.rs) and `review_fix_reruns_the_checks_on_the_final_head` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs).
 
+#### Review: finding severity
+
+The reviewer schema describes `severity`. The reviewer chooses the lowest tier that fits a finding.
+
+| Severity | Criteria | Example |
+| --- | --- | --- |
+| `critical` | An exploitable security hole, data loss or an outage on a common path. | A request deletes another user's rows. |
+| `high` | A wrong result, a crash or a security weakness that a normal caller reaches. | Saving an item drops the last item. |
+| `medium` | A real user-visible defect with a concrete path to reproduce it, or a missing or ineffective test of changed behavior. | A guard fails only for an empty query. |
+| `low` | Style, naming, docs, comments, refactors, process files and run data with no runtime effect, and improvements that fix no defect. | A renamed local variable or a README update. |
+
+A finding on a document or process file with no runtime effect is `low`, never `medium`. The verifier judges the
+finding, not its tier, and does not change the severity. The reviewer brief also tells the reviewer not to report an
+issue that a `lint.advice` entry already reports at the same path and line (§11.3, "Lint in the review packet").
+
+#### Review: suggested fixes
+
+A finding has no separate fix field. Its text can propose a fix. A reviewer proposes a fix only when the cited code
+shows that the fix works. When a fix depends on event order, timing or call order, the finding names the code that
+proves that order. If the reviewer did not check the fix, the finding describes only the problem.
+
+The verifier checks the proposed fix as well as the finding's claim. Its `reason` says when the fix cannot work. The
+verdict judges the finding's claim alone.
+
 #### Review: findings that raise the level
 
 A reviewer can add the optional `tag` field to a finding. Its value is `sensitive`, `contract` or `hard-to-undo`.
@@ -7625,7 +7649,9 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | `tagVerdict` | Only for a finding with `tag`: `{"verdict": "confirmed" or "not-confirmed", "reason": ...}`. The core puts the reason on one line, scrubs it and keeps at most 200 characters. |
 
 The core adds `providerCheck` to the recorded verdict of each dismissal that the dismissal check checked. It holds
-`model`, `upheld` and `reason`. The verifier does not write this field.
+`model`, `upheld` and `reason`. The verifier does not write this field. When a finding proposes a fix, the verifier
+checks that the fix can work at the cited code and says in `reason` when it cannot. The verdict judges the finding's
+claim alone.
 
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
 command. It also refuses a verdict whose `checked.paths` does not cite the finding's path, and a `witness` on a verdict
@@ -30704,6 +30730,8 @@ An `ignores` entry is one of four kinds:
   signal. An added ignore raises `lint-ignore` (§5).
 - Other ignores fill any room left under that cap.
 - `advice` keeps at most two hundred entries.
+- Every reviewer brief says that `advice` lists issues the lint already reports at the given path and line, and not
+  to report one of them again.
 - `ignoresMore` and `adviceMore` appear only when nonzero. `incomplete` appears only when it is not empty.
 - With no entries, the packet has no `lint` key. This preserves the packet bytes and hash.
 

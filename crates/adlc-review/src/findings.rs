@@ -12,6 +12,7 @@ pub enum Severity {
 }
 pub const DELETION_RULE: &str = "For a deletion-only +N,0 hunk cite max(N,1) as its anchor line; for a deleted file, or a file whose diff shows no hunk, cite line 1.";
 pub const EARLIER_RULE: &str = "In a later round, `earlier` lists the paths this run changed before the new change. It holds the earlier diff of the files in `files` that the run had already changed; its line numbers are from before the new change. An earlier round reviewed them. Raise findings only on `files`, and do not report as missing a test or code that `earlier` holds.";
+pub use crate::finding_rules::{FIX_RULE, LINT_ADVICE_RULE, SEVERITY_RULE};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReportedFinding {
@@ -209,7 +210,7 @@ pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec
     }).collect()
 }
 pub fn schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text","risk"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"},"risk":{"type":["string","null"],"description":RISK_RULE},"tag":{"type":["string","null"],"enum":["sensitive","contract","hard-to-undo",null],"description":"Set only for the risk of the product change, never for a missing or weak test: sensitive for a security or privacy change, contract for a public contract change, or hard-to-undo for a change that is hard to reverse. Otherwise omit the tag or use null."}}}}}})
+    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text","risk"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"],"description":SEVERITY_RULE},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"},"risk":{"type":["string","null"],"description":RISK_RULE},"tag":{"type":["string","null"],"enum":["sensitive","contract","hard-to-undo",null],"description":"Set only for the risk of the product change, never for a missing or weak test: sensitive for a security or privacy change, contract for a public contract change, or hard-to-undo for a change that is hard to reverse. Otherwise omit the tag or use null."}}}}}})
 }
 /// The schema of a harness reviewer's answer: the findings schema with a required
 /// `complete` that must be true.
