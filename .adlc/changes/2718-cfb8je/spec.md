@@ -2,13 +2,13 @@
 
 ## Intent
 
-When one agent writes the tests and then the code in one session, its own title reads `P3–P4 · Tests + code`. The main session title still reads `P3 Test` for that whole time. The owner wants the main title to read `P4 Build · Tests + code` in that case, so it matches the work that the session does.
+When one agent writes the tests and then the code in one session, its own title reads `P3–P4 · Tests + code`. The main session title still reads `P3 Test` for that whole time. The owner wants the main title to read `P4 Build · {label}` in that case, as in the build step. The agent's own title stays `P3–P4 · Tests + code`.
 
 ## Done when
 
-1. In a run where one agent writes the tests and the code, the main session title names `P4 Build · Tests + code` while the tests are written.
-2. In a run where two agents split the tests and the code, the main session title still names `P3 Test`, without `Tests + code`, while the tests are written.
-3. While that one agent's step waits for the owner or runs a check, the main session title also names `P4 Build · Tests + code`.
+1. In a run where one agent writes the tests and the code, the main session title names `P4 Build`, without `Tests + code`, while the tests are written.
+2. In a run where two agents split the tests and the code, the main session title still names `P3 Test` while the tests are written.
+3. While that one agent's step waits for the owner or runs a check, the main session title also names `P4 Build`, without `Tests + code`.
 
 ## Behavior choices
 
@@ -27,7 +27,7 @@ When one agent writes the tests and then the code in one session, its own title 
 
 ## Outside states
 
-- OpenCode — a reply carries a new main session title: the session shows P4 Build and Tests + code while the tests are written. Test: `crates/adlc-next/tests/support/builder_session.rs`
+- OpenCode — a reply carries a new main session title: the session shows P4 Build while the tests are written. Test: `crates/adlc-next/tests/support/builder_session.rs`
 - OpenCode — a reply carries no main session title: the session keeps its last title. Cannot happen: every main session reply at this step carries a title, as before.
 
 ---
@@ -48,21 +48,21 @@ When one agent writes the tests and then the code in one session, its own title 
 ### Changes
 
 - `crates/adlc-core/src/engine/session_titles.rs`: set the new `Open` field when the open step is `test-first` and `build_steps::joined` holds for the run. Check 1, Check 2.
-- `crates/adlc-core/src/session_title.rs`: with the field set, `root_title` uses the state `P4 Build · Tests + code`, then the wait, check and round as before. Check 3.
-- `docs/contract.md`: the root title paragraph says that the joined `test-first` step shows `P4 Build · Tests + code`. No check: docs.
-- `crates/adlc-next/tests/support/builder_session.rs`: assert the main session title at `test-first` in both tests. Check 1, Check 2.
+- `crates/adlc-core/src/session_title.rs`: with the field set, `root_title` uses the phase `P4 Build` for `test-first`, then the wait, check, round and label as before. Check 3.
+- `docs/contract.md`: the root title paragraph says that the joined `test-first` step shows `P4 Build`. No check: docs.
+- `crates/adlc-next/tests/support/builder_session.rs`: assert the main session title at `test-first` in both tests. The one-agent test also keeps its `P3–P4 · Tests + code` dispatch title assertion. Check 1, Check 2.
 
 ### Implementation choices
 
 - Map the step for the title only. `title_with` sets a `joined` flag on `Open`; `root_title` reads it. The shared phase table stays as it is, so `stepPhase`, the dashboard and the run report keep `P3 Test`.
-- `Tests + code` comes right after `P4 Build`, before the wait, the check progress or the round. Example: `⏳ #2718 · P4 Build · Tests + code · Waiting for your answer · <label>`.
-- Reuse the `Tests + code` words of `JOINED_BUILDER`, so the main and child titles stay in step.
+- The main title adds no `Tests + code`; it reads as in the build step. Example: `⏳ #2718 · P4 Build · Waiting for your answer · <label>`.
+- The child dispatch title `JOINED_BUILDER` stays `P3–P4 · Tests + code`.
 
 ### Test plan
 
 Test: `crates/adlc-next/tests/support/builder_session.rs`, `crates/adlc-core/src/session_title.rs`
 
-- The joined rows cover a plain, a waiting and a checking title. A row with the flag unset at `test-first` keeps `P3 Test`.
+- The joined rows cover a plain, a waiting and a checking title, each with `P4 Build` and no `Tests + code`. A row with the flag unset at `test-first` keeps `P3 Test`.
 - Unchanged: a run on a fixed step table never joins, so its title stays `P3 Test`.
   - `crates/adlc-next/tests/it/lifecycle.rs`
 - Unchanged: they name `build_steps` only as a fixed step table or module path, and check no main session title of a one-agent run.
