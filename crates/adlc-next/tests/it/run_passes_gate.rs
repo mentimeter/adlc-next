@@ -198,7 +198,22 @@ fn reviewer_replies() -> Vec<Response> {
 }
 
 impl Run {
+    /// A documentation run at build, copied from the test binary's template for the config of
+    /// this thread.
     fn build_open() -> Self {
+        let name = format!("build-open-{}", config_key(&Self::default_static_checks()));
+        let (run, _, _) = prepared_run(&name, reviewer_replies, || {
+            let run = Self::fresh_build_open();
+            assert!(
+                run.models.requests().is_empty(),
+                "the build of a copied documentation run must not call a model"
+            );
+            (run, 0, Value::Null)
+        });
+        run
+    }
+    /// A new documentation run at build.
+    fn fresh_build_open() -> Self {
         Self::open_with_command(false, None)
     }
     /// A documentation run at build, whose plan holds an answered planner question.
@@ -232,7 +247,25 @@ impl Run {
             Start::ScopedRoot,
         )
     }
-    fn behavior_change_open() -> Self {
+    /// A behavior-change run at test-first, copied from the test binary's template for the
+    /// config of this thread.
+    fn test_first_open() -> Self {
+        let name = format!(
+            "test-first-open-{}",
+            config_key(&Self::default_static_checks())
+        );
+        let (run, _, _) = prepared_run(&name, reviewer_replies, || {
+            let run = Self::fresh_behavior_change_open();
+            assert!(
+                run.models.requests().is_empty(),
+                "the build of a copied behavior-change run must not call a model"
+            );
+            (run, 0, Value::Null)
+        });
+        run
+    }
+    /// A new behavior-change run at test-first.
+    fn fresh_behavior_change_open() -> Self {
         Self::open_with_command(true, None)
     }
     fn open_with_command(behavior_change: bool, command: Option<&str>) -> Self {
@@ -1517,7 +1550,7 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         return;
     }
     let report = "tests/expected.rs expects 41, but the approved plan says 42.";
-    let run = Run::behavior_change_open();
+    let run = Run::test_first_open();
     run.repo.commit("tests/expected.rs", WRONG_TEST);
     // Before build, `text` on done is no report: test-first runs its check as always.
     assert_eq!(
@@ -4581,12 +4614,7 @@ fn mutation_added_test_does_not_reopen_build_after_second_opinion() {
     ) {
         return;
     }
-    let mut run = Run::open_with(
-        true,
-        json!({"command":"cargo test --offline"}),
-        Run::default_static_checks(),
-        |_| {},
-    );
+    let mut run = Run::test_first_open();
     run.repo.commit(
         "tests/expected.rs",
         "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
@@ -6091,8 +6119,8 @@ fn config_key(checks: &Value) -> String {
 /// `build` returns the run, the number of the model replies `replies` that came before the
 /// run's own model server, and a note. The copy's model server answers with the replies that
 /// the build did not use. Returns the copy, the number of replies that the build used, and the
-/// note. The copy's judge starts empty, so the build must use every judge answer that it
-/// queued.
+/// note. The copy's judge keeps the packets that the build's judge saw and has an empty queue,
+/// so the build must use every judge answer that it queued.
 #[cfg(unix)]
 fn prepared_run(
     name: &str,
@@ -6103,6 +6131,7 @@ fn prepared_run(
         let (run, before, note) = build();
         assert_eq!(run.remote, run.repo.0.join(".git/remote.git"));
         assert!(run._source.is_none());
+        let judge_packets = run.judge.borrow().packets.clone();
         // A process in the folder would keep writing while it is copied.
         run.serve.borrow_mut().take();
         crate::template::copy(&run.repo.0, tree);
@@ -6111,14 +6140,35 @@ fn prepared_run(
             "base": run.base,
             "run": run.id,
             "modelRequests": before + run.models.requests().len(),
+            "judgePackets": judge_packets,
             "note": note,
         })
         .to_string()
     });
     let note: Value = serde_json::from_str(&template.note).unwrap();
+    let old_folder = note["folder"].as_str().unwrap();
     // `Repo` removes its folder in Drop, so the template folder gets no `Repo` of its own.
     let repo = std::mem::ManuallyDrop::new(Repo(template.path)).copy();
-    crate::template::relocate(&repo.0, note["folder"].as_str().unwrap());
+    crate::template::relocate(&repo.0, old_folder);
+    // The copy has new file times, so git checks each file again once, as after a checkout.
+    let refresh = adlc_conformance::test_env::git()
+        .args(["update-index", "-q", "--refresh"])
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert!(
+        refresh.status.success(),
+        "git update-index --refresh: {}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    let new_folder = repo.0.file_name().unwrap().to_str().unwrap();
+    let mut judge = HarnessJudge::default();
+    judge.packets = note["judgePackets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|packet| packet.as_str().unwrap().replace(old_folder, new_folder))
+        .collect();
     // The new model server answers as the old one would after the requests of the build.
     let used = note["modelRequests"].as_u64().unwrap() as usize;
     let run = Run {
@@ -6128,7 +6178,7 @@ fn prepared_run(
         base: note["base"].as_str().unwrap().into(),
         id: note["run"].as_str().unwrap().into(),
         models: Stub::start(replies().into_iter().skip(used).collect()),
-        judge: std::cell::RefCell::new(HarnessJudge::default()),
+        judge: std::cell::RefCell::new(judge),
         _source: None,
     };
     (run, used, note["note"].clone())
@@ -7608,12 +7658,7 @@ fn mutation_without_mutants_passes_with_a_notice_after_a_failing_test() {
     ) {
         return;
     }
-    let run = Run::open_with(
-        true,
-        json!({"command":"cargo test --offline"}),
-        Run::default_static_checks(),
-        |_| {},
-    );
+    let run = Run::test_first_open();
     // The test fails before the change, so test-first proves it.
     run.repo.commit(
         "tests/expected.rs",
@@ -9585,15 +9630,28 @@ fn move_at_test_first() -> Run {
             .borrow_mut()
             .insert("gate".into(), json!({"mode":"enforce"}))
     });
-    let run = Run::behavior_change_open();
+    let run = Run::test_first_open();
     EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
     run
 }
 
 /// A behaviour change at build with its build work committed, whose base gate enforces.
 fn move_at_build() -> Run {
-    let run = move_at_test_first();
-    build_after_test_first(&run);
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("gate".into(), json!({"mode":"enforce"}))
+    });
+    let name = format!(
+        "move-at-build-{}",
+        config_key(&Run::default_static_checks())
+    );
+    let (run, _, _) = prepared_run(&name, reviewer_replies, || {
+        let run = move_at_test_first();
+        build_after_test_first(&run);
+        (run, 0, Value::Null)
+    });
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
     run
 }
 
