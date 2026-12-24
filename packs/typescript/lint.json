@@ -308,7 +308,65 @@
       "severity": "error",
       "message": "Credentials are compared with ordinary equality.",
       "fix": "Use a constant-time comparison after checking equal lengths.",
-      "query": "(\n (binary_expression left: [(identifier) @left (member_expression property: (property_identifier) @left)] operator: [\"===\" \"!==\" \"==\" \"!=\"] right: [(identifier) @right (member_expression property: (property_identifier) @right)]) @finding\n (#match? @left \"(?i)(password|passwd|passphrase|secret|token|api_?key|signature|hmac|otp)$\") (#not-match? @left \"(?i)(page|next|continuation|cancel|sync|lexer|parse|syntax|design|color|theme|style)tokens?$|tokens?(type|kind|count|length|name)$\") (#not-match? @left \"^[A-Z]\") (#match? @right \"(?i)(password|passwd|passphrase|secret|token|api_?key|signature|hmac|otp)$\") (#not-match? @right \"(?i)(page|next|continuation|cancel|sync|lexer|parse|syntax|design|color|theme|style)tokens?$|tokens?(type|kind|count|length|name)$\") (#not-match? @right \"^[A-Z]\")\n (#not-match? @left \"^(?i:confirm|repeat|retype|new|old|prev|previous|last|initial)[A-Z_]\") (#not-match? @right \"^(?i:confirm|repeat|retype|new|old|prev|previous|last|initial)[A-Z_]\")\n)(\n     (binary_expression left: [(identifier) @secret (member_expression property: (property_identifier) @secret)] operator: [\"===\" \"!==\" \"==\" \"!=\"] right: [(member_expression) (subscript_expression) (call_expression)] @external) @finding\n     (#match? @secret \"(?i)(password|passwd|passphrase|secret|token|api_?key|signature|hmac|otp)$\") (#not-match? @secret \"(?i)(page|next|continuation|cancel|sync|lexer|parse|syntax|design|color|theme|style)tokens?$|tokens?(type|kind|count|length|name)$\") (#not-match? @secret \"^[A-Z]\") (#match? @external \"^(process\\\\.env\\\\.|(req|request)\\\\.(headers|query|body|cookies)(\\\\.|\\\\[|$))\")\n    )(\n     (binary_expression left: [(member_expression) (subscript_expression) (call_expression)] @external operator: [\"===\" \"!==\" \"==\" \"!=\"] right: [(identifier) @secret (member_expression property: (property_identifier) @secret)]) @finding\n     (#match? @secret \"(?i)(password|passwd|passphrase|secret|token|api_?key|signature|hmac|otp)$\") (#not-match? @secret \"(?i)(page|next|continuation|cancel|sync|lexer|parse|syntax|design|color|theme|style)tokens?$|tokens?(type|kind|count|length|name)$\") (#not-match? @secret \"^[A-Z]\") (#match? @external \"^(process\\\\.env\\\\.|(req|request)\\\\.(headers|query|body|cookies)(\\\\.|\\\\[|$))\")\n    )"
+      "query": "(\n (binary_expression left: [(identifier) @left (member_expression property: (property_identifier) @left)] operator: [\"===\" \"!==\" \"==\" \"!=\"] right: [(identifier) @right (member_expression property: (property_identifier) @right)]) @finding\n (#match? @left \"(?i)(password|passwd|passphrase|secret|token|api_?key|signature|hmac|otp)$\") (#not-match? @left \"(?i)(page|next|continuation|cancel|sync|lexer|parse|syntax|design|color|theme|style)tokens?$|tokens?(type|kind|count|length|name)$\") (#not-match? @left \"^[A-Z]\") (#match? @right \"(?i)(password|passwd|passphrase|secret|token|api_?key|signature|hmac|otp)$\") (#not-match? @right \"(?i)(page|next|continuation|cancel|sync|lexer|parse|syntax|design|color|theme|style)tokens?$|tokens?(type|kind|count|length|name)$\") (#not-match? @right \"^[A-Z]\")\n (#not-match? @left \"^(?i:confirm|repeat|retype|new|old|prev|previous|last|initial)[A-Z_]\") (#not-match? @right \"^(?i:confirm|repeat|retype|new|old|prev|previous|last|initial)[A-Z_]\")\n)(\n     (binary_expression left: [(identifier) @secret (member_expression property: (property_identifier) @secret)] operator: [\"===\" \"!==\" \"==\" \"!=\"] right: [(member_expression) (subscript_expression) (call_expression)] @external) @finding\n     (#match? @secret \"(?i)(password|passwd|passphrase|secret|token|api_?key|signature|hmac|otp)$\") (#not-match? @secret \"(?i)(page|next|continuation|cancel|sync|lexer|parse|syntax|design|color|theme|style)tokens?$|tokens?(type|kind|count|length|name)$\") (#not-match? @secret \"^[A-Z]\") (#match? @external \"^(process\\\\.env\\\\.|(req|request)\\\\.(headers|query|body|cookies)(\\\\.|\\\\[|$))\")\n    )(\n     (binary_expression left: [(member_expression) (subscript_expression) (call_expression)] @external operator: [\"===\" \"!==\" \"==\" \"!=\"] right: [(identifier) @secret (member_expression property: (property_identifier) @secret)]) @finding\n     (#match? @secret \"(?i)(password|passwd|passphrase|secret|token|api_?key|signature|hmac|otp)$\") (#not-match? @secret \"(?i)(page|next|continuation|cancel|sync|lexer|parse|syntax|design|color|theme|style)tokens?$|tokens?(type|kind|count|length|name)$\") (#not-match? @secret \"^[A-Z]\") (#match? @external \"^(process\\\\.env\\\\.|(req|request)\\\\.(headers|query|body|cookies)(\\\\.|\\\\[|$))\")\n    )",
+      "unless": [
+        {
+          "relation": "in-file",
+          "query": "((variable_declarator name: (identifier) @binding value: (call_expression function: (identifier) @maker)) @context (#eq? @maker \"Symbol\"))",
+          "same": {
+            "left": "binding"
+          }
+        },
+        {
+          "relation": "in-file",
+          "query": "((variable_declarator name: (identifier) @binding value: (call_expression function: (identifier) @maker)) @context (#eq? @maker \"Symbol\"))",
+          "same": {
+            "right": "binding"
+          }
+        },
+        {
+          "relation": "in-file",
+          "query": "((variable_declarator name: (identifier) @binding value: (call_expression function: (member_expression object: (identifier) @maker property: (property_identifier) @method))) @context (#eq? @maker \"Symbol\") (#eq? @method \"for\"))",
+          "same": {
+            "left": "binding"
+          }
+        },
+        {
+          "relation": "in-file",
+          "query": "((variable_declarator name: (identifier) @binding value: (call_expression function: (member_expression object: (identifier) @maker property: (property_identifier) @method))) @context (#eq? @maker \"Symbol\") (#eq? @method \"for\"))",
+          "same": {
+            "right": "binding"
+          }
+        },
+        {
+          "relation": "in-file",
+          "query": "((public_field_definition name: (property_identifier) @binding value: (call_expression function: (identifier) @maker)) @context (#eq? @maker \"Symbol\"))",
+          "same": {
+            "left": "binding"
+          }
+        },
+        {
+          "relation": "in-file",
+          "query": "((public_field_definition name: (property_identifier) @binding value: (call_expression function: (identifier) @maker)) @context (#eq? @maker \"Symbol\"))",
+          "same": {
+            "right": "binding"
+          }
+        },
+        {
+          "relation": "in-file",
+          "query": "((public_field_definition name: (property_identifier) @binding value: (call_expression function: (member_expression object: (identifier) @maker property: (property_identifier) @method))) @context (#eq? @maker \"Symbol\") (#eq? @method \"for\"))",
+          "same": {
+            "left": "binding"
+          }
+        },
+        {
+          "relation": "in-file",
+          "query": "((public_field_definition name: (property_identifier) @binding value: (call_expression function: (member_expression object: (identifier) @maker property: (property_identifier) @method))) @context (#eq? @maker \"Symbol\") (#eq? @method \"for\"))",
+          "same": {
+            "right": "binding"
+          }
+        }
+      ]
     },
     {
       "id": "jwt-read-unverified",
