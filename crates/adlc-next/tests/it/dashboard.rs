@@ -300,7 +300,13 @@ fn classify_each_state() {
             false,
             Some(State::Done),
         ),
-        (0, WaitingFor::Owner, RunStatus::Stopped, true, None),
+        (
+            0,
+            WaitingFor::Owner,
+            RunStatus::Stopped,
+            true,
+            Some(State::Stopped),
+        ),
     ] {
         let mut st = sample();
         st.waiting_for = waiting;
@@ -484,12 +490,25 @@ fn failed_clears_on_stop_and_newer_run_on_branch() {
     newer.run = "T-00000000000000000000000002".into();
     save(&common, &newer, NOW);
     assert_eq!(snapshot(&path, true).runs.len(), 1);
+    // A stopped run shows in its own group, and a newer stopped run still clears the failure.
     newer.status = RunStatus::Stopped;
     save(&common, &newer, NOW);
-    assert!(snapshot(&path, true).runs.is_empty());
+    let states = |all| {
+        snapshot(&path, all)
+            .runs
+            .iter()
+            .map(|row| (row.run.clone(), row.state))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(states(true), [(newer.run.clone(), State::Stopped)]);
     st.status = RunStatus::Stopped;
     save(&common, &st, NOW);
-    assert!(snapshot(&path, true).runs.is_empty());
+    assert_eq!(states(true).len(), 2);
+    assert!(
+        states(true)
+            .iter()
+            .all(|(_, state)| *state == State::Stopped)
+    );
 }
 
 #[test]
@@ -538,8 +557,11 @@ fn undo_stopped_runs_remain_visible() {
         let undo = view.runs.iter().find(|row| row.run == RUN).unwrap();
         assert_eq!(undo.status, RunStatus::Stopped);
         assert_eq!(undo.state, State::Failed);
-        assert_eq!(view.runs.len(), if all { 2 } else { 1 });
+        // The two runs that the owner stopped are older than a day here, so they show only
+        // with all runs, like old done runs. A run stopped to undo its start always shows.
+        assert_eq!(view.runs.len(), if all { 4 } else { 1 });
         assert_eq!(view.hidden.done, usize::from(!all));
+        assert_eq!(view.hidden.stopped, if all { 0 } else { 2 });
         assert_eq!(view.hidden.abandoned, 0);
         for cols in [40, 60, 80, 160] {
             let table = dashboard::render::table(&view, cols, style);
@@ -1406,6 +1428,47 @@ fn relative_repo_override_is_resolved_when_read() {
 
 #[cfg(unix)]
 #[test]
+fn delete_archives_finished_runs_and_refuses_open_or_stopped_ones() {
+    for (status, refusal) in [
+        (RunStatus::Finished, None),
+        (RunStatus::Stopped, Some("run-stopped")),
+        (RunStatus::Open, Some("run-open")),
+    ] {
+        let (path, common, mut st) = fixture("dashboard-archive");
+        st.status = status;
+        save(&common, &st, NOW - 60_000);
+        let view = snapshot(&path, true);
+        let result = dashboard::archive_finished(&view.runs[0]);
+        assert_eq!(
+            result.as_ref().err().map(|refusal| refusal.code),
+            refusal,
+            "{status:?}"
+        );
+        let archived = common.join("adlc-next/archive").join(RUN).join("state");
+        assert_eq!(
+            archived.join("state.json").exists(),
+            refusal.is_none(),
+            "{status:?}"
+        );
+        assert_eq!(
+            state::run_dir(&common, RUN).exists(),
+            refusal.is_some(),
+            "{status:?}"
+        );
+        if refusal.is_none() {
+            // The run's log says that the owner archived it from the dashboard.
+            let log = std::fs::read_to_string(archived.join("log.jsonl")).unwrap();
+            let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                last["request"],
+                json!({"op":"confirm","kind":"archive","source":"dashboard"})
+            );
+            assert!(snapshot(&path, true).runs.is_empty());
+        }
+    }
+}
+
+#[test]
 fn stopped_and_old_done_runs_do_not_open_the_log() {
     use std::time::{Duration, Instant};
     const CHILD: &str = "ADLC_TEST_SKIP_LOG";
@@ -1434,16 +1497,15 @@ fn stopped_and_old_done_runs_do_not_open_the_log() {
         let view = snapshot(&path, false);
         assert!(view.runs.is_empty());
         assert_eq!(view.hidden.done, usize::from(mode == "done"));
+        assert_eq!(view.hidden.stopped, usize::from(mode == "stopped"));
         std::fs::remove_file(dir.join("log.jsonl")).unwrap();
         state::append_log(
             &dir,
             &json!({"ts":NOW-10,"request":{"op":"done"},"reply":{"ok":true,"finished":true}}),
         )
         .unwrap();
-        assert_eq!(
-            snapshot(&path, true).runs.len(),
-            usize::from(mode == "done")
-        );
+        // With all runs, an old stopped run shows as well as an old done run.
+        assert_eq!(snapshot(&path, true).runs.len(), 1);
         return;
     }
     for mode in ["stopped", "done"] {
@@ -1558,6 +1620,22 @@ mod opencode_data {
                     head.push_str(&line);
                     line.clear();
                 }
+                // A request body follows the head after a blank line.
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|n| n.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if length > 0 {
+                    let mut body = vec![0; length];
+                    if std::io::Read::read_exact(&mut reader, &mut body).is_ok() {
+                        head.push_str("\r\n");
+                        head.push_str(&String::from_utf8_lossy(&body));
+                    }
+                }
                 let path = head.split(' ').nth(1).unwrap_or("").to_owned();
                 let answer = route(&path, &head);
                 seen.lock().unwrap().push(head);
@@ -1591,6 +1669,115 @@ mod opencode_data {
                 _ => reply("404 Not Found", &json!({"_tag":"SessionNotFoundError"})),
             })
         }
+    }
+
+    /// The JSON body of the request whose head names `method` and `path`.
+    fn body_of(heads: &[String], method: &str, path: &str) -> Value {
+        let head = heads
+            .iter()
+            .find(|head| head.starts_with(&format!("{method} {path} ")))
+            .unwrap_or_else(|| panic!("no {method} {path}: {heads:?}"));
+        let (_, body) = head.split_once("\r\n\r\n").unwrap_or(("", "null"));
+        serde_json::from_str(body).unwrap()
+    }
+
+    #[test]
+    fn owner_actions_send_and_read_the_session_api() {
+        let messages = json!({"data": [
+            {"type":"assistant","time":{"created":3000,"completed":4000},
+             "content":[{"type":"reasoning","text":"hidden"},{"type":"text","text":"Done with step one."}]},
+            {"type":"user","time":{"created":2000},"text":"ETA?"},
+            {"type":"synthetic","time":{"created":1500},"text":"plugin note"},
+            {"type":"user","time":{"created":1000},"text":"Fix the thing"},
+        ]});
+        let first = json!({"data":[{"id":"m1"}],"cursor":{"next":"c 2"}});
+        let last = json!({"data":[{"id":"m2"}],"cursor":{"next":null}});
+        let (port, heads) = fake_with(move |path, head| {
+            Some(match path {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                // A repository whose OpenCode has no ADLC plugin gets a session without the command.
+                "/api/session" if head.contains("/work/bare") => {
+                    reply("200 OK", &json!({"data":{"id":"s8"}}))
+                }
+                "/api/session/s1/message?limit=12&order=desc" => reply("200 OK", &messages),
+                "/api/session/s1" => reply("200 OK", &json!({"data":{"id":"s1","title":"T"}})),
+                "/api/session/s1/message?limit=50&order=asc" => reply("200 OK", &first),
+                "/api/session/s1/message?limit=50&order=asc&cursor=c%202" => reply("200 OK", &last),
+                "/api/session/s1/prompt" => reply("200 OK", &json!({})),
+                "/api/session/s2/prompt" => reply("409 Conflict", &json!({})),
+                "/api/session" => reply("200 OK", &json!({"data":{"id":"s9"}})),
+                "/api/session/s9/command" => reply("200 OK", &json!({})),
+                _ => reply("404 Not Found", &json!({"_tag":"NotFound"})),
+            })
+        });
+        let dir = support::scratch_repo("dashboard-opencode-actions");
+        let file = register(&dir, port, pid(), None);
+        let mut server = opencode::Server::discover_at(&file).unwrap();
+
+        // The chat comes newest first; it keeps the owner's and the agent's text, oldest first,
+        // without the request, synthetic messages or reasoning.
+        let chat = server.chat("s1", "Fix the thing").unwrap();
+        let shown: Vec<_> = chat
+            .messages
+            .iter()
+            .map(|m| (m.speaker, m.at, m.text.as_str()))
+            .collect();
+        use adlc_core::dashboard::chat::Speaker;
+        assert_eq!(
+            shown,
+            [
+                (Speaker::You, 2000, "ETA?"),
+                (Speaker::Agent, 4000, "Done with step one."),
+            ]
+        );
+
+        // An export holds the session record and every page of messages, oldest first.
+        server.renew();
+        let export = server.export("s1").unwrap();
+        assert_eq!(
+            export,
+            json!({"session":{"id":"s1","title":"T"},"messages":[{"id":"m1"},{"id":"m2"}]})
+        );
+
+        // A message waits in the session's queue. A busy session refuses it.
+        server.renew();
+        assert_eq!(server.prompt("s1", "ETA?"), Ok(()));
+        assert_eq!(
+            body_of(&heads.lock().unwrap(), "POST", "/api/session/s1/prompt"),
+            json!({"text":"ETA?","delivery":"queue"})
+        );
+        server.renew();
+        assert!(server.prompt("s2", "ETA?").unwrap_err().contains("busy"));
+        // An id that is not plain is never sent.
+        assert!(server.prompt("s1/../x", "ETA?").is_err());
+        assert!(server.chat("s1?x", "").is_none());
+
+        // A new request opens a session in the repository and runs /adlc-next there.
+        server.renew();
+        let folder = fixture_path("/work/repo");
+        assert_eq!(
+            server.start_request(Path::new(&folder), "add a button"),
+            Ok("s9".to_owned())
+        );
+        let heads = heads.lock().unwrap();
+        assert_eq!(
+            body_of(&heads, "POST", "/api/session"),
+            json!({"location":{"directory":folder}})
+        );
+        assert_eq!(
+            body_of(&heads, "POST", "/api/session/s9/command"),
+            json!({"command":"adlc-next","arguments":"add a button","delivery":"queue"})
+        );
+        assert!(
+            !heads.iter().any(|head| head.contains("s1/../x")),
+            "{heads:?}"
+        );
+        drop(heads);
+        server.renew();
+        let error = server
+            .start_request(Path::new(&fixture_path("/work/bare")), "add a button")
+            .unwrap_err();
+        assert!(error.contains("Install the ADLC plugin"), "{error}");
     }
 
     #[test]

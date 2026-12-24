@@ -85,6 +85,7 @@ fn the_open_step_fills_with_its_active_time_and_never_closes_itself() {
         step_owner_wait: owner_wait,
         waiting_since,
         finished: None,
+        stopped: None,
     };
     // (state, step_since, last_event, owner wait, waiting since, now, typical, part)
     for (state, since, last, wait, waiting, now, typical, part) in [

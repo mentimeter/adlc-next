@@ -1,8 +1,10 @@
 //! Live dashboard state. Input and refresh are independent of terminal I/O.
-use super::{Dashboard, Group, Row, State, keys::Key, order, render, width};
+use super::{
+    Dashboard, Group, Row, State, chat, chat::Chat, export, keys::Key, order, render, width,
+};
 use crate::state::RunStatus;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub enum Action {
@@ -11,6 +13,29 @@ pub enum Action {
     Open(Box<Row>),
     /// Stop these runs, in order. The owner confirmed them in one answer.
     Stop(Vec<Row>),
+    /// Hand the terminal to `adlc-next resume` for this stopped run.
+    Resume(Box<Row>),
+    /// Archive these finished runs, in order.
+    Delete(Vec<Row>),
+    /// Send `text` to the OpenCode session of each run. `skipped` names the runs left out.
+    Message {
+        rows: Vec<Row>,
+        text: String,
+        skipped: Vec<String>,
+    },
+    /// Start a new OpenCode session in the main checkout of the repository at `common_dir`
+    /// and run `/adlc-next <text>` in it. `key` names the placeholder row.
+    NewRequest {
+        key: u64,
+        common_dir: PathBuf,
+        text: String,
+    },
+    /// Write each run's export to its path. `skipped` names the runs left out.
+    Export {
+        files: Vec<(Row, PathBuf)>,
+        overwrite: bool,
+        skipped: Vec<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -22,10 +47,35 @@ enum Mode {
         rows: Vec<Row>,
         retry: bool,
     },
-    /// The second Enter on a row asks before it opens the session.
+    /// `o` and the second Enter on a row ask before they open the session.
     ConfirmOpen {
         row: Box<Row>,
-        retry: bool,
+    },
+    /// The full last agent message of a run, from line `scroll`.
+    Read {
+        row: Box<Row>,
+        scroll: usize,
+    },
+    /// The owner types a message for the OpenCode sessions of `rows`.
+    Message {
+        rows: Vec<Row>,
+        skipped: Vec<String>,
+    },
+    /// The owner types where the export goes: a file for one run, a folder for many.
+    Export {
+        rows: Vec<Row>,
+        skipped: Vec<String>,
+    },
+    /// The owner types a new request for the repository at `common_dir`.
+    NewRequest {
+        repo: String,
+        common_dir: PathBuf,
+    },
+    /// The typed export file exists. `typed` is the text to return to.
+    ConfirmOverwrite {
+        row: Box<Row>,
+        path: PathBuf,
+        typed: String,
     },
 }
 
@@ -38,74 +88,156 @@ fn stop_answer(text: &str) -> Option<bool> {
     }
 }
 
+type Id = (PathBuf, String);
+
+/// How long a sent request waits for ADLC to save its run before its row says no run started.
+pub const REQUEST_WAIT: u64 = 2 * 60 * 1000;
+/// How long the row of a request that started no run stays.
+const FAILED_REQUEST_KEPT: u64 = 10 * 60 * 1000;
+/// The prefix that the live view adds to a new request.
+pub const REQUEST_COMMAND: &str = "/adlc-next ";
+
+/// A request that the live view sent, until ADLC saves its run.
+#[derive(Debug, Clone)]
+struct Pending {
+    key: u64,
+    repo: String,
+    common_dir: PathBuf,
+    text: String,
+    /// When the owner sent it, in Unix milliseconds.
+    at: u64,
+    /// The new session and the folder it runs in, once the server made it.
+    session: Option<(String, PathBuf)>,
+}
+
 pub struct View {
     pub dashboard: Dashboard,
+    /// Whether older finished, stopped and abandoned runs show.
     pub all: bool,
-    waiting_only: bool,
     query: String,
     input: String,
     number: String,
-    numbered_rows: Vec<(usize, (PathBuf, String))>,
-    selected: Option<(PathBuf, String)>,
-    /// Rows that show their full request and folder below their line.
-    expanded: BTreeSet<(PathBuf, String)>,
-    /// Rows the owner marked for one action on many runs.
-    marked: BTreeSet<(PathBuf, String)>,
-    /// Finished runs the owner removed from the view. They return when the view restarts.
-    hidden: BTreeSet<(PathBuf, String)>,
+    numbered_rows: Vec<(usize, Id)>,
+    /// The current row: the row that the cursor is on.
+    current: Option<Id>,
+    /// Rows that show their sections below their line.
+    expanded: BTreeSet<Id>,
+    /// Expanded rows, the most recently expanded first. The first rows load their chat.
+    expand_order: Vec<Id>,
+    /// Expanded rows whose Chat section shows its last [`chat::MOST`] messages.
+    chat_open: BTreeSet<Id>,
+    /// Rows the owner selected with Space for one action on many runs.
+    selected: BTreeSet<Id>,
     /// OpenCode session names by session id, for the Session column.
     titles: BTreeMap<String, String>,
+    /// The last messages of each run's session.
+    chats: BTreeMap<Id, Chat>,
+    /// The folder of the last export in this view.
+    export_folder: Option<PathBuf>,
+    home: Option<PathBuf>,
+    /// The time stamp of export names; `None` takes the local time.
+    stamp: Option<String>,
+    /// The text lines that the read view shows on one screen.
+    read_page: usize,
+    /// Requests sent from the view that ADLC has not saved yet.
+    pending: Vec<Pending>,
+    next_pending: u64,
     mode: Mode,
     pub message: String,
 }
 
-/// The runs one press of `x` acts on.
-#[derive(Default)]
-struct XTargets {
-    /// Open runs. The owner confirms before they stop.
-    stop: Vec<Row>,
-    /// Finished runs. They leave the view at once.
-    remove: Vec<(PathBuf, String)>,
-}
-
-impl XTargets {
-    fn add(&mut self, row: &Row) {
-        if row.status == RunStatus::Open {
-            self.stop.push(row.clone());
-        } else {
-            self.remove.push(identity(row));
-        }
-    }
-}
-
-fn identity(row: &Row) -> (PathBuf, String) {
+fn identity(row: &Row) -> Id {
     (row.common_dir.clone(), row.run.clone())
+}
+
+/// `#1, #2, #4`.
+fn numbers(rows: &[Row]) -> String {
+    rows.iter()
+        .map(|row| format!("#{}", row.n))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether the dashboard can stop `row`: it is open and has saved state.
+fn can_stop(row: &Row) -> bool {
+    row.status == RunStatus::Open && row.state != State::Starting
+}
+
+/// Whether `m` can send to `row`: an open OpenCode run that does not wait for the owner,
+/// with a known session.
+fn message_skip(row: &Row) -> Option<String> {
+    let n = row.n;
+    if row.harness == Some(crate::claude_code::HARNESS) {
+        Some(format!("#{n} runs in Claude Code"))
+    } else if row.status != RunStatus::Open || row.state == State::Starting {
+        Some(format!("#{n} is not open"))
+    } else if row.state == State::Waiting {
+        Some(format!("#{n} waits for your answer, so open it with o"))
+    } else if row.session.gone == Some(true) || !super::opencode::plain_id(&row.session.open) {
+        Some(format!("#{n} has no session to reach"))
+    } else {
+        None
+    }
 }
 
 impl View {
     pub fn new(dashboard: Dashboard, all: bool) -> Self {
-        let selected = dashboard.runs.first().map(identity);
+        let current = dashboard.runs.first().map(identity);
         Self {
             dashboard,
             all,
-            waiting_only: false,
             query: String::new(),
             input: String::new(),
             number: String::new(),
             numbered_rows: Vec::new(),
-            selected,
+            current,
             expanded: BTreeSet::new(),
-            marked: BTreeSet::new(),
-            hidden: BTreeSet::new(),
+            expand_order: Vec::new(),
+            chat_open: BTreeSet::new(),
+            selected: BTreeSet::new(),
             titles: BTreeMap::new(),
+            chats: BTreeMap::new(),
+            export_folder: None,
+            home: export::home(),
+            stamp: None,
+            read_page: 10,
+            pending: Vec::new(),
+            next_pending: 1,
             mode: Mode::Normal,
             message: String::new(),
         }
     }
 
+    /// Use `home` for `~` in export paths, and `stamp` in export names. For tests.
+    pub fn set_export_base(&mut self, home: Option<PathBuf>, stamp: Option<String>) {
+        self.home = home;
+        self.stamp = stamp;
+    }
+
     /// Replace the known session names, keyed by `session.open`.
     pub fn set_titles(&mut self, titles: BTreeMap<String, String>) {
         self.titles = titles;
+    }
+
+    /// Keep the last messages of `row`'s session.
+    pub fn set_chat(&mut self, row: &Row, chat: Chat) {
+        self.chats.insert(identity(row), chat);
+    }
+
+    pub fn chat(&self, row: &Row) -> Option<&Chat> {
+        self.chats.get(&identity(row))
+    }
+
+    /// The expanded visible rows that load their chat: at most [`chat::MOST_ROWS`], the most
+    /// recently expanded first.
+    pub fn chat_rows(&self) -> Vec<Row> {
+        let visible = self.visible();
+        self.expand_order
+            .iter()
+            .filter_map(|id| visible.iter().find(|row| identity(row) == *id))
+            .take(chat::MOST_ROWS)
+            .map(|row| (*row).clone())
+            .collect()
     }
 
     /// The session name of `row`, when the OpenCode server or the Claude Code transcript gave one.
@@ -120,71 +252,35 @@ impl View {
         self.expanded.contains(&identity(row))
     }
 
-    pub fn is_marked(&self, row: &Row) -> bool {
-        self.marked.contains(&identity(row))
+    pub fn is_selected(&self, row: &Row) -> bool {
+        self.selected.contains(&identity(row))
     }
 
-    /// What `x` does: the open runs it asks about, and the finished runs it removes from the
-    /// view. These are the visible marked runs, or else the selected run.
-    fn x_targets(&self) -> Result<XTargets, String> {
-        let mut targets = XTargets::default();
-        if self.marked.is_empty() {
-            let Some(row) = self.selected() else {
-                return Ok(targets);
-            };
-            if row.state == State::Starting {
-                return Err(format!(
-                    "Run #{} is still starting and has no saved state, so there is nothing to stop yet. Wait until it shows another state.",
-                    row.n
-                ));
-            }
-            targets.add(row);
-            return Ok(targets);
-        }
-        for row in self.visible() {
-            if self.is_marked(row) && row.state != State::Starting {
-                targets.add(row);
-            }
-        }
-        if targets.stop.is_empty() && targets.remove.is_empty() {
-            Err("No visible marked run can be stopped or removed. Clear the filter or mark another run.".into())
+    /// Whether the view asks a question or takes typed text.
+    pub fn is_asking(&self) -> bool {
+        !matches!(self.mode, Mode::Normal | Mode::Read { .. })
+    }
+
+    /// Why an action has no run to act on: no current row, or every selected run is hidden.
+    fn no_target(&self, verb: &str, key: char) -> String {
+        if self.selected.is_empty() {
+            format!("No run to {verb}. Move to a row and press {key}.")
         } else {
-            Ok(targets)
+            "No selected run is visible. Change the filter with /, or select a visible run.".into()
         }
     }
 
-    /// The key hint for `x`: it stops open runs and removes finished ones.
-    fn x_label(&self) -> &'static str {
-        match self.x_targets() {
-            Ok(targets) if targets.stop.is_empty() && !targets.remove.is_empty() => "x remove",
-            Ok(targets) if !targets.stop.is_empty() && !targets.remove.is_empty() => {
-                "x stop/remove"
-            }
-            _ => "x stop",
+    /// The runs that an action acts on: the visible selected runs, or else the current run.
+    fn targets(&self) -> Vec<Row> {
+        if self.selected.is_empty() {
+            self.current().into_iter().cloned().collect()
+        } else {
+            self.visible()
+                .into_iter()
+                .filter(|row| self.is_selected(row))
+                .cloned()
+                .collect()
         }
-    }
-
-    /// Take finished runs out of the view, and select the run next to the selected one.
-    fn remove_from_view(&mut self, ids: Vec<(PathBuf, String)>) {
-        let before: Vec<_> = self.visible().into_iter().map(identity).collect();
-        let at = before
-            .iter()
-            .position(|id| Some(id) == self.selected.as_ref());
-        for id in &ids {
-            self.marked.remove(id);
-        }
-        self.hidden.extend(ids);
-        if let Some(at) = at
-            && self.hidden.contains(&before[at])
-        {
-            let free = |id: &&(PathBuf, String)| !self.hidden.contains(*id);
-            self.selected = before[at + 1..]
-                .iter()
-                .find(free)
-                .or_else(|| before[..at].iter().rev().find(free))
-                .cloned();
-        }
-        self.ensure_selection();
     }
 
     pub fn refresh(&mut self, mut dashboard: Dashboard) {
@@ -206,11 +302,14 @@ impl View {
                 .push(super::heavy_load_warning(dashboard.load));
         }
         self.dashboard = dashboard;
+        self.place_pending();
         let present: BTreeSet<_> = self.dashboard.runs.iter().map(identity).collect();
         self.expanded.retain(|id| present.contains(id));
-        self.marked.retain(|id| present.contains(id));
-        self.hidden.retain(|id| present.contains(id));
-        self.ensure_selection();
+        self.expand_order.retain(|id| present.contains(id));
+        self.chat_open.retain(|id| present.contains(id));
+        self.selected.retain(|id| present.contains(id));
+        self.chats.retain(|id, _| present.contains(id));
+        self.ensure_current();
         if let Mode::ConfirmStop { rows, .. } = &mut self.mode {
             // Ask about the runs as they are now. Drop the runs that can no longer be stopped.
             let asked = rows.len();
@@ -230,10 +329,57 @@ impl View {
                 self.message = if asked == 1 {
                     "The run is no longer open, so nothing was stopped.".into()
                 } else {
-                    "The marked runs are no longer open, so nothing was stopped.".into()
+                    "The selected runs are no longer open, so nothing was stopped.".into()
                 };
             }
         }
+    }
+
+    /// Record the result of sending request `key`: the new session and its folder, or why it
+    /// failed. A failed request leaves no row.
+    pub fn request_sent(&mut self, key: u64, result: Result<(String, PathBuf), String>) {
+        match result {
+            Ok(session) => {
+                if let Some(pending) = self.pending.iter_mut().find(|p| p.key == key) {
+                    pending.session = Some(session);
+                }
+                self.message = "Sent the request. It shows as a run once ADLC starts it.".into();
+            }
+            Err(error) => {
+                self.pending.retain(|p| p.key != key);
+                self.message = format!(
+                    "Did not start the request: {}.",
+                    error.trim_end_matches('.')
+                );
+            }
+        }
+        self.place_pending();
+    }
+
+    /// Put a row for each request that ADLC has not saved yet among the runs. A request
+    /// leaves when a run's session is its session, or a while after it started no run.
+    fn place_pending(&mut self) {
+        let now = self.dashboard.now;
+        let runs = &self.dashboard.runs;
+        self.pending.retain(|pending| {
+            let saved = pending.session.as_ref().is_some_and(|(id, _)| {
+                runs.iter().any(|row| {
+                    row.placeholder.is_none()
+                        && (row.session.open == *id
+                            || row.session.holder == *id
+                            || row.session.watch.contains(id))
+                })
+            });
+            !saved && now.saturating_sub(pending.at) < REQUEST_WAIT + FAILED_REQUEST_KEPT
+        });
+        let previous: Vec<_> = self.dashboard.runs.iter().map(Row::key).collect();
+        let mut runs: Vec<Row> = std::mem::take(&mut self.dashboard.runs)
+            .into_iter()
+            .filter(|row| row.placeholder.is_none())
+            .collect();
+        runs.extend(self.pending.iter().map(|pending| pending_row(pending, now)));
+        self.dashboard.runs = order(&previous, runs);
+        self.ensure_current();
     }
 
     pub fn visible(&self) -> Vec<&Row> {
@@ -242,35 +388,34 @@ impl View {
             .runs
             .iter()
             .filter(|row| {
-                !self.hidden.contains(&identity(row))
-                    && (!self.waiting_only || row.state == State::Waiting)
-                    && (query.is_empty()
-                        || row.repo.to_lowercase().contains(&query)
-                        || row
-                            .branch
-                            .as_deref()
-                            .unwrap_or("")
-                            .to_lowercase()
-                            .contains(&query)
-                        || row.request.to_lowercase().contains(&query)
-                        || self
-                            .title(row)
-                            .is_some_and(|title| title.to_lowercase().contains(&query)))
+                query.is_empty()
+                    || row.repo.to_lowercase().contains(&query)
+                    || row
+                        .branch
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&query)
+                    || row.request.to_lowercase().contains(&query)
+                    || self
+                        .title(row)
+                        .is_some_and(|title| title.to_lowercase().contains(&query))
             })
             .collect()
     }
 
-    fn ensure_selection(&mut self) {
+    fn ensure_current(&mut self) {
         let rows = self.visible();
-        if !rows.iter().any(|row| Some(identity(row)) == self.selected) {
-            self.selected = rows.first().map(|row| identity(row));
+        if !rows.iter().any(|row| Some(identity(row)) == self.current) {
+            self.current = rows.first().map(|row| identity(row));
         }
     }
 
-    pub fn selected(&self) -> Option<&Row> {
+    /// The row that the cursor is on.
+    pub fn current(&self) -> Option<&Row> {
         self.visible()
             .into_iter()
-            .find(|row| Some(identity(row)) == self.selected)
+            .find(|row| Some(identity(row)) == self.current)
     }
 
     fn clear_number(&mut self) {
@@ -279,34 +424,53 @@ impl View {
     }
 
     fn filtered(&self) -> bool {
-        self.waiting_only || !self.query.is_empty()
+        !self.query.is_empty()
     }
 
-    /// Move the selection one visible row down or up.
-    fn step_selection(&mut self, down: bool) {
+    /// Move the cursor one visible row down or up.
+    fn step_current(&mut self, down: bool) {
         let rows = self.visible();
         if !rows.is_empty() {
             let index = rows
                 .iter()
-                .position(|row| Some(identity(row)) == self.selected)
+                .position(|row| Some(identity(row)) == self.current)
                 .unwrap_or(0);
             let next = if down {
                 (index + 1).min(rows.len() - 1)
             } else {
                 index.saturating_sub(1)
             };
-            self.selected = Some(identity(rows[next]));
+            self.current = Some(identity(rows[next]));
         }
         self.clear_number();
     }
 
-    /// Expand or collapse the selected row. `None` toggles it.
-    fn expand_selected(&mut self, expand: Option<bool>) {
-        if let Some(id) = self.selected.clone() {
-            if expand.unwrap_or_else(|| !self.expanded.contains(&id)) {
-                self.expanded.insert(id);
-            } else {
-                self.expanded.remove(&id);
+    fn expand(&mut self, id: Id) {
+        self.expand_order.retain(|other| *other != id);
+        self.expand_order.insert(0, id.clone());
+        self.expanded.insert(id);
+    }
+
+    fn collapse(&mut self, id: &Id) {
+        self.expanded.remove(id);
+        self.expand_order.retain(|other| other != id);
+        self.chat_open.remove(id);
+    }
+
+    /// Right expands the current row, then opens its Chat section. Left closes the Chat
+    /// section, then collapses the row. `None` expands or collapses the row.
+    fn expand_current(&mut self, right: Option<bool>) {
+        if let Some(id) = self.current.clone() {
+            let expanded = self.expanded.contains(&id);
+            match right {
+                Some(true) if expanded => {
+                    self.chat_open.insert(id);
+                }
+                Some(true) => self.expand(id),
+                Some(false) if self.chat_open.remove(&id) => {}
+                Some(false) => self.collapse(&id),
+                None if expanded => self.collapse(&id),
+                None => self.expand(id),
             }
         }
         self.clear_number();
@@ -317,10 +481,123 @@ impl View {
             Key::Backspace => {
                 self.input.pop();
             }
-            Key::Char(ch) if !ch.is_control() && self.input.len() < 1024 => {
+            Key::Char(ch) if !ch.is_control() && self.input.len() < 4096 => {
                 self.input.push(*ch);
             }
             _ => {}
+        }
+    }
+
+    /// The current row's last agent message, for the read view.
+    fn read_text(&self, row: &Row) -> Option<String> {
+        self.chat(row)?.last_agent().map(|m| m.text.clone())
+    }
+
+    /// Ask where the export of the target runs goes.
+    fn start_export(&mut self) {
+        let targets = self.targets();
+        let (rows, skipped): (Vec<Row>, Vec<Row>) =
+            targets.into_iter().partition(export::exportable);
+        let skipped: Vec<String> = skipped
+            .iter()
+            .map(|row| format!("#{} has no session", row.n))
+            .collect();
+        if rows.is_empty() {
+            self.message = match skipped.as_slice() {
+                [] => self.no_target("export", 's'),
+                _ => format!("Nothing to export: {}.", skipped.join(", ")),
+            };
+            return;
+        }
+        let folder = self
+            .export_folder
+            .clone()
+            .or_else(|| self.home.clone())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        self.input = if let [row] = rows.as_slice() {
+            let name = self.export_name(row);
+            export::shown_path(&export::free_path(&folder, &name), self.home.as_deref())
+        } else {
+            export::folder_text(&folder, self.home.as_deref())
+        };
+        self.mode = Mode::Export { rows, skipped };
+    }
+
+    fn export_name(&self, row: &Row) -> String {
+        let stamp = self.stamp.clone().unwrap_or_else(export::stamp_now);
+        export::file_name(self.title(row), &row.run, &stamp)
+    }
+
+    /// Check the typed export path. Return the action, or keep the prompt open with a reason.
+    fn submit_export(&mut self, rows: Vec<Row>, skipped: Vec<String>) -> Action {
+        let typed = self.input.clone();
+        let Some(path) = export::typed_path(&typed, self.home.as_deref()) else {
+            self.message = "Type a path.".into();
+            self.mode = Mode::Export { rows, skipped };
+            return Action::None;
+        };
+        let shown = |path: &Path| export::shown_path(path, self.home.as_deref());
+        if rows.len() > 1 {
+            if !path.is_dir() {
+                self.message = format!("{} is not a folder. Type another.", shown(&path));
+                self.mode = Mode::Export { rows, skipped };
+                return Action::None;
+            }
+            let mut files: Vec<(Row, PathBuf)> = Vec::new();
+            for row in rows {
+                let name = self.export_name(&row);
+                let mut target = export::free_path(&path, &name);
+                // Two runs with one name in one minute take the next free names.
+                while files.iter().any(|(_, other)| *other == target) {
+                    let stem = target
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    target = export::free_path(&path, &format!("{stem}-2.json"));
+                }
+                files.push((row, target));
+            }
+            self.export_folder = Some(path);
+            self.input.clear();
+            return Action::Export {
+                files,
+                overwrite: false,
+                skipped,
+            };
+        }
+        let row = rows.into_iter().next().expect("one run");
+        let path = if path.is_dir() {
+            export::free_path(&path, &self.export_name(&row))
+        } else {
+            path
+        };
+        let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        if !folder.is_dir() {
+            self.message = format!(
+                "The folder {} does not exist. Type another path.",
+                shown(&folder)
+            );
+            self.mode = Mode::Export {
+                rows: vec![row],
+                skipped,
+            };
+            return Action::None;
+        }
+        if std::fs::symlink_metadata(&path).is_ok() {
+            self.mode = Mode::ConfirmOverwrite {
+                row: Box::new(row),
+                path,
+                typed,
+            };
+            self.input.clear();
+            return Action::None;
+        }
+        self.export_folder = Some(folder);
+        self.input.clear();
+        Action::Export {
+            files: vec![(row, path)],
+            overwrite: false,
+            skipped,
         }
     }
 
@@ -335,16 +612,15 @@ impl View {
                     Key::Escape => {
                         self.input.clear();
                         self.query.clear();
-                        self.waiting_only = false;
                     }
                     Key::Enter => self.input.clear(),
                     // The arrow keys move and expand while the owner types. Letter keys stay text.
                     Key::Up | Key::Down => {
-                        self.step_selection(key == Key::Down);
+                        self.step_current(key == Key::Down);
                         self.mode = Mode::Search;
                     }
                     Key::Left | Key::Right => {
-                        self.expand_selected(Some(key == Key::Right));
+                        self.expand_current(Some(key == Key::Right));
                         self.mode = Mode::Search;
                     }
                     _ => {
@@ -353,7 +629,7 @@ impl View {
                         self.mode = Mode::Search;
                     }
                 }
-                self.ensure_selection();
+                self.ensure_current();
                 return Action::None;
             }
             Mode::ConfirmStop { rows, retry } => {
@@ -362,7 +638,7 @@ impl View {
                     Key::Escape => self.input.clear(),
                     Key::Enter => match stop_answer(&std::mem::take(&mut self.input)) {
                         Some(true) => {
-                            self.marked.clear();
+                            self.selected.clear();
                             return Action::Stop(rows);
                         }
                         Some(false) => {
@@ -383,20 +659,146 @@ impl View {
                 }
                 return Action::None;
             }
-            Mode::ConfirmOpen { row, retry } => {
+            Mode::ConfirmOpen { row } => {
                 self.message.clear();
                 match key {
-                    Key::Escape => self.input.clear(),
-                    Key::Enter => match stop_answer(&std::mem::take(&mut self.input)) {
-                        Some(true) => return Action::Open(row),
-                        Some(false) => self.message = format!("Did not open run #{}.", row.n),
-                        None => self.mode = Mode::ConfirmOpen { row, retry: true },
-                    },
+                    Key::Enter | Key::Char('y' | 'Y') => return Action::Open(row),
+                    Key::Escape | Key::Char('n' | 'N') => {
+                        self.message = format!("Did not open run #{}.", row.n);
+                    }
+                    _ => self.mode = Mode::ConfirmOpen { row },
+                }
+                return Action::None;
+            }
+            Mode::Read { row, scroll } => {
+                let page = self.read_page.max(1);
+                match key {
+                    Key::Escape | Key::Char('q') => {}
+                    Key::Up | Key::Char('k') => {
+                        self.mode = Mode::Read {
+                            row,
+                            scroll: scroll.saturating_sub(1),
+                        }
+                    }
+                    Key::Down | Key::Char('j') | Key::Enter => {
+                        self.mode = Mode::Read {
+                            row,
+                            scroll: scroll + 1,
+                        }
+                    }
+                    Key::Char(' ') => {
+                        self.mode = Mode::Read {
+                            row,
+                            scroll: scroll + page,
+                        }
+                    }
+                    Key::Char('b') => {
+                        self.mode = Mode::Read {
+                            row,
+                            scroll: scroll.saturating_sub(page),
+                        }
+                    }
+                    _ => self.mode = Mode::Read { row, scroll },
+                }
+                return Action::None;
+            }
+            Mode::Message { rows, skipped } => {
+                self.message.clear();
+                match key {
+                    Key::Escape => {
+                        self.input.clear();
+                        self.message = "Sent no message.".into();
+                    }
+                    Key::Enter => {
+                        let text = std::mem::take(&mut self.input).trim().to_owned();
+                        if text.is_empty() {
+                            self.message = "Type a message, or press Esc.".into();
+                            self.mode = Mode::Message { rows, skipped };
+                        } else {
+                            self.selected.clear();
+                            return Action::Message {
+                                rows,
+                                text,
+                                skipped,
+                            };
+                        }
+                    }
                     _ => {
                         self.edit_input(&key);
-                        self.mode = Mode::ConfirmOpen { row, retry };
+                        self.mode = Mode::Message { rows, skipped };
                     }
                 }
+                return Action::None;
+            }
+            Mode::Export { rows, skipped } => {
+                self.message.clear();
+                match key {
+                    Key::Escape => {
+                        self.input.clear();
+                        self.message = "Exported nothing.".into();
+                    }
+                    Key::Enter => return self.submit_export(rows, skipped),
+                    _ => {
+                        self.edit_input(&key);
+                        self.mode = Mode::Export { rows, skipped };
+                    }
+                }
+                return Action::None;
+            }
+            Mode::NewRequest { repo, common_dir } => {
+                self.message.clear();
+                match key {
+                    Key::Escape => {
+                        self.input.clear();
+                        self.message = "Started no request.".into();
+                    }
+                    Key::Enter => {
+                        let text = std::mem::take(&mut self.input).trim().to_owned();
+                        if text.is_empty() {
+                            self.message = "Type the request, or press Esc.".into();
+                            self.mode = Mode::NewRequest { repo, common_dir };
+                            return Action::None;
+                        }
+                        let key = self.next_pending;
+                        self.next_pending += 1;
+                        self.pending.push(Pending {
+                            key,
+                            repo,
+                            common_dir: common_dir.clone(),
+                            text: text.clone(),
+                            at: self.dashboard.now,
+                            session: None,
+                        });
+                        self.place_pending();
+                        return Action::NewRequest {
+                            key,
+                            common_dir,
+                            text,
+                        };
+                    }
+                    _ => {
+                        self.edit_input(&key);
+                        self.mode = Mode::NewRequest { repo, common_dir };
+                    }
+                }
+                return Action::None;
+            }
+            Mode::ConfirmOverwrite { row, path, typed } => {
+                self.message.clear();
+                if matches!(key, Key::Char('y' | 'Y')) {
+                    self.export_folder = path.parent().map(Path::to_path_buf);
+                    return Action::Export {
+                        files: vec![(*row, path)],
+                        overwrite: true,
+                        skipped: vec![],
+                    };
+                }
+                self.message = "Kept the file. Type another name.".into();
+                self.input = typed;
+                self.mode = Mode::Export {
+                    rows: vec![*row],
+                    skipped: vec![],
+                };
                 return Action::None;
             }
         }
@@ -404,13 +806,14 @@ impl View {
         match key {
             Key::Char('q') => return Action::Quit,
             Key::Down | Key::Char('j') | Key::Up | Key::Char('k') => {
-                self.step_selection(matches!(key, Key::Down | Key::Char('j')));
+                self.step_current(matches!(key, Key::Down | Key::Char('j')));
             }
             Key::Char(ch) if ch.is_ascii_digit() && self.number.len() < 20 => {
                 if self.number.is_empty() {
                     self.numbered_rows = self
                         .visible()
                         .iter()
+                        .filter(|row| row.placeholder.is_none())
                         .map(|row| (row.n, identity(row)))
                         .collect();
                 }
@@ -423,39 +826,48 @@ impl View {
                 }
             }
             Key::Right | Key::Left | Key::Char('e') => {
-                self.expand_selected(match key {
+                self.expand_current(match key {
                     Key::Right => Some(true),
                     Key::Left => Some(false),
                     _ => None,
                 });
             }
-            Key::Char('E') => {
+            Key::Char('a') => {
                 // Expand every visible row when any is collapsed, else collapse them all.
                 let ids: Vec<_> = self.visible().into_iter().map(identity).collect();
                 if ids.iter().all(|id| self.expanded.contains(id)) {
                     for id in &ids {
-                        self.expanded.remove(id);
+                        self.collapse(id);
                     }
                 } else {
-                    self.expanded.extend(ids);
+                    for id in ids.into_iter().rev() {
+                        if !self.expanded.contains(&id) {
+                            self.expand(id);
+                        }
+                    }
                 }
                 self.clear_number();
+            }
+            Key::Char('A') => {
+                self.all = !self.all;
+                self.clear_number();
+                self.ensure_current();
             }
             Key::Enter | Key::Char('o') => {
                 let number = std::mem::take(&mut self.number);
                 let numbered_rows = std::mem::take(&mut self.numbered_rows);
                 let row = if number.is_empty() {
-                    // Enter on a collapsed row expands it; `o` always opens.
+                    // Enter on a collapsed row expands it.
                     if key == Key::Enter
                         && let Some(id) = self
-                            .selected()
+                            .current()
                             .map(identity)
                             .filter(|id| !self.expanded.contains(id))
                     {
-                        self.expanded.insert(id);
+                        self.expand(id);
                         return Action::None;
                     }
-                    self.selected()
+                    self.current()
                 } else {
                     number
                         .parse::<usize>()
@@ -465,36 +877,82 @@ impl View {
                                 .iter()
                                 .find(|(row_number, _)| *row_number == n)
                         })
-                        .and_then(|(_, selected)| {
+                        .and_then(|(_, wanted)| {
                             self.visible()
                                 .into_iter()
-                                .find(|row| identity(row) == *selected)
+                                .find(|row| identity(row) == *wanted)
                         })
                 };
-                if let Some(row) = row {
-                    let row = Box::new(row.clone());
-                    // Enter asks first, so a double press does not open a session by chance.
-                    // `o` opens at once.
-                    if key == Key::Enter {
-                        self.mode = Mode::ConfirmOpen { row, retry: false };
-                        self.input.clear();
-                        return Action::None;
+                match row {
+                    Some(row) if row.open.is_none() => {
+                        self.message =
+                            format!("Run #{} has no session that this computer can open.", row.n);
                     }
-                    return Action::Open(row);
+                    // Ask first, so a double press does not open a session by chance.
+                    Some(row) => {
+                        self.mode = Mode::ConfirmOpen {
+                            row: Box::new(row.clone()),
+                        };
+                    }
+                    None => self.message = "No matching row. Move to a row and press o.".into(),
                 }
-                self.message = "No matching row. Select a row and press o.".into();
             }
-            Key::Char('w') => {
-                self.waiting_only = !self.waiting_only;
+            Key::Char('v') => match self.current().cloned() {
+                Some(row) if self.read_text(&row).is_some() => {
+                    self.mode = Mode::Read {
+                        row: Box::new(row),
+                        scroll: 0,
+                    };
+                }
+                Some(row) => {
+                    self.message = format!(
+                        "No agent message of run #{} is loaded. Expand the row and wait for its chat.",
+                        row.n
+                    );
+                }
+                None => {}
+            },
+            Key::Char('s') => {
+                self.start_export();
                 self.clear_number();
-                self.ensure_selection();
             }
-            Key::Char('a') => {
-                self.all = true;
-                self.waiting_only = false;
-                self.query.clear();
+            Key::Char('m') => {
+                let (rows, skipped): (Vec<Row>, Vec<String>) = self.targets().into_iter().fold(
+                    (vec![], vec![]),
+                    |(mut rows, mut skipped), row| {
+                        match message_skip(&row) {
+                            Some(reason) => skipped.push(reason),
+                            None => rows.push(row),
+                        }
+                        (rows, skipped)
+                    },
+                );
+                if rows.is_empty() {
+                    self.message = match skipped.as_slice() {
+                        [] => self.no_target("message", 'm'),
+                        _ => format!("No message to send: {}.", skipped.join(", ")),
+                    };
+                } else {
+                    self.input.clear();
+                    self.mode = Mode::Message { rows, skipped };
+                }
                 self.clear_number();
-                self.ensure_selection();
+            }
+            Key::Char('n') => {
+                match self.current() {
+                    Some(row) => {
+                        self.mode = Mode::NewRequest {
+                            repo: row.repo.clone(),
+                            common_dir: row.common_dir.clone(),
+                        };
+                        self.input.clear();
+                    }
+                    None => {
+                        self.message =
+                            "Move to a run first: the new request runs in its repository.".into();
+                    }
+                }
+                self.clear_number();
             }
             Key::Char('/') => {
                 self.mode = Mode::Search;
@@ -502,51 +960,124 @@ impl View {
                 self.clear_number();
             }
             Key::Char(' ') => {
-                if let Some(id) = self.selected.clone() {
-                    if !self.marked.remove(&id) {
-                        self.marked.insert(id);
+                if let Some(id) = self.current.clone() {
+                    if !self.selected.remove(&id) {
+                        self.selected.insert(id);
                     }
                     let rows = self.visible();
                     if let Some(index) = rows
                         .iter()
-                        .position(|row| Some(identity(row)) == self.selected)
+                        .position(|row| Some(identity(row)) == self.current)
                         && let Some(next) = rows.get(index + 1)
                     {
-                        self.selected = Some(identity(next));
+                        self.current = Some(identity(next));
                     }
                 }
                 self.clear_number();
             }
             Key::Char('x') => {
-                match self.x_targets() {
-                    Ok(XTargets { stop, remove }) => {
-                        let removed = remove.len();
-                        if removed > 0 {
-                            self.remove_from_view(remove);
-                            self.message = match removed {
-                                1 => "Removed 1 finished run from the view.".into(),
-                                n => format!("Removed {n} finished runs from the view."),
-                            };
-                        }
-                        if !stop.is_empty() {
-                            self.mode = Mode::ConfirmStop {
-                                rows: stop,
-                                retry: false,
-                            };
-                            self.input.clear();
-                        }
+                let targets = self.targets();
+                let stop: Vec<Row> = targets
+                    .iter()
+                    .filter(|row| can_stop(row))
+                    .cloned()
+                    .collect();
+                if stop.is_empty() {
+                    self.message = match targets.as_slice() {
+                        [] => self.no_target("stop", 'x'),
+                        [row] => match (row.state, row.status) {
+                            (State::Starting, _) => format!(
+                                "Run #{} is still starting and has no saved state, so there is nothing to stop yet. Wait until it shows another state.",
+                                row.n
+                            ),
+                            (_, RunStatus::Stopped) => {
+                                format!("Run #{} is already stopped. Resume it with r.", row.n)
+                            }
+                            _ => format!(
+                                "Run #{} is finished, so there is nothing to stop. Delete it with d.",
+                                row.n
+                            ),
+                        },
+                        _ => "No selected run is open, so there is nothing to stop.".into(),
+                    };
+                } else {
+                    self.mode = Mode::ConfirmStop {
+                        rows: stop,
+                        retry: false,
+                    };
+                    self.input.clear();
+                }
+                self.clear_number();
+            }
+            Key::Char('r') => {
+                let targets = self.targets();
+                let stopped: Vec<&Row> = targets
+                    .iter()
+                    .filter(|row| row.status == RunStatus::Stopped)
+                    .collect();
+                match (stopped.as_slice(), targets.as_slice()) {
+                    ([row], _) if row.folder.is_none() => {
+                        self.message = format!(
+                            "Run #{} has no checkout of its branch on this computer. Check out {} and run adlc-next resume there.",
+                            row.n,
+                            row.branch.as_deref().unwrap_or("its branch")
+                        );
                     }
-                    Err(message) => self.message = message,
+                    ([row], _) => return Action::Resume(Box::new((*row).clone())),
+                    ([], [row]) if row.status == RunStatus::Open => {
+                        self.message =
+                            format!("Run #{} is open, so there is nothing to resume.", row.n);
+                    }
+                    ([], [row]) => {
+                        self.message =
+                            format!("Run #{} is finished, so there is nothing to resume.", row.n);
+                    }
+                    ([], _) => {
+                        self.message =
+                            "No selected run is stopped, so there is nothing to resume.".into();
+                    }
+                    _ => {
+                        self.message =
+                            "Resume one run at a time: move to it, clear the selection with Esc, and press r.".into();
+                    }
+                }
+                self.clear_number();
+            }
+            Key::Char('d') => {
+                let targets = self.targets();
+                let delete: Vec<Row> = targets
+                    .iter()
+                    .filter(|row| row.status == RunStatus::Finished)
+                    .cloned()
+                    .collect();
+                if delete.is_empty() {
+                    self.message = match targets.as_slice() {
+                        [] => self.no_target("delete", 'd'),
+                        [row] if row.status == RunStatus::Stopped => format!(
+                            "Run #{} is stopped. Resume it with r; d deletes only finished runs.",
+                            row.n
+                        ),
+                        [row] => format!(
+                            "Run #{} is open. Stop it with x; d deletes only finished runs.",
+                            row.n
+                        ),
+                        _ => "No selected run is finished, so there is nothing to delete.".into(),
+                    };
+                } else {
+                    for row in &delete {
+                        self.selected.remove(&identity(row));
+                    }
+                    self.clear_number();
+                    return Action::Delete(delete);
                 }
                 self.clear_number();
             }
             Key::Escape => {
-                if self.number.is_empty() && !self.marked.is_empty() {
-                    self.marked.clear();
+                if self.number.is_empty() && !self.selected.is_empty() {
+                    self.selected.clear();
                 } else if self.number.is_empty() {
-                    self.waiting_only = false;
                     self.query.clear();
-                    self.ensure_selection();
+                    self.ensure_current();
                 }
                 self.clear_number();
             }
@@ -571,15 +1102,19 @@ impl View {
             .iter()
             .filter(|group| rows.iter().any(|row| row.group == group.id))
             .count();
-        // Each group takes a blank line, its title and a column header.
-        let budget = height.saturating_sub(3 * groups + 2 + reserve).max(minimum);
+        // Each group takes a blank line, its title and a column header. The controls take a
+        // blank line and one key line, or three key lines on a tall screen.
+        let controls = if height >= KEY_ROWS_FROM { 4 } else { 2 };
+        let budget = height
+            .saturating_sub(3 * groups + controls + reserve)
+            .max(minimum);
         let waiting = rows
             .iter()
             .take_while(|r| r.state == State::Waiting)
             .count();
         let selected = rows
             .iter()
-            .position(|r| Some(identity(r)) == self.selected)
+            .position(|r| Some(identity(r)) == self.current)
             .unwrap_or(0);
         if rows.len() <= budget {
             return rows.into_iter().cloned().collect();
@@ -631,7 +1166,12 @@ impl View {
         style: render::Style,
         try_heading: bool,
     ) -> String {
+        if let Mode::Read { row, scroll } = &self.mode {
+            let (row, scroll) = (row.clone(), *scroll);
+            return self.draw_read(&row, scroll, cols, height, style);
+        }
         let visible_count = self.visible().len();
+        let chat_rows: BTreeSet<Id> = self.chat_rows().iter().map(identity).collect();
         let without_heading = self.viewport(height);
         let try_heading = try_heading && cols >= 4 && height >= 7;
         let rows = if try_heading {
@@ -666,23 +1206,26 @@ impl View {
                 },
             })
             .collect();
+        let ellipsis = if style.emoji { '…' } else { '~' };
+        // A reason from the last key comes before the question that stays open.
+        let reason = if self.message.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", self.message)
+        };
         let prompt = match &self.mode {
             Mode::Search => format!("Search: {}", self.input),
-            Mode::ConfirmOpen { row, retry } => {
-                let again = if *retry {
-                    "Type y or n, then press Enter. "
-                } else {
-                    ""
-                };
-                let head = format!("{again}Open #{} ", row.n);
+            Mode::Read { .. } => String::new(),
+            Mode::ConfirmOpen { row } => {
+                let head = format!("Open #{} ", row.n);
                 let target = width::clean(&format!(
                     "in {} on {}",
                     row.repo,
                     row.branch.as_deref().unwrap_or("(detached)")
                 ));
-                let tail = format!("? y/n: {}", width::clean(&self.input));
+                let tail = "? [Y/n]";
                 let room =
-                    cols.saturating_sub(width::display_width(&head) + width::display_width(&tail));
+                    cols.saturating_sub(width::display_width(&head) + width::display_width(tail));
                 format!("{head}{}{tail}", width::cut_middle(&target, room))
             }
             Mode::ConfirmStop { rows, retry } => {
@@ -702,14 +1245,8 @@ impl View {
                         ),
                     ),
                     _ => (
-                        format!("{again}Stop {} marked runs ", rows.len()),
-                        format!(
-                            "({})",
-                            rows.iter()
-                                .map(|row| format!("#{}", row.n))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
+                        format!("{again}Stop {} selected runs ", rows.len()),
+                        format!("({})", numbers(rows)),
                     ),
                 };
                 let tail = format!("? y/n: {}", width::clean(&self.input));
@@ -718,6 +1255,38 @@ impl View {
                     cols.saturating_sub(width::display_width(&head) + width::display_width(&tail));
                 format!("{head}{}{tail}", width::cut_middle(&target, room))
             }
+            Mode::Message { rows, .. } => {
+                let mark = if style.emoji { "💬 " } else { "" };
+                let head = match rows.as_slice() {
+                    [row] => format!("{reason}{mark}Message run #{}: ", row.n),
+                    _ => format!(
+                        "{reason}{mark}Message {} runs ({}): ",
+                        rows.len(),
+                        numbers(rows)
+                    ),
+                };
+                format!("{head}{}", width::clean(&self.input))
+            }
+            Mode::Export { rows, .. } => {
+                let mark = if style.emoji { "📤 " } else { "" };
+                let head = match rows.as_slice() {
+                    [row] => format!("{reason}{mark}Export run #{} to: ", row.n),
+                    _ => format!("{reason}{mark}Export {} runs to folder: ", rows.len()),
+                };
+                format!("{head}{}", width::clean(&self.input))
+            }
+            Mode::NewRequest { repo, .. } => {
+                let mark = if style.emoji { "🆕 " } else { "" };
+                format!(
+                    "{reason}{mark}New request in {}: {REQUEST_COMMAND}{}",
+                    width::clean(repo),
+                    width::clean(&self.input)
+                )
+            }
+            Mode::ConfirmOverwrite { path, .. } => format!(
+                "File exists. Overwrite {}? [y/N]",
+                width::clean(&export::shown_path(path, self.home.as_deref()))
+            ),
             Mode::Normal if !self.number.is_empty() => format!("Open row: {}", self.number),
             Mode::Normal if !self.message.is_empty() => self.message.clone(),
             Mode::Normal if !self.dashboard.warnings.is_empty() => {
@@ -729,27 +1298,20 @@ impl View {
                     format!("Warning: {} {}", warning.message, warning.next)
                 }
             }
-            Mode::Normal => {
-                let mut filters = vec![];
-                if self.waiting_only {
-                    filters.push("waiting".to_owned());
-                }
-                if !self.query.is_empty() {
-                    filters.push(format!("\"{}\"", self.query));
-                }
-                if filters.is_empty() {
-                    String::new()
-                } else {
-                    format!("Filter: {}", filters.join(", "))
-                }
-            }
+            Mode::Normal if !self.query.is_empty() => format!("Filter: \"{}\"", self.query),
+            Mode::Normal => String::new(),
         };
-        let asking = !matches!(self.mode, Mode::Normal);
+        let asking = self.is_asking();
+        // The key lines: the count, then the View keys, then the ADLC keys. A short screen
+        // puts them on one line.
+        let key_lines = if height >= KEY_ROWS_FROM { 3 } else { 1 };
         // A blank line always comes before the keys. A shown prompt gets a blank
         // line above it too, when the screen has room.
-        let spaced = !prompt.is_empty() && height >= 5;
+        let spaced = !prompt.is_empty() && height >= 5 + key_lines - 1;
         let controls = if spaced {
-            4
+            3 + key_lines
+        } else if height >= 2 + key_lines {
+            1 + key_lines
         } else if height >= 3 {
             2
         } else if asking {
@@ -757,18 +1319,24 @@ impl View {
         } else {
             height.saturating_sub(1)
         };
+        // Three key lines need a blank line above them.
+        let key_lines = if controls > 3 { key_lines } else { 1 };
         // An expanded row keeps its line, group title and column header on screen.
         let extra = render::Extra {
             expanded: &self.expanded,
-            marked: &self.marked,
+            marked: &self.selected,
             titles: &self.titles,
             max_lines: height.saturating_sub(controls + 3).max(1),
+            chats: &self.chats,
+            chat_open: &self.chat_open,
+            chat_rows: &chat_rows,
+            now: self.dashboard.now,
         };
         let old_rows = std::mem::replace(&mut self.dashboard.runs, rows);
         let old_groups = std::mem::replace(&mut self.dashboard.groups, groups);
         let warnings = std::mem::take(&mut self.dashboard.warnings);
         let selected = self
-            .selected
+            .current
             .as_ref()
             .map(|(path, run)| (path.as_path(), run.as_str()));
         let table = render::table_selected(&self.dashboard, cols, style, selected, None, &extra);
@@ -897,12 +1465,12 @@ impl View {
                     }
                 }
             }
-        } else if self.selected().is_some() {
+        } else if self.current().is_some() {
             lines.clear();
         }
         if lines.is_empty()
             && budget > 0
-            && let Some(row) = self.selected()
+            && let Some(row) = self.current()
         {
             // A row wider than the whole viewport cannot be shown in full. Do
             // not present a clipped branch as a usable branch name.
@@ -983,14 +1551,18 @@ impl View {
             let old_groups = std::mem::replace(&mut self.dashboard.groups, candidate_groups);
             let warnings = std::mem::take(&mut self.dashboard.warnings);
             let selected = self
-                .selected
+                .current
                 .as_ref()
                 .map(|(path, run)| (path.as_path(), run.as_str()));
             let extra = render::Extra {
                 expanded: &self.expanded,
-                marked: &self.marked,
+                marked: &self.selected,
                 titles: &self.titles,
                 max_lines: height.saturating_sub(controls + 3).max(1),
+                chats: &self.chats,
+                chat_open: &self.chat_open,
+                chat_rows: &chat_rows,
+                now: self.dashboard.now,
             };
             let adjusted = render::table_selected(
                 &self.dashboard,
@@ -1031,42 +1603,365 @@ impl View {
                 },
             );
         }
-        let ellipsis = if style.emoji { '…' } else { '~' };
         if spaced {
             lines.push(String::new());
         }
-        if controls >= 2 {
-            lines.push(width::cut_end_with(&width::clean(&prompt), cols, ellipsis));
+        if controls > key_lines {
+            let line = width::cut_end_with(&width::clean(&prompt), cols, ellipsis);
+            lines.push(self.dim_command(line, style));
         }
         if spaced {
             lines.push(String::new());
         }
-        if controls > 0 {
-            let footer = if controls == 1 && asking {
-                prompt
-            } else if self.filtered() || !self.marked.is_empty() {
-                let count = if self.filtered() {
-                    format!("{visible_count} of {} runs", self.dashboard.runs.len())
-                } else {
-                    format!("{visible_count} runs")
-                };
-                let marked = if self.marked.is_empty() {
-                    String::new()
-                } else {
-                    format!(", {} marked", self.marked.len())
-                };
-                format!(
-                    "{count}{marked} | o open | w wait | / find | Esc clear | a all | space mark | {} | q quit",
-                    self.x_label()
-                )
+        if controls == 1 && asking {
+            let line = width::cut_end_with(&width::clean(&prompt), cols, ellipsis);
+            lines.push(self.dim_command(line, style));
+        } else if controls > 0 {
+            let count = self.count_text(visible_count, style);
+            let (view, adlc) = self.key_items();
+            if key_lines == 3 {
+                lines.push(width::cut_end_with(&width::clean(&count), cols, ellipsis));
+                lines.push(key_row(Some("View"), &view, cols, style));
+                lines.push(key_row(Some("ADLC"), &adlc, cols, style));
             } else {
-                format!(
-                    "{visible_count} runs | o open | w wait | / find | a all | space mark | {} | q quit",
-                    self.x_label()
-                )
-            };
-            lines.push(width::cut_end_with(&width::clean(&footer), cols, ellipsis));
+                // One line: the count, the View keys, then the ADLC keys that apply.
+                let mut items = view;
+                items.extend(adlc.into_iter().filter(|item| item.on));
+                let row = key_row(
+                    None,
+                    &items,
+                    cols.saturating_sub(width::display_width(&count) + 3),
+                    style,
+                );
+                lines.push(if row.is_empty() {
+                    width::cut_end_with(&count, cols, ellipsis)
+                } else {
+                    format!("{count} | {row}")
+                });
+            }
         }
+        lines.join("\r\n")
+    }
+}
+
+/// The row of a request that ADLC has not saved yet.
+fn pending_row(pending: &Pending, now: u64) -> Row {
+    let failed = now.saturating_sub(pending.at) >= REQUEST_WAIT;
+    let (open_id, folder) = pending.session.clone().unzip();
+    let placeholder = match (&pending.session, failed) {
+        (_, true) => "no run started; o opens the session",
+        (None, false) => "sending…",
+        (Some(_), false) => "waiting for ADLC…",
+    };
+    Row {
+        eval: false,
+        n: 0,
+        group: if failed { "stalled-failed" } else { "active" },
+        state: if failed {
+            State::Failed
+        } else {
+            State::Starting
+        },
+        repo: pending.repo.clone(),
+        common_dir: pending.common_dir.clone(),
+        run: format!("request-{}", pending.key),
+        branch: None,
+        request: pending.text.clone(),
+        status: RunStatus::Open,
+        waiting_for: crate::state::WaitingFor::Agent,
+        steps: vec![],
+        step: None,
+        progress: super::Progress { done: 0, total: 0 },
+        times: super::Times {
+            started: pending.at,
+            last_event: pending.at,
+            step_since: 0,
+            step_owner_wait: 0,
+            waiting_since: None,
+            finished: None,
+            stopped: None,
+        },
+        questions: vec![],
+        away_answers: vec![],
+        plan_review: None,
+        running_check: None,
+        mutant_leftover: None,
+        handover: None,
+        harness: Some("opencode"),
+        session: super::Session {
+            open: open_id.clone().unwrap_or_default(),
+            holder: open_id.clone().unwrap_or_default(),
+            ..super::Session::default()
+        },
+        open: open_id.zip(folder.clone()).map(|(id, cwd)| super::Open {
+            command: vec!["opencode".into(), "--session".into(), id],
+            cwd,
+        }),
+        folder,
+        branch_url: None,
+        run_part: None,
+        placeholder: Some(placeholder.into()),
+    }
+}
+
+/// The least screen height that shows the count, the View keys and the ADLC keys on lines
+/// of their own. A shorter screen puts them on one line.
+pub const KEY_ROWS_FROM: usize = 12;
+
+/// One key of the key lines.
+#[derive(Debug, Clone)]
+pub struct KeyItem {
+    pub emoji: &'static str,
+    pub key: &'static str,
+    pub name: String,
+    /// Whether the key acts on the current or selected runs. A key that does not is dimmed.
+    pub on: bool,
+}
+
+fn key_item(emoji: &'static str, key: &'static str, name: &str, on: bool) -> KeyItem {
+    KeyItem {
+        emoji,
+        key,
+        name: name.into(),
+        on,
+    }
+}
+
+/// One key line: an optional label, then the keys, separated by ` | `. A key that does not
+/// apply is dimmed and keeps its place, or is left out where the terminal shows no dim text.
+/// A line too wide for `cols` drops the key names, then is cut at the end.
+pub fn key_row(
+    label: Option<&str>,
+    items: &[KeyItem],
+    cols: usize,
+    style: render::Style,
+) -> String {
+    let dim = style.bold || style.color;
+    let shown: Vec<&KeyItem> = items.iter().filter(|item| item.on || dim).collect();
+    let text = |item: &KeyItem, names: bool| {
+        let mut text = String::new();
+        if style.emoji {
+            text.push_str(item.emoji);
+            text.push(' ');
+        }
+        text.push_str(item.key);
+        if names {
+            text.push(' ');
+            text.push_str(&item.name);
+        }
+        text
+    };
+    let label_text = label
+        .map(|label| format!("{label:<4}  "))
+        .unwrap_or_default();
+    let plain = |names: bool| {
+        format!(
+            "{label_text}{}",
+            shown
+                .iter()
+                .map(|item| text(item, names))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        )
+    };
+    let names = width::display_width(&plain(true)) <= cols;
+    if !names && width::display_width(&plain(false)) > cols {
+        let ellipsis = if style.emoji { '…' } else { '~' };
+        return width::cut_end_with(&plain(false), cols, ellipsis);
+    }
+    let label = label
+        .map(|label| {
+            format!(
+                "{}{}",
+                style.strong(label),
+                " ".repeat(6 - label.len().min(4))
+            )
+        })
+        .unwrap_or_default();
+    let keys = shown
+        .iter()
+        .map(|item| {
+            let text = width::clean(&text(item, names));
+            if item.on {
+                text
+            } else {
+                format!("\x1b[2m{text}\x1b[0m")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    format!("{label}{keys}")
+}
+
+impl View {
+    /// The keys of the View line and of the ADLC line, in order.
+    pub fn key_items(&self) -> (Vec<KeyItem>, Vec<KeyItem>) {
+        let current = self.current();
+        let targets = self.targets();
+        let counted = |name: &str, count: usize| {
+            if self.selected.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} {count}")
+            }
+        };
+        let visible: Vec<Id> = self.visible().into_iter().map(identity).collect();
+        let all_expanded =
+            !visible.is_empty() && visible.iter().all(|id| self.expanded.contains(id));
+        let exportable = targets.iter().filter(|row| export::exportable(row)).count();
+        let view = vec![
+            key_item(
+                "📜",
+                "v",
+                "read",
+                current.is_some_and(|row| self.read_text(row).is_some()),
+            ),
+            key_item(
+                "📂",
+                "o",
+                "open",
+                current.is_some_and(|row| row.open.is_some()),
+            ),
+            key_item("📤", "s", &counted("export", exportable), exportable > 0),
+            key_item("🔎", "/", "find", true),
+            key_item("☑️", "space", "select", current.is_some()),
+            if all_expanded {
+                key_item("📕", "a", "collapse", true)
+            } else {
+                key_item("📖", "a", "expand", !visible.is_empty())
+            },
+            key_item("👋", "q", "quit", true),
+        ];
+        let message = targets
+            .iter()
+            .filter(|row| message_skip(row).is_none())
+            .count();
+        let stop = targets.iter().filter(|row| can_stop(row)).count();
+        let resume = targets
+            .iter()
+            .filter(|row| row.status == RunStatus::Stopped)
+            .count();
+        let delete = targets
+            .iter()
+            .filter(|row| row.status == RunStatus::Finished)
+            .count();
+        let adlc = vec![
+            key_item("💬", "m", &counted("message", message), message > 0),
+            key_item("⏹️", "x", &counted("stop", stop), stop > 0),
+            key_item("▶️", "r", &counted("resume", resume), resume == 1),
+            key_item("🗑️", "d", &counted("delete", delete), delete > 0),
+            key_item("🆕", "n", "new", current.is_some()),
+        ];
+        (view, adlc)
+    }
+
+    /// `line` with the new request's command prefix dimmed: the owner does not type it.
+    fn dim_command(&self, line: String, style: render::Style) -> String {
+        if !matches!(self.mode, Mode::NewRequest { .. }) || !(style.bold || style.color) {
+            return line;
+        }
+        let marker = format!(": {REQUEST_COMMAND}");
+        match line.find(&marker) {
+            Some(at) => {
+                let start = at + 2;
+                let end = start + REQUEST_COMMAND.len();
+                format!(
+                    "{}\x1b[2m{}\x1b[0m{}",
+                    &line[..start],
+                    &line[start..end],
+                    &line[end..]
+                )
+            }
+            None => line,
+        }
+    }
+
+    /// The count line: the shown runs, the selected runs and the hidden older runs.
+    fn count_text(&self, visible_count: usize, style: render::Style) -> String {
+        let mut text = if self.filtered() {
+            format!("{visible_count} of {} runs", self.dashboard.runs.len())
+        } else {
+            format!("{visible_count} runs")
+        };
+        if !self.selected.is_empty() {
+            text.push_str(&format!(", {} selected", self.selected.len()));
+        }
+        let separator = if style.emoji { '·' } else { '|' };
+        let hidden = &self.dashboard.hidden;
+        let older = hidden.done + hidden.stopped + hidden.abandoned;
+        if self.all {
+            text.push_str(&format!(" {separator} A hides older runs"));
+        } else if older > 0 {
+            text.push_str(&format!(" {separator} {older} older hidden, A shows them"));
+        }
+        if self.filtered() || !self.selected.is_empty() {
+            text.push_str(&format!(" {separator} Esc clears"));
+        }
+        text
+    }
+
+    /// The read view: the full last agent message of `row`, from line `scroll`.
+    fn draw_read(
+        &mut self,
+        row: &Row,
+        scroll: usize,
+        cols: usize,
+        height: usize,
+        style: render::Style,
+    ) -> String {
+        let ellipsis = if style.emoji { '…' } else { '~' };
+        let message = self
+            .chat(row)
+            .and_then(Chat::last_agent)
+            .cloned()
+            .unwrap_or(chat::Message {
+                speaker: chat::Speaker::Agent,
+                at: 0,
+                text: String::new(),
+            });
+        let text: Vec<String> = width::wrap(
+            &message.text,
+            cols.saturating_sub(2).max(1),
+            usize::MAX,
+            ellipsis,
+        )
+        .into_iter()
+        .map(|line| format!("  {line}"))
+        .collect();
+        let page = height.saturating_sub(4).max(1);
+        self.read_page = page;
+        let scroll = scroll.min(text.len().saturating_sub(page));
+        if let Mode::Read { scroll: kept, .. } = &mut self.mode {
+            *kept = scroll;
+        }
+        let mark = if style.emoji { "📜 " } else { "" };
+        let separator = if style.emoji { '·' } else { '|' };
+        let when = if message.at == 0 {
+            String::new()
+        } else {
+            format!(
+                " {separator} {}",
+                render::ago(self.dashboard.now, message.at)
+            )
+        };
+        let title = format!("{mark}Run #{} {separator} Agent{when}", row.n);
+        let mut lines = vec![
+            style.strong(&width::cut_end_with(&width::clean(&title), cols, ellipsis)),
+            String::new(),
+        ];
+        lines.extend(text.iter().skip(scroll).take(page).cloned());
+        while lines.len() < page + 2 {
+            lines.push(String::new());
+        }
+        let last = (scroll + page).min(text.len());
+        let footer = format!(
+            "Lines {}-{last} of {} | Up and down scroll | Space next page | b back a page | Esc or q returns",
+            (scroll + 1).min(last),
+            text.len()
+        );
+        lines.push(String::new());
+        lines.push(width::cut_end_with(&footer, cols, ellipsis));
+        lines.truncate(height);
         lines.join("\r\n")
     }
 }

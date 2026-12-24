@@ -264,6 +264,37 @@ pub fn owns_listener(pid: u64, port: u16) -> Option<bool> {
     Some(listening("tcp") || listening("tcp6"))
 }
 
+/// The most pages of 50 messages that an export reads.
+const EXPORT_PAGES: usize = 200;
+
+/// `text` as a quoted value of a curl config file: backslash and quote escaped, and line
+/// ends written as escapes.
+fn config_string(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
+}
+
+/// `text` percent-encoded for a URL query value.
+fn query_value(text: &str) -> String {
+    text.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+/// The server of the default registration file, with a fresh budget.
+pub fn server() -> Option<Server> {
+    Server::discover_at(&default_registration()?)
+}
+
 pub struct Server {
     registration: Registration,
     deadline: Instant,
@@ -327,6 +358,104 @@ impl Server {
         })
     }
 
+    /// The last messages of session `id`, for the Chat section. A small page keeps the reply
+    /// under [`MAX_REPLY`].
+    pub fn chat(&self, id: &str, request: &str) -> Option<super::chat::Chat> {
+        if !plain_id(id) {
+            return None;
+        }
+        let reply = self.get_ok(&format!("/api/session/{id}/message?limit=12&order=desc"))?;
+        super::chat::from_opencode(&reply, true, request)
+    }
+
+    /// The session record and all its messages, for an export. Pages of messages come oldest
+    /// first until the server names no next page or [`EXPORT_PAGES`] pages have come. Each
+    /// request gets a fresh budget: the owner asked for the export and waits for it.
+    pub fn export(&mut self, id: &str) -> Result<Value, String> {
+        if !plain_id(id) {
+            return Err("The session id is not safe to send.".into());
+        }
+        self.renew();
+        let session = self
+            .get_ok(&format!("/api/session/{id}"))
+            .ok_or("The OpenCode server did not return the session.")?;
+        let mut messages = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..EXPORT_PAGES {
+            let path = match &cursor {
+                Some(cursor) => format!(
+                    "/api/session/{id}/message?limit=50&order=asc&cursor={}",
+                    query_value(cursor)
+                ),
+                None => format!("/api/session/{id}/message?limit=50&order=asc"),
+            };
+            self.renew();
+            let page = self
+                .get_ok(&path)
+                .ok_or("The OpenCode server did not return the messages.")?;
+            messages.extend(page["data"].as_array().cloned().unwrap_or_default());
+            cursor = page["cursor"]["next"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(
+            serde_json::json!({"session": session.get("data").cloned().unwrap_or(session), "messages": messages}),
+        )
+    }
+
+    /// Post `text` to session `id` as the owner's message. It waits in the queue while the
+    /// session works.
+    pub fn prompt(&self, id: &str, text: &str) -> Result<(), String> {
+        if !plain_id(id) {
+            return Err("the session id is not safe to send".into());
+        }
+        let body = serde_json::json!({"text": text, "delivery": "queue"}).to_string();
+        match self.send("POST", &format!("/api/session/{id}/prompt"), Some(&body)) {
+            Some((200..=299, _)) => Ok(()),
+            Some((409, _)) => Err("the session is busy with another prompt".into()),
+            Some((status, _)) => Err(format!("the OpenCode server answered {status}")),
+            None => Err("the OpenCode server did not answer".into()),
+        }
+    }
+
+    /// Start a new session in `directory` and run `/adlc-next <text>` in it. Returns the new
+    /// session's id.
+    pub fn start_request(&mut self, directory: &Path, text: &str) -> Result<String, String> {
+        let directory = directory
+            .to_str()
+            .ok_or("the repository path is not plain text")?;
+        let body = serde_json::json!({"location": {"directory": directory}}).to_string();
+        let id = match self.send("POST", "/api/session", Some(&body)) {
+            Some((200..=299, reply)) => reply["data"]["id"]
+                .as_str()
+                .filter(|id| plain_id(id))
+                .map(str::to_owned)
+                .ok_or("the OpenCode server returned no usable session id")?,
+            Some((status, _)) => {
+                return Err(format!(
+                    "the OpenCode server answered {status} to the new session"
+                ));
+            }
+            None => return Err("the OpenCode server did not answer".into()),
+        };
+        self.renew();
+        let body =
+            serde_json::json!({"command": "adlc-next", "arguments": text, "delivery": "queue"})
+                .to_string();
+        match self.send("POST", &format!("/api/session/{id}/command"), Some(&body)) {
+            Some((200..=299, _)) => Ok(id),
+            Some((404, _)) => Err("OpenCode does not know the /adlc-next command. Install the ADLC plugin, then try again".into()),
+            Some((status, _)) => Err(format!("the OpenCode server answered {status} to /adlc-next")),
+            None => Err("the OpenCode server did not answer /adlc-next".into()),
+        }
+    }
+
+    /// Give each request of this server a fresh budget, for an action the owner asked for.
+    pub fn renew(&mut self) {
+        self.deadline = Instant::now() + TOTAL_BUDGET;
+    }
+
     /// The status of each session that the server lists, keyed by session id.
     fn statuses(&self) -> Option<Value> {
         self.get_ok("/session/status")
@@ -338,8 +467,13 @@ impl Server {
         (status == 200).then_some(body)
     }
 
-    /// The status code and JSON body of a reply. The password goes to curl on stdin, not argv.
     fn get(&self, path: &str) -> Option<(u16, Value)> {
+        self.send("GET", path, None)
+    }
+
+    /// The status code and JSON body of a reply. The password and the body go to curl on
+    /// stdin, not argv.
+    fn send(&self, method: &str, path: &str, body: Option<&str>) -> Option<(u16, Value)> {
         let limit = self
             .deadline
             .checked_duration_since(Instant::now())?
@@ -355,6 +489,7 @@ impl Server {
                 "--max-time",
                 &limit.as_secs_f64().to_string(),
             ])
+            .args(["--request", method])
             .args(["--write-out", "\n%{http_code}", "--config", "-", "--url"])
             .arg(format!("http://{}{path}", self.registration.addr))
             .stdin(Stdio::piped())
@@ -366,6 +501,10 @@ impl Server {
         if let Some(password) = &self.registration.password {
             let escaped = password.replace('\\', "\\\\").replace('"', "\\\"");
             let _ = writeln!(stdin, "user = \"opencode:{escaped}\"");
+        }
+        if let Some(body) = body {
+            let _ = writeln!(stdin, "header = \"Content-Type: application/json\"");
+            let _ = writeln!(stdin, "data-binary = \"{}\"", config_string(body));
         }
         drop(stdin);
         let mut out = Vec::new();
