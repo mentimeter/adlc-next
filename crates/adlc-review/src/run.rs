@@ -82,6 +82,12 @@ fn prepare(
     }
     request.system.push('\n');
     request.system.push_str(findings::DELETION_RULE);
+    request.system.push('\n');
+    request.system.push_str(findings::SEVERITY_RULE);
+    request.system.push('\n');
+    request.system.push_str(findings::FIX_RULE);
+    request.system.push('\n');
+    request.system.push_str(findings::LINT_ADVICE_RULE);
     if has_earlier {
         request.system.push('\n');
         request.system.push_str(findings::EARLIER_RULE);

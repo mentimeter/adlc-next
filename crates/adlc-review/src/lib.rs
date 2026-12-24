@@ -6,6 +6,7 @@ pub mod dismissal;
 pub mod eval;
 pub mod eval_harness;
 pub mod external;
+pub mod finding_rules;
 pub mod findings;
 pub mod fix;
 pub mod large_files;
