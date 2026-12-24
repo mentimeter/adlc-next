@@ -1,0 +1,69 @@
+{
+  "decisions": [
+    {
+      "answer": "Whole agent session",
+      "answeredAt": 1798132152052,
+      "id": "D1",
+      "kind": "planning",
+      "question": "Which session's title shows P4 Build during the joined phase?",
+      "source": "context"
+    },
+    {
+      "answer": "Title only",
+      "answeredAt": 1798132152052,
+      "id": "D2",
+      "kind": "planning",
+      "question": "What changes besides the title?",
+      "source": "context"
+    },
+    {
+      "answer": "Change",
+      "answeredAt": 1798132397704,
+      "id": "approval-183581a84829",
+      "kind": "approval",
+      "source": "owner"
+    },
+    {
+      "answer": "to be clear, when i say P4 Build, i meant P4 Build · Tests + code",
+      "answeredAt": 1798132399985,
+      "id": "change-183581a84829",
+      "kind": "core",
+      "source": "owner"
+    },
+    {
+      "answer": "Change",
+      "answeredAt": 1798133012333,
+      "id": "approval-c79ffdfef07f",
+      "kind": "approval",
+      "source": "owner"
+    },
+    {
+      "answer": "To be clear again: The main agent: P4 Build · {label} The subagent P3–P4 · Tests + code",
+      "answeredAt": 1798133014035,
+      "id": "change-c79ffdfef07f",
+      "kind": "core",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798136005779,
+      "id": "approval-d463887d300e",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan gate",
+        "to": "full"
+      }
+    ],
+    "final": "full",
+    "start": "light"
+  },
+  "run": "T-01MAMGEDHCQZBKZWKVJPCFB8JE",
+  "schema": "adlc.run-record/1"
+}
