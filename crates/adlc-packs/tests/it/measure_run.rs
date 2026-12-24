@@ -349,7 +349,8 @@ fn a_command_runs_the_pack_files_of_the_run_base_and_the_rest_from_the_side() {
         write(&top, ".adlc-packs/p/measure.sh", FAILING);
         support::commit(&top);
         let mut measure = measure(existing.clone(), 60, &["src/**"]);
-        measure.command = command.replace("{top}", &top.display().to_string());
+        let top_shown = top.display().to_string().replace('\\', "/");
+        measure.command = command.replace("{top}", &top_shown);
         measure.pack_dir = pack_dir.into();
         let ran = measure_run::measure(
             &top,

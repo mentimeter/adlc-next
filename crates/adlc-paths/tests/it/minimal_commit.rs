@@ -95,10 +95,18 @@ fn minimal_refuses_protected_paths_and_unreadable_commit_forms() {
         "git commit --amend -m x",
         "git add -A",
         "git -C . commit -m x",
-        r"git add a\.md",
         "git commit -m x && git add a.md",
     ] {
         assert_eq!(check(&ctx, command), Decision::Allow, "{command}");
+    }
+    let backslash = check(&ctx, r"git add a\.md");
+    if cfg!(windows) {
+        assert!(
+            matches!(backslash, Decision::Deny { .. }),
+            "on a Windows root an unquoted backslash is refused: {backslash:?}"
+        );
+    } else {
+        assert_eq!(backslash, Decision::Allow);
     }
     assert!(matches!(
         decide(

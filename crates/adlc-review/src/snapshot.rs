@@ -563,6 +563,10 @@ mod tests {
             }
         };
         for (path, before, _) in rows {
+            if cfg!(windows) && path.contains('"') {
+                // Windows file names cannot hold a double quote.
+                continue;
+            }
             place(path, *before);
         }
         #[cfg(unix)]
@@ -577,6 +581,9 @@ mod tests {
         let base = git(&top, &["write-tree"]);
         let base = base.trim();
         for (path, _, after) in rows {
+            if cfg!(windows) && path.contains('"') {
+                continue;
+            }
             place(path, *after);
         }
         #[cfg(unix)]

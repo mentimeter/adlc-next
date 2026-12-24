@@ -16,6 +16,7 @@ fn git_cmd(repo: &Path, args: &[&str]) -> String {
     let output = adlc_conformance::test_env::git()
         .current_dir(repo)
         .env("HOME", repo)
+        .env("USERPROFILE", repo)
         .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(args)

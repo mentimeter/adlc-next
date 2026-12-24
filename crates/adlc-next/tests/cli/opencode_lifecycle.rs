@@ -51,6 +51,7 @@ impl Bed {
             .args(args)
             .env_clear()
             .env("HOME", &self.root)
+            .env("USERPROFILE", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("TMPDIR", self.root.join("tmp"))
             .env("PATH", self.binary.parent().unwrap())
@@ -348,6 +349,7 @@ fn uninstall_with_a_different_opencode_config_does_not_prompt_on_a_terminal() {
     let mut child = command
         .env_clear()
         .env("HOME", &bed.root)
+        .env("USERPROFILE", &bed.root)
         .env("XDG_CONFIG_HOME", bed.root.join("config"))
         .env("OPENCODE_CONFIG_DIR", &reads)
         .env("PATH", bed.binary.parent().unwrap())
@@ -478,6 +480,7 @@ esac
         command
             .env_clear()
             .env("HOME", &bed.root)
+            .env("USERPROFILE", &bed.root)
             .env("XDG_CONFIG_HOME", bed.root.join("config"))
             .env("PATH", bed.root.join("bin"))
             .env("NPM_LOG", &log)

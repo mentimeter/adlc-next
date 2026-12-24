@@ -5375,6 +5375,7 @@ fn prompt_approval_model(label: &str, gates: Value) -> (Model, String, Value) {
         let output = adlc_conformance::test_env::git()
             .current_dir(&model.repo)
             .env("HOME", &model.repo)
+            .env("USERPROFILE", &model.repo)
             .env("GIT_CONFIG_GLOBAL", model.repo.join("no-global"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)

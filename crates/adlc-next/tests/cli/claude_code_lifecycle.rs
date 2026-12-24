@@ -42,6 +42,7 @@ impl Bed {
             .args(args)
             .env_clear()
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join(".config"))
             .env("TMPDIR", self.repo.join("tmp"))
             .env("PATH", path)

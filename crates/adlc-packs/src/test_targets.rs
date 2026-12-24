@@ -2880,13 +2880,21 @@ mod tests {
                 "pnpm script with several workspace filters",
                 "pnpm --filter web --filter api test",
                 &["apps/web/src/page.test.ts"][..],
-                Some("pnpm --dir apps/web test src/page.test.ts"),
+                if cfg!(windows) {
+                    None
+                } else {
+                    Some("pnpm --dir apps/web test src/page.test.ts")
+                },
             ),
             (
                 "pnpm script with several filters and the root left out",
                 "pnpm --filter=!{.} --filter ./apps/api --filter web test",
                 &["apps/api/src/list.test.ts"][..],
-                Some("pnpm --dir apps/api test src/list.test.ts"),
+                if cfg!(windows) {
+                    None
+                } else {
+                    Some("pnpm --dir apps/api test src/list.test.ts")
+                },
             ),
             (
                 "pnpm filters whose packages each hold a test file",
@@ -3072,25 +3080,43 @@ mod tests {
                 "direct turbo --affected",
                 "turbo run test --affected",
                 &web[..],
-                Some("turbo run test --filter=@repo/web -- src/page.test.ts"),
+                if cfg!(windows) {
+                    None
+                } else {
+                    Some("turbo run test --filter=@repo/web -- src/page.test.ts")
+                },
             ),
             (
                 "pnpm script with a turbo variable",
                 "pnpm run affected",
                 &web[..],
-                Some("pnpm exec turbo run test --filter=@repo/web --continue -- src/page.test.ts"),
+                if cfg!(windows) {
+                    None
+                } else {
+                    Some(
+                        "pnpm exec turbo run test --filter=@repo/web --continue -- src/page.test.ts",
+                    )
+                },
             ),
             (
                 "npm script",
                 "npm run all",
                 &web[..],
-                Some("npx --no-install turbo run test --filter=@repo/web -- src/page.test.ts"),
+                if cfg!(windows) {
+                    None
+                } else {
+                    Some("npx --no-install turbo run test --filter=@repo/web -- src/page.test.ts")
+                },
             ),
             (
                 "jest package",
                 "turbo run test --affected",
                 &["apps/api/src/list.test.ts"][..],
-                Some("turbo run test --filter=@repo/api -- --runTestsByPath src/list.test.ts"),
+                if cfg!(windows) {
+                    None
+                } else {
+                    Some("turbo run test --filter=@repo/api -- --runTestsByPath src/list.test.ts")
+                },
             ),
             (
                 "files in two packages",

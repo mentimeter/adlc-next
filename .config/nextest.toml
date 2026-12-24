@@ -52,6 +52,23 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = "package(adlc-packs) & (test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant) | test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant))"
 slow-timeout = { period = "60s", terminate-after = 10 }
 
+# These Windows tests run many mutation or guide scenarios. Windows debug builds need more
+# than the five-minute limit; the assertions and work are unchanged.
+[[profile.default.overrides]]
+platform = "cfg(windows)"
+filter = "package(adlc-core) & test(=pull_request_step::guide::tests::the_guide_holds_the_recorded_caveats_the_template_and_the_rules)"
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[[profile.default.overrides]]
+platform = "cfg(windows)"
+filter = "package(adlc-packs) & test(=mutation_step_tests::mutation_with_no_mutants_runs_no_test_command)"
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[[profile.default.overrides]]
+platform = "cfg(windows)"
+filter = "binary_id(adlc-next::it) & test(=run_passes_gate::a_moved_run_proves_again_on_the_newer_base_and_passes_gate)"
+slow-timeout = { period = "60s", terminate-after = 12 }
+
 [profile.ci]
 # A flaky test must be fixed, not retried into a pass.
 retries = 0
@@ -59,7 +76,8 @@ retries = 0
 fail-fast = false
 # Mark a test slow after one minute and kill it after five minutes. A hang then fails with
 # the test's name instead of reaching the job's time limit. The two full Windows
-# no-group baselines peaked at 157.491 seconds; the isolated child limit is 240 seconds.
+# no-group baselines peaked at 157.491 seconds; the isolated child limit is 240 seconds on Unix
+# and 600 seconds on Windows, where the overrides above allow the longer tests to reach it.
 slow-timeout = { period = "60s", terminate-after = 5 }
 failure-output = "immediate-final"
 # List the slow tests again at the end, so the log shows where the time goes.
@@ -73,6 +91,23 @@ path = "junit.xml"
 [[profile.ci.overrides]]
 filter = "package(adlc-packs) & (test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant) | test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant))"
 slow-timeout = { period = "60s", terminate-after = 10 }
+
+# These Windows tests run many mutation or guide scenarios. Windows debug builds need more
+# than the five-minute limit; the assertions and work are unchanged.
+[[profile.ci.overrides]]
+platform = "cfg(windows)"
+filter = "package(adlc-core) & test(=pull_request_step::guide::tests::the_guide_holds_the_recorded_caveats_the_template_and_the_rules)"
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[[profile.ci.overrides]]
+platform = "cfg(windows)"
+filter = "package(adlc-packs) & test(=mutation_step_tests::mutation_with_no_mutants_runs_no_test_command)"
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[[profile.ci.overrides]]
+platform = "cfg(windows)"
+filter = "binary_id(adlc-next::it) & test(=run_passes_gate::a_moved_run_proves_again_on_the_newer_base_and_passes_gate)"
+slow-timeout = { period = "60s", terminate-after = 12 }
 
 # CI splits the tests across shards by their time on main (.github/scripts/shard-plan.ts), so the
 # longest tests land in different shards. Priority sorts within a shard: these start first, so they

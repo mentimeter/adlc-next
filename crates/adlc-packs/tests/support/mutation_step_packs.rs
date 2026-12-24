@@ -2126,10 +2126,15 @@ fn main() {
                     report["switched"]["status"], "unavailable",
                     "{case}: {report}"
                 );
+                let note_part = if cfg!(windows) {
+                    "the core cannot read the package name of the file"
+                } else {
+                    "does not start with the runner of the pack"
+                };
                 assert!(
                     report["switched"]["note"].as_str().is_some_and(|note| note
                         .starts_with("no mutated file has a switch form: ")
-                        && note.contains("does not start with the runner of the pack")),
+                        && note.contains(note_part)),
                     "{case}: {report}"
                 );
                 let record = crate::steps::take_step_tests(&scenario.state, "mutation").unwrap();

@@ -306,9 +306,13 @@ fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
     let run = reply["run"].as_str().unwrap().to_owned();
     let folder = reply["folder"].as_str().unwrap().to_owned();
     reply.as_object_mut().unwrap().remove("id");
+    let repo = f.repo.to_string_lossy();
+    let escaped_repo = repo.replace('\\', "\\\\");
+    let slashed_repo = repo.replace('\\', "/");
     let normalized = reply
         .to_string()
-        .replace(f.repo.to_str().unwrap(), "{repo}")
+        .replace(&escaped_repo, "{repo}")
+        .replace(&slashed_repo, "{repo}")
         .replace(&run, "{run}")
         .replace(&folder, "{folder}");
     let mut expected: Value =

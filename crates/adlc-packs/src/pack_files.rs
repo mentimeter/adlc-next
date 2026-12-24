@@ -234,13 +234,23 @@ pub(crate) fn rewrite(command: &str, dir: &str, exported: &Path, top: &Path) -> 
         let value = value_of(&word);
         let text = match inside(dir, &value, top).ok().flatten() {
             Some((prefix, rest)) => {
-                let path = if rest.is_empty() {
-                    exported.to_path_buf()
+                let path = if cfg!(windows) {
+                    let base = adlc_evidence::windows_path(exported);
+                    if rest.is_empty() {
+                        base
+                    } else {
+                        format!("{base}/{rest}")
+                    }
                 } else {
-                    exported.join(&rest)
+                    let path = if rest.is_empty() {
+                        exported.to_path_buf()
+                    } else {
+                        exported.join(&rest)
+                    };
+                    path.display().to_string()
                 };
                 let sep = if prefix.is_empty() { "" } else { "=" };
-                format!("{prefix}{sep}{}", path.display())
+                format!("{prefix}{sep}{path}")
             }
             None => value,
         };
@@ -257,6 +267,9 @@ mod tests {
     use super::{Escapes, inside, names_pack_path, rewrite};
     use std::path::Path;
 
+    #[cfg(windows)]
+    const TOP: &str = "C:/work/repo";
+    #[cfg(not(windows))]
     const TOP: &str = "/work/repo";
 
     fn found(dir: &str, word: &str) -> Result<Option<(String, String)>, Escapes> {
@@ -283,11 +296,8 @@ mod tests {
                 "--config=./.adlc-packs/x/../x/c.json",
                 pack("--config", "c.json"),
             ),
-            ("/work/repo/.adlc-packs/x/run.mjs", pack("", "run.mjs")),
-            (
-                "/work/repo/tools/../.adlc-packs/x/run.mjs",
-                pack("", "run.mjs"),
-            ),
+            ("{top}/.adlc-packs/x/run.mjs", pack("", "run.mjs")),
+            ("{top}/tools/../.adlc-packs/x/run.mjs", pack("", "run.mjs")),
             // Not the folder.
             (".adlc-packs/xy/run.mjs", Ok(None)),
             ("tools/.adlc-packs/x/run.mjs", Ok(None)),
@@ -304,7 +314,8 @@ mod tests {
             ("..", Err(Escapes("..".into()))),
             ("tools/../../x", Err(Escapes("tools/../../x".into()))),
         ] {
-            assert_eq!(found(dir, word), expected, "{word}");
+            let word = word.replace("{top}", TOP);
+            assert_eq!(found(dir, &word), expected, "{word}");
         }
     }
 
@@ -330,10 +341,11 @@ mod tests {
     fn a_word_that_reaches_the_pack_folder_another_way_is_rewritten() {
         let dir = ".adlc-packs/x";
         let top = Path::new(TOP);
+        let absolute = format!("{TOP}/.adlc-packs/x/run.mjs");
         for word in [
             "./.adlc-packs/x/run.mjs",
             "tools/../.adlc-packs/x/run.mjs",
-            "/work/repo/.adlc-packs/x/run.mjs",
+            absolute.as_str(),
         ] {
             let command = format!("node {word}");
             assert_eq!(names_pack_path(&command, dir, top), Ok(true), "{word}");

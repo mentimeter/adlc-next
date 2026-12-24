@@ -194,7 +194,7 @@ fn mutation_rebuild_contract(
     }
     // A full run waits for a person's plan approval (contract §6).
     assert_eq!(planned["step"], "plan-approval", "{planned}");
-    core::approve_in_terminal(&bin, &repo.0, run);
+    core::approve_plan(&bin, &repo.0, run, &planned, &mut ask);
     let planned = ask("done", json!({}));
     // Without subagents the premortem records "not run" and passes in the same done.
     assert_eq!(planned["step"], "test-first", "{planned}");
@@ -222,7 +222,7 @@ fn mutation_rebuild_contract(
         for step in ["static-checks", "mutation"] {
             let mut packet = ask("done", json!({}));
             if not_run_second_opinion && packet["step"] == "plan-approval" {
-                core::approve_in_terminal(&bin, &repo.0, run);
+                core::approve_plan(&bin, &repo.0, run, &packet, &mut ask);
                 packet = ask("done", json!({}));
                 if packet["step"] == "build" {
                     packet = ask("done", json!({}));

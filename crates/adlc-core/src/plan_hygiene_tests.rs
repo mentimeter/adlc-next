@@ -103,7 +103,7 @@ fn rejects_state_names_lookalikes_and_nested_files_in_sorted_order() {
     ];
     let actual = expected
         .iter()
-        .map(|name| format!("{:?}", Path::new(".adlc/changes/T-test").join(name)))
+        .map(|name| format!("{:?}", format!(".adlc/changes/T-test/{name}")))
         .collect::<Vec<_>>()
         .join(", ");
     assert!(

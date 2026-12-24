@@ -252,6 +252,7 @@ fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
     support::command()
         .arg("doctor")
         .env("HOME", &root)
+        .env("USERPROFILE", &root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("PATH", binary_dir())
         .env("ADLC_CURL", curl)
@@ -353,7 +354,7 @@ fn doctor_installs_and_updates_the_static_skill_files() {
     for (label, name) in rows {
         let root = scratch_repo("doctor-static-skill");
         set_up_opencode(&root);
-        let skill = root.join("config/opencode").join(name);
+        let skill = root.join("config").join("opencode").join(name);
         let run = |expected: &str, ok: bool| {
             let output = doctor(&root, true, binary_dir());
             assert!(output.status.success(), "{name}: {output:?}");
@@ -590,10 +591,12 @@ fn doctor_runs_every_check_after_a_path_failure() {
 #[test]
 fn doctor_falls_back_to_userprofile_when_home_is_unset() {
     let root = scratch_repo("doctor-userprofile");
+    set_up_opencode(&root);
     let r = support::command()
         .arg("doctor")
         .env_remove("HOME")
         .env_remove("XDG_CONFIG_HOME")
+        .env_remove("ADLC_NEXT_SETTINGS")
         .env_remove("ADLC_NEXT_BIN")
         .env("USERPROFILE", &root)
         .env("PATH", binary_dir())
@@ -716,6 +719,7 @@ fn doctor_pins_the_canonical_binary_when_path_selects_it_via_a_relative_entry() 
         .arg("doctor")
         .current_dir(&root)
         .env("HOME", &root)
+        .env("USERPROFILE", &root)
         .env("ADLC_NEXT_SETTINGS", settings_file(&root))
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env_remove("OPENCODE_CONFIG_DIR")
@@ -781,6 +785,7 @@ fn doctor_warns_when_a_plugin_binary_record_names_another_binary_than_path() {
         .arg("doctor")
         .current_dir(&repo)
         .env("HOME", &root)
+        .env("USERPROFILE", &root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env_remove("OPENCODE_CONFIG_DIR")
         .env_remove("CLAUDE_CONFIG_DIR")
@@ -993,6 +998,7 @@ fn doctor_outside_a_repository_says_that_it_skipped_the_repository_checks() {
         .arg("doctor")
         .current_dir(&root.path)
         .env("HOME", &root.path)
+        .env("USERPROFILE", &root.path)
         .env("XDG_CONFIG_HOME", root.path.join("config"))
         .env("PATH", binary_dir())
         .env_remove("OPENCODE_CONFIG_DIR")
@@ -1080,6 +1086,7 @@ fn repo_doctor(repo: &Path, path: &std::ffi::OsStr, envs: &[(&str, &std::ffi::Os
         .arg("doctor")
         .current_dir(repo)
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("PATH", path)
         .env("NO_PROXY", "127.0.0.1")
@@ -1407,6 +1414,7 @@ fn doctor_checks_the_eval_config_key_and_ssh_keygen() {
         .arg("doctor")
         .current_dir(&folder)
         .env("HOME", &root)
+        .env("USERPROFILE", &root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("PATH", binary_dir())
         .env("ADLC_NEXT_EVAL", &config)
@@ -1430,6 +1438,7 @@ fn doctor_outside_a_repository_checks_only_for_a_token() {
         .arg("doctor")
         .current_dir(&root.path)
         .env("HOME", &root.path)
+        .env("USERPROFILE", &root.path)
         .env("XDG_CONFIG_HOME", root.path.join("config"))
         .env("PATH", binary_dir())
         .env_remove("OPENCODE_CONFIG_DIR")
@@ -1455,6 +1464,7 @@ fn doctor_checks_the_claude_code_hooks_only_when_settings_name_adlc_next() {
             .arg("doctor")
             .current_dir(&root.path)
             .env("HOME", &root.path)
+            .env("USERPROFILE", &root.path)
             .env("XDG_CONFIG_HOME", root.path.join("config"))
             // A folder for a stand-in node, so doctor finds the program the hook command runs.
             .env(
@@ -2014,6 +2024,7 @@ fn doctor_with_temp(root: &Path, temp: &Path) -> std::process::Command {
         .arg("doctor")
         .current_dir(root)
         .env("HOME", temp.join("home"))
+        .env("USERPROFILE", temp.join("home"))
         .env("PATH", std::env::join_paths(paths).unwrap())
         .env("TMPDIR", temp)
         .env_remove("ADLC_NEXT_MACHINE_LOCK");

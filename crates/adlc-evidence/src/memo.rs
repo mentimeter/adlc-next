@@ -1297,17 +1297,33 @@ mod tests {
             })
             .unwrap()
         };
+        // Windows has no config stamp, so each check boundary reads the remote list again.
+        let boundary_reads = usize::from(cfg!(windows));
         reuse_object_reads(|| {
             counted();
             check_boundary(|| assert_eq!(counted().len(), 3));
-            assert_eq!(reads.get(), 1, "an unchanged config keeps the list");
+            let unchanged = if cfg!(windows) {
+                "a check boundary reads again without a config stamp"
+            } else {
+                "an unchanged config keeps the list"
+            };
+            assert_eq!(reads.get(), 1 + boundary_reads, "{unchanged}");
             change(4);
             check_boundary(|| assert_eq!(counted().len(), 4));
-            assert_eq!(reads.get(), 2, "a changed config reads again");
+            let changed = if cfg!(windows) {
+                "a changed config reads again at each boundary"
+            } else {
+                "a changed config reads again"
+            };
+            assert_eq!(reads.get(), 2 + boundary_reads, "{changed}");
             crate::git::fixtures::git(top, &["config", "include.path", "extra.config"]);
             check_boundary(counted);
             check_boundary(counted);
-            assert_eq!(reads.get(), 4, "an include reads again after each boundary");
+            assert_eq!(
+                reads.get(),
+                4 + boundary_reads,
+                "an include reads again after each boundary"
+            );
         });
     }
 

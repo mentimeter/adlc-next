@@ -245,6 +245,7 @@ fn scrubs_secrets_and_private_names_from_report_fields() {
             .env("GITHUB_TOKEN", &github)
             .env("AI_GATEWAY_API_KEY", &gateway)
             .env("HOME", &home.path)
+            .env("USERPROFILE", &home.path)
             .output()
             .unwrap(),
     );

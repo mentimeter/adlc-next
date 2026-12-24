@@ -114,7 +114,9 @@ fn the_test_first_packet_lists_test_module_files_apart() {
     let approval = ask(&mut serve, "done", json!({}));
     // A full run waits for a person's plan approval (contract §6).
     assert_eq!(approval["step"], "plan-approval", "{approval}");
-    core::approve_in_terminal(&bin, &repo.0, run);
+    core::approve_plan(&bin, &repo.0, run, &approval, |op, fields| {
+        ask(&mut serve, op, fields)
+    });
     let planned = ask(&mut serve, "done", json!({}));
     // Without subagents the premortem records "not run" and passes in the same done.
     let packet = planned;

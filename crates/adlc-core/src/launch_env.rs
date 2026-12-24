@@ -1915,6 +1915,19 @@ mod tests {
                     "{command}"
                 );
             }
+            // A git worktree writer restores tracked files only, never `.git`. Even when the
+            // guard reads the repository from its volume root, a whole-worktree restore is not
+            // a write to the guarded folder.
+            for command in ["git stash push", "git restore .", "git checkout -- ."] {
+                let shell = json!({"command": command, "workdir": root});
+                let write = writes_guarded_folder(root, parent, folder, "bash", &shell);
+                assert!(write.is_none(), "{command}: {write:?}");
+            }
+            let removes_root = json!({"command": "rm -rf C:/Users/runneradmin/repo"});
+            assert!(
+                writes_guarded_folder(root, parent, folder, "bash", &removes_root).is_some(),
+                "rm -rf of the repository root"
+            );
             for path in [
                 format!(r"{root}\notes.txt"),
                 format!(r"C:\Users\runneradmin\other\{folder}\x.json"),

@@ -962,10 +962,17 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
     let next = answer["refusal"]["next"].as_str().unwrap();
     let binary = std::path::Path::new(support::BIN).canonicalize().unwrap();
     let binary = format!("at `{}`.", binary.display());
+    let dir_shown = format!(
+        "{}/.git/adlc-next/runs/{run}",
+        model
+            .repo
+            .display()
+            .to_string()
+            .trim_end_matches(['\\', '/'])
+    );
     let rest = next
         .strip_prefix(&format!(
-            "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table. ",
-            dir.display()
+            "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{dir_shown}`. Call start <request> for a new run. Do not guess its step table. "
         ))
         .unwrap_or_else(|| panic!("{answer}"));
     assert!(
@@ -1442,11 +1449,15 @@ fn turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant() {
 #[test]
 fn an_agent_outside_a_run_may_set_away_answers_when_asked() {
     let (_repo, engine) = engine();
-    let exe = std::env::current_exe().unwrap();
+    let exe = std::env::current_exe()
+        .unwrap()
+        .display()
+        .to_string()
+        .replace('\\', "/");
     // No run governs the session, so the person's chat does what they ask (#1588). The
     // approval request still marks every away answer `by: away`.
     for command in [
-        format!("'{}' settings set owner.away 10m", exe.display()),
+        format!("'{exe}' settings set owner.away 10m"),
         "adlc-next settings set owner.away 10m".into(),
         "env adlc-next settings set owner.away 5m".into(),
     ] {
@@ -1462,7 +1473,7 @@ fn an_agent_outside_a_run_may_set_away_answers_when_asked() {
         &engine,
         "unbound",
         "tool-before",
-        json!({"tool":"execute","args":{"code":format!("shell({{command: {:?}}})", format!("'{}' settings set owner.away 10m", exe.display()))}}),
+        json!({"tool":"execute","args":{"code":format!("shell({{command: {:?}}})", format!("'{exe}' settings set owner.away 10m"))}}),
     );
     assert_eq!(reply["decision"], "allow", "{reply}");
 }
@@ -1471,8 +1482,11 @@ fn an_agent_outside_a_run_may_set_away_answers_when_asked() {
 fn settings_set_passes_in_a_run_without_allowing_other_shell_writes() {
     let (_repo, e) = engine();
     started(&e);
-    let exe = std::env::current_exe().unwrap();
-    let exe = exe.to_str().unwrap();
+    let exe = std::env::current_exe()
+        .unwrap()
+        .display()
+        .to_string()
+        .replace('\\', "/");
     for (suffix, expected) in [
         ("worktree.mode new", "allow"),
         ("pullRequest.hold true", "allow"),

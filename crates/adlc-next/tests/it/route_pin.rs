@@ -268,6 +268,7 @@ fn repo_with_gates(label: &str, gates: Value) -> adlc_conformance::fixture::Scra
         let out = adlc_conformance::test_env::git()
             .current_dir(&repo.path)
             .env("HOME", &repo.path)
+            .env("USERPROFILE", &repo.path)
             .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
@@ -302,6 +303,31 @@ fn offered(reply: &Value) -> Option<String> {
     let next = reply["refusal"]["next"].as_str()?;
     let at = next.find(adlc_core::routes::REPIN_PREFIX)?;
     Some(next[at..at + 19].to_string())
+}
+
+/// The proxy addresses that a `route-changed` refusal offers for a new address.
+fn expected_addresses(address: &str) -> Vec<String> {
+    let mut found = vec![format!("HTTPS_PROXY={address}")];
+    if cfg!(windows) {
+        found.push(format!("https_proxy={address}"));
+    }
+    found
+}
+
+/// Every new proxy address that a `route-changed` refusal offers, as `NAME=address`.
+fn addresses(reply: &Value) -> Vec<String> {
+    let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+    let command = next
+        .split("`adlc-next repin --run ")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .unwrap_or_default();
+    command
+        .split(" --address ")
+        .skip(1)
+        .filter_map(|part| part.split_whitespace().next())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn state(repo: &Path, run: &str) -> Value {
@@ -400,10 +426,12 @@ fn the_owner_re_pins_a_new_proxy_port_and_a_later_change_refuses_again() {
     assert_eq!(repins.len(), 1, "{st}");
     assert_eq!(repins[0]["question"], question.as_str());
     assert_eq!(repins[0]["route"], "chat");
-    assert_eq!(
-        repins[0]["changed"],
+    let expected_changed = if cfg!(windows) {
+        serde_json::json!(["HTTPS_PROXY (port)", "https_proxy (port)"])
+    } else {
         serde_json::json!(["HTTPS_PROXY (port)"])
-    );
+    };
+    assert_eq!(repins[0]["changed"], expected_changed);
     assert_ne!(repins[0]["from"], repins[0]["to"]);
     assert!(!st.to_string().contains("127.0.0.1"), "{st}");
     let log = std::fs::read_to_string(
@@ -491,9 +519,11 @@ fn a_relayed_re_pin_needs_a_base_that_allows_chat_approval() {
                 &serde_json::json!({"session":"leader","tool":"openchamber_render","input":page["confirmPage"],"data":{"button":"Yes, let the leader chat answer"},"nonces":[page["forward"]]}),
             );
             assert_eq!(on["ok"], true, "{label}: {on}");
+            let offered = addresses(&refused);
+            assert_eq!(offered, expected_addresses(&ten), "{label}: {refused}");
             let reply = serve(
                 &repo,
-                serde_json::json!({"op":"leader-answer","session":"leader","reason":"The platform moved the proxy port.","params":{"run":run_id,"action":"confirm","kind":"repin","params":{"run":run_id,"addresses":[format!("HTTPS_PROXY={ten}")]}}}),
+                serde_json::json!({"op":"leader-answer","session":"leader","reason":"The platform moved the proxy port.","params":{"run":run_id,"action":"confirm","kind":"repin","params":{"run":run_id,"addresses":offered}}}),
                 &moved,
             );
             assert_eq!(reply["ok"], true, "{label}: {reply}");
@@ -677,6 +707,8 @@ fn the_owner_re_pins_on_the_core_page_in_a_top_level_chat() {
     let run_id = started["run"].as_str().unwrap().to_string();
     let (_, refused) = run(&repo, &["next"], &[("HTTPS_PROXY", &ten)]);
     let question = offered(&refused).expect("a re-pin offer");
+    let ten_addresses = addresses(&refused);
+    assert_eq!(ten_addresses, expected_addresses(&ten), "{refused}");
     let moved = [("HTTPS_PROXY", ten.as_str())];
     for session in ["owner", "other"] {
         let root = serve(
@@ -698,7 +730,7 @@ fn the_owner_re_pins_on_the_core_page_in_a_top_level_chat() {
     // An address other than the offered one shows no page.
     let wrong = ask(serde_json::json!([format!("HTTPS_PROXY={}", at("11"))]));
     assert_eq!(wrong["refusal"]["code"], "repin-address", "{wrong}");
-    let prompt = ask(serde_json::json!([format!("HTTPS_PROXY={ten}")]));
+    let prompt = ask(serde_json::json!(&ten_addresses));
     assert_eq!(prompt["ok"], true, "{prompt}");
     let html = prompt["confirmPage"]["parameters"]["html"]
         .as_str()
@@ -727,7 +759,7 @@ fn the_owner_re_pins_on_the_core_page_in_a_top_level_chat() {
     assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
     let (_, refused) = run(&repo, &["next"], &moved);
     assert_eq!(offered(&refused), Some(question.clone()), "{refused}");
-    let prompt = ask(serde_json::json!([format!("HTTPS_PROXY={ten}")]));
+    let prompt = ask(serde_json::json!(&ten_addresses));
     assert_eq!(prompt["ok"], true, "{prompt}");
     // The owner's click re-pins once.
     let done = click(&repo, "owner", &prompt, "Yes, re-pin the routes");
@@ -777,7 +809,9 @@ fn the_owner_re_pins_on_the_core_page_in_a_top_level_chat() {
     assert_eq!(confirmation["kind"], "repin");
     let mut params = confirmation["params"].clone();
     assert_eq!(params, serde_json::json!({}));
-    params["addresses"] = serde_json::json!([format!("HTTPS_PROXY={later}")]);
+    let later_addresses = addresses(&refused);
+    assert_eq!(later_addresses, expected_addresses(&later), "{refused}");
+    params["addresses"] = serde_json::json!(later_addresses);
     let choice = &vector.get("expect")["options"][0];
     assert_eq!(choice["label"], "Yes");
     let mut request = choice["leaderCall"].clone();

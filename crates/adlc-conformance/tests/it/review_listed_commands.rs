@@ -59,7 +59,7 @@ fn test_first_lists_only_the_configured_cargo_wrapper() {
     let repo = fixture::Repo::new();
     fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     fs::create_dir_all(repo.0.join("tools")).unwrap();
-    let cargo = repo.0.join("tools/cargo.exe");
+    let cargo = repo.0.join("tools").join("cargo.exe");
     fixture::write_executable(&cargo, "#!/bin/sh\nexit 0\n", 0o755);
     repo.commit("tools/cargo.exe", "#!/bin/sh\nexit 0\n");
     let config = json!({

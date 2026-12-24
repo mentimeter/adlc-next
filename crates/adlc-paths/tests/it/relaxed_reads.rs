@@ -143,6 +143,15 @@ fn planning_reads_from_any_folder() {
         "git -C ../x status",
         "git -C /tmp status",
     ] {
+        if cfg!(windows) && command == "git -C /tmp status" {
+            // On a Windows root, a `-C` folder that begins with `/` without a drive is refused.
+            assert!(
+                matches!(run(&ctx, command), Decision::Deny { .. }),
+                "{command}: {:?}",
+                run(&ctx, command)
+            );
+            continue;
+        }
         assert!(
             allowed(&ctx, command),
             "{command}: {:?}",

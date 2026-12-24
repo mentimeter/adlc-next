@@ -1190,6 +1190,11 @@ fn check_line_writes(
     };
     for cmd in &line.commands {
         for target in &cmd.targets {
+            // A git restore path is checked as a restore above, where `.git` never counts as a
+            // protected path in the worktree.
+            if cmd.restored.contains(target) {
+                continue;
+            }
             // A transfer into an existing folder writes the new entry, which
             // has its own target. It does not write the folder itself.
             if transfer_folder(ctx, cmd, target) {
@@ -2972,7 +2977,7 @@ fn subtree_protected_pattern(pattern: &str, protected: &[String], action: Subtre
         return true;
     }
     if matches!(action, SubtreeAction::Restore { .. })
-        && (pattern == ".git" || pattern.starts_with(".git/"))
+        && pattern.split('/').any(|part| part == ".git")
     {
         return false;
     }

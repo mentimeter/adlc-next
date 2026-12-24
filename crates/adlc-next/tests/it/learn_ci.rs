@@ -109,6 +109,7 @@ impl Repo {
         let mut c = adlc_conformance::core::isolated_command(program);
         c.current_dir(&self.0)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("XDG_CONFIG_HOME", self.0.join("config"))
             // Doctor wants this binary first on PATH; init and doctor still need git.
             .env(

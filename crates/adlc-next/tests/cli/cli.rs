@@ -1204,6 +1204,7 @@ esac
                     format!("{}:/usr/bin:/bin", self.root.join("stubs").display()),
                 )
                 .env("HOME", &self.root)
+                .env("USERPROFILE", &self.root)
                 .env("TMPDIR", self.root.join("tmp"))
                 .env("TZ", "UTC")
                 .env("LC_ALL", "C")
