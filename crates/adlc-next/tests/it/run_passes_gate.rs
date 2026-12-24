@@ -2525,25 +2525,37 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         .filter(|event| !event["sid"].as_str().unwrap_or_default().contains('/'))
         .count();
     // Windows has no config stamp, so the config scan and remote list are read again at each
-    // check boundary instead of outliving it.
+    // read phase instead of outliving a check boundary. One done scans the filters in four
+    // read phases and lists the remotes in two.
     let max_own = if cfg!(windows) { 28 } else { 24 };
     assert!(
         own <= max_own,
         "build: one done starts git {own} times (limit {max_own})"
     );
+    let (scans, remotes) = if cfg!(windows) { (4, 2) } else { (1, 1) };
+    let scan_note = if cfg!(windows) {
+        "build: without a config stamp each read phase scans the filters again"
+    } else {
+        "build: the filter and hook scan outlives the check boundary"
+    };
+    let remote_note = if cfg!(windows) {
+        "build: without a config stamp each read phase lists the remotes again"
+    } else {
+        "build: the remote list outlives the check boundary"
+    };
     assert_eq!(
         starts(&events, |args| args.iter().any(|arg| arg
             .as_str()
             .is_some_and(|arg| arg.starts_with("^(filter")))),
-        1,
-        "build: the filter and hook scan outlives the check boundary"
+        scans,
+        "{scan_note}"
     );
     assert_eq!(
         starts(&events, |args| args
             .last()
             .is_some_and(|arg| arg == "remote")),
-        1,
-        "build: the remote list outlives the check boundary"
+        remotes,
+        "{remote_note}"
     );
     assert_eq!(
         starts(&events, |args| args
