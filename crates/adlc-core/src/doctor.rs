@@ -132,13 +132,18 @@ fn version_check_problem(
         Probe::Failed => Some((check.missing.clone(), check.fix.clone())),
         Probe::Version(text) => {
             let minimum = check.minimum_major?;
-            let major = text
+            let mut numbers = text
                 .trim_start_matches(|c: char| !c.is_ascii_digit())
-                .split(|c: char| !c.is_ascii_digit())
-                .next()?
-                .parse::<u64>()
-                .ok()?;
-            (major < minimum).then(|| {
+                .split(|c: char| !c.is_ascii_digit());
+            let major = numbers.next()?.parse::<u64>().ok()?;
+            let minor = numbers.next().and_then(|minor| minor.parse::<u64>().ok());
+            // The minor number counts only when the pack names one and the major number is equal.
+            let too_old = major < minimum
+                || (major == minimum
+                    && check
+                        .minimum_minor
+                        .is_some_and(|minimum| minor.is_some_and(|minor| minor < minimum)));
+            too_old.then(|| {
                 (
                     format!(
                         "{} ({} on PATH is {})",
@@ -190,10 +195,10 @@ fn first_line_within(mut command: std::process::Command, limit: Duration) -> Opt
     (status.success() && !line.is_empty()).then(|| line.to_owned())
 }
 
-/// Runs `<program> --version` for a program that doctor found on PATH. Doctor runs only an absolute
-/// path outside the repository, from the program's own folder, so no file of the clone selects what runs.
-/// Without a repository, only the absolute path rule applies.
-fn version_probe(found: Option<PathBuf>, top: Option<&Path>) -> Probe {
+/// Runs `<program> <args>` (`--version` for most programs) for a program that doctor found on PATH.
+/// Doctor runs only an absolute path outside the repository, from the program's own folder, so no
+/// file of the clone selects what runs. Without a repository, only the absolute path rule applies.
+fn version_probe(found: Option<PathBuf>, top: Option<&Path>, args: &[String]) -> Probe {
     let Some(found) = found else {
         return Probe::Failed;
     };
@@ -208,7 +213,7 @@ fn version_probe(found: Option<PathBuf>, top: Option<&Path>) -> Probe {
         return Probe::NotRun;
     };
     let mut command = std::process::Command::new(&path);
-    command.arg("--version");
+    command.args(args);
     if let Some(folder) = path.parent() {
         command.current_dir(folder);
     }
@@ -1271,7 +1276,7 @@ fn pinned_version(path: &Path, top: Option<&Path>) -> String {
     if !path.is_file() {
         return "not found".into();
     }
-    match version_probe(Some(path.to_path_buf()), top) {
+    match version_probe(Some(path.to_path_buf()), top, &["--version".to_owned()]) {
         Probe::Version(line) => line,
         Probe::NotRun => "version not read: doctor does not run a binary inside the repository or by a relative path".into(),
         Probe::Failed => format!(
@@ -2355,20 +2360,20 @@ fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) 
         Some(top) => adlc_evidence::git_read_command(top).ok(),
         None => Some(std::process::Command::new("git")),
     };
-    let mut programs: Vec<String> = Vec::new();
+    let mut programs: Vec<(String, Vec<String>)> = Vec::new();
     if let (Some(top), Ok(packs)) = (top, adlc_packs::manifest::builtin()) {
         let detected = crate::init::detected_pack_ids(top, Path::is_file);
         for pack in packs.iter().filter(|pack| detected.contains(&pack.id)) {
             for check in &pack.version_checks {
-                if !programs.contains(&check.program) {
-                    programs.push(check.program.clone());
+                if !programs.iter().any(|(name, _)| *name == check.program) {
+                    programs.push((check.program.clone(), check.version_args.clone()));
                 }
             }
         }
     }
     // The `node` line needs the version of `node` too, when the tests ask for one.
-    if top.and_then(node_minimum).is_some() && !programs.iter().any(|name| name == "node") {
-        programs.push("node".into());
+    if top.and_then(node_minimum).is_some() && !programs.iter().any(|(name, _)| name == "node") {
+        programs.push(("node".into(), vec!["--version".into()]));
     }
     std::thread::scope(|scope| {
         let git = scope.spawn(move || {
@@ -2379,11 +2384,11 @@ fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) 
         });
         let tools: Vec<_> = programs
             .into_iter()
-            .filter_map(|program| {
+            .filter_map(|(program, args)| {
                 let top = top?;
                 Some(scope.spawn(move || {
                     let lookup = adlc_ticket::program::Lookup::from_env(top);
-                    let probe = version_probe(lookup.find(&program).ok(), Some(top));
+                    let probe = version_probe(lookup.find(&program).ok(), Some(top), &args);
                     (program, probe)
                 }))
             })

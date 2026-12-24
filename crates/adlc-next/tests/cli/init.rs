@@ -539,7 +539,7 @@ fn stub_tsconfig_and_no_pack_have_no_test() {
         (
             "unrelated",
             "",
-            "none found (built in: rust, typescript, ruby, python)",
+            "none found (built in: rust, typescript, ruby, python, go)",
         ),
         ("Gemfile", "source \"https://rubygems.org\"\n", "ruby"),
         ("pyproject.toml", "[project]\nname = \"demo\"\n", "python"),
@@ -704,6 +704,32 @@ fn a_ruby_or_python_manifest_names_a_test_command_only_when_it_shows_the_runner(
             }
             None => assert_eq!(notes.len(), 1, "{files:?}: {text}"),
         }
+    }
+}
+
+#[test]
+fn a_go_module_names_go_test_as_the_test_command() {
+    for (files, pack) in [
+        (
+            vec![("go.mod", "module example.test/demo\n\ngo 1.22\n")],
+            "go (go.mod)",
+        ),
+        (
+            vec![("go.mod", "module example.test/demo\n"), ("go.sum", "")],
+            "go (go.mod)",
+        ),
+    ] {
+        let r = Repo::new();
+        for (name, contents) in &files {
+            r.put(name, contents);
+        }
+        let text = r.success();
+        assert!(
+            text.contains(&format!("packs: {pack}")),
+            "{files:?}: {text}"
+        );
+        let v: Value = serde_json::from_str(&r.config()).unwrap();
+        assert_eq!(v["test"]["command"], "go test ./...", "{files:?}");
     }
 }
 

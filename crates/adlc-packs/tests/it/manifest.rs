@@ -2,6 +2,7 @@ use adlc_packs::manifest::{builtin, parse};
 use serde_json::{Value, json};
 
 const RUST: &str = include_str!("../../../../packs/rust/pack.json");
+const GO: &str = include_str!("../../../../packs/go/pack.json");
 
 #[test]
 fn javascript_tests_are_test_first_paths_without_typescript_ownership() {
@@ -28,12 +29,11 @@ fn javascript_tests_are_test_first_paths_without_typescript_ownership() {
 }
 
 #[test]
-fn no_builtin_pack_has_a_format_check() {
+fn only_the_go_pack_names_a_format_check() {
+    // `gofmt` is the one formatter of Go, so the Go pack names it. Any other language leaves
+    // the formatter to the repository (contract §11.1, "Static checks").
     let mut formats = Vec::new();
     for pack in builtin().unwrap() {
-        for check in &pack.static_checks {
-            assert!(!check.format, "{}/{}", pack.id, check.id);
-        }
         let value: Value = serde_json::from_slice(
             adlc_packs::manifest::builtin_file(&pack.id, "pack.json").unwrap(),
         )
@@ -43,8 +43,17 @@ fn no_builtin_pack_has_a_format_check() {
                 formats.push(format!("{}/{}", pack.id, check["id"].as_str().unwrap()));
             }
         }
+        for check in &pack.static_checks {
+            assert_eq!(
+                check.format,
+                pack.id == "go" && check.id == "format",
+                "{}/{}",
+                pack.id,
+                check.id
+            );
+        }
     }
-    assert!(formats.is_empty(), "{formats:?}");
+    assert_eq!(formats, ["go/format"]);
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value["staticChecks"] = json!([{"id":"format","command":"git --version","kind":"format"}]);
     assert!(parse("rust", &value.to_string()).unwrap().static_checks[0].format);
@@ -967,6 +976,8 @@ fn version_checks_name_plain_programs() {
             missing: "the tool".into(),
             fix: "Install it.".into(),
             minimum_major: Some(3),
+            minimum_minor: None,
+            version_args: vec!["--version".into()],
         }]
     );
     for invalid in ["bin/tool", "./tool", "..\\tool", ".tool", ""] {
@@ -1382,5 +1393,52 @@ fn copies_names_env_variables_and_kept_folders() {
         let error = parse("rust", &changed.to_string()).unwrap_err();
         assert!(error.message.contains(field), "{row}: {error}");
         assert!(!error.next.trim().is_empty(), "{row}: {error}");
+    }
+}
+
+#[test]
+fn go_manifest_fields_for_imports_results_and_version_probes_are_checked() {
+    assert!(parse("go", GO).is_ok());
+    // Each row: the field to set, its value and the text that the error names.
+    let rows: [(&str, Value, &str); 8] = [
+        (
+            "/test/imports/manifest",
+            json!("sub/go.mod"),
+            "/test/imports",
+        ),
+        (
+            "/test/imports/words",
+            json!(["-go", "test"]),
+            "/test/imports",
+        ),
+        ("/test/imports/all", json!("{files}"), "/test/imports"),
+        ("/test/imports/keep", json!(["race"]), "/test/imports"),
+        (
+            "/test/imports/buildFiles",
+            json!(["/go.mod"]),
+            "/test/imports",
+        ),
+        // The go-json form holds no `{results}`; any other format holds it once.
+        (
+            "/test/runners/forms/0/args",
+            json!(["-json", "{results}"]),
+            "/test/runners",
+        ),
+        (
+            "/test/runners/forms/0/results",
+            json!("jest-json"),
+            "/test/runners",
+        ),
+        (
+            "/versionChecks/0/minimumMinor",
+            json!("21"),
+            "/versionChecks",
+        ),
+    ];
+    for (pointer, value, names) in rows {
+        let mut changed: Value = serde_json::from_str(GO).unwrap();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        let error = parse("go", &changed.to_string()).unwrap_err();
+        assert!(error.message.contains(names), "{pointer}: {error}");
     }
 }

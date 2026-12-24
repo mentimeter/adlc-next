@@ -71,6 +71,8 @@ pub const JEST_JSON: &str = "jest-json";
 /// "Runner results at `build`").
 pub const JUNIT_FILE: &str = "junit-file";
 
+pub use crate::go_results::GO_JSON;
+
 /// Check that every frozen test file has at least one case, and that each of its
 /// cases passed. Returns one line for each problem, in frozen path order.
 pub fn check(top: &Path, frozen: &[String], cases: &[Case]) -> Vec<String> {
@@ -243,6 +245,7 @@ fn inside(tops: &[String], name: &str) -> Option<String> {
 /// The files of one results file by their path from the repository top, or the reason why
 /// the core does not accept the file.
 fn runner_files(
+    top: &Path,
     tops: &[String],
     run: &RunnerResults<'_>,
 ) -> Result<Vec<(String, FileResult)>, String> {
@@ -270,13 +273,16 @@ fn runner_files(
     }
     let files = String::from_utf8(bytes)
         .map_err(|_| "The results are not UTF-8.".to_string())
-        .and_then(|text| read_runner(run.format, &text))
+        .and_then(|text| read_runner(run.format, &text, top))
         .map_err(|error| format!("the core cannot read the results file of the runner. {error}"))?;
     files
         .into_iter()
         .map(|file| match inside(tops, &file.file).or_else(|| {
             // A `junit-file` path can count from the repository top, where the command runs.
-            (run.format == JUNIT_FILE).then(|| relative(&file.file)).flatten()
+            // A `go-json` path always does: the core made it from the folder of the package.
+            (run.format == JUNIT_FILE || run.format == GO_JSON)
+                .then(|| relative(&file.file))
+                .flatten()
         }) {
             Some(path) => Ok((path, file)),
             None => Err(format!(
@@ -318,7 +324,7 @@ pub fn prove_runner(
     // For each run: its files, or `None` when the core does not accept its results file.
     let mut read: Vec<Option<Vec<(String, FileResult)>>> = Vec::new();
     for run in runs {
-        match runner_files(&tops, run) {
+        match runner_files(top, &tops, run) {
             Ok(files) => read.push(Some(files)),
             Err(error) => {
                 problems.push(format!("`{}`: {error}", run.command));
@@ -427,10 +433,11 @@ fn relative(name: &str) -> Option<String> {
 }
 
 /// Read runner results in the named format, one entry for each test file.
-fn read_runner(format: &str, text: &str) -> Result<Vec<FileResult>, String> {
+fn read_runner(format: &str, text: &str, top: &Path) -> Result<Vec<FileResult>, String> {
     match format {
         JEST_JSON => read_jest_json(text),
         JUNIT_FILE => read_junit_file(text),
+        GO_JSON => crate::go_results::read(text, top),
         other => Err(format!("The core cannot read `{other}` runner results.")),
     }
 }
@@ -951,7 +958,7 @@ pub fn read_libtest_json(text: &str) -> Result<Vec<Case>, String> {
 /// and unique. The core refuses a failed file that names no failed test, such as a file that
 /// did not load, because it cannot tell which test of it the rerun must include.
 pub(crate) fn failed_files(top: &Path, text: &str, format: &str) -> Result<Vec<String>, String> {
-    let files = read_runner(format, text)?;
+    let files = read_runner(format, text, top)?;
     let mut tops = vec![slashes(&top.to_string_lossy())];
     if let Ok(real) = top.canonicalize() {
         let real = slashes(&real.to_string_lossy());

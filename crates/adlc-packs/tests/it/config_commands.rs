@@ -269,7 +269,7 @@ fn check_refuses_static_check_overrides_the_runner_refuses() {
         ),
         (
             "an unknown pack in a cover",
-            json!([owners(json!({"covers":["go/check"]}))]),
+            json!([owners(json!({"covers":["swift/check"]}))]),
             "repositoryChecks[0].covers",
             "unknown pack",
         ),

@@ -12,6 +12,25 @@ pub struct TestSpec {
     /// The test runner commands that can report each test file themselves (contract §11.1,
     /// "Runner results at `build`").
     pub runners: Runners,
+    /// How `build` picks the packages that can reach a changed file from the imports of the
+    /// source files (contract §11.1, "Import-related changes").
+    pub imports: Option<TestImports>,
+}
+/// The test command of a pack whose tests are selected by package, and the rule that finds the
+/// packages that import a changed one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestImports {
+    /// The file at the repository top that names the module, such as `go.mod`.
+    pub manifest: String,
+    /// The words of the test command before its options, such as `go test`.
+    pub words: Vec<String>,
+    /// The options that the related command keeps.
+    pub keep: Vec<String>,
+    /// The word that selects every package, such as `./...`.
+    pub all: String,
+    /// Globs of files that a related run cannot trace, such as the module file. A change to one
+    /// needs an agent's plan.
+    pub build_files: Vec<String>,
 }
 /// The runner commands of a pack that the core can ask for per-file results.
 #[derive(Debug, Clone, Default)]
@@ -139,6 +158,10 @@ pub struct VersionCheck {
     pub fix: String,
     /// The lowest first number of the version, when the pack needs one.
     pub minimum_major: Option<u64>,
+    /// The lowest second number of the version when its first number equals `minimum_major`.
+    pub minimum_minor: Option<u64>,
+    /// The words after the program that print its version. `--version` when the pack names none.
+    pub version_args: Vec<String>,
 }
 #[derive(Debug, Clone)]
 pub struct RelatedForm {
@@ -1098,6 +1121,39 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             });
         }
     }
+    let imports = value["test"]
+        .get("imports")
+        .map(|found| {
+            let words = strings(&found["words"]);
+            let keep = found.get("keep").map(strings).unwrap_or_default();
+            let all = found["all"].as_str().unwrap_or_default().to_owned();
+            let manifest = found["manifest"].as_str().unwrap_or_default().to_owned();
+            let build_files = found.get("buildFiles").map(strings).unwrap_or_default();
+            let plain = |word: &str| !word.contains(['{', '}', '\0', '\r', '\n']);
+            if manifest.contains(['/', '\\'])
+                || manifest.starts_with('.')
+                || words.iter().any(|word| !plain(word) || word.starts_with('-'))
+                || keep.iter().any(|word| !plain(word) || !word.starts_with('-'))
+                || !plain(&all)
+                || all.starts_with('-')
+                || build_files
+                    .iter()
+                    .any(|glob| glob.starts_with('/') || glob.contains('\\'))
+            {
+                return Err(error(
+                    "/test/imports: manifest is a file name without a folder. words and all have no placeholder and do not start with -, each keep word starts with - and has no placeholder, and each glob of buildFiles is relative to the repository root, with /."
+                        .into(),
+                ));
+            }
+            Ok(TestImports {
+                manifest,
+                words,
+                keep,
+                all,
+                build_files,
+            })
+        })
+        .transpose()?;
     let mut runners = Runners::default();
     if let Some(found) = value["test"].get("runners") {
         let plain = |field: &str, v: &Value| -> Result<Vec<String>, PackError> {
@@ -1138,13 +1194,15 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     .map(|word| word.matches(name).count())
                     .sum::<usize>()
             };
-            if holds(&args, "{results}") != 1
+            // `go test -json` has no results file option: the core copies its standard output.
+            let wanted_results = usize::from(form["results"] != "go-json");
+            if holds(&args, "{results}") != wanted_results
                 || holds(&words, "{results}") != 0
                 || words.iter().any(|word| word.starts_with('-'))
                 || args.iter().any(|word| !word.starts_with('-'))
             {
                 return Err(error(format!(
-                    "/test/runners/{field}: words must name the program and its subcommand, and args must be options that hold {{results}} exactly once."
+                    "/test/runners/{field}: words must name the program and its subcommand, and args must be options that hold {{results}} exactly once, except for go-json, which holds it never."
                 )));
             }
             let narrow_options = form
@@ -1482,6 +1540,11 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             missing: entry["missing"].as_str().unwrap_or_default().into(),
             fix: entry["fix"].as_str().unwrap_or_default().into(),
             minimum_major: entry["minimumMajor"].as_u64(),
+            minimum_minor: entry["minimumMinor"].as_u64(),
+            version_args: entry
+                .get("versionArgs")
+                .map(strings)
+                .unwrap_or_else(|| vec!["--version".to_owned()]),
         });
     }
     let setup = value.get("setup").map(|setup| Setup {
@@ -1793,6 +1856,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             command: None,
             results: value["test"]["results"].as_str().map(String::from),
             runners,
+            imports,
         },
         static_checks: checks,
         syntax_check: value["syntaxCheck"].as_str().map(String::from),

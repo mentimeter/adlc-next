@@ -100,6 +100,8 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
   installs the versions that CI uses into a new virtual environment; put its `bin` folder first on `PATH`. Without
   them, the Python pack scenarios and the Python mutation vectors print `skipped: …` locally. They fail when `CI` is
   set.
+- **Go.** Install Go 1.21 or newer. The Go module fixture needs no dependencies. Without Go, the Go pack scenarios print
+  `skipped: …` locally. They fail when `CI` is set.
 
 ## What is here
 
@@ -123,6 +125,7 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript pack's failing, passing, hollow and strong tests | 11.1 |
 | [`packs/ruby/test-repo/`](packs/ruby/test-repo) | The Ruby pack's failing, passing, hollow and strong tests | 11.1 |
 | [`packs/python/`](packs/python) | The Python pack's `uv` workspace, single project and mixed-language repository, and its test repository with failing, passing, hollow and strong tests | 6, 11.1 |
+| [`packs/go/module/`](packs/go/module) | The Go pack's synthetic module: a package, a package that imports it and an unrelated package | 11.1 |
 | [`live-run.md`](live-run.md) | The end-to-end check with real models | 15 |
 
 Test-repository packs are listed in [`test-repo-packs.txt`](../crates/adlc-schema/test-repo-packs.txt). The

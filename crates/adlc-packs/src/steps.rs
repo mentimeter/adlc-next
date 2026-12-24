@@ -2298,9 +2298,11 @@ impl CheckCommand {
     }
 }
 
-/// Whether a command has an unquoted `{files}` word.
+/// Whether a command has an unquoted `{files}` or `{packages}` word.
 fn uses_files(command: &str) -> bool {
-    command::words(command).iter().any(|word| word == "{files}")
+    command::words(command)
+        .iter()
+        .any(|word| word == "{files}" || word == "{packages}")
 }
 
 /// The `testFirst` allow and refuse lists that judge a non-format check at `test-first`.
@@ -4798,6 +4800,10 @@ fn run_test(
         None => None,
     };
     let command = asked.as_deref().unwrap_or(command);
+    // A runner without a results file option writes the results to its standard output.
+    let _copy = ask
+        .filter(|ask| ask.format == crate::test_results::GO_JSON)
+        .map(|_| command::copy_stdout_to(&results));
     let base = test_scope_base(ctx)?;
     let files = write_test_scope_files(ctx)?;
     command::run_test_with_env(
@@ -9082,7 +9088,7 @@ pub fn dry_run_static_check(
     check: &manifest::StaticCheck,
     command: &str,
 ) -> DryRun {
-    let uses_files = command::words(command).iter().any(|word| word == "{files}");
+    let uses_files = uses_files(command);
     let files = if uses_files {
         let files = dry_run_files(top, pack);
         if files.is_empty() {

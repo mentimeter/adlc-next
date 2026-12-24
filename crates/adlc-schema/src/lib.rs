@@ -3487,7 +3487,10 @@ pub const SPECS: &[Spec] = &[
         file: "packs/runner-results.jsonl",
         id_prefix: "runner-results.",
         fields: &[
-            req("format", Ty::OneOf(&["jest-json", "junit-file"])),
+            req("format", Ty::OneOf(&["jest-json", "junit-file", "go-json"])),
+            // The text of each file of the repository, by path. A `go-json` vector needs the
+            // `go.mod` file and the test files that declare the tests of its results.
+            opt("files", Ty::Obj),
             // The frozen test files that the one test command covers.
             req("frozen", Ty::StrList),
             // The frozen test files that hold a skip or focus marker themselves.
@@ -5543,6 +5546,22 @@ pub const SPECS: &[Spec] = &[
     Spec {
         file: "packs/left-out-build.jsonl",
         id_prefix: "left-out-build.",
+        fields: &[
+            // The text of each file of the repository's run base, by path.
+            req("files", Ty::Obj),
+            req("selected", Ty::NonEmptyStr),
+            // The changed files that the selected command covers.
+            req("changed", Ty::StrList),
+            // The command that `build` selects, or `null` when it asks an agent.
+            req("command", Ty::NonEmptyStrOrNull),
+            // The reason of the command, or a part of why `build` asks an agent.
+            req("reason", Ty::NonEmptyStr),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
+        file: "packs/go-build-selection.jsonl",
+        id_prefix: "go-build-selection.",
         fields: &[
             // The text of each file of the repository's run base, by path.
             req("files", Ty::Obj),

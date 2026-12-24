@@ -1,5 +1,7 @@
 #[cfg(unix)]
 use crate::evidence_repo;
+#[path = "../support/go_step.rs"]
+mod go_step;
 #[path = "../support/lint_step.rs"]
 mod lint_step;
 #[path = "../support/python_step.rs"]

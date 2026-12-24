@@ -29,6 +29,10 @@ pub(crate) fn build_command(
     if files.is_empty() {
         return Err(NO_FORM);
     }
+    // A pack whose tests are selected by package reads the imports of its source files.
+    if let Some(found) = crate::go_imports::command(top, packs, selected, files) {
+        return found;
+    }
     if let Some(rule) = leave_out_form(packs, selected, &files[0]) {
         return left_out_command(top, packs, rule, selected, files);
     }

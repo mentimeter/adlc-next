@@ -15,6 +15,8 @@ licence notice are kept with it.
   [`packs/typescript/LICENSE`](packs/typescript/LICENSE).
 - The Rust WebAssembly grammar comes from tree-sitter-rust v0.24.2. Its MIT notice is in
   [`packs/rust/LICENSE`](packs/rust/LICENSE).
+- The Go WebAssembly grammar comes from tree-sitter-go v0.25.0. Its MIT notice is in
+  [`packs/go/LICENSE`](packs/go/LICENSE).
 
 ## Runtime
 

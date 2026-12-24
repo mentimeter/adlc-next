@@ -138,7 +138,7 @@ fetch, and the run's next check uses it, with no question and no new approval. I
 ### Static checks
 
 Each language pack has default type-check or compile commands, and its security lint when it has one. The packs name
-no formatter and no linter. The Python pack's `python/mypy` check also runs at `test-first` on its configured scope;
+no linter. Only the Go pack names a formatter: `gofmt`. The Python pack's `python/mypy` check also runs at `test-first` on its configured scope;
 see the [Python pack](../packs/python/README.md#static-checks). You can replace a pack static check:
 
 ```json
@@ -194,7 +194,7 @@ the pack checks:
     { "name": "lint", "kind": "lint", "command": "npx eslint {files}", "paths": ["**/*.ts"] } ] }
 ```
 
-The built-in packs name no formatter or linter. Add them as repository checks. These examples use Rust, Ruby and
+The built-in packs name no linter, and no formatter except `gofmt` in the Go pack. Add them as repository checks. These examples use Rust, Ruby and
 Python tools:
 
 ```json
