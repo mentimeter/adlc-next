@@ -31,6 +31,11 @@
     },
     {
       "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "request",
       "id": "removal",
       "reason": "harness judge: Item 3 removes the \"96 older hidden, A shows them\" hint text from the dashboard, so tests that check that text no longer apply."
     },
