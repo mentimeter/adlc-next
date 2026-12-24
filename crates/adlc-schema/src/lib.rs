@@ -2180,6 +2180,7 @@ pub const SPECS: &[Spec] = &[
             req("host", Ty::Obj),
             req("head", Ty::NonEmptyStr),
             req("branch", Ty::NonEmptyStr),
+            opt("runner", Ty::NonEmptyStr),
             req("expect", Ty::Obj),
         ],
         check: retroactive::owner,

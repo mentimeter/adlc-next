@@ -102,6 +102,7 @@ pub(super) fn owner(v: &Value) -> Result<(), String> {
             req("staleApprovers", Ty::StrList),
             req("changesRequested", Ty::StrList),
             opt("author", Ty::NonEmptyStrOrNull),
+            opt("pushes", Ty::NonEmptyStrOrNull),
             opt(
                 "reason",
                 Ty::OneOf(&[

@@ -287,9 +287,10 @@ fn request_intent_asks_no_question() {
     assert_eq!(f.state(&run)["retroactive"]["intent"]["source"], "request");
     f.ask("done", json!({}));
     let requests = server.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert_eq!(requests.len(), 4, "{requests:?}");
     assert!(requests[1].contains(&format!("/commits/{}/pulls?", f.head)));
     assert!(requests[2].contains("/pulls/12/reviews?"));
+    assert!(requests[3].contains("/user "));
 }
 
 #[test]

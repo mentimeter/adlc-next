@@ -112,6 +112,12 @@ fn write_if_changed(path: &Path, text: &str) -> Result<(), Refusal> {
 fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &Path) -> String {
     let title = crate::planning::plan_title(&repo.top, &st.run);
     let mut parts = plan_summary(title.as_deref(), &covered.intent, &covered.done_when);
+    if let Some(work) = st.retroactive.as_ref()
+        && let Some(line) =
+            crate::retroactive::owner::push_line(&work["owner"], work["runner"].as_str())
+    {
+        parts.push(line);
+    }
     let is_test = crate::signals::test_path_matcher().ok();
     let kind_of = |entry: &str| {
         if is_test.as_ref().is_some_and(|is_test| is_test(entry)) {

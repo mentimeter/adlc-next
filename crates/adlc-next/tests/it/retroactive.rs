@@ -783,12 +783,12 @@ fn first_done_reads_owner_and_intent_once() {
         assert_eq!(work["owner"]["kind"], "pr-approvers");
         assert_eq!(work["owner"]["pullRequest"]["draft"], true);
         assert_eq!(work["intent"]["source"], "pull-request");
-        assert_eq!(server.requests.lock().unwrap().len(), at_start + 2);
+        assert_eq!(server.requests.lock().unwrap().len(), at_start + 3);
         // The first plan refusal has only new problems, so it adds no try.
         f.ask("done", json!({}));
         assert_eq!(f.ask("status", json!({}))["flail"]["count"], 0);
         f.ask("done", json!({}));
-        assert_eq!(server.requests.lock().unwrap().len(), at_start + 2);
+        assert_eq!(server.requests.lock().unwrap().len(), at_start + 3);
         assert_eq!(f.ask("status", json!({}))["flail"]["count"], 1);
     }
 }
@@ -1349,29 +1349,36 @@ fn retroactive_always_needs_plan_approval() {
 #[test]
 fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_it() {
     // (label, whether the run is retroactive, config keys beside signing and test, the author of
-    // the open pull request, whether the author settles the plan approval). No author is a
-    // branch without a pull request. A retroactive run is `full`; its author's approval stands
-    // for the person's (contract §6). A normal run keeps a person's approval.
+    // the open pull request, the login of the token's user, whether the author settles the plan
+    // approval, whether the approval question names the push to the author's branch). No author
+    // is a branch without a pull request. A retroactive run is `full`; its author's approval
+    // stands for the person's (contract §6). A normal run keeps a person's approval.
     let rows = [
         (
             "existing-author-default",
             true,
             json!({}),
             Some("writer"),
+            "reader",
             true,
+            false,
         ),
         (
             "existing-author-no-pull-request",
             true,
             json!({}),
             None,
+            "writer",
             true,
+            false,
         ),
         (
             "existing-author-bot",
             true,
             json!({}),
             Some("helper[bot]"),
+            "reader",
+            false,
             false,
         ),
         (
@@ -1379,13 +1386,17 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
             true,
             json!({"humanGates":{"gates":{"planApproval.retroactive":"person"}}}),
             Some("writer"),
+            "reader",
             false,
+            true,
         ),
         (
             "existing-author-sensitive",
             true,
             json!({"signals":{"sensitive-code":{"paths":["README.md"]}}}),
             Some("writer"),
+            "writer",
+            false,
             false,
         ),
         (
@@ -1393,10 +1404,12 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
             false,
             json!({}),
             Some("writer"),
+            "reader",
+            false,
             false,
         ),
     ];
-    for (label, retroactive, extra, author, settles) in rows {
+    for (label, retroactive, extra, author, runner, settles, pushes) in rows {
         let mut config =
             json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}});
         for (key, value) in extra.as_object().unwrap() {
@@ -1404,6 +1417,7 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
         }
         let mut f = Fixture::with_config(label, "Add CSV export for invoices", &config.to_string());
         let server = pull_server::Server::new();
+        server.respond_path("/user", 200, json!({"login": runner}));
         // The gateway gets no call: the harness judge answers.
         let models = adlc_conformance::model_stub::Stub::start(vec![]);
         f.host_with(
@@ -1533,6 +1547,9 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
                 !actors.contains("Adlc-Approver: github"),
                 "{label}: {actors}"
             );
+            let question = reply["questions"][0]["text"].as_str().unwrap_or_default();
+            let line = "This run pushes commits to the branch of writer's pull request.";
+            assert_eq!(question.contains(line), pushes, "{label}: {question}");
         }
     }
 }

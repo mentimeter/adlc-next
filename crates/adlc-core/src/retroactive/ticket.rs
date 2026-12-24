@@ -7,6 +7,7 @@ pub fn for_ticket(work: &Value) -> Value {
     let fields = value.as_object_mut().unwrap();
     fields.remove("tree");
     fields.remove(super::planning_read::QUESTION_FIELD);
+    fields.remove(super::planning_read::RUNNER_FIELD);
     value
 }
 pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {

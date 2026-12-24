@@ -321,7 +321,7 @@ fn retroactive_planning_uses_gh_only_when_environment_tokens_are_empty() {
                 assert_eq!(owner["kind"], "pr-approvers", "{owner}");
                 assert_eq!(state["retroactive"]["intent"]["source"], "pull-request");
                 assert_eq!(replies[1]["dispatch"]["role"], "planner");
-                assert_eq!(requests.len(), 2 + usize::from(start_read));
+                assert_eq!(requests.len(), 3 + usize::from(start_read));
                 if start_read {
                     assert!(
                         requests[0]
@@ -336,6 +336,7 @@ fn retroactive_planning_uses_gh_only_when_environment_tokens_are_empty() {
                         .contains(&format!("/commits/{head}/pulls?"))
                 );
                 assert!(requests[owner_read + 1].0.contains("/pulls/12/reviews?"));
+                assert!(requests[owner_read + 2].0.contains("/user"));
                 let selected = match selected {
                     "first" => &first,
                     "second" => &second,
@@ -617,7 +618,7 @@ fn retroactive_binds_rewrites_and_local_origins_before_credential_lookup() {
             let start_read = origin == "github.com:example/project.git";
             assert_eq!(
                 requests.len(),
-                2 + usize::from(start_read),
+                3 + usize::from(start_read),
                 "{origin}: {requests:?}"
             );
             if start_read {
@@ -634,6 +635,7 @@ fn retroactive_binds_rewrites_and_local_origins_before_credential_lookup() {
                     .contains(&format!("/commits/{head}/pulls?"))
             );
             assert!(requests[owner_read + 1].0.contains("/pulls/12/reviews?"));
+            assert!(requests[owner_read + 2].0.contains("/user"));
             assert!(
                 requests
                     .iter()

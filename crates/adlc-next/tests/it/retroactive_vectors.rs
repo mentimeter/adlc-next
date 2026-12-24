@@ -39,21 +39,24 @@ fn owner_vectors_pass() {
     for v in vectors("owner") {
         let result = owner::decide(&v["host"], "head", "topic", "2026-01-01T00:00:00Z");
         for (key, expected) in v["expect"].as_object().unwrap() {
-            let actual =
-                if ["approvers", "staleApprovers", "changesRequested"].contains(&key.as_str()) {
-                    Value::Array(
-                        result[key]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|review| review["login"].clone())
-                            .collect(),
-                    )
-                } else if key == "author" {
-                    result["pullRequest"]["author"].clone()
-                } else {
-                    result[key].clone()
-                };
+            let actual = if ["approvers", "staleApprovers", "changesRequested"]
+                .contains(&key.as_str())
+            {
+                Value::Array(
+                    result[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|review| review["login"].clone())
+                        .collect(),
+                )
+            } else if key == "author" {
+                result["pullRequest"]["author"].clone()
+            } else if key == "pushes" {
+                owner::push_line(&result, v["runner"].as_str()).map_or(Value::Null, Value::String)
+            } else {
+                result[key].clone()
+            };
             assert_eq!(&actual, expected, "{}: {key}", v["id"]);
         }
     }

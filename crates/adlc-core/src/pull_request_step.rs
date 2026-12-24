@@ -351,6 +351,10 @@ pub trait PullRequests {
     fn review_page(&self, _number: u64, _page: u8) -> Result<Vec<Value>, Refusal> {
         Err(host_error("This host cannot read reviews."))
     }
+    /// The login of the user of the core's GitHub token, for the push notice.
+    fn viewer_login(&self) -> Result<String, Refusal> {
+        Err(host_error("This host cannot read the token's user."))
+    }
     fn comment_bodies(&self, _number: u64) -> Result<Vec<String>, Refusal> {
         Err(host_error("This host cannot read comments."))
     }
@@ -415,6 +419,9 @@ impl PullRequests for GitHubPullRequests {
     }
     fn review_page(&self, number: u64, page: u8) -> Result<Vec<Value>, Refusal> {
         self.planning_reviews(number, page)
+    }
+    fn viewer_login(&self) -> Result<String, Refusal> {
+        self.team_login()
     }
     fn comment_bodies(&self, number: u64) -> Result<Vec<String>, Refusal> {
         screenshots::comment_bodies(&self.0, number)
