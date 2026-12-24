@@ -21,7 +21,7 @@ The live dashboard has layout faults and shows a wrong In step time for quiet ru
 - Idle stops counting too, as the progress estimate does.
 - Stop at the wait, skip waits: a waiting run shows the time before it asked, without earlier waits.
 - Only the older-hidden hint goes. `A hides older runs` stays.
-- `a` leaves Waiting for you, Done and Abandoned runs closed, and collapses every visible run when all it would expand are open.
+- Your list, by section: `a` leaves Waiting for you, Done and Abandoned runs closed. Right, `e` and Enter still open them. `a` also collapses every visible run when all it would expand are open.
 
 ## Out of scope
 
