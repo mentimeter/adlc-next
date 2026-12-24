@@ -20590,6 +20590,28 @@ refuse the call:
   `opencode_shows_a_stale_core_warning_once_per_session` test in
   [opencode_adapter.rs](../crates/adlc-next/tests/cli/opencode_adapter.rs) pin these rules.
 
+#### A run under another step table
+
+A governing run whose step table refuses `table-mismatch` (§13, "Step table") is not safe to write under. The core
+cannot judge what a write would do to it. So `tool-before` blocks each call that may write, and lets a call that only
+reads go through:
+
+- A call that may write gets `decision: "deny"`, with the reason and the next action of the refusal.
+- A call that only reads is one of these:
+  - A tool that the guard reads as a read (§8, tool map in [tools.rs](../crates/adlc-paths/src/tools.rs)).
+  - A shell line from the repository root that runs only read-only programs, with no redirect, background job or
+    runner. This is the proof that test config repair uses.
+- For such a call, the core leaves that run out of the guard. It still checks every other known governing run and every
+  other guard. Only when those checks allow the call does it reply `decision: "allow"` and a `warning`. The warning holds
+  the message and the next action of the refusal.
+- The `adlc_next` tool is a read. The agent gets the core's own `table-mismatch` refusal and its `relay` text.
+- A call that does not only read, and any `deny` from another guard, still blocks the call.
+- `table-unknown`, an unreadable run, an eval core and an eval run still deny every call, as for a core older than the
+  run.
+- A subagent that a `task` call starts has its own calls judged by the same rules, so its writes are still denied.
+- The `tool_before_under_a_mismatched_step_table_allows_only_reads` test in
+  [cli.rs](../crates/adlc-next/tests/cli/cli.rs) pins these rules, one row for each kind of call.
+
 #### Native owner questions
 
 A **native question prompt** is a harness tool that asks the person a question with options, notifies them, and waits
@@ -32843,6 +32865,8 @@ build can select a fixture step table with `ADLC_NEXT_STEP_TABLE`. A release bui
 | Missing | `table-unknown` |
 | Unreadable, or not JSON | `state-unreadable` |
 | Another `name`, no `name`, other `steps` or `binds` that cannot move or go back, or an extra field | `table-mismatch` |
+
+`tool-before` lets a call that only reads through on `table-mismatch` (§8, "A run under another step table").
 
 #### Moving a run to a newer step table
 

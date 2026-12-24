@@ -53,8 +53,10 @@ fn stubs_cannot_finish_a_planning_run() {
     assert_eq!(default(&["status"])["step"], "plan");
 }
 
+/// A run under another step table blocks a call that may write and lets a call that only
+/// reads through, with a warning (contract section 8, "A run under another step table").
 #[test]
-fn table_mismatch_is_refused_for_tool_before() {
+fn tool_before_under_a_mismatched_step_table_allows_only_reads() {
     let repo = scratch_repo("cli-tool-table-binding");
     let out = support::command()
         .args(["start", "Export rows"])
@@ -64,29 +66,83 @@ fn table_mismatch_is_refused_for_tool_before() {
         .unwrap();
     assert!(out.status.success());
     let started: Value = serde_json::from_slice(&out.stdout).unwrap();
+    std::fs::write(repo.join("README.md"), "Synthetic note\n").unwrap();
     let mut serve = adlc_conformance::core::Serve::start_with_env(
         Path::new(BIN),
         &repo,
         &[("ADLC_NEXT_STEP_TABLE", "stubs")],
     )
     .unwrap();
-    let reply = serve.ask(&serde_json::json!({
-        "id":"table-check", "op":"tool-before", "session":"child", "parentSession":"cli",
-        "tool":"write", "args":{"filePath":format!(".adlc/changes/{}/stub-one.md", adlc_evidence::run_folder::name(started["run"].as_str().unwrap(), None)),"content":"Synthetic note"}
-    }).to_string(), std::time::Duration::from_secs(30)).unwrap();
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["decision"], "deny", "{reply}");
-    assert!(
-        reply["reason"].as_str().unwrap().contains("step table"),
-        "{reply}"
-    );
-    assert!(
-        reply["next"]
-            .as_str()
-            .unwrap()
-            .contains("ADLC_NEXT_STEP_TABLE"),
-        "{reply}"
-    );
+    let folder = adlc_evidence::run_folder::name(started["run"].as_str().unwrap(), None);
+    let stub = format!(".adlc/changes/{folder}/stub-one.md");
+    let rows = [
+        (
+            "write-denied",
+            "write",
+            json!({"filePath": stub, "content": "Synthetic note"}),
+            "deny",
+        ),
+        (
+            "read-allowed",
+            "read",
+            json!({"filePath": "README.md"}),
+            "allow",
+        ),
+        (
+            "grep-allowed",
+            "grep",
+            json!({"pattern": "Synthetic", "path": "."}),
+            "allow",
+        ),
+        (
+            "git-read-allowed",
+            "bash",
+            json!({"command": "git status"}),
+            "allow",
+        ),
+        (
+            "redirect-denied",
+            "bash",
+            json!({"command": "git log -1 > out.txt"}),
+            "deny",
+        ),
+        (
+            "edit-denied",
+            "edit",
+            json!({"filePath": "README.md", "oldString": "Synthetic", "newString": "Other"}),
+            "deny",
+        ),
+    ];
+    // The first row is the write; its reason is the refusal that each allowed call repeats.
+    let mut reason = String::new();
+    for (name, tool, args, decision) in rows {
+        let reply = serve
+            .ask(
+                &json!({
+                    "id": name, "op": "tool-before", "session": "child", "parentSession": "cli",
+                    "tool": tool, "args": args
+                })
+                .to_string(),
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap();
+        assert_eq!(reply["ok"], true, "{name}: {reply}");
+        assert_eq!(reply["decision"], decision, "{name}: {reply}");
+        if name == "write-denied" {
+            reason = reply["reason"].as_str().unwrap().to_owned();
+            assert!(reason.contains("step table"), "{reply}");
+            assert!(
+                reply["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains("ADLC_NEXT_STEP_TABLE"),
+                "{reply}"
+            );
+        } else if decision == "allow" {
+            let warning = reply["warning"].as_str().unwrap_or_default();
+            assert!(warning.contains(&reason), "{name}: {reply}");
+        }
+    }
 }
 
 #[test]
