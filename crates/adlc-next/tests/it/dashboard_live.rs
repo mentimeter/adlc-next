@@ -654,6 +654,22 @@ fn footer_ends_with_prompt_and_keys_without_a_timestamp() {
         ],
         "{screen:?}"
     );
+    // With emoji on a capable terminal, an absolute move places each key after its emoji:
+    // terminals differ in how wide they draw some of them, such as ☑️.
+    let style = Style {
+        emoji: true,
+        cursor_moves: true,
+        ..plain_style()
+    };
+    let lines: Vec<_> = view
+        .draw(200, 30, style)
+        .split("\r\n")
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        lines[lines.len() - 2],
+        "View  📂\x1b[10Go open | 📤\x1b[22Gs export | 🔎\x1b[36G/ find | ☑️\x1b[48Gspace select | 📖\x1b[66Ga expand | 👋\x1b[80Gq quit"
+    );
     assert!(!screen.contains("Last updated"), "{screen:?}");
     assert!(!screen.contains("up/down"), "{screen:?}");
 }
@@ -1740,20 +1756,45 @@ fn expanded_content_shows_labelled_sections_and_linked_places() {
         "{screen:?}"
     );
     // With emoji, each section label has its emoji. Only the first location row has the pin.
-    let emoji = Style {
-        emoji: true,
-        ..style
-    };
-    let screen = view.draw(80, 30, emoji);
-    for expected in [
-        "\n      🏷️ Title    Fix the thing, the full name\r\n",
-        "\n      📝 Request  Fix the thing in /tmp/a b/file.md",
-        "\n      ❓ Asks     Retry or stop?\r\n",
-        "\n      💬 Chat     loading…\r\n",
-        "\n      📍 Session  session-1\r\n",
-        &format!("\n         Folder   \x1b]8;;{url}"),
-    ] {
-        assert!(screen.contains(expected), "{expected:?}: {screen:?}");
+    // Terminals draw some emoji, such as 🏷️, one cell wide. So on a capable terminal absolute
+    // moves place the label at column 10 and the content at column 19. Without moves, spaces
+    // place them.
+    for moves in [true, false] {
+        let emoji = Style {
+            emoji: true,
+            cursor_moves: moves,
+            ..style
+        };
+        let screen = view.draw(80, 30, emoji);
+        let line = |lead: &str, label: &str, value: &str| {
+            if moves {
+                format!("\n      {lead}\x1b[10G{label:<7}\x1b[19G{value}\r\n")
+            } else {
+                format!("\n      {lead} {label:<7}  {value}\r\n")
+            }
+        };
+        let folder_value = if moves {
+            format!("\x1b]8;;{url}\x1b\\{folder}\x1b]8;;\x1b\\")
+        } else {
+            folder.clone()
+        };
+        for expected in [
+            line("🏷️", "Title", "Fix the thing, the full name"),
+            line("❓", "Asks", "Retry or stop?"),
+            line("💬", "Chat", "loading…"),
+            line("📍", "Session", "session-1"),
+            line("  ", "Folder", &folder_value),
+        ] {
+            assert!(
+                screen.contains(&expected),
+                "{moves}: {expected:?}: {screen:?}"
+            );
+        }
+        let request = line("📝", "Request", "Fix the thing in /tmp/a b/file.md");
+        assert!(
+            screen.contains(request.trim_end_matches("\r\n")),
+            "{moves}: {screen:?}"
+        );
     }
     // Without a GitHub origin, the section has no branch link.
     let mut view = View::new(
@@ -1898,21 +1939,20 @@ fn heavy_load_footer_reads_as_a_cpu_percentage() {
         emoji: true,
         ..plain_style()
     };
+    let moves = Style {
+        cursor_moves: true,
+        ..emoji
+    };
+    let text = "Your machine is under heavy load (CPU at 160%). ADLC may be slower than usual.";
+    // (style, the line as drawn). Terminals differ in how wide they draw ⚠️, so a capable
+    // terminal moves to the text.
     for (style, line) in [
-        (
-            emoji,
-            "⚠️ Your machine is under heavy load (CPU at 160%). ADLC may be slower than usual.",
-        ),
-        (
-            plain_style(),
-            "Warning: Your machine is under heavy load (CPU at 160%). ADLC may be slower than usual.",
-        ),
+        (emoji, format!("⚠️ {text}")),
+        (moves, format!("⚠️\x1b[4G{text}")),
+        (plain_style(), format!("Warning: {text}")),
     ] {
         let screen = view.draw(120, 30, style);
-        assert!(
-            screen.lines().any(|l| visible(l).0.trim_end() == line),
-            "{screen}"
-        );
+        assert!(screen.split("\r\n").any(|l| l == line), "{screen:?}");
     }
 }
 

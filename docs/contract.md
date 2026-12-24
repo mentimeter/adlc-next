@@ -12812,6 +12812,9 @@ the shortening mark. The width rules for Request apply to Session.
 - On a capable Unix terminal, columns use absolute horizontal cursor moves. So the terminal's emoji widths cannot shift
   them.
 - A wrapping Request line moves to the Request column when that column fits.
+- Terminals differ in how wide they draw some emoji, such as `🏷️`, `☑️` and `⚠️`. So in the live view, an absolute
+  move also places the text after each emoji of an expanded row's left column, of the key lines and of the heavy-load
+  line.
 - No move goes beyond the terminal edge. After a skipped move, the rest of the row advances naturally.
 - Piped output uses computed cell widths.
 
