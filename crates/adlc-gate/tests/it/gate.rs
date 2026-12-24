@@ -6350,7 +6350,7 @@ fn unproven_tests_evidence_must_match_its_statement() {
 }
 
 /// The comment lines of the known `missingCapabilities` values.
-const CAPABILITY_LINES: [&str; 7] = [
+const CAPABILITY_LINES: [&str; 8] = [
     "A reviewer used the builder's model family, or its model is unknown.\n",
     "Reviewer independence rests on a virtual model alias that the core cannot see behind.\n",
     "The second opinion used a reviewer's model family (`acme`), so it is not independent of the reviewers.\n",
@@ -6358,6 +6358,7 @@ const CAPABILITY_LINES: [&str; 7] = [
     "A reviewer answer came through the harness route. The core cannot prove which model wrote it.\n",
     "A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it.\n",
     "A review fix failed its checks after the last try, and the core reverted it. The pull request lists its findings as not fixed.\n",
+    "The second opinion did not run on this feedback round: the round's change was not deep and carried no risk. An earlier second opinion read the pull request.\n",
 ];
 
 const NO_MUTANTS_LINE: &str =
@@ -6514,6 +6515,14 @@ fn gate_comment_names_reviews_and_missing_capabilities_contract() {
             true,
             None,
             vec![CAPABILITY_LINES[4].to_string()],
+        ),
+        (
+            "round-scoped round",
+            none.clone(),
+            values(&["round-scoped"]),
+            true,
+            None,
+            vec![CAPABILITY_LINES[7].to_string()],
         ),
         (
             "unknown value",

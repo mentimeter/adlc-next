@@ -17,6 +17,7 @@ maintainers use them to talk about a run. They are **spec**, **plan approval**, 
 | **Main agent** | The AI session that the owner talks to. It relays questions and dispatches subagents. It writes code only on the `minimal` path. |
 | **Builder** | An AI subagent that writes tests and code. |
 | **Branch mirror** | The names `refs/heads/adlc/…` on origin that hold a run's evidence when origin refuses `refs/adlc/*`. See [the contract](contract.md#the-branch-mirror). |
+| **Carried risk** | A deterministic fact of a feedback round that adds its reviewers or signals to the round, such as a changed test file or a path that a review fix changed. See [the contract](contract.md#round-scope). |
 | **Certificate** | The chain of statements for one run. The pull request gate verifies it. |
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |
@@ -66,6 +67,7 @@ maintainers use them to talk about a run. They are **spec**, **plan approval**, 
 | **Related-test plan** | The test commands that `build` runs when `test.selection` is `"related"`. Each command has a reason and lists the tests that it covers. The core makes the plan itself when only tests or only Rust files changed. Otherwise an agent writes it for the checked tree. See [the contract](contract.md#related-test-selection). |
 | **Review round** | One pass of the reviewers over the change, then the fixes for what they found. A run can have more than one. |
 | **Reviewer** | An AI role that looks for problems in a diff, with one focus, such as security or tests. |
+| **Round scope** | The change and carried risks of one feedback round, from its baseline to HEAD. It sizes the round's work while the pull request keeps its level. See [the contract](contract.md#round-scope). |
 | **Risk key** | What names one risk of a review finding: its path, its line and a short risk kind, such as `overflow`, that the reviewer gives. The final summary lists findings with the same risk key as one item. See [the contract](contract.md#review-duplicate-findings). |
 | **Rule pack** | Data that adds review rules, for example for accessibility. |
 | **Run** | One change, from request to pull request. A run has one ticket and one spec. |

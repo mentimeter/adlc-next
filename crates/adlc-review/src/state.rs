@@ -130,6 +130,25 @@ pub struct State {
     /// resolution, and a confirmed finding goes to the owner.
     #[serde(default, skip_serializing_if = "is_false")]
     pub resolution: bool,
+    /// The work of the next feedback round, from the round's change (contract §6, "Round
+    /// scope"). The core sets it before the round starts and the reopened round takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_scope: Option<RoundScope>,
+    /// This round recorded `round-scoped`: the second opinion did not run on a round that
+    /// needed none. The statement names the missing capability.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub round_scoped: bool,
+}
+/// The work of one feedback round: its reviewers, and whether the second opinion only
+/// records that the round needed none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoundScope {
+    /// The whole reviewer set of the reopened round.
+    pub reviewers: Vec<String>,
+    /// The second opinion records a pass on the reviewed tree without a model call.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub record_only: bool,
 }
 /// A fix that the core can still revert, with what the state held before it.
 #[derive(Debug, Clone, Serialize, Deserialize)]

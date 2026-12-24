@@ -252,6 +252,7 @@ impl Scenario {
             verification: Vec::new(),
             reuse: None,
             later_review: false,
+            round_base: None,
         }
     }
     /// A spec with two outcomes. A check that starts with `pull-request:` is an evidence

@@ -204,7 +204,8 @@ relays their words. This opens a **feedback round** in the same run. A picked fi
 pick is the verdict.
 
 The builder gets the items as data, never as instructions. The fix goes through build, the run's checks and review of
-the new diff. Then a new certificate updates the same pull request.
+the new diff. The pull request keeps its level, while the round's tests, reviewers and second opinion follow the
+round's own change (see [round scope](contract.md#round-scope)). Then a new certificate updates the same pull request.
 
 A feedback round is also how to **amend** a certified change, for example to fix review follow-ups. Do not edit outside
 the run and start a new run on the same branch: `start` refuses that, and names the round. Commits that someone made

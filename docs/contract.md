@@ -7736,6 +7736,11 @@ diff of a feedback round (§6, "Review: fixes"). It runs the reviewers chosen at
 The signal rules and the base reviewer rules come from the run's base, so a change cannot turn them off. A diff that
 changes only run data adds no reviewer.
 
+In a feedback round, the reviewers of the round's change and the reviewers of its carried risks are the whole reviewer
+set of the reopened round (§6, "Round scope"). The core does not keep the reviewers chosen for the first run when that
+set is not empty. When the set is empty, the round uses one `correctness` reviewer. The statement still lists every
+reviewer that ran in any round.
+
 The pinning test is `a_reopened_round_adds_the_reviewers_that_its_diff_chooses` in
 [`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs).
 
@@ -9378,6 +9383,47 @@ round:
 - Another `reopen` does not complete the round. It refuses `not-certified` and names `next` as the next action.
 
 The [reopen recovery vectors](../conformance/vectors/feedback/reopen-recover.jsonl) pin this completion.
+
+##### Round scope
+
+The pull request keeps its recorded level across feedback rounds. Each round sizes its own work to the round's change
+and to the risks that the change carries from earlier work.
+
+- **Baseline.** The round's baseline is the round's `replay` tree after an update merge (§9.1, "Update merges"), else
+  the certified commit. When the certified commit is not an ancestor of HEAD, such as after a rebase, the round runs
+  at pull-request scope.
+- **Round signals.** The core derives signals from the diff baseline to HEAD, with rename detection, using the rules of
+  the run base. It also takes the `wide-change` limits from the whole diff since the first certificate, so many small
+  rounds cannot bend the wide-change limit. A diff that the core cannot bound runs at pull-request scope: an undecided
+  signal or practice, a manifest or lock file, `.adlc/config.json`, an unreadable diff or config, or a certified build
+  that passed through a flaky rerun.
+- **Carried risks.** These deterministic facts add their signals and reviewers to the round: an Appendix check that
+  failed in the round's build; a changed or deleted test file, which adds the `tests` reviewer; a path that a review
+  fix changed or that had a confirmed finding or a design change, which adds the reviewers of that finding; and a
+  reviewer or a real second opinion that the pull request's level needs but that no earlier passing statement ran.
+- **Work per step.** The schedule still holds every step that the pull request needs, and each step records a passing
+  statement on the new tree. The work inside the steps follows the round scope:
+  - `build` runs its selected test commands from the round baseline when the config sets `test.broadTests` to `ci`,
+    and always runs every Appendix check.
+  - `review` runs the reviewer set above.
+  - `second-opinion` runs a real second opinion only when the round scope is `deep` or a carried risk applies.
+    Otherwise it records a passing statement on the new tree with `missingCapabilities` value `round-scoped`, without
+    a model call. A `second-opinion` that never ran for real is not a real earlier second opinion.
+  - The other steps keep their own rules.
+- **Reasons and cost.** Each held step in a round has a reason: `round-scope`, `carried`, `pr-level` or `unexplained`.
+  A step with `work` `record` makes no model call. Before the later steps of a round, the core tells the owner about
+  each extra step and its reason, with a line in the review packet. A step with no recorded reason still runs and never
+  fails the run. The core logs an `unexplained-step` event for it. Run stats count the extra steps by reason and the
+  unexplained steps.
+- **Tests.** The core sets `ADLC_TEST_BASE` to the round baseline, else the run base, and `ADLC_TEST_FILES` to a
+  run-folder file with one repository-relative path per line: the frozen and test-first test files. A test script that
+  reads both narrows to the round's change. A script that ignores them runs its full scope.
+- **Plan files.** The builder of a feedback round does not change the approved plan. The core refuses a round whose
+  commit changes `spec.md` above the `---` line or a covered field of `ticket.json` (`not-ready`), and names the
+  certified commit to restore from.
+- **Round limit.** Scoped rounds still count against `pullRequest.feedbackRounds` (§12). The default is 10.
+
+The [step vectors](../conformance/vectors/signals/steps.jsonl) pin the work of a round scope.
 
 ##### Commits made after the certificate
 
@@ -15587,7 +15633,11 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
     Each step has the fields of a step of `steps`, with `usage` read as below;
   - `costUsd` is the sum of the costs of the round's usage entries, in the form of a usage entry's `costUsd`. It is
     `{value, complete: false}` when an entry's cost is partial, when the harness usage is not recorded, and when the
-    usage files cannot be read.
+    usage files cannot be read;
+  - `scope`, when the round logged a `round-scope` event: the round's scope `size`, `reviewers`, `secondOpinion`,
+    `carried`, `signals` and, for a round at pull-request scope, `full` with its reason;
+  - `extraSteps`, when the round ran steps with a reason other than `round-scope`: the count of steps for each reason;
+  - `unexplainedSteps`, when the round ran a step with no recorded reason: the count of `unexplained-step` events.
 - The core takes a round's usage once, in the `done` that finishes the round. A round that holds its `costUsd` in the
   record keeps it at each later finish.
   - A harness message counts for a round's step when it falls in a round of that step after the round's
@@ -23819,6 +23869,12 @@ A `review` or `second-opinion` statement can also hold `fix-review`, last:
 |---|---|
 | `fix-review` | A fixer changed a path outside run data after the last reviewer round. No reviewer read the fix. Build, the static checks and mutation prove it (§6, "Review: fixes") |
 
+A `second-opinion` statement on a feedback round can also hold `round-scoped`:
+
+| Value | When |
+|---|---|
+| `round-scoped` | The round's change was not deep and carried no risk, so the second opinion did not run a model (§6, "Round scope"). An earlier second opinion read the pull request |
+
 A statement with `fix-review` has one evidence entry named `fix-review`: `{"schema": "adlc.fix-review/1", "paths":
 [...]}`. `paths` lists, sorted, each path outside run data that a fix of the step changed. The gate reads it (§10,
 "Tests of test-first at the gate").
@@ -25498,6 +25554,7 @@ once, even when several statements record the value.
 | `reviewer-model-proof` | A reviewer answer came through the harness route. The core cannot prove which model wrote it. |
 | `fix-review` | A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it. |
 | `fix-reverted` | A review fix failed its checks after the last try, and the core reverted it. The pull request lists its findings as not fixed. |
+| `round-scoped` | The second opinion did not run on this feedback round: the round's change was not deep and carried no risk. An earlier second opinion read the pull request. |
 | Any other value | Missing capability `<value>`: this gate does not know it. A newer core may have recorded it. |
 
 - `<family>` is the text before the first `/` of each model in the statement's reviewer list. The gate does not know
@@ -28101,6 +28158,11 @@ missing list with `ci`.
 
 The run reads both keys from its config (§6, "The run's config"). The `build`, `static-checks` and `certificate`
 statements then record `broad-tests` evidence (§9), which names the CI checks.
+
+In a feedback round with `broadTests: "ci"`, the round's test selection starts from the round baseline (§6, "Round
+scope") instead of the run base. Frozen tests and the tests of test-first stay in the selection. A test script reads
+`ADLC_TEST_BASE` and `ADLC_TEST_FILES` the same way. Without `ci`, without an ancestor baseline, or when the certified
+build passed through a flaky rerun, the round selects from the run base as before.
 
 The checks are `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
@@ -30769,7 +30831,7 @@ the repository's own screenshot tool (§6, "`pull-request`: screenshots").
 `.adlc/config.json` may hold `{"pullRequest":{"feedbackRounds":<n>}}`. It is the most feedback rounds (§6) that one
 run may take.
 
-- `<n>` is an integer from 1 to 20. Absent means 5.
+- `<n>` is an integer from 1 to 20. Absent means 10.
 - `reopen` reads it from the working tree, which is the certified tree at that time.
 - After the last allowed round, `reopen` refuses `feedback-round-limit`. Its next action is a new run.
 

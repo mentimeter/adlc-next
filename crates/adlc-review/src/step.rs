@@ -815,6 +815,8 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         staged: vec![],
         design_changes: false,
         resolution: false,
+        round_scope: None,
+        round_scoped: false,
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -841,6 +843,27 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
     }
     // A reopened round checks a new change once, not the previously confirmed findings.
     state.confirmed.clear();
+    // A round that needs no second opinion records its pass on the new tree without a
+    // model call (contract §6, "Round scope").
+    if ctx.kind == Kind::SecondOpinion
+        && state
+            .round_scope
+            .as_ref()
+            .is_some_and(|scope| scope.record_only)
+    {
+        state.round_scope = None;
+        pin_snapshot(ctx, state, &tree)?;
+        state.from = std::mem::replace(&mut state.to, tree);
+        state.round += 1;
+        state.history.append(&mut state.results);
+        state.results.clear();
+        state.phase = Phase::Passed;
+        state.reviewers = vec!["second-opinion".into()];
+        state.staged.clear();
+        state.pending_fix = None;
+        state.round_scoped = true;
+        return Ok(Action::Pass);
+    }
     reopen_round(state, ctx.kind, tree);
     review(ctx, state)
 }
@@ -907,6 +930,10 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     {
         state.reviewers.push("tests".into());
         state.reviewers.sort();
+    }
+    // A round with no reviewer from its change still gets the correctness lens.
+    if ctx.kind == Kind::Review && !state.resolution && state.reviewers.is_empty() {
+        state.reviewers.push(RESOLUTION_REVIEWER.into());
     }
     let resolution = if ctx.kind == Kind::SecondOpinion {
         let review = state::load(ctx.run_dir)?;
@@ -2240,15 +2267,43 @@ pub(crate) fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
     }
 }
 fn reopen_round(state: &mut State, kind: Kind, tree: String) {
-    // A resolution round has one reviewer, which reads only the resolution.
+    // A resolution round has one reviewer, which reads only the resolution. A feedback
+    // round takes the reviewer set that the core chose from the round's change.
+    let scope = state.round_scope.take();
     let reviewers = if state.resolution && kind == Kind::Review {
         vec![RESOLUTION_REVIEWER.to_owned()]
+    } else if kind == Kind::Review
+        && let Some(scope) = scope
+    {
+        if scope.reviewers.is_empty() {
+            vec![RESOLUTION_REVIEWER.to_owned()]
+        } else {
+            scope.reviewers
+        }
     } else if kind == Kind::Review && !state.chosen.is_empty() {
         state.chosen.iter().map(|c| c.reviewer.clone()).collect()
     } else {
         state.reviewers.clone()
     };
     start_round(state, tree, reviewers);
+}
+
+/// Mark the next reopened round of a passed step with the work that the core chose from the
+/// feedback round's change (contract §6, "Round scope"). Returns whether the step has a saved
+/// state. `None` clears any earlier scope.
+pub fn set_round_scope(
+    run_dir: &Path,
+    kind: Kind,
+    scope: Option<crate::state::RoundScope>,
+) -> Result<bool> {
+    let Some(mut state) = state::load_kind(run_dir, kind)? else {
+        return Ok(false);
+    };
+    if state.round_scope != scope {
+        state.round_scope = scope;
+        state::save_kind(run_dir, &state, kind)?;
+    }
+    Ok(true)
 }
 
 fn start_round(state: &mut State, tree: String, reviewers: Vec<String>) {
@@ -2258,6 +2313,7 @@ fn start_round(state: &mut State, tree: String, reviewers: Vec<String>) {
     state.reviewers = reviewers;
     state.history.append(&mut state.results);
     state.staged.clear();
+    state.round_scoped = false;
     state.phase = Phase::Reviewing;
 }
 /// An owner's answer to an owner handover, other than `stop`.
@@ -2578,6 +2634,11 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
     // A fix after the last reviewer round has no reviewer behind it, only the core's checks.
     if state.unreviewed_fix {
         missing_capabilities.push(FIX_REVIEW.into());
+    }
+    // A feedback round whose change was not deep and carried no risk needed no second
+    // opinion. An earlier second opinion read the pull request (contract §6, "Round scope").
+    if state.round_scoped {
+        missing_capabilities.push("round-scoped".into());
     }
     // A fix that failed its checks was reverted. Its findings are not fixed.
     if !state.reverted.is_empty() {

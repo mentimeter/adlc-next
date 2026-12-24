@@ -597,6 +597,21 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
         return refused;
     }
     if ctx.on_done
+        && let Ok(state) = crate::state::load_from_dir(ctx.state_dir, ctx.run)
+        && crate::round_scope::plan_changed_in_round(
+            ctx.top,
+            ctx.state_dir,
+            ctx.run,
+            state.open,
+            ctx.eval,
+        )
+    {
+        return Outcome::NotReady {
+            message: "The feedback round changed the approved plan: spec.md above the line or a covered ticket field differs from the latest approved plan. A feedback round never changes the approved plan.".into(),
+            next: "Restore the plan files with `git checkout <the certified commit> -- <paths>`, commit them, then call done again. To change the plan, the owner starts a new run.".into(),
+        };
+    }
+    if ctx.on_done
         && let Some(refused) = crate::unplanned_media::refusal(ctx)
     {
         return refused;
@@ -1277,6 +1292,11 @@ pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         verification: crate::signals::proof_globs(ctx.top, ctx.state_dir),
         reuse: None,
         later_review: false,
+        round_base: crate::state::load_from_dir(ctx.state_dir, ctx.run)
+            .ok()
+            .and_then(|state| {
+                crate::round_scope::test_base(ctx.top, ctx.state_dir, ctx.run, state.open)
+            }),
         // (reuse is filled from the last passing build statement by `statement_state`)
     }
 }

@@ -617,6 +617,48 @@ pub fn steps_reply(v: &Value) -> Value {
         reply["diffCounts"] = counts;
     }
     reply["id"] = v["id"].clone();
+    if let Some(round) = v.get("round") {
+        let mut round_signals = SignalSet::default();
+        round_signals.merge(strings(&round["signals"]).iter().filter_map(|id| {
+            SignalId::parse(id).map(|id| Signal {
+                id,
+                from: Source::Diff,
+                reason: "vector".into(),
+            })
+        }));
+        let mut carried = SignalSet::default();
+        carried.merge(strings(&round["carriedSignals"]).iter().filter_map(|id| {
+            SignalId::parse(id).map(|id| Signal {
+                id,
+                from: Source::Diff,
+                reason: "vector".into(),
+            })
+        }));
+        let mut pr_signals = SignalSet::default();
+        pr_signals.merge(strings(&round["prSignals"]).iter().filter_map(|id| {
+            SignalId::parse(id).map(|id| Signal {
+                id,
+                from: Source::Request,
+                reason: "vector".into(),
+            })
+        }));
+        if pr_signals.ids().is_empty() {
+            pr_signals = set.clone();
+        }
+        let work = steps::round_work(
+            &strings(&round["held"]),
+            &round_signals,
+            &carried,
+            &strings(&round["carriedReviewers"]),
+            &pr_signals,
+            round["bounded"] == true,
+            &refs,
+            &strings(&round["priorReviewers"]),
+            round["priorRealSecondOpinion"] == true,
+            &strings(&round["fixReviewers"]),
+        );
+        reply["roundWork"] = json!(work);
+    }
     reply
 }
 /// A planner retraction against the run's signals (contract §5, "Retracting a judgment signal").

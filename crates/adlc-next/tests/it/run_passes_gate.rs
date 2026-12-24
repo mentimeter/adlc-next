@@ -8520,6 +8520,8 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         "{round}"
     );
     assert_eq!(round["adopted"], 1, "{round}");
+    assert!(round["scope"]["size"].is_string(), "{round}");
+    assert!(round["scope"]["reviewers"].is_array(), "{round}");
     assert_eq!(round["steps"][0]["step"], "build", "{round}");
     // The round's finish takes its usage once: each step's entries and the round's cost.
     assert!(round["steps"][0]["usage"].is_array(), "{round}");

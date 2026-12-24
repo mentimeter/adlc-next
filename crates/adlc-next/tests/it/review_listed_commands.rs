@@ -129,6 +129,8 @@ impl Fixture {
                     staged: vec![],
                     design_changes: false,
                     resolution: false,
+                    round_scope: None,
+                    round_scoped: false,
                 },
                 Kind::for_step(step),
             )

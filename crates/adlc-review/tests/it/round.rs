@@ -1901,6 +1901,11 @@ fn verifier_brief_requires_independent_code_and_command_checks() {
 /// The reviewers each signal vector must select. Change this list when the
 /// reviewer data changes on purpose.
 const STATED_REVIEWERS: &[(&str, &[&str])] = &[
+    ("steps.round-scope-empty-tweak", &[]),
+    ("steps.round-scope-carried-risk-runs-second-opinion", &[]),
+    ("steps.round-scope-wide-change-adds-spec-diff", &[]),
+    ("steps.round-scope-pr-level-reviewer-not-earlier", &[]),
+    ("steps.round-scope-missing-real-second-opinion-runs", &[]),
     (
         "steps.diff-40-production-200-test",
         &["correctness", "tests"],

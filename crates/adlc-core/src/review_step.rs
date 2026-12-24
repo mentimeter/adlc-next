@@ -437,6 +437,21 @@ pub(crate) fn advance(
             adlc_packs::steps::review_tests(&pack, kind.id(), &commands),
         )
     };
+    // A feedback round sizes its reviewers and second opinion to its own change.
+    if matches!(kind, Kind::Review | Kind::SecondOpinion)
+        && let Ok(state) = crate::state::load_from_dir(ctx.state_dir, ctx.run)
+    {
+        let scope = crate::round_scope::current(ctx.top, ctx.state_dir, ctx.run, state.open);
+        let value = scope.map(|scope| adlc_review::state::RoundScope {
+            reviewers: if kind == Kind::Review {
+                scope.work.reviewers
+            } else {
+                Vec::new()
+            },
+            record_only: kind == Kind::SecondOpinion && scope.work.second_opinion == "round-scoped",
+        });
+        let _ = step::set_round_scope(ctx.state_dir, kind, value);
+    }
     step::advance_with_dispatch_proof(
         review,
         kind,

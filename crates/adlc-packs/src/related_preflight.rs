@@ -456,6 +456,7 @@ mod tests {
             verification: Vec::new(),
             reuse: None,
             later_review: false,
+            round_base: None,
         };
         let first = build(&ctx).unwrap();
         assert_eq!(first["tree"], tree);

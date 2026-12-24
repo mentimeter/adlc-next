@@ -703,6 +703,7 @@ mod tests {
                 verification: Vec::new(),
                 reuse: None,
                 later_review: false,
+                round_base: None,
             };
             let plan = Plan {
                 tree: "a".repeat(40),

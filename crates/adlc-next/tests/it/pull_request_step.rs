@@ -291,6 +291,7 @@ pub(crate) fn checks_since(
         verification: Vec::new(),
         reuse: None,
         later_review: false,
+        round_base: None,
     };
     adlc_packs::steps::checks_since_approval(&ctx)
         .unwrap()

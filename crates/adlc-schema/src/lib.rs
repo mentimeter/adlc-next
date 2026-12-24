@@ -4836,10 +4836,36 @@ pub const SPECS: &[Spec] = &[
                 ]),
             ),
             opt("diffFacts", Ty::Obj),
+            opt("round", Ty::Obj),
             req("expect", Ty::Obj),
         ],
         check: |v| {
             check_signal_ids(&v["signals"])?;
+            if let Some(round) = v.get("round") {
+                check_fields(
+                    round,
+                    &[
+                        req("held", Ty::StrList),
+                        opt("signals", Ty::StrList),
+                        opt("carriedSignals", Ty::StrList),
+                        opt("carriedReviewers", Ty::StrList),
+                        opt("prSignals", Ty::StrList),
+                        opt("priorReviewers", Ty::StrList),
+                        opt("priorRealSecondOpinion", Ty::Bool),
+                        opt("fixReviewers", Ty::StrList),
+                        opt("bounded", Ty::Bool),
+                    ],
+                    "round",
+                )?;
+                for key in ["signals", "carriedSignals", "prSignals"] {
+                    if round.get(key).is_some() {
+                        check_signal_ids(&round[key])?;
+                    }
+                }
+                if v.get("bounded").is_some() && round.get("bounded").is_some() {
+                    return Err("round.bounded and bounded cannot both be set".into());
+                }
+            }
             if let Some(facts) = v.get("diffFacts") {
                 if v.get("bounded").is_some() {
                     return Err("diffFacts and bounded cannot both be set".into());
@@ -4887,9 +4913,40 @@ pub const SPECS: &[Spec] = &[
                     opt("diffCounts", Ty::Obj),
                     // The level with the repository floor that raised it, or null.
                     opt("levelRule", Ty::NonEmptyStrOrNull),
+                    opt("roundWork", Ty::Obj),
                 ],
                 "expect",
             )?;
+            if let Some(work) = v["expect"].get("roundWork") {
+                if v.get("round").is_none() {
+                    return Err("expect.roundWork needs round".into());
+                }
+                check_fields(
+                    work,
+                    &[
+                        req("size", Ty::OneOf(&["quick", "light", "full", "deep"])),
+                        req("reviewers", Ty::StrList),
+                        req("second_opinion", Ty::OneOf(&["run", "round-scoped"])),
+                        req("steps", Ty::List),
+                        req("unexplained", Ty::StrList),
+                    ],
+                    "expect.roundWork",
+                )?;
+                for step in work["steps"].as_array().unwrap() {
+                    check_fields(
+                        step,
+                        &[
+                            req("id", Ty::NonEmptyStr),
+                            req("work", Ty::OneOf(&["round", "record"])),
+                            req(
+                                "reason",
+                                Ty::OneOf(&["round-scope", "carried", "pr-level", "unexplained"]),
+                            ),
+                        ],
+                        "expect.roundWork.steps[]",
+                    )?;
+                }
+            }
             if v["expect"].get("levelRule").is_some() && v.get("diffFacts").is_none() {
                 return Err("expect.levelRule needs diffFacts".into());
             }

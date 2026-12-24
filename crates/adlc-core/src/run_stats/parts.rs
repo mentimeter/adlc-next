@@ -146,7 +146,41 @@ pub(super) fn feedback_rounds(
             if let Some(adopted) = event["adopted"].as_u64().filter(|count| *count > 0) {
                 round.insert("adopted".into(), json!(adopted));
             }
-            round.insert("steps".into(), json!(step(&entries[start + 1..end])));
+            let between = &entries[start + 1..end];
+            round.insert("steps".into(), json!(step(between)));
+            if let Some(scope) = between
+                .iter()
+                .rev()
+                .find(|entry| entry["event"] == "round-scope")
+            {
+                let mut part = Map::new();
+                if let Some(full) = scope["full"].as_str() {
+                    part.insert("full".into(), json!(full));
+                }
+                for key in ["size", "reviewers", "secondOpinion", "carried", "signals"] {
+                    if !scope[key].is_null() {
+                        part.insert(key.into(), scope[key].clone());
+                    }
+                }
+                round.insert("scope".into(), Value::Object(part));
+                let mut extra = BTreeMap::<&str, u64>::new();
+                for item in scope["steps"].as_array().into_iter().flatten() {
+                    let reason = item["reason"].as_str().unwrap_or_default();
+                    if !matches!(reason, "round-scope" | "unexplained") {
+                        *extra.entry(reason).or_default() += 1;
+                    }
+                }
+                if !extra.is_empty() {
+                    round.insert("extraSteps".into(), json!(extra));
+                }
+                let unexplained = between
+                    .iter()
+                    .filter(|entry| entry["event"] == "unexplained-step")
+                    .count();
+                if unexplained > 0 {
+                    round.insert("unexplainedSteps".into(), json!(unexplained));
+                }
+            }
             Value::Object(round)
         })
         .collect()
