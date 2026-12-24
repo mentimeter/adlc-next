@@ -3,6 +3,7 @@
 //! test-first from the JUnit results of pytest (contract §11.1, "Runner results at `build`").
 #![cfg(unix)]
 use super::{Scenario, evidence_repo, support};
+use crate::template;
 use adlc_packs::{
     changes,
     steps::{self, Verdict},
@@ -51,6 +52,51 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// The mypy cache of the workspace, built once by this test binary: mypy runs on a copy of the
+/// workspace, and the template holds the copy with its `.mypy_cache`. The name holds the
+/// digest of the workspace and the version of mypy, because a change to either gives another
+/// cache. `None` when mypy does not run.
+fn mypy_cache_template() -> Option<template::Template> {
+    let version = std::process::Command::new("mypy")
+        .arg("--version")
+        .output()
+        .ok()?;
+    let version: String = String::from_utf8_lossy(&version.stdout)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let name = format!(
+        "python-mypy-cache-{:016x}-{version}",
+        template::digest(&workspace())
+    );
+    Some(template::prepared(&name, |tree| {
+        copy_tree(&workspace(), tree);
+        let out = std::process::Command::new("mypy")
+            .current_dir(tree)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "mypy on the workspace: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(tree.join(".mypy_cache").is_dir());
+        String::new()
+    }))
+}
+
+/// Copies the mypy cache of the workspace into `top`, so that mypy checks again only the files
+/// that a row adds or changes. mypy checks each cached file against its source, its version
+/// and its options, so the cache does not change a result. Without a mypy that runs, it
+/// copies nothing.
+fn warm_mypy_cache(top: &Path) {
+    if let Some(cache) = mypy_cache_template() {
+        let target = top.join(".mypy_cache");
+        std::fs::create_dir(&target).unwrap();
+        template::copy(&cache.path.join(".mypy_cache"), &target);
+    }
+}
+
 /// A run with `command` as its test command, in a repository that holds the Rust fixture and
 /// the Python workspace. The run base holds both.
 fn scenario(label: &str, command: &str) -> Scenario {
@@ -60,6 +106,7 @@ fn scenario(label: &str, command: &str) -> Scenario {
     std::fs::write(s.top.join(".gitignore"), "/target\n__pycache__/\n.venv/\n").unwrap();
     support::commit(&s.top);
     changes::record_base(&s.top, &s.state).unwrap();
+    warm_mypy_cache(&s.top);
     s
 }
 
@@ -76,6 +123,8 @@ fn test_first_takes_only_a_failed_pytest_test_of_the_run_as_proof() {
     ) {
         return;
     }
+    let cache = mypy_cache_template();
+    let cache_before = cache.as_ref().map(|cache| template::digest(&cache.path));
     for (label, test, expected) in [
         ("pytest-fails-in-body", FAILS_IN_ITS_BODY, None),
         (
@@ -124,6 +173,12 @@ fn test_first_takes_only_a_failed_pytest_test_of_the_run_as_proof() {
             (verdict, _) => panic!("{label}: {verdict:?}"),
         }
     }
+    // The rows work in copies; the cache template stays as the build left it.
+    assert_eq!(
+        cache.map(|cache| template::digest(&cache.path)),
+        cache_before,
+        "a row wrote into the mypy cache template"
+    );
 }
 
 #[test]
@@ -207,6 +262,7 @@ fn build_records_a_pytest_command_form_that_the_core_does_not_know() {
         );
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
+        warm_mypy_cache(&s.top);
         std::fs::write(s.top.join(TEST), FAILS_IN_ITS_BODY).unwrap();
         assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{label}");
         std::fs::write(
@@ -489,6 +545,7 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
         support::commit_config(&s.top);
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
+        warm_mypy_cache(&s.top);
         for (path, text) in change {
             std::fs::write(s.top.join(path), text).unwrap();
         }
@@ -663,6 +720,7 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
         .unwrap();
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
+        warm_mypy_cache(&s.top);
         std::fs::write(s.top.join(TEST), test).unwrap();
         assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{label}");
         support::commit(&s.top);
