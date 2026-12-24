@@ -1473,6 +1473,7 @@ fn delete_archives_finished_runs_and_refuses_open_or_stopped_ones() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn stopped_and_old_done_runs_do_not_open_the_log() {
     use std::time::{Duration, Instant};
