@@ -14,7 +14,6 @@ When one agent writes the tests and then the code in one session, its own title 
 
 - The whole main session title changes, also while it waits for the owner or shows a running check. Owner: Whole agent session.
 - Only the title changes. The phase that step replies, the dashboard and the run report show stays `P3 Test`. Owner: Title only.
-- `Tests + code` comes right after `P4 Build`, before the wait, the check progress or the round. Example: `⏳ #2718 · P4 Build · Tests + code · Waiting for your answer · <label>`.
 
 ## Out of scope
 
@@ -56,6 +55,7 @@ When one agent writes the tests and then the code in one session, its own title 
 ### Implementation choices
 
 - Map the step for the title only. `title_with` sets a `joined` flag on `Open`; `root_title` reads it. The shared phase table stays as it is, so `stepPhase`, the dashboard and the run report keep `P3 Test`.
+- `Tests + code` comes right after `P4 Build`, before the wait, the check progress or the round. Example: `⏳ #2718 · P4 Build · Tests + code · Waiting for your answer · <label>`.
 - Reuse the `Tests + code` words of `JOINED_BUILDER`, so the main and child titles stay in step.
 
 ### Test plan
