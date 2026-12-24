@@ -156,7 +156,23 @@ struct Scenario {
     _scratch: adlc_conformance::fixture::Scratch,
 }
 impl Scenario {
+    /// A new scenario in a folder named after `label`. The test binary builds the base
+    /// scenario once for each `required` and `command`, into a template, and each call copies
+    /// it.
     fn new(label: &str, required: bool, command: &str) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        required.hash(&mut hasher);
+        command.hash(&mut hasher);
+        let name = format!("steps-scenario-{:016x}", hasher.finish());
+        let template = Self::template(&name, || {
+            Self::build_new("steps-scenario-template", required, command)
+        });
+        Self::from_template(template, label)
+    }
+    /// Builds a new scenario in a folder named after `label`. Only [`Self::new`] and a build
+    /// of a template call it directly; other tests copy a template.
+    fn build_new(label: &str, required: bool, command: &str) -> Self {
         let scratch = support::scratch(label);
         let top = scratch.path.clone();
         support::fixture(&top);
@@ -198,6 +214,10 @@ impl Scenario {
     /// after `label`.
     fn prepared(name: &str, label: &str, build: impl FnOnce() -> Self) -> Self {
         let template = Self::template(name, build);
+        Self::from_template(template, label)
+    }
+    /// Copies `template` into a new folder named after `label`.
+    fn from_template(template: crate::template::Template, label: &str) -> Self {
         let scratch = adlc_conformance::target_scratch!(&format!("pack-{label}"));
         let top = scratch.path.clone();
         crate::template::copy(&template.path, &top);
@@ -219,8 +239,8 @@ impl Scenario {
             _scratch: scratch,
         }
     }
-    /// The template of [`Self::prepared`]. Its name also holds a digest of the Rust test
-    /// repository, which [`support::fixture`] reads at run time.
+    /// The template of [`Self::new`] and [`Self::prepared`]. Its name also holds a digest of
+    /// the Rust test repository, which [`support::fixture`] reads at run time.
     fn template(name: &str, build: impl FnOnce() -> Self) -> crate::template::Template {
         use crate::template;
         let source = support::rust_repo();
@@ -229,6 +249,11 @@ impl Scenario {
             let s = build();
             // Cargo's build output is no part of the scenario.
             let _ = std::fs::remove_dir_all(s.top.join("target"));
+            assert_no_folder_name(
+                &s.top,
+                &s.state.join("output"),
+                s.top.file_name().unwrap().to_str().unwrap(),
+            );
             template::copy(&s.top, tree);
             s.required.to_string()
         })
@@ -283,6 +308,31 @@ impl Scenario {
         evidence_repo::write_executable(&path, &format!("#!/bin/sh\n{body}\n"), 0o755);
     }
 }
+/// Asserts that no text file under `root`, outside the git object store and the command logs
+/// at `logs`, names the folder `folder`, so a copy of the folder at another path needs no
+/// rewrite of its files.
+fn assert_no_folder_name(root: &std::path::Path, logs: &std::path::Path, folder: &str) {
+    fn walk(root: &std::path::Path, logs: &std::path::Path, dir: &std::path::Path, folder: &str) {
+        if dir == root.join(".git/objects") || dir == logs {
+            return;
+        }
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                walk(root, logs, &path, folder);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                assert!(
+                    !text.contains(folder),
+                    "the scenario template file {} holds its folder name {folder}",
+                    path.display()
+                );
+            }
+        }
+    }
+    walk(root, logs, root, folder);
+}
+
 fn scoped_scenario() -> Scenario {
     let s = Scenario::new(
         "scoped-test-command",
@@ -2249,7 +2299,7 @@ fn mutation_ready(label: &str) -> Scenario {
 
 fn build_mutation_ready(label: &str) -> Scenario {
     let command = format!("./.git/mutation-baseline{}", std::env::consts::EXE_SUFFIX);
-    let s = Scenario::new(label, true, &command);
+    let s = Scenario::build_new(label, true, &command);
     // The helper models a baseline whose result changes without editing frozen
     // files or implementation. Its control files stay outside the code snapshot.
     std::fs::write(
