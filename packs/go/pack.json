@@ -1,0 +1,58 @@
+{
+  "schema": "adlc.pack/1",
+  "id": "go",
+  "files": ["**/*.go"],
+  "compiled": true,
+  "testFiles": ["**/*_test.go"],
+  "testFocusSkipMarkers": [
+    "t.Skip(", "t.Skipf(", "t.SkipNow(",
+    "b.Skip(", "b.Skipf(", "b.SkipNow(",
+    "f.Skip(", "f.Skipf(", "f.SkipNow("
+  ],
+  "test": {
+    "command": null,
+    "results": null,
+    "imports": {
+      "manifest": "go.mod",
+      "words": ["go", "test"],
+      "keep": ["-race", "-short", "-v", "-count=1", "-failfast", "-cover", "-shuffle=on"],
+      "all": "./...",
+      "buildFiles": ["**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum"]
+    },
+    "runners": {
+      "prefixes": [],
+      "forms": [
+        {
+          "words": ["go", "test"],
+          "args": ["-json"],
+          "refuseArgs": ["-json", "-test.json", "-c", "-list", "-exec"],
+          "results": "go-json",
+          "files": ["**/*_test.go"]
+        }
+      ]
+    }
+  },
+  "staticChecks": [
+    {
+      "id": "format",
+      "kind": "format",
+      "command": "gofmt -l -d {files}"
+    },
+    {
+      "id": "vet",
+      "command": "go vet {packages}",
+      "compilesLike": [["go", "vet"], ["go", "build"]]
+    }
+  ],
+  "versionChecks": [
+    {
+      "program": "go",
+      "missing": "Go 1.21 or later",
+      "fix": "Install Go 1.21 or later and put it first on PATH.",
+      "minimumMajor": 1,
+      "minimumMinor": 21,
+      "versionArgs": ["version"]
+    }
+  ],
+  "grammars": [{ "files": ["**/*.go"], "wasm": "go.wasm" }]
+}

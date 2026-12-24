@@ -1,7 +1,7 @@
 //! Per-test results at `build`, checked against the conformance vectors.
 
 use adlc_packs::{manifest, test_record::FrozenFile, test_results};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 struct Scratch(adlc_conformance::fixture::Scratch);
 impl Scratch {
@@ -101,10 +101,10 @@ fn frozen_test(path: &str, runs: &[usize], skip_marker: bool) -> test_results::F
 /// The skip and focus markers of the pack whose runner forms write `format`, and of its forms:
 /// the TypeScript pack for `jest-json`, the Python pack for `junit-file`.
 fn markers_of(format: &str) -> Vec<String> {
-    let id = if format == "junit-file" {
-        "python"
-    } else {
-        "typescript"
+    let id = match format {
+        "junit-file" => "python",
+        "go-json" => "go",
+        _ => "typescript",
     };
     let pack = manifest::builtin()
         .unwrap()
@@ -212,7 +212,20 @@ fn runner_results_vectors_pass() {
             format: case.str("format"),
             args: ARGS,
         }];
-        let result = test_results::prove_runner(Path::new("/repo"), &frozen, &runs);
+        // The repository of a vector with `files`, or a folder that does not exist.
+        let top = match case.value.get("files").and_then(|files| files.as_object()) {
+            Some(files) => {
+                let top = scratch.0.to_path_buf().join("repo");
+                for (path, text) in files {
+                    let path = top.join(path);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, text.as_str().unwrap()).unwrap();
+                }
+                top
+            }
+            None => PathBuf::from("/repo"),
+        };
+        let result = test_results::prove_runner(&top, &frozen, &runs);
         match (case.str("expect"), result) {
             ("pass", Ok(())) => {}
             ("refuse", Err(error)) => {

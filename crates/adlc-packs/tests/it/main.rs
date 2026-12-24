@@ -18,6 +18,7 @@ mod config_hooks;
 mod filter_regressions;
 mod filters;
 mod forged_state;
+mod go_pack;
 mod lint_core_vectors;
 mod manifest;
 mod measure_check_vectors;

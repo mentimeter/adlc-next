@@ -484,37 +484,42 @@ fn related_python_vectors_hold() {
     }
     // The same workspaces give `build` one command that leaves out the packages that no
     // changed file reaches (contract §11.1, "Left-out packages").
-    const BUILD: &str = "packs/left-out-build.jsonl";
-    for case in adlc_conformance::vectors::load(BUILD).unwrap() {
-        adlc_conformance::schema::check_vector(BUILD, &case.value)
-            .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
-        let files = case.value["files"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(path, text)| (path.as_str(), text.as_str().unwrap()))
-            .collect::<Vec<_>>();
-        let (scratch, base) = repo("left-out-build", &files);
-        let changed: Vec<String> = case.value["changed"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|path| path.as_str().unwrap().to_owned())
-            .collect();
-        let found = crate::related_build::build_command(
-            &scratch.path,
-            &base,
-            manifest::builtin().unwrap(),
-            case.str("selected"),
-            &changed,
-        );
-        let reason = case.str("reason");
-        match (case.value["command"].as_str(), found) {
-            (Some(expected), Ok((command, why))) => {
-                assert_eq!((command.as_str(), why), (expected, reason), "{}", case.at());
+    // The Go vectors use the import rule of the Go pack (contract §11.1, "Import-related changes").
+    for build in [
+        "packs/left-out-build.jsonl",
+        "packs/go-build-selection.jsonl",
+    ] {
+        for case in adlc_conformance::vectors::load(build).unwrap() {
+            adlc_conformance::schema::check_vector(build, &case.value)
+                .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+            let files = case.value["files"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str().unwrap()))
+                .collect::<Vec<_>>();
+            let (scratch, base) = repo("left-out-build", &files);
+            let changed: Vec<String> = case.value["changed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|path| path.as_str().unwrap().to_owned())
+                .collect();
+            let found = crate::related_build::build_command(
+                &scratch.path,
+                &base,
+                manifest::builtin().unwrap(),
+                case.str("selected"),
+                &changed,
+            );
+            let reason = case.str("reason");
+            match (case.value["command"].as_str(), found) {
+                (Some(expected), Ok((command, why))) => {
+                    assert_eq!((command.as_str(), why), (expected, reason), "{}", case.at());
+                }
+                (None, Err(why)) => assert!(why.contains(reason), "{}: {why}", case.at()),
+                (expected, found) => panic!("{}: {found:?}, not {expected:?}", case.at()),
             }
-            (None, Err(why)) => assert!(why.contains(reason), "{}: {why}", case.at()),
-            (expected, found) => panic!("{}: {found:?}, not {expected:?}", case.at()),
         }
     }
 }

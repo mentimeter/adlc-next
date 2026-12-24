@@ -357,6 +357,18 @@
       "properties": {
         "command": { "type": "null" },
         "results": { "enum": [null, "junit", "tap", "libtest-json"] },
+        "imports": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["manifest", "words", "all"],
+          "properties": {
+            "manifest": { "type": "string", "minLength": 1 },
+            "words": { "$ref": "#/$defs/words" },
+            "keep": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "all": { "type": "string", "minLength": 1 },
+            "buildFiles": { "$ref": "#/$defs/globs" }
+          }
+        },
         "runners": {
           "type": "object",
           "additionalProperties": false,
@@ -375,7 +387,7 @@
                   "args": { "$ref": "#/$defs/words" },
                   "refuseArgs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
                   "skipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                  "results": { "enum": ["jest-json", "junit-file"] },
+                  "results": { "enum": ["jest-json", "junit-file", "go-json"] },
                   "files": { "$ref": "#/$defs/globs" },
                   "failureSummary": { "enum": ["pytest"] },
                   "narrowOptions": { "type": "array", "items": { "type": "string", "minLength": 1 } }
@@ -472,7 +484,13 @@
           "program": { "type": "string", "minLength": 1 },
           "missing": { "type": "string", "minLength": 1 },
           "fix": { "type": "string", "minLength": 1 },
-          "minimumMajor": { "type": "integer", "minimum": 1 }
+          "minimumMajor": { "type": "integer", "minimum": 1 },
+          "minimumMinor": { "type": "integer", "minimum": 0 },
+          "versionArgs": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9-]+$" }
+          }
         }
       }
     },

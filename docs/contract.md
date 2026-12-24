@@ -3699,8 +3699,9 @@ approved. This check matches files only. The `tests` reviewer checks the tests a
 
 #### `test-first`: format checks
 
-A pack can name a `"kind": "format"` static check. No built-in pack names one. A repository names its formatter with a
-repository check of `"kind": "format"` (§11.1, "Repository checks").
+A pack can name a `"kind": "format"` static check. Only the Go pack names one, because `gofmt` is the format tool of Go
+and ships with it. A repository of another language names its formatter with a repository check of
+`"kind": "format"` (§11.1, "Repository checks").
 
 Before it passes, `test-first` runs each `"kind": "format"` static check of each pack whose `testFiles` match a changed
 test file. Format checks and `testFirst` static checks run before the test command so formatting, type, and lint errors
@@ -10294,9 +10295,11 @@ say `models.roles sets every tier`.
 - When a tool is missing and a nested package declares the pack's detection dependency (§11.1, `init`), the fix names
   that folder and says to install there, not at the root.
 - It resolves the programs of `syntaxCheck` and of the shipped command-based static checks.
-- For each entry of the pack's `versionChecks` (§11.1, "Version checks"), it runs `<program> --version`. When the
+- For each entry of the pack's `versionChecks` (§11.1, "Version checks"), it runs `<program> <versionArgs>`, or
+  `<program> --version` when the entry has no `versionArgs`. When the
   program fails, the line names the entry's `missing` text and the fix names its `fix`. When the first number of the
-  version is below `minimumMajor`, the line names `<missing> (<program> on PATH is <version>)`.
+  version is below `minimumMajor`, or equals it and the second number is below `minimumMinor`, the line names
+  `<missing> (<program> on PATH is <version>)`.
 - For the `typescript` pack, a `node` below 24 names `Node 24 or newer (node on PATH is <version>)`.
 - It runs these `--version` probes only for a program at an absolute path outside the repository, from the program's
   folder, with a limit of 5 seconds. The probes and `git --version` run at the same time. A program that doctor does
@@ -27484,7 +27487,7 @@ A path names a test of test-first only when it is exactly that test's path from 
 no test of test-first counts for none. The [test results vectors](../conformance/vectors/packs/test-results.jsonl) pin
 each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
 
-The shipped Rust, TypeScript, Ruby and Python packs name no format, so they set `test.results` to `null`:
+The shipped Rust, TypeScript, Ruby, Python and Go packs name no format, so they set `test.results` to `null`:
 
 - Stable `cargo test` writes no per-test results file. Its JSON output needs an unstable flag and does not name the
   source file of a test.
@@ -27497,6 +27500,8 @@ The shipped Rust, TypeScript, Ruby and Python packs name no format, so they set 
   form, so the core never asks for results itself.
 - A pytest command writes JUnit XML only with `--junitxml`. So the Python pack names a runner form instead, and the
   core asks pytest for its results itself ([runner results at `build`](#runner-results-at-build)).
+- `go test -json` prints its results to standard output. So the Go pack names a runner form with the `go-json` format,
+  and the core copies that output into the results file itself ([runner results at `build`](#runner-results-at-build)).
 
 With no format, `build` proves the tests of test-first from the test command's exit code and from the checks of [tests
 of test-first without a results file](#tests-of-test-first-without-a-results-file). Beyond those checks, a filter or a
@@ -27598,10 +27603,10 @@ A pack names its runners in `test.runners` of the manifest. The shipped TypeScri
 | --- | --- |
 | `prefixes` | The words that can stand before the runner. `{dir}` stands for one folder word. |
 | `words` | The program name of the runner and the words right after it. |
-| `args` | The options that the core appends. `{results}` is the path of the results file. It appears one time. |
+| `args` | The options that the core appends. `{results}` is the path of the results file. It appears one time, except in a `go-json` form, where it appears never. |
 | `refuseArgs` | Option names that the command must not set itself. |
 | `skipMarkers` | Literal markers, besides `testFocusSkipMarkers`, with which a test file leaves its own tests out. |
-| `results` | The format of the results file. The core reads `jest-json` and `junit-file`. |
+| `results` | The format of the results file. The core reads `jest-json`, `junit-file` and `go-json`. |
 | `files` | The test files of test-first that the runner must report. |
 | `failureSummary` | Optional. `pytest`: the core reads the failed tests from the output at `test-first` (§6, "`test-first`: pytest outcomes"). |
 | `narrowOptions` | Optional. The options with which the core narrows the command to test files ("Supported narrowing"). Each starts with `-` and sets no option of `refuseArgs`. |
@@ -27648,6 +27653,9 @@ itself.
 - That command has a known form, and the `files` of the form match the file. The `files` of the TypeScript pack are the
   `.test.` and `.spec.` names of its `testFiles`. A file that only `**/__tests__/**` matches can be a helper, so it
   needs none.
+- For a `go-json` form, the file declares a test: a `func Test<Name>(`, `func Example<Name>(` or `func Fuzz<Name>(`
+  line other than `func TestMain(`. A Go test file without one is a helper, such as a file of fixtures or of
+  `TestMain`, so it needs none.
 
 **Known forms.** The core knows two forms of a test command:
 
@@ -27701,6 +27709,25 @@ manager with no option between them.
   leading `./` is removed. pytest names a file from its root folder. When that folder is below the repository top,
   such as a member folder with its own `pytest.ini`, no entry names the test of test-first, and `build` refuses.
 - A path with an empty, `.` or `..` part is not inside the repository.
+
+**`go-json`.** `go test -json` has no option for a results file. So a form with `go-json` holds no `{results}`, and the core
+copies the standard output of the command into the results file. The core reads that output as the JSON events of
+`go test -json`, one event on each line:
+
+- An event names a `Package` and an `Action`. The core ignores a line with neither. It refuses a line that is not JSON.
+- The `module` line of the `go.mod` at the repository top maps the import path of a package to a folder. A package
+  outside the module is refused.
+- An event with a `Test` name and no `/` in it is a test. The core reads no subtest as a test. The folder of the
+  package holds the test file: the core finds the one `_test.go` file that declares `func Test<Name>(`,
+  `func Example<Name>(` or `func Fuzz<Name>(`. It refuses a test that no file declares, and a test that more than one
+  file declares.
+- `pass` is a passed test, `fail` a failed test and `skip` a skipped test. The entry of a test file holds the worst
+  status of its tests: `fail`, then `pass`, then `skip`.
+- A package event with the action `fail` fails each test file of that package, such as after a build error. A package
+  without a test event adds no entry.
+- A relative `Package` path and the other keys of an event do not matter.
+
+The [runner-results vectors](../conformance/vectors/packs/runner-results.jsonl) pin these rules.
 
 **The results file.** After the test commands pass, the core reads the results file of each command that it asked.
 `build` refuses `not-ready`, and the refusal counts as a try, when one of these holds for a results file:
@@ -28596,6 +28623,37 @@ real-pytest row in `related_build_narrows_a_pytest_command_to_the_changed_tests`
 [`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) checks that no test of test-first stays unproven,
 also for the whole command that runs when every member can reach the change.
 
+**Import-related changes.** A pack can set `test.imports`. The core then selects a command of that pack itself, from
+the `import` declarations of the repository ([`go_imports.rs`](../crates/adlc-packs/src/go_imports.rs)):
+
+| Field | Meaning |
+| --- | --- |
+| `manifest` | The file name of the module manifest, such as `go.mod`. It is a name without a folder. |
+| `words` | The program and subcommand of the configured command, such as `go test`. |
+| `keep` | Options that the selected command may hold and that the related command keeps. Each starts with `-`. |
+| `all` | The one word of the command that selects every package, such as `./...`. |
+| `buildFiles` | Globs of build files. A change to one needs a plan. |
+
+The core selects the command itself when all of these hold:
+
+- The command is variable assignments, then `words`, then only `keep` options and the one `all` word.
+- No changed file matches `buildFiles`, and each is a source file that the pack owns, in a folder that the scan reads.
+- The core reads every source file of the repository. It skips folders that start with `.` or `_`, and folders named
+  `vendor` and `testdata`. It also skips a folder with its own manifest. It reads at most 50,000 files
+  and at most 1 MiB of each file.
+
+A changed source file selects its own package and each package that imports it, directly or through other packages. A
+changed test file selects only its own package, because no other package imports a test file. The command is the
+selected command with the `all` word replaced by one `./<folder>` word for each selected package. When every package
+is selected, the command is the selected command itself, and the reason says that every package can reach the change.
+The reason otherwise is `changed Go packages and the packages that import them`.
+
+The scan ignores build tags, so it can select a package that the build leaves out. It never leaves out a package that
+the build selects. The [build selection vectors](../conformance/vectors/packs/go-build-selection.jsonl) pin the
+commands and the refusals. `go test -json` results prove the tests of test-first for the selected command, as for the
+configured command ([`go-json`](#runner-results-at-build)). A change that these rules do not select goes to "Other
+changes".
+
 **Other changes.** Otherwise, before any done-when check or test command runs, the core asks an agent for a plan:
 
 - The `done` refusal has the code `judge-dispatch` and spends no try. The core asks the owner no question.
@@ -29427,6 +29485,10 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 - Static commands run without a shell. They split their words as checks do (§4).
 - An unquoted standalone `{files}` argument expands to the changed files of the pack that still exist. Each path is
   one argument. Without `{files}`, the command runs once for the project.
+- An unquoted standalone `{packages}` argument expands to one argument for each folder that holds one of those files.
+  The argument is `./<folder>`, or `.` for the repository top. A tool that checks packages, such as `go vet`, reads it
+  where a tool that checks files reads `{files}`. The core treats a command with `{packages}` as it treats one with
+  `{files}`: it runs only when a changed file of the pack still exists.
 - Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. An override replaces
   only the command: the check keeps its key, format kind, `covers` relations and `coversSyntaxCheck`. The core refuses
   unknown keys. It also refuses a retired built-in check key (`rust/format`, `rust/clippy`, `ruby/rubocop`,
@@ -29434,8 +29496,9 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
   `rust/clippy` moves without `kind`: Clippy compiles the code, so at `test-first` it would refuse a test that calls
   code that does not exist yet.
   The run reads this config at the run base (§6, "The run's config").
-- The built-in packs name no format check and no linter check. A repository declares its formatter and linter with
-  `repositoryChecks` entries of `"kind": "format"` and `"kind": "lint"`.
+- Only the Go pack names a format check: `gofmt`. No built-in pack names a linter check. A repository declares its
+  linter, and the formatter of any other language, with `repositoryChecks` entries of `"kind": "lint"` and
+  `"kind": "format"`.
 - A repository adds checks of its own with `repositoryChecks`. See "Repository checks".
 - A command check may set `configuredBy`. See "Checks that the repository configures".
 - A pack may set `setAsideBy`. See "Packs that step aside".
@@ -29519,7 +29582,7 @@ cannot add, remove or change its own checks.
 
 - The core refuses an unknown field, a wrong type, a repeated name, a bad glob and a command that the runner refuses.
   The plan step and `init` check the file in the working tree in the same way.
-- A `covers` key must name a check of a built-in pack (`rust`, `typescript`, `python` or `ruby`) or a repository
+- A `covers` key must name a check of a built-in pack (`rust`, `typescript`, `python`, `ruby` or `go`) or a repository
   check. A format check can cover only a format check, whether pack or repository; a non-format check can cover only
   a non-format check. A repository check cannot cover an in-process `adlc-lint` check. The core refuses a self cover,
   a repeated key, an unknown check and a cover cycle.
@@ -29803,7 +29866,8 @@ These tests pin the rules:
 
 #### Version checks
 
-A pack may set `versionChecks`: tools that doctor checks with `<program> --version` (§7.1, "Pack tools").
+A pack may set `versionChecks`: tools that doctor checks with `<program> <versionArgs>` (§7.1, "Pack tools"). Without
+`versionArgs`, the probe is `<program> --version`.
 
 | Field | Meaning |
 |---|---|
@@ -29811,9 +29875,12 @@ A pack may set `versionChecks`: tools that doctor checks with `<program> --versi
 | `missing` | What the `pack-tools` line names when the check fails. |
 | `fix` | How the reader fixes it. |
 | `minimumMajor` | Optional. The lowest first number of the version. |
+| `minimumMinor` | Optional. The lowest second number of the version when its first number equals `minimumMajor`. |
+| `versionArgs` | Optional. The words after the program that print its version. Default: `["--version"]`. |
 
 The TypeScript pack checks `node`, with `minimumMajor` 24. The Ruby pack checks `ruby` and `bundle`. The Python pack
-checks `python3`. The Rust pack names no version check; doctor checks `cargo` from its `syntaxCheck`. Only doctor reads
+checks `python3`. The Go pack checks `go` with `versionArgs` `["version"]`, because `go --version` is no command, and
+with `minimumMajor` 1 and `minimumMinor` 21. The Rust pack names no version check; doctor checks `cargo` from its `syntaxCheck`. Only doctor reads
 the field; a run never runs these probes.
 
 #### Check outputs
@@ -31809,6 +31876,8 @@ refuses these without changing them:
 `init` fills settings as follows:
 
 - Root Cargo and package test commands are suggestions. When both exist, `init` names both and writes neither.
+- A root `go.mod` detects the Go pack and suggests `go test ./...`. The file shows no runner choice, because `go test`
+  is the one test command of Go.
 - A root `Gemfile` detects the Ruby pack. A `Gemfile` names no test runner, so `init` suggests `bundle exec rspec` only
   when the root holds an `.rspec` file or the `Gemfile` declares a gem whose name starts with `rspec`. Otherwise it
   suggests no command.

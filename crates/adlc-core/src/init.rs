@@ -50,6 +50,7 @@ enum TestKind {
     Package,
     Bundle,
     Python,
+    Go,
 }
 
 fn root_packs() -> Vec<RootPack> {
@@ -331,6 +332,10 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
                     found.effects.push((command.clone(), effect));
                     found.tests.push(command);
                 }
+            }
+            TestKind::Go => {
+                // Every Go module has the standard test tool, so `go.mod` is enough.
+                found.tests.push("go test ./...".into());
             }
             TestKind::Bundle => {
                 // A Gemfile does not name a test runner. Propose one only when the repository shows it.

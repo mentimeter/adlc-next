@@ -95,7 +95,8 @@ fn a_repository_without_pack_files_keeps_every_pack() {
         .map(|glob| glob.to_string())
         .collect();
     assert_eq!(steps::may_write_test_first_in_use(&scratch.path), all);
-    assert!(!steps::formatter_in_use(&scratch.path));
+    // Every pack stays, so the format check of the Go pack stays too: `gofmt` needs no config.
+    assert!(steps::formatter_in_use(&scratch.path));
 }
 
 #[test]

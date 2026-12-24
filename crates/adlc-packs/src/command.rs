@@ -244,6 +244,9 @@ struct Capture {
     /// For a test command: the last [`LOG_BYTES`] of the output after the first
     /// [`LOG_BYTES`], which the log gets after [`LOG_CUT_MARKER`] when the command ends.
     log_end: Option<VecDeque<u8>>,
+    /// The file that gets every byte of the standard output, for a runner that has no
+    /// results file option (see [`copy_stdout_to`]).
+    stdout_copy: Option<File>,
 }
 impl Capture {
     /// Writes the kept end of a long test output after the marker line.
@@ -270,6 +273,11 @@ impl Capture {
             None => return Ok(()),
         };
         let lines: Vec<u8> = self.partial[stream].drain(..end).collect();
+        if stream == 0
+            && let Some(file) = &mut self.stdout_copy
+        {
+            file.write_all(&lines)?;
+        }
         if self.first_test.is_none()
             && String::from_utf8_lossy(&lines)
                 .split('\n')
@@ -325,6 +333,11 @@ impl Capture {
         let rest = std::mem::take(&mut self.partial[stream]);
         if rest.is_empty() {
             return Ok(());
+        }
+        if stream == 0
+            && let Some(file) = &mut self.stdout_copy
+        {
+            file.write_all(&rest)?;
         }
         self.push(stream, &rest)
     }
@@ -585,6 +598,23 @@ thread_local! {
     static WATCHED: std::cell::RefCell<Watched> = std::cell::RefCell::new(Watched::default());
     static PROGRESS: std::cell::RefCell<Option<crate::test_targets::CargoProgress>> =
         const { std::cell::RefCell::new(None) };
+    static STDOUT_COPY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Ends the copy of the standard output that [`copy_stdout_to`] started.
+pub(crate) struct StdoutCopy;
+
+impl Drop for StdoutCopy {
+    fn drop(&mut self) {
+        STDOUT_COPY.with(|cell| *cell.borrow_mut() = None);
+    }
+}
+
+/// Until the returned guard drops, each command that this thread runs also writes its whole
+/// standard output to the new file `path`. `go test -json` has no option for a results file.
+pub(crate) fn copy_stdout_to(path: &Path) -> StdoutCopy {
+    STDOUT_COPY.with(|cell| *cell.borrow_mut() = Some(path.to_path_buf()));
+    StdoutCopy
 }
 
 /// Run a configured test command, as in [`run_test`], and read how far it got from its
@@ -856,6 +886,21 @@ struct ProcessEnv<'a, 'b> {
     remove: &'a [&'b str],
 }
 
+/// The folders of `files` as `./<folder>` words, `.` for the repository root, each one once.
+/// A tool that takes packages, such as `go vet`, reads these where a tool for files reads `{files}`.
+pub(crate) fn packages_of(files: &[String]) -> Vec<String> {
+    let folders: std::collections::BTreeSet<String> = files
+        .iter()
+        .map(|file| match file.rsplit_once('/') {
+            Some((folder, _)) if !folder.is_empty() => {
+                format!("./{}", folder.trim_start_matches("./"))
+            }
+            _ => ".".to_owned(),
+        })
+        .collect();
+    folders.into_iter().collect()
+}
+
 fn execute(
     top: &Path,
     command: &str,
@@ -916,6 +961,13 @@ fn execute(
             child.args(files);
             continue;
         }
+        if word.unquoted
+            && word.text == "{packages}"
+            && let Some(files) = files
+        {
+            child.args(packages_of(files));
+            continue;
+        }
         child.arg(word.text);
     }
     child
@@ -954,6 +1006,22 @@ fn execute(
         watched: Watched::default(),
         progress: PROGRESS.with(|progress| progress.borrow().clone()),
         log_end: (limits.kind == crate::trace::Kind::Test).then(VecDeque::new),
+        stdout_copy: STDOUT_COPY
+            .with(|cell| cell.borrow().clone())
+            .map(|path| {
+                // `create_new`: the core refuses a results file that exists before the command.
+                File::options()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .map_err(|e| {
+                        error(format!(
+                            "Cannot create the results file `{}`: {e}. Make the system temporary folder writable.",
+                            path.display()
+                        ))
+                    })
+            })
+            .transpose()?,
     }));
     // A heavy command waits for a slot (contract §7.2, "Heavy checks: slots"). Its time and
     // its time limit start after the wait.
@@ -1279,6 +1347,7 @@ mod capture_tests {
             watched: Watched::default(),
             progress: None,
             log_end: None,
+            stdout_copy: None,
         };
         capture.take(1, b"     Running").unwrap();
         capture.take(0, b"test one ... ok\n").unwrap();
