@@ -806,6 +806,11 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub review_level: Option<Value>,
+    /// The level that `start` chose, the current level, each later change with its cause, the
+    /// final diff facts and the gate counts, as the run record keeps them in `level` (contract
+    /// §7.2, "Level in the record").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<crate::level_history::Level>,
     /// The run files that a finish folded into the run record, by file name, as the
     /// record keeps them in `runFiles` (contract 7.2, "Folded run files").
     #[serde(
@@ -2437,6 +2442,7 @@ pub(crate) mod tests {
             plan_warnings: Vec::new(),
             stats: None,
             review_level: None,
+            level: None,
             team_review_skip: None,
             rebases: Vec::new(),
             base_move: None,

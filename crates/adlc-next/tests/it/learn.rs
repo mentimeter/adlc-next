@@ -459,6 +459,17 @@ fn stats_vectors_pass() {
                 "proposal": raises.proposal()});
             assert_eq!(got, *want, "{}", case.at());
         }
+        // The level shares, raises and light misses of `stats --records` are checked where the
+        // vector states them.
+        if let Some(want) = v["expect"].get("recordLevels") {
+            let levels = adlc_core::record_stats::levels(v["records"].as_array().unwrap());
+            assert_eq!(&levels, want, "{}", case.at());
+            if let Some(text) = v["expect"].get("recordLevelsText").and_then(Value::as_str) {
+                let mut got = String::new();
+                adlc_core::record_stats::render_levels(&levels, &mut got);
+                assert_eq!(got, text, "{}", case.at());
+            }
+        }
         // The step table and the run line are checked where the vector states them.
         if let Some(want) = v["expect"].get("steps") {
             let logs: Vec<Vec<Value>> = v["logs"]

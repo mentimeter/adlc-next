@@ -39,6 +39,7 @@ fn run_record_vectors_pass() {
             "planWarnings": case.value.get("planWarnings").cloned().unwrap_or(json!([])),
             "stats": case.value.get("stats"),
             "reviewLevel": case.value.get("reviewLevel"),
+            "level": case.value.get("level"),
             "runFiles": case.value.get("runFiles").cloned().unwrap_or(json!({})),
         }))
         .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
@@ -94,6 +95,11 @@ fn run_record_vectors_pass() {
                 case.at(),
                 record["reviewLevel"]
             ));
+        }
+        // `level` is in the record exactly when run state holds it. A state without it, as an
+        // older run has, still parses.
+        if record.get("level") != case.value.get("level") {
+            failures.push(format!("{}: got level {}", case.at(), record["level"]));
         }
         // `runFiles` is in the record exactly when the run state holds folded files.
         if record.get("runFiles") != case.value.get("runFiles") {

@@ -429,7 +429,9 @@ A repository limit above the cap counts as the cap. The cap never tightens a bui
 
 To choose a level rule, run `adlc-next stats`. It counts how often review raised a `light` run, and with 20 light runs
 or more it proposes a tighter or a looser rule. `adlc-next stats --records` counts the same from the committed run
-records, so it covers the runs of every clone. See [review raises](contract.md#review-raises).
+records, so it covers the runs of every clone. `adlc-next stats --records` also shows the share of runs at each
+level, the most common cause of each raise, and the runs that missed `light` only by the line limit or only by the
+module limit. See [review raises](contract.md#review-raises).
 
 A change to CODEOWNERS files only raises `ownership-change`, not `trust-root-change`. A person approves the plan, and
 the second opinion does not run. To keep the second opinion, add the CODEOWNERS path to `trust-root-change`. See

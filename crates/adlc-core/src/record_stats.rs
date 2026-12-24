@@ -231,9 +231,11 @@ fn read_records(top: &Path) -> Result<Read, Refusal> {
         };
         let run = record["run"].as_str().unwrap_or(folder).to_owned();
         if !seen.contains(&run) {
+            let review_level = record["reviewLevel"].take();
+            let level = record["level"].take();
             newest.insert(
                 run.clone(),
-                json!({"reviewLevel": record["reviewLevel"].take()}),
+                json!({"reviewLevel": review_level, "level": level}),
             );
         }
         seen.insert(run.clone());
@@ -277,6 +279,205 @@ pub fn review_raises<'a>(records: impl IntoIterator<Item = &'a Value>) -> Review
         out.raised += u64::from(raised);
     }
     out
+}
+
+/// The cause of one raise as `stats --records` groups it: the signal with its tag, or with its
+/// origin, else the origin alone.
+fn cause_key(change: &Value) -> Option<String> {
+    let origin = change["origin"].as_str()?;
+    Some(match (change["signal"].as_str(), change["tag"].as_str()) {
+        (Some(signal), Some(tag)) => format!("{signal} ({tag})"),
+        (Some(signal), None) => format!("{signal} ({origin})"),
+        (None, _) => origin.to_owned(),
+    })
+}
+
+fn canonical_size(value: &Value) -> Option<&'static str> {
+    adlc_ticket::canonical_size(value.as_str()?)
+}
+
+/// The entries and runs of one raise, with the counts of each cause.
+struct RaiseGroup {
+    changes: u64,
+    runs: u64,
+    causes: BTreeMap<String, u64>,
+}
+
+/// The level shares, the most common cause of each raise and the light misses over the newest
+/// record of each run (contract §7.1, "Levels from the records").
+pub fn levels<'a>(records: impl IntoIterator<Item = &'a Value>) -> Value {
+    let mut runs = 0u64;
+    let mut final_counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    for level in ["quick", "light", "full", "deep"] {
+        final_counts.insert(level, 0);
+    }
+    let mut raises: BTreeMap<(&'static str, &'static str), RaiseGroup> = BTreeMap::new();
+    let mut light_starts = 0u64;
+    let mut missed_lines = 0u64;
+    let mut missed_modules = 0u64;
+    let mut missed_both = 0u64;
+    for record in records {
+        let level = &record["level"];
+        let Some(final_level) = canonical_size(&level["final"]) else {
+            continue;
+        };
+        runs += 1;
+        *final_counts.entry(final_level).or_default() += 1;
+        let changes = level["changes"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut seen_groups: BTreeSet<(&'static str, &'static str)> = BTreeSet::new();
+        for change in changes {
+            let (Some(from), Some(to)) = (
+                canonical_size(&change["from"]),
+                canonical_size(&change["to"]),
+            ) else {
+                continue;
+            };
+            let (Some(from_rank), Some(to_rank)) = (
+                adlc_signals::steps::size_rank(from),
+                adlc_signals::steps::size_rank(to),
+            ) else {
+                continue;
+            };
+            if to_rank <= from_rank {
+                continue;
+            }
+            let entry = raises.entry((from, to)).or_insert_with(|| RaiseGroup {
+                changes: 0,
+                runs: 0,
+                causes: BTreeMap::new(),
+            });
+            entry.changes += 1;
+            if seen_groups.insert((from, to)) {
+                entry.runs += 1;
+            }
+            if let Some(cause) = cause_key(change) {
+                *entry.causes.entry(cause).or_default() += 1;
+            }
+        }
+        if canonical_size(&level["start"]) == Some("light") {
+            light_starts += 1;
+            let first_light = changes
+                .iter()
+                .find(|change| canonical_size(&change["from"]) == Some("light"));
+            let limit_cause = first_light.is_some_and(|change| {
+                matches!(
+                    change["origin"].as_str(),
+                    Some(
+                        "light line limit"
+                            | "light module limit"
+                            | "light line and module limits"
+                            | "plan scope"
+                    )
+                )
+            });
+            if final_level == "full"
+                && limit_cause
+                && let (Some(lines), Some(modules), Some(limit)) = (
+                    level["diff"]["lines"].as_u64(),
+                    level["diff"]["modules"].as_u64(),
+                    level["diff"]["lightLines"].as_u64(),
+                )
+            {
+                let over_lines = lines > limit;
+                let over_modules = modules > 1;
+                match (over_lines, over_modules) {
+                    (true, true) => missed_both += 1,
+                    (true, false) => missed_lines += 1,
+                    (false, true) => missed_modules += 1,
+                    (false, false) => {}
+                }
+            }
+        }
+    }
+    let order = |level: &str| adlc_signals::steps::size_rank(level).unwrap_or(usize::MAX);
+    let mut raise_keys: Vec<(&'static str, &'static str)> = raises.keys().copied().collect();
+    raise_keys.sort_by_key(|(from, to)| (order(from), order(to)));
+    let raises: Vec<Value> = raise_keys
+        .into_iter()
+        .map(|key| {
+            let group = &raises[&key];
+            let most = group
+                .causes
+                .iter()
+                .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+                .map(|(cause, count)| json!({"cause": cause, "causeChanges": count}));
+            let mut row = json!({
+                "from": key.0,
+                "to": key.1,
+                "changes": group.changes,
+                "runs": group.runs,
+            });
+            if let Some(most) = most {
+                row["cause"] = most["cause"].clone();
+                row["causeChanges"] = most["causeChanges"].clone();
+            }
+            row
+        })
+        .collect();
+    json!({
+        "runs": runs,
+        "final": final_counts,
+        "raises": raises,
+        "lightMisses": {
+            "lightStarts": light_starts,
+            "lines": missed_lines,
+            "modules": missed_modules,
+            "both": missed_both,
+        },
+    })
+}
+
+/// The percent of `count` of `runs`, rounded down.
+fn share(count: u64, runs: u64) -> u64 {
+    count.saturating_mul(100) / runs
+}
+
+/// The level lines of `stats --records`. Empty without a run that holds a level.
+pub fn render_levels(levels: &Value, out: &mut String) {
+    let runs = levels["runs"].as_u64().unwrap_or(0);
+    if runs == 0 {
+        return;
+    }
+    let count = |level: &str| levels["final"][level].as_u64().unwrap_or(0);
+    out.push_str(&format!(
+        "levels: {runs} runs, quick {} ({}%), light {} ({}%), full {} ({}%), deep {} ({}%)\n",
+        count("quick"),
+        share(count("quick"), runs),
+        count("light"),
+        share(count("light"), runs),
+        count("full"),
+        share(count("full"), runs),
+        count("deep"),
+        share(count("deep"), runs),
+    ));
+    for raise in levels["raises"].as_array().into_iter().flatten() {
+        let Some(cause) = raise["cause"].as_str() else {
+            continue;
+        };
+        out.push_str(&format!(
+            "raise {} to {}: {} in {} runs, most often {} ({})\n",
+            raise["from"].as_str().unwrap_or_default(),
+            raise["to"].as_str().unwrap_or_default(),
+            raise["changes"].as_u64().unwrap_or(0),
+            raise["runs"].as_u64().unwrap_or(0),
+            cause,
+            raise["causeChanges"].as_u64().unwrap_or(0),
+        ));
+    }
+    let missed = &levels["lightMisses"];
+    let count = |key: &str| missed[key].as_u64().unwrap_or(0);
+    out.push_str(&format!(
+        "missed light only by the line limit: {} of {runs} runs ({}%); only by the module limit: {} of {runs} runs ({}%); by both: {} of {runs} runs ({}%)\n",
+        count("lines"),
+        share(count("lines"), runs),
+        count("modules"),
+        share(count("modules"), runs),
+        count("both"),
+        share(count("both"), runs),
+    ));
 }
 
 /// The sort position of a step id: the built-in order first, then the rest by id.
@@ -554,6 +755,7 @@ pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
         "rows": keys.iter().map(|key| rows[*key].to_json(key)).collect::<Vec<_>>(),
         "totals": totals(found.iter().map(|record| &record.stats)),
         "reviewRaises": review_raises(newest.values()).to_json(),
+        "levels": levels(newest.values()),
     }))
 }
 
@@ -563,6 +765,7 @@ pub fn render(reply: &Value) -> String {
     if rows.is_empty() {
         let mut out = "no record has stats\n".to_owned();
         render_review_raises(&reply["reviewRaises"], &mut out);
+        render_levels(&reply["levels"], &mut out);
         return out;
     }
     let by = reply["by"].as_str().unwrap_or("step");
@@ -654,6 +857,7 @@ pub fn render(reply: &Value) -> String {
         out.push_str("+ Some values are unknown. The number is a lower bound.\n");
     }
     render_review_raises(&reply["reviewRaises"], &mut out);
+    render_levels(&reply["levels"], &mut out);
     out.push_str(&format!(
         "{} runs with stats, of {} runs with a record.\n",
         reply["runs"], reply["records"]

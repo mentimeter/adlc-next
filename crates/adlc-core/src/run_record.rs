@@ -349,6 +349,9 @@ pub fn build(st: &RunState) -> Value {
     if let Some(level) = &st.review_level {
         record.insert("reviewLevel".into(), level.clone());
     }
+    if let Some(level) = &st.level {
+        record.insert("level".into(), json!(level));
+    }
     Value::Object(record)
 }
 

@@ -2305,6 +2305,10 @@ For a raise from review, `<reason>` names the finding and its tag (§5, "Review 
 The core keeps each raise of the run. The plan approval reply text shows every raise from before the approval, so the
 owner sees it even when the agent did not post the packet's notice (§7.2, "The approval reply text").
 
+The core records the level that `start` chose and each later change of the level, with its cause, in `signals.json`
+beside the level. The run record keeps them, and the counts of the final diff (§7.2, "Level in the record"). `start`
+is not a change. A change after a base move can lower the level.
+
 When a chain records a signed level, the gate derives the required level again from the diff and statements; it refuses
 a run whose recorded level is lower.
 
@@ -11576,12 +11580,13 @@ Each row has these fields:
 | `costUsd`, `costComplete` | The sum of the known costs, and whether every cost is known |
 
 - The reply is `ok`, `by`, `records` (the runs that have a record), `runs` (the runs with `stats`), `rows`,
-  `totals` and `reviewRaises` (see "Review raises"). `reviewRaises` reads the newest record of each run, with or
-  without `stats`.
+  `totals`, `reviewRaises` (see "Review raises") and `levels` (see "Levels from the records"). `reviewRaises` and
+  `levels` read the newest record of each run, with or without `stats`.
 - The text form is a table with the columns `runs`, `rounds`, `wall`, `owner_wait`, `core`, `refused`, `tokens_in`,
   `tokens_out` and `cost_usd`. A token count is a plain number below 1000, then `12.5k` or `2.7M`. A `+` marks a sum
-  that has an unknown part. The review raises lines come next, and the last line gives `runs` and `records`. Without a
-  record that holds `stats`, it prints `no record has stats` and the review raises lines.
+  that has an unknown part. The review raises lines come next, then the level lines, and the last line gives `runs`
+  and `records`. Without a record that holds `stats`, it prints `no record has stats`, the review raises lines and the
+  level lines.
 
 `totals` sums the parts of the sections beside `steps` (§7.2, "Run stats") over the same runs. `--by` does not change
 it. A part that no section holds has `runs: 0`.
@@ -11598,6 +11603,31 @@ it. A part that no section holds has `runs: 0`.
   `review_step`, `reviewer`, `runs`, `raised`, `confirmed`, `dismissed`, `not_fixed`, `disputed` and `follow_ups`.
 - The [record totals vectors](../conformance/vectors/run-state/record-totals.jsonl) pin `totals` and its text.
 - A bad flag exits 2. A clone that git cannot read refuses with its git refusal and exits 1.
+
+##### Levels from the records
+
+`stats --records` also shows the level shares, the most common cause of each raise and the light misses from the
+`level` of the newest committed run record of each run (§7.2, "Level in the record"). A run counts once.
+
+- A run counts when `level.final` is a known level. A record without `level`, or with an unknown `final`, counts as
+  no run.
+- `levels.runs` is the number of counted runs. `levels.final` has the counts of `quick`, `light`, `full` and `deep`,
+  always all four keys.
+- `levels.raises` lists each `from` to `to` raise in level order. A raise is a change whose `to` is above its `from`.
+  A lower level, as after a base move, is no raise. Each entry has `from`, `to`, `changes` (the entries), `runs` (the
+  distinct runs) and the most common cause as `cause` and `causeChanges`.
+- The cause key is `<signal> (<origin>)`, `<signal> (<tag>)` with a tag, or `<origin>` without a signal. A tie goes
+  to the lowest key.
+- `levels.lightMisses` has `lightStarts`: the counted runs whose `start` is `light`. A run is classified there only
+  when `start` is `light`, `final` is `full`, its first change from `light` has origin `light line limit`,
+  `light module limit`, `light line and module limits` or `plan scope`, and `diff` has `lines`, `modules` and
+  `lightLines`. Then it counts in `lines` when only `lines` is above `lightLines`, in `modules` when only `modules`
+  is above 1, and in `both` when both are.
+- The percentages round down, as the review raises do. The denominator is `levels.runs`.
+- The text form prints one `levels:` line, one `raise <from> to <to>:` line for each raise, and one line for the
+  light misses. Without a counted run it prints no line.
+- The [stats vectors](../conformance/vectors/run-state/stats.jsonl) whose ids start with `stats.records-levels-` pin
+  the counts and the text.
 
 #### The chat command
 
@@ -15357,7 +15387,7 @@ words (§7.1):
 #### The run record
 
 The **run record** is `.adlc/changes/<run>/run-record.json`. It holds what a clone without the run folder needs to
-know about a run. Only the core writes it, from run state and the run folder. It has eight parts:
+know about a run. Only the core writes it, from run state and the run folder. It holds these parts:
 
 | Key | Holds |
 |---|---|
@@ -15369,6 +15399,7 @@ know about a run. Only the core writes it, from run state and the run folder. It
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
 | `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
+| `level` | The level that `start` chose, each later change with its cause, and the final diff facts, for `stats --records` |
 | `planWarnings` | The best-effort plan warnings: inferred or missing Check links and answers without a spec link |
 
 - `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once a
@@ -15380,8 +15411,8 @@ the run has findings that it does not fix (see "Follow-ups in the record"), `rel
 related-test plan (see "Related tests in the record"), `flakyTests` and `unrelatedTests` when a check passed with
 tests that failed outside the change (see "Tests outside the change"), `runFiles` once a record commit folds run
 files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), `reviewLevel` once a review
-check passed while the run was `light` (see "Review level in the record"), and `planWarnings` when the plan has
-warnings. It has one entry for each recorded answer,
+check passed while the run was `light` (see "Review level in the record"), `level` once the run recorded its level
+(see "Level in the record"), and `planWarnings` when the plan has warnings. It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. A
 resumption adds the stop that it ended and a `resume` entry, before the first answer recorded after it. Each entry
@@ -15487,6 +15518,50 @@ Review level in the record:
 - `reviewLevel` is not an entry. A run with only `reviewLevel` gets no record.
 - The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl) whose ids start with
   `run-record.review-level` pin the key and its place.
+
+Level in the record:
+
+- The core keeps the level that `start` chose (`startLevel`) and each later change (`levelChanges`) in
+  `signals.json`, in the same write as the level. The record holds the copy in run state as `level`.
+- The record's `level` has `start`, `final`, `changes` when it has changes, `diff` and `gates`. `start` is the level
+  that `start` chose. `final` is the level when the core last wrote the record. It is the run's final level at a
+  finish.
+- Each entry of `changes` has these fields:
+
+| Field | Value |
+|---|---|
+| `from`, `to` | The level before and after the change |
+| `at` | The step whose `done` made the change. For a change after a base move, the open step |
+| `origin` | The cause: `request rule`, `request judge`, `diff rule`, `diff judge`, `repo config`, `spec`, `scope rule`, `planner`, `plan questions`, `review`, `chain`, `ci`, `branch`, `level floor`, `plan gate`, `plan scope`, `light line limit`, `light module limit`, `light line and module limits`, `rebase` or `unknown` |
+| `signal` | The signal id or practice id that raised the level, when a signal did. A `light` limit and a floor have none |
+| `tag` | `sensitive`, `contract` or `hard-to-undo`, when a review finding raised the level |
+| `lines`, `files`, `modules`, `lightLines` | The counted diff and the `light` line limit that applied, only when a `light` limit raised the level |
+
+- The core tests causes in this order. The first match wins:
+  - a floor that raised the level, as `level floor`;
+  - a new signal with a level effect that matches the new level. The deepest effect wins, then the lowest signal id;
+  - a new signal that left the `minimal` path on a `quick` start or a change to `light`, such as `behavior-change`;
+  - a `light` run that lost the light path: `plan gate` when the plan held an owner step that keeps the light path
+    off, else `repo config` when the core cannot read the config, else `plan scope` when the plan scope is not concrete
+    files in one module, else a `wide-change` signal from the diff, else the `light` limit that failed;
+  - `unknown`.
+- A review raise has the finding id as `origin`, and its `tag`. A finding id with a character outside ASCII letters,
+  digits, `.`, `_` and `-`, or more than 80 characters, is `review`.
+- The history has at most 20 changes. A later change is left out.
+- A change holds no reason, path, request or finding text: only levels, step ids, signal and practice ids, origins,
+  the finding id, the tag and counts. A run that `start` ran by an older core has no `startLevel`, so it records no
+  level.
+- `diff` holds the counted production `lines`, `files` and `modules` of the final diff from the trusted run base,
+  and `lightLines`, the `light` line limit that applied. The core counts as `wide-change` counts (§5, "`wide-change`").
+  It leaves out `modules` when it cannot read the manifests, and leaves out `diff` when it cannot count the diff. It
+  writes `diff` at each finish, once for the final diff.
+- `gates` holds `person` and `policy`: the count of answers by the owner or away, and the count of answers by the
+  policy, rules and grant, as the `gate-record` counts them (§9.2, "Close evidence"). It writes both counts at each
+  finish.
+- The record takes the history from run state, which `save` of `signals.json` copies. The copy is repaired at the
+  next save if a state write was lost.
+- `level` is not an entry. A run with only `level` gets no record. It is an optional key of version 2, as `stats` is.
+  An older reader skips it, and a record without it still parses.
 
 Folded run files:
 

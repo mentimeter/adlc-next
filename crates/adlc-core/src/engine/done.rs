@@ -331,6 +331,7 @@ impl Engine {
         // Harness usage reports that arrived during the finish count in this finish.
         crate::run_usage::drain(&repo.common_dir, dir, &st.run)?;
         crate::run_stats::refresh(st, dir, &repo.top);
+        crate::level_history::take_final(repo, st, dir);
         // A record with no decision and no finding holds the run stats only. The core writes it
         // also on a branch without the run folder, such as a `minimal` run's, so every finished
         // run counts in the stats. A failed write of such a record never stops the finish.
@@ -1361,6 +1362,7 @@ impl Engine {
                 &self.table,
                 head,
                 self.eval.as_ref(),
+                open.id,
             )
         {
             return Err(self.flail(

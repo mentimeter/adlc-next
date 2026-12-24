@@ -1196,6 +1196,50 @@ pub const SPECS: &[Spec] = &[
                     return Err(format!("expect.{key}.proposal is tighter, looser or null"));
                 }
             }
+            if let Some(levels) = v["expect"].get("recordLevels") {
+                if v.get("records").is_none() {
+                    return Err("expect.recordLevels needs records".into());
+                }
+                check_fields(
+                    levels,
+                    &[
+                        req("runs", Ty::Count),
+                        req("final", Ty::Obj),
+                        req("raises", Ty::List),
+                        req("lightMisses", Ty::Obj),
+                    ],
+                    "expect.recordLevels",
+                )?;
+                for level in ["quick", "light", "full", "deep"] {
+                    if levels["final"].get(level).and_then(Value::as_u64).is_none() {
+                        return Err(format!("expect.recordLevels.final.{level} must be a count"));
+                    }
+                }
+                for raise in levels["raises"].as_array().into_iter().flatten() {
+                    check_fields(
+                        raise,
+                        &[
+                            req("from", Ty::NonEmptyStr),
+                            req("to", Ty::NonEmptyStr),
+                            req("changes", Ty::Count),
+                            req("runs", Ty::Count),
+                            opt("cause", Ty::NonEmptyStr),
+                            opt("causeChanges", Ty::Count),
+                        ],
+                        "expect.recordLevels.raises[]",
+                    )?;
+                }
+                check_fields(
+                    &levels["lightMisses"],
+                    &[
+                        req("lightStarts", Ty::Count),
+                        req("lines", Ty::Count),
+                        req("modules", Ty::Count),
+                        req("both", Ty::Count),
+                    ],
+                    "expect.recordLevels.lightMisses",
+                )?;
+            }
             for step in v["expect"]["steps"].as_array().into_iter().flatten() {
                 check_fields(
                     step,
@@ -1270,6 +1314,10 @@ pub const SPECS: &[Spec] = &[
                     opt("reviewRaises", Ty::Obj),
                     // The same count from the records.
                     opt("recordReviewRaises", Ty::Obj),
+                    // The level shares, raises and light misses from the records.
+                    opt("recordLevels", Ty::Obj),
+                    // The text form of `recordLevels`.
+                    opt("recordLevelsText", Ty::Str),
                 ],
                 "expect",
             )?;
@@ -1386,6 +1434,9 @@ pub const SPECS: &[Spec] = &[
             // The level of a light run after its review checks, as run state keeps it for the
             // record's `reviewLevel` (§7.2, "Review level in the record").
             opt("reviewLevel", Ty::Obj),
+            // The level that `start` chose, each change and the final facts, as run state keeps
+            // them for the record's `level` (§7.2, "Level in the record").
+            opt("level", Ty::Obj),
             // The run files that a finish folded, by file name, as run state keeps them for the
             // record (§7.2, "Folded run files"). The record holds them as `runFiles`.
             opt("runFiles", Ty::Obj),
@@ -1418,6 +1469,56 @@ pub const SPECS: &[Spec] = &[
                 return Err(
                     "`branchTip`, `certifiedCommits` and `stopCommits` come together.".into(),
                 );
+            }
+            if let Some(level) = v.get("level") {
+                check_fields(
+                    level,
+                    &[
+                        req("start", Ty::NonEmptyStr),
+                        req("final", Ty::NonEmptyStr),
+                        opt("changes", Ty::List),
+                        opt("diff", Ty::Obj),
+                        opt("gates", Ty::Obj),
+                    ],
+                    "level",
+                )?;
+                for change in level["changes"].as_array().into_iter().flatten() {
+                    check_fields(
+                        change,
+                        &[
+                            req("from", Ty::NonEmptyStr),
+                            req("to", Ty::NonEmptyStr),
+                            req("at", Ty::NonEmptyStr),
+                            req("origin", Ty::NonEmptyStr),
+                            opt("signal", Ty::NonEmptyStr),
+                            opt("tag", Ty::NonEmptyStr),
+                            opt("lines", Ty::Count),
+                            opt("files", Ty::Count),
+                            opt("modules", Ty::Count),
+                            opt("lightLines", Ty::Count),
+                        ],
+                        "level.changes[]",
+                    )?;
+                }
+                if let Some(diff) = level.get("diff") {
+                    check_fields(
+                        diff,
+                        &[
+                            req("lines", Ty::Count),
+                            req("files", Ty::Count),
+                            opt("modules", Ty::Count),
+                            req("lightLines", Ty::Count),
+                        ],
+                        "level.diff",
+                    )?;
+                }
+                if let Some(gates) = level.get("gates") {
+                    check_fields(
+                        gates,
+                        &[req("person", Ty::Count), req("policy", Ty::Count)],
+                        "level.gates",
+                    )?;
+                }
             }
             if let Some(written) = v.get("runRecord") {
                 check_fields(
