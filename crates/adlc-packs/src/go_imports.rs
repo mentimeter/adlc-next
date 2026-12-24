@@ -171,7 +171,7 @@ impl Graph {
                 if kind.is_dir() {
                     // The Go tool skips these folders, and a folder with its own module file.
                     if name.starts_with(['.', '_'])
-                        || matches!(name.as_str(), "vendor" | "testdata" | "node_modules")
+                        || matches!(name.as_str(), "vendor" | "testdata")
                         || top.join(&path).join(&rule.manifest).exists()
                     {
                         graph.skipped.push(path);

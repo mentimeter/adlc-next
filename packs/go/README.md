@@ -42,6 +42,8 @@ The core adds `-json` to your test command, copies its standard output into a re
 
 - The pack reads only top-level tests. A subtest counts for its parent test.
 - A test file counts as proven when each test function that it declares passed. A skipped test is refused.
+- A `_test.go` file that declares no test function, such as a helper or a file with only `TestMain`, needs no
+  results. The run records it as unproven.
 - The core finds the test file of a test from the `module` line of the root `go.mod` and the `func TestName(`,
   `func ExampleName(` and `func FuzzName(` declarations in the `_test.go` files of the package folder.
 - `build` refuses a results file that is missing, older than the start of the run, not JSON, or from a package outside

@@ -340,7 +340,8 @@ pub(crate) struct Plan {
 ///
 /// - A command covers the file when it is `test.command` or its scope paths match the file.
 /// - The core asks a covering command when it has a form of the pack and the form's `files`
-///   match the file. The file is then required.
+///   match the file. The file is then required, unless it is a `go-json` test file that declares
+///   no test.
 /// - A file with covering commands and none that the core asks is unproven.
 pub(crate) fn plan(
     top: &Path,
@@ -394,8 +395,12 @@ pub(crate) fn plan(
             let ask = known
                 .entry((at, *index))
                 .or_insert_with(|| ask(top, base, pack, runs[*index].0));
+            // A Go test file that declares no test, such as a helper, has no entry in the
+            // results of `go test -json`.
             if let Some(ask) = ask
                 && adlc_paths::glob::any_match(&ask.files, &file.path)
+                && (ask.format != crate::go_results::GO_JSON
+                    || crate::go_results::declares_test(top, &file.path))
             {
                 plan.asks[*index].get_or_insert_with(|| ask.clone());
                 asked.push(*index);

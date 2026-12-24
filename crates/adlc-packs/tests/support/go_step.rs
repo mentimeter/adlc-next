@@ -73,6 +73,29 @@ fn build_proves_the_tests_of_test_first_from_the_json_results_of_go_test() {
         assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{command}");
         assert!(!s.state.join(steps::UNPROVEN_FILE).exists(), "{command}");
     }
+    // A helper test file and a `TestMain` file beside the test declare no test. They need no
+    // entry in the results, and the run records them as unproven.
+    let s = scenario("go-helper", "go test ./...");
+    std::fs::write(s.top.join(TEST), FAILS_IN_ITS_BODY).unwrap();
+    for (path, text) in [
+        (
+            "billing/helpers_test.go",
+            "package billing\n\nconst wanted = 100\n",
+        ),
+        (
+            "billing/main_test.go",
+            "package billing\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tos.Exit(m.Run())\n}\n",
+        ),
+    ] {
+        std::fs::write(s.top.join(path), text).unwrap();
+    }
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(s.top.join("billing/refund.go"), FIXED).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let record = std::fs::read_to_string(s.state.join(steps::UNPROVEN_FILE)).unwrap();
+    assert!(record.contains("billing/helpers_test.go"), "{record}");
+    assert!(record.contains("billing/main_test.go"), "{record}");
+    assert!(!record.contains(TEST), "{record}");
     // A test that passes at test-first is no proof.
     let s = scenario("go-passes-first", "go test ./...");
     std::fs::write(s.top.join("billing/refund.go"), FIXED).unwrap();

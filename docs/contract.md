@@ -27639,6 +27639,9 @@ itself.
 - That command has a known form, and the `files` of the form match the file. The `files` of the TypeScript pack are the
   `.test.` and `.spec.` names of its `testFiles`. A file that only `**/__tests__/**` matches can be a helper, so it
   needs none.
+- For a `go-json` form, the file declares a test: a `func Test<Name>(`, `func Example<Name>(` or `func Fuzz<Name>(`
+  line other than `func TestMain(`. A Go test file without one is a helper, such as a file of fixtures or of
+  `TestMain`, so it needs none.
 
 **Known forms.** The core knows two forms of a test command:
 
@@ -28622,7 +28625,7 @@ The core selects the command itself when all of these hold:
 - The command is variable assignments, then `words`, then only `keep` options and the one `all` word.
 - No changed file matches `buildFiles`, and each is a source file that the pack owns, in a folder that the scan reads.
 - The core reads every source file of the repository. It skips folders that start with `.` or `_`, and folders named
-  `vendor`, `testdata` and `node_modules`. It also skips a folder with its own manifest. It reads at most 50,000 files
+  `vendor` and `testdata`. It also skips a folder with its own manifest. It reads at most 50,000 files
   and at most 1 MiB of each file.
 
 A changed source file selects its own package and each package that imports it, directly or through other packages. A

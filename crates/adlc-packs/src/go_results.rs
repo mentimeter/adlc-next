@@ -102,20 +102,32 @@ fn declared(top: &Path, folder: &str) -> Result<Vec<(String, Vec<String>)>, Stri
             };
             let text = read_text(&top.join(&path))
                 .map_err(|e| format!("The core cannot read the test file `{path}`: {e}."))?;
-            let functions = text
-                .lines()
-                .filter_map(|line| {
-                    let name = line.strip_prefix("func ")?;
-                    let end = name.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
-                    let (name, rest) = name.split_at(end);
-                    (rest.starts_with('(')
-                        && TEST_PREFIXES.iter().any(|prefix| name.starts_with(prefix)))
-                    .then(|| name.to_owned())
-                })
-                .collect();
-            Ok((path, functions))
+            Ok((path, test_functions(&text)))
         })
         .collect()
+}
+
+/// The top-level test functions that the text of a `*_test.go` file declares: `Test…`,
+/// `Example…` and `Fuzz…`. `TestMain` sets up the package and is no test.
+fn test_functions(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let name = line.strip_prefix("func ")?;
+            let end = name.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+            let (name, rest) = name.split_at(end);
+            (rest.starts_with('(')
+                && name != "TestMain"
+                && TEST_PREFIXES.iter().any(|prefix| name.starts_with(prefix)))
+            .then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// Whether the test file at `path` declares a test, so `go test -json` reports it. A helper
+/// file, such as one that holds only fixtures or `TestMain`, declares none. A file that the core
+/// cannot read counts as one that declares a test.
+pub(crate) fn declares_test(top: &Path, path: &str) -> bool {
+    read_text(&top.join(path)).map_or(true, |text| !test_functions(&text).is_empty())
 }
 
 /// Read the lines of `go test -json`, and name the test file of each test.
