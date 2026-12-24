@@ -328,6 +328,8 @@ impl Engine {
         if st.stats.is_none() || st.run_record.is_none() {
             crate::run_stats::log_slow_settings(repo, st, dir);
         }
+        // Harness usage reports that arrived during the finish count in this finish.
+        crate::run_usage::drain(&repo.common_dir, dir, &st.run)?;
         crate::run_stats::refresh(st, dir, &repo.top);
         // A record with no decision and no finding holds the run stats only. The core writes it
         // also on a branch without the run folder, such as a `minimal` run's, so every finished

@@ -2694,6 +2694,58 @@ impl Reruns {
         self.kind_of(ctx, &test) != (false, false)
     }
 
+    /// The path of the runner file `file` from the repository top. A runner can name a file
+    /// from its own root, such as a package folder.
+    fn repository_path(&self, ctx: &Ctx, file: &str) -> Option<String> {
+        let clean = file.replace('\\', "/");
+        let clean = clean.strip_prefix("./").unwrap_or(&clean).to_owned();
+        if clean.starts_with('/')
+            || clean
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return None;
+        }
+        if ctx.top.join(&clean).is_file() {
+            return Some(clean);
+        }
+        let out = crate::changes::git(ctx.top, &["ls-files", "-z"]).ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let suffix = format!("/{clean}");
+        let listed = String::from_utf8_lossy(&out.stdout);
+        let matches: Vec<&str> = listed
+            .split('\0')
+            .filter(|path| !path.is_empty() && (*path == clean || path.ends_with(&suffix)))
+            .take(2)
+            .collect();
+        match matches.as_slice() {
+            [one] => Some((*one).to_owned()),
+            _ => None,
+        }
+    }
+
+    /// Whether the failed test file `file` imports a file that the change touches. The core
+    /// cannot tell what such a test checks from the change, so it does not rerun it.
+    fn imports_changed(&self, ctx: &Ctx, file: &str) -> bool {
+        let Some(rel) = self.repository_path(ctx, file) else {
+            return true;
+        };
+        let Ok(meta) = std::fs::metadata(ctx.top.join(&rel)) else {
+            return true;
+        };
+        if !meta.is_file() || meta.len() > 1024 * 1024 {
+            return true;
+        }
+        let Ok(bytes) = std::fs::read(ctx.top.join(&rel)) else {
+            return true;
+        };
+        self.changed_files
+            .iter()
+            .any(|changed| changed != &rel && crate::test_imports::uses(&rel, &bytes, changed))
+    }
+
     /// Rerun a failed Vitest, Jest or task-runner test command once (contract §6, "`build`: a
     /// failed test command"). The core must name each failed test from the Vitest failure
     /// headers, and the Vitest summaries must count exactly those. No failed test may be in a
@@ -2714,27 +2766,75 @@ impl Reruns {
         }
         let output = saved_output(ctx, step, &check.id, ran);
         let names = crate::failed_tests::names_of(&check.command, &output);
-        let files: Vec<&str> = names
+        let header_files: Vec<&str> = names
             .iter()
             .filter_map(|name| name.split_once(" > ").map(|(file, _)| file.trim()))
             .collect();
-        if names.is_empty()
-            || files.len() != names.len()
-            || crate::failed_tests::vitest_failed_count(&output) != Some(names.len())
-            || files.iter().any(|file| self.own_js_file(ctx, file))
+        let (results, ask) = match &check.source {
+            CheckSource::Test { results, ask } => (results.clone(), ask.clone()),
+            _ => (None, None),
+        };
+        // A runner form writes the failed files to the results file. Without one, the Vitest
+        // failure headers name them. A results file that the runner wrote must agree with the
+        // headers when they are present.
+        let from_results: Option<Vec<String>> = match (&results, &ask) {
+            (Some(path), Some(ask)) if ask.format == crate::test_results::JEST_JSON => {
+                match std::fs::symlink_metadata(path) {
+                    Ok(meta) if !meta.file_type().is_file() => return Rerun::None,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => return Rerun::None,
+                    Ok(_) => match std::fs::read_to_string(path) {
+                        Ok(text) if !text.trim().is_empty() => {
+                            match crate::test_results::failed_files(ctx.top, &text, &ask.format) {
+                                Ok(files) if !files.is_empty() => Some(files),
+                                _ => return Rerun::None,
+                            }
+                        }
+                        Ok(_) => None,
+                        Err(_) => return Rerun::None,
+                    },
+                }
+            }
+            _ => None,
+        };
+        let files: Vec<String> = if let Some(files) = from_results {
+            if !names.is_empty()
+                && (header_files.len() != names.len()
+                    || crate::failed_tests::vitest_failed_count(&output) != Some(names.len())
+                    || !header_files.iter().all(|file| {
+                        files
+                            .iter()
+                            .any(|path| path == file || path.ends_with(&format!("/{file}")))
+                    }))
+            {
+                return Rerun::None;
+            }
+            files
+        } else {
+            if names.is_empty()
+                || header_files.len() != names.len()
+                || crate::failed_tests::vitest_failed_count(&output) != Some(names.len())
+            {
+                return Rerun::None;
+            }
+            let mut unique: Vec<String> = Vec::new();
+            for file in &header_files {
+                if !unique.iter().any(|known| known == file) {
+                    unique.push((*file).to_owned());
+                }
+            }
+            unique
+        };
+        if files
+            .iter()
+            .any(|file| self.own_js_file(ctx, file) || self.imports_changed(ctx, file))
         {
             return Rerun::None;
         }
-        let mut unique: Vec<&str> = Vec::new();
-        for file in &files {
-            if !unique.contains(file) {
-                unique.push(file);
-            }
-        }
         // A runner names files from its own root. Only files that exist from the repository
         // top can narrow the command.
-        let narrow: Vec<&str> = if unique.iter().all(|file| ctx.top.join(file).is_file()) {
-            unique
+        let narrow: Vec<&str> = if files.iter().all(|file| ctx.top.join(file).is_file()) {
+            files.iter().map(String::as_str).collect()
         } else {
             Vec::new()
         };
@@ -2744,10 +2844,6 @@ impl Reruns {
             &narrow,
             crate::test_targets::fewer_test_threads(),
         );
-        let (results, ask) = match &check.source {
-            CheckSource::Test { results, ask } => (results.clone(), ask.clone()),
-            _ => (None, None),
-        };
         let rerun = if narrowed {
             CheckCommand {
                 id: format!("{}-rerun", check.id),
@@ -2779,7 +2875,11 @@ impl Reruns {
         let first_log = flaky_log(ctx, step, &check.id, ran);
         match rerun.run(ctx, step) {
             Ok(second) if second.passed() => {
-                let mut failed = names.clone();
+                let mut failed = if names.is_empty() {
+                    files.clone()
+                } else {
+                    names.clone()
+                };
                 failed.sort();
                 failed.dedup();
                 let rerun_log = flaky_log(ctx, step, &rerun.id, &second);

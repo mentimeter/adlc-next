@@ -168,7 +168,7 @@ fn names(named: &str, test: &str) -> bool {
 }
 
 /// Whether the code file `code` with the text `bytes` uses the test file `test`.
-fn uses(code: &str, bytes: &[u8], test: &str) -> bool {
+pub(crate) fn uses(code: &str, bytes: &[u8], test: &str) -> bool {
     let text = String::from_utf8_lossy(bytes);
     let dir = code.rsplit_once('/').map_or("", |(dir, _)| dir);
     // The last two parts of the test path without its extension, such as `__tests__/impl`.

@@ -1422,8 +1422,16 @@ pub(crate) fn undo(top: &Path, st: &mut RunState, made: Commit) -> Result<(), Re
             update_index_entry(top, checkout, &file.path, Some(&file.blob))?;
         }
     }
+    let had_record = made.previous.is_some();
     st.run_record = made.previous;
     st.run_files = made.previous_run_files;
+    // Restore the section of the previous record when it had one. A first record takes the
+    // section again from the log.
+    st.stats = if had_record {
+        committed_stats(top, st.folder())
+    } else {
+        None
+    };
     Ok(())
 }
 

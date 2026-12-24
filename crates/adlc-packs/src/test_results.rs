@@ -947,6 +947,44 @@ pub fn read_libtest_json(text: &str) -> Result<Vec<Case>, String> {
     Ok(cases)
 }
 
+/// The failed test files of a runner results file, by path from the repository top, sorted
+/// and unique. The core refuses a failed file that names no failed test, such as a file that
+/// did not load, because it cannot tell which test of it the rerun must include.
+pub(crate) fn failed_files(top: &Path, text: &str, format: &str) -> Result<Vec<String>, String> {
+    let files = read_runner(format, text)?;
+    let mut tops = vec![slashes(&top.to_string_lossy())];
+    if let Ok(real) = top.canonicalize() {
+        let real = slashes(&real.to_string_lossy());
+        let real = real.strip_prefix("//?/").unwrap_or(&real).to_string();
+        if !tops.contains(&real) {
+            tops.push(real);
+        }
+    }
+    let mut failed = Vec::new();
+    for file in files {
+        let has_failed = file.failed || file.cases.iter().any(|case| case.status == Status::Failed);
+        if !has_failed {
+            continue;
+        }
+        if !file.cases.iter().any(|case| case.status == Status::Failed) {
+            return Err(format!(
+                "the runner reports the file `{}` as failed without naming a failed test in it.",
+                file.file
+            ));
+        }
+        let path = inside(&tops, &file.file).ok_or_else(|| {
+            format!(
+                "the results name the test file `{}`, which is not a path inside the repository.",
+                file.file
+            )
+        })?;
+        failed.push(path);
+    }
+    failed.sort();
+    failed.dedup();
+    Ok(failed)
+}
+
 /// One test file from runner results.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileResult {

@@ -468,26 +468,38 @@ fn set_rounds(
             _ => None,
         })
         .unwrap_or_default();
-    for (round, old) in rounds.iter_mut().zip(previous) {
-        if old.get("costUsd").is_some() && old["round"] == round["round"] {
+    let last_index = rounds.len().saturating_sub(1);
+    for (index, (round, old)) in rounds.iter_mut().zip(previous).enumerate() {
+        // A round with a complete cost keeps it. The last round takes a partial cost again at
+        // this finish, because a usage report can arrive after the earlier finish.
+        let complete = old["costUsd"].is_number();
+        if old["round"] == round["round"]
+            && old.get("costUsd").is_some()
+            && (complete || index < last_index)
+        {
             *round = old;
         }
     }
-    if let (Some(&start), Some(last)) = (parts::round_starts(entries).last(), rounds.last())
-        && last.get("costUsd").is_none()
-    {
-        let held = held_core_calls(section, &rounds[..rounds.len() - 1]);
+    let starts = parts::round_starts(entries);
+    let core = adlc_models::spend::by_call(&dir.join("spend.jsonl")).ok();
+    for index in 0..rounds.len() {
+        if rounds[index].get("costUsd").is_some() {
+            continue;
+        }
+        let Some(&start) = starts.get(index) else {
+            continue;
+        };
+        let end = starts.get(index + 1).copied().unwrap_or(entries.len());
+        let held = held_core_calls(section, &rounds[..index]);
         let usage = crate::run_usage::summary_from(
             dir,
-            &entries[start + 1..],
+            &entries[start + 1..end],
             st,
             now,
             entries[start]["ts"].as_u64(),
         );
-        let core = adlc_models::spend::by_call(&dir.join("spend.jsonl")).ok();
-        if let Some(last) = rounds.last_mut() {
-            round_usage(last, &usage, core.map(|core| new_calls(core, &held)));
-        }
+        let calls = core.clone().map(|core| new_calls(core, &held));
+        round_usage(&mut rounds[index], &usage, calls);
     }
     if !rounds.is_empty() {
         section.insert("feedbackRounds".into(), json!(rounds));
