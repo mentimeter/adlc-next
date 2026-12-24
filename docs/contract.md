@@ -28414,12 +28414,18 @@ When mutants run `test.command` for another reason than one selected command, th
 - The run reads the whole config at the run base (§6, "The run's config").
 
 **Cargo test targets at `test-first`.** At HEAD, `test-first` needs only the new tests to fail. So the core limits a
-selected Cargo command to the integration test targets of the changed test files that the command covers. It adds
-one `--test <name>` per target. It does this only when all of these hold:
+selected Cargo command to the targets and test modules of the changed test files that the command covers. It adds one
+`--lib` for library tests and one `--test <name>` per integration target. It does this only when all of these hold:
 
 - The command is `cargo test`, with only package, feature, profile, job and network options. It has no target, test
   name filter or `--` argument.
-- Each covered test file is `<crate>/tests/<name>.rs`, `<crate>/tests/<name>/main.rs` or a test module of a target.
+- Each covered test file is one of these forms:
+  - `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`. The command gets `--test <name>`, with no filter for
+    that file.
+  - A test module of a target, `<crate>/tests/<name>/<module>.rs`. The command gets `--test <name>` and a
+    `<module>::` filter.
+  - A library test file in `<crate>/src/`. The command gets `--lib` and a module filter (see below).
+  - A shared test file under `<crate>/tests/support/` that a target or a library file includes (see below).
 - That crate's `Cargo.toml` names its package and has no `[[test]]` table and no `autotests` key.
 - The command selects that package: with `-p` or `--package`, with `--workspace` or `--all`, or as the root package.
 
@@ -28428,6 +28434,37 @@ the same name. So the core then replaces the package selection with one `-p <pac
 covered test file, at the place of the first package option. For example, `cargo test --offline -p base -p demo` gets
 `cargo test --offline -p demo --test it -- worktree::`. The core does this only when no word of the command has a
 quote, a backslash or `$`. Otherwise the command runs as configured.
+
+A **library test file** is a library source file `<crate>/src/<path>.rs` when all of these hold:
+
+- The crate has a library target at `<crate>/src/lib.rs` that Cargo finds: its `Cargo.toml` sets no `path` key in
+  `[lib]` and has no `[[bin]]` table, and the crate has no `src/main.rs` and no `src/bin/` folder.
+- Either every module from `src/lib.rs` down to the file has a plain `mod <name>;` line, or a library source file
+  includes the file with `#[path = "…"] mod <name>;` or `include!("…")`. A file that is `src/lib.rs` itself has no
+  module filter and is not a library test file.
+- The library module subtree of the filter holds at least one test that libtest names.
+
+A file that plain `mod` lines reach has the filter of its own module path, such as `session_title::` for
+`src/session_title.rs` or `area::tests::` for `src/area/tests.rs`. A file that a `#[path]` attribute includes has the
+module path of its including file, such as `area::` for `src/area/other_tests.rs` included by `src/area/mod.rs`. When
+the including file is `src/lib.rs`, the filter is `<name>::`. A file that `include!` includes has the module path of its
+including file.
+
+A **shared test file** is a Rust file under `<crate>/tests/support/` that one or more test target files or library
+source files include with a plain literal `#[path = "…"] mod <name>;` or `include!("…")`, directly or through other
+included files. Each including file gives the filter:
+
+- A test module of a target, such as `tests/it/full_lifecycle.rs`, gives its top-level module filter, such as
+  `full_lifecycle::`.
+- The root file of a target, such as `tests/it/main.rs`, gives `<name>::` for a `#[path]` module, or the whole target
+  for `include!`.
+- A library source file gives the filter of a library test file, plus `--lib`.
+
+The module subtree of the filter holds at least one test that libtest names. A file that a plain `mod` line inside an
+included module declares stays in the top-level module of that included module, such as `support::` for a file that
+`tests/support/mod.rs` declares. When any path attribute or `include!` in the crate cannot be read as one of these
+forms, such as `#[cfg_attr(…, path = "…")]` or an `include!` whose path is not a plain literal, the command runs as
+configured.
 
 A **test module of a target** is a file `<crate>/tests/<name>/<module>.rs` for which all of these hold:
 
@@ -28439,12 +28476,15 @@ A **test module of a target** is a file `<crate>/tests/<name>/<module>.rs` for w
   support module. A path segment after another name, such as `demo::<module>::item`, names a module of another crate
   and does not count. Neither does text in a comment or in a string or character literal.
 
-A file in a deeper folder, such as `<crate>/tests/<name>/<folder>/<module>.rs`, is not a test module of a target.
+A file in a deeper folder of a target, such as `<crate>/tests/<name>/<folder>/<module>.rs`, is not a test module of
+a target. Only a file under `<crate>/tests/support/` takes the shared test file rule.
 
-When every covered file is a test module of a target, the command also gets `--` and one `<module>::` filter per
-module, such as `cargo test --offline -p demo --test it -- worktree:: merged_branch::`. libtest runs a test that matches
-any filter. When one covered file is a whole target, the command gets no filter. A filter that matches no failing test
-cannot pass the step: Cargo exits with 0, and `test-first` refuses because no test failed.
+When every covered file is limited to a filter, the command also gets `--` and one filter per module, such as
+`cargo test --offline -p demo --test it -- worktree:: merged_branch::` or
+`cargo test --offline -p demo --lib --test it -- session_title:: full_lifecycle::`. libtest runs a test that matches any
+filter. One `--lib` and one `--test <name>` per target come before `--`. When one covered file is a whole target, the
+command gets no filter. A filter that matches no failing test cannot pass the step: Cargo exits with 0, and `test-first`
+refuses because no test failed. The core never adds a filter whose module subtree holds no test.
 
 A changed test data file has no target of its own. At `test-first`, when changed pack tests or test modules allow
 narrowing the command, the core runs the narrowed command first and falls back to the configured command only if the
@@ -28731,10 +28771,10 @@ the pack makes for the files of test-first that the scope covers, with those fil
 - Each command has the form of "Supported narrowing" for exactly its files. A Cargo command keeps only the packages
   that own the files, as "Cargo test targets at `test-first`" says. So a test of one package selects only that
   package, and tests of two packages select those two.
-- `--test <name>` and the `<module>::` filters apply to each selected package. When two owning packages both have a
-  target of that name, Cargo builds both targets.
-- A file that has no narrowed form alone, such as a test data file or a shared support module, is in no entry. A
-  scope without such a file, or whose files need more than one command, has no entry.
+- `--lib`, `--test <name>` and the `<module>::` filters apply to each selected package. When two owning packages both
+  have a target of that name, Cargo builds both targets.
+- A file that has no narrowed form alone, such as a test data file or a file under `tests/support/` that no file
+  includes, is in no entry. A scope without such a file, or whose files need more than one command, has no entry.
 - An entry is a suggestion, not a selection. The plan must still list each file of test-first. A test data file of
   test-first goes under another command, because the entry must list exactly its own files to be `verified` (see
   "The record").
@@ -28915,7 +28955,7 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 
 | Runner | Configured command | Narrowed command |
 |---|---|---|
-| Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--test <name>` per target, and `-- <module>::` filters for test modules of a target |
+| Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--lib` for library test modules, one `--test <name>` per integration target, and `-- <module>::` filters for test modules of a target, library test modules and shared test files |
 | cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset per target: `package(=<p>) & kind(=test) & binary(=<t>)`, and `test(/^<module>::/)` for test modules |
 | Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
 | Vitest, Jest | A pnpm script with more than one workspace filter | `pnpm --dir <folder>`, the narrowed script of the one filtered package that holds every changed test file |
@@ -29230,12 +29270,12 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
 
 - `local`: `build` runs the selected test commands as configured ("Scoped test commands").
 - `ci`: `build` limits each selected Cargo, Vitest or Jest command to the test targets or test files of the changed
-  tests: Cargo by "Cargo test targets at `test-first`", and Vitest (`vitest run`) or Jest (`jest`, directly or through a
-  plain `package.json` script) to the changed JS/TS test files. A `turbo run` command narrows to one workspace package
-  ("Supported narrowing"). The changed tests are the changed test and test data
-  files and the tests of test-first.
-- A command that the pack cannot limit runs as configured. Examples are a command of another pack, and a change to
-  an inline test module or a test data file.
+  tests: Cargo by "Cargo test targets at `test-first`", including `--lib` library test modules and the targets that
+  include a changed shared test file, and Vitest (`vitest run`) or Jest (`jest`, directly or through a plain
+  `package.json` script) to the changed JS/TS test files. A `turbo run` command narrows to one workspace package
+  ("Supported narrowing"). The changed tests are the changed test and test data files and the tests of test-first.
+- A command that the pack cannot limit runs as configured. Examples are a command of another pack, a change to a test
+  data file, and a library source file or shared test file whose module path the core cannot read.
 - When rule 8 of "Scoped test commands" selects `test.command` and every uncovered file is inert, `build` runs the
   entries that cover the other files instead, and limits them as above. CI runs the tests for the inert files.
 - `build` still runs every done-when check. `test-first` narrows Cargo, Vitest and Jest commands to changed test files
