@@ -4609,19 +4609,28 @@ fn standalone_module_failure_cases() {
             shared: false,
             expected: "unknown",
         },
-        // A module that another module uses gives its kind to the tests of that module.
+        // A module that other modules use gives its kind only to its own tests. Tests of a
+        // module that names it keep the kind of the target and can go to the base check.
         Row {
-            label: "shared module",
+            label: "used module",
             target: "-p shipping --test it",
-            names: &["sibling::broken"],
+            names: &["foo::broken"],
             failed_count: 1,
             frozen: false,
             shared: true,
             expected: "changed",
         },
-        // A module that uses neither keeps the kind of its target.
         Row {
-            label: "shared module, other module fails",
+            label: "used module, a user module fails",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: true,
+            expected: "untouched",
+        },
+        Row {
+            label: "used module, another module fails",
             target: "-p shipping --test it",
             names: &["other::broken"],
             failed_count: 1,
@@ -4629,14 +4638,67 @@ fn standalone_module_failure_cases() {
             shared: true,
             expected: "untouched",
         },
-        // A module that uses a user of the module is a user too.
         Row {
-            label: "shared module, used through another module",
+            label: "used module, a module that uses a user fails",
             target: "-p shipping --test it",
             names: &["other::broken"],
             failed_count: 1,
             frozen: false,
             shared: true,
+            expected: "untouched",
+        },
+        Row {
+            label: "frozen used module",
+            target: "-p shipping --test it",
+            names: &["foo::broken"],
+            failed_count: 1,
+            frozen: true,
+            shared: true,
+            expected: "frozen",
+        },
+        Row {
+            label: "frozen used module, a user module fails",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: true,
+            shared: true,
+            expected: "untouched",
+        },
+        Row {
+            label: "used module, included by path",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: true,
+            expected: "unknown",
+        },
+        Row {
+            label: "used module, incomplete failure names",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 2,
+            frozen: false,
+            shared: true,
+            expected: "unknown",
+        },
+        Row {
+            label: "used module with macro_rules",
+            target: "-p shipping --test it",
+            names: &["foo::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: true,
+            expected: "unknown",
+        },
+        Row {
+            label: "standalone module with macro_rules",
+            target: "-p shipping --test it",
+            names: &["foo::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
             expected: "changed",
         },
         Row {
@@ -4740,7 +4802,7 @@ fn standalone_module_failure_cases() {
         if row.shared {
             std::fs::write(
                 s.top.join("tests/it/other.rs"),
-                if row.label.contains("through another module") {
+                if row.label.contains("uses a user") {
                     "use crate::sibling;\n#[test]\nfn broken() {}\n"
                 } else {
                     "#[test]\nfn broken() {}\n"
@@ -4774,7 +4836,9 @@ fn standalone_module_failure_cases() {
                 "src/generated.rs",
                 "include!(concat!(env!(\"OUT_DIR\"), \"/foo.rs\"));\n",
             )],
-            "literal include" => &[("src/foo.rs", "include!(\"../tests/it/foo.rs\");\n")],
+            "literal include" | "used module, included by path" => {
+                &[("src/foo.rs", "include!(\"../tests/it/foo.rs\");\n")]
+            }
             "unknown include" => &[(
                 "src/foo.rs",
                 "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/it/foo.rs\"));\n",
@@ -4797,7 +4861,15 @@ fn standalone_module_failure_cases() {
             )
             .unwrap();
         }
-        std::fs::write(s.top.join("tests/it/foo.rs"), "#[test]\nfn broken() {}\n").unwrap();
+        std::fs::write(
+            s.top.join("tests/it/foo.rs"),
+            if row.label.contains("macro_rules") {
+                "macro_rules! mk { () => {} }\n#[test]\nfn broken() {}\n"
+            } else {
+                "#[test]\nfn broken() {}\n"
+            },
+        )
+        .unwrap();
         std::fs::write(
             s.top.join("tests/it/sibling.rs"),
             if row.shared {
@@ -4825,7 +4897,11 @@ fn standalone_module_failure_cases() {
         if !row.frozen {
             std::fs::write(
                 s.top.join("tests/it/foo.rs"),
-                "#[test]\nfn broken() {\n    panic!(\"failure\");\n}\n",
+                if row.label.contains("macro_rules") {
+                    "macro_rules! mk { () => {} }\n#[test]\nfn broken() {\n    panic!(\"failure\");\n}\n"
+                } else {
+                    "#[test]\nfn broken() {\n    panic!(\"failure\");\n}\n"
+                },
             )
             .unwrap();
         }
@@ -5166,31 +5242,69 @@ exit 101
 #[cfg(unix)]
 #[test]
 fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded() {
-    // (case, fail.txt at the base, the change's files, whether the failure is verified)
-    type Row<'a> = (&'a str, Option<&'a str>, &'a [(&'a str, &'a str)], bool);
-    let rows: [Row; 4] = [
+    // (case, fail.txt at the base, files at the base, the change's files, whether the
+    // failure is verified)
+    type Row<'a> = (
+        &'a str,
+        Option<&'a str>,
+        &'a [(&'a str, &'a str)],
+        &'a [(&'a str, &'a str)],
+        bool,
+    );
+    let rows: [Row; 6] = [
         (
             "the same failure on the base",
             Some("boom"),
+            &[],
             &[("src/flaky.rs", "// Synthetic change.\n")],
             true,
         ),
         (
             "another failure on the base",
             Some("boom"),
+            &[],
             &[("fail.txt", "bang\n")],
             false,
         ),
-        ("a base that passes", None, &[("fail.txt", "boom\n")], false),
+        (
+            "a base that passes",
+            None,
+            &[],
+            &[("fail.txt", "boom\n")],
+            false,
+        ),
         (
             "a test that the change edits",
             Some("boom"),
+            &[],
             &[("tests/passing.rs", "// Synthetic change.\n")],
+            false,
+        ),
+        (
+            "a failure in a module that uses a changed module",
+            Some("boom"),
+            &[
+                ("tests/passing/main.rs", "mod helper;\nmod lock;\n"),
+                ("tests/passing/lock.rs", "use crate::helper;\n"),
+                ("tests/passing/helper.rs", "pub fn help() {}\n"),
+            ],
+            &[("tests/passing/helper.rs", "// Synthetic change.\n")],
+            true,
+        ),
+        (
+            "a failure in a changed module that another module uses",
+            Some("boom"),
+            &[
+                ("tests/passing/main.rs", "mod helper;\nmod lock;\n"),
+                ("tests/passing/helper.rs", "use crate::lock;\n"),
+                ("tests/passing/lock.rs", "\n"),
+            ],
+            &[("tests/passing/lock.rs", "// Synthetic change.\n")],
             false,
         ),
     ];
     let command = "./cargo test --offline -p shipping --test passing";
-    for (name, base, change, verified) in rows {
+    for (name, base, base_files, change, verified) in rows {
         let s = Scenario::new(
             &format!("on-base-{}", name.replace(' ', "-")),
             false,
@@ -5199,6 +5313,16 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
         evidence_repo::write_executable(&s.top.join("cargo"), BASE_FAILURE_CARGO, 0o755);
         if let Some(text) = base {
             std::fs::write(s.top.join("fail.txt"), format!("{text}\n")).unwrap();
+        }
+        for (path, text) in base_files {
+            let path = s.top.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        if !base_files.is_empty() {
+            // The fixture's `tests/passing.rs` and a `tests/passing/` module folder
+            // cannot both be the `passing` target in a real Cargo package.
+            std::fs::remove_file(s.top.join("tests/passing.rs")).unwrap();
         }
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
@@ -5234,6 +5358,20 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
             "{name}: {next}"
         );
         let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let failure = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+        assert!(failure.unclassified.is_empty(), "{name}: {failure:?}");
+        if name == "a failure in a module that uses a changed module" {
+            assert_eq!(
+                failure.tests.untouched,
+                ["lock::free"],
+                "{name}: {failure:?}"
+            );
+        }
+        if name == "a failure in a changed module that another module uses" {
+            // Without a frozen commit, this scenario records changed test files as frozen.
+            assert_eq!(failure.tests.frozen, ["lock::free"], "{name}: {failure:?}");
+            assert!(failure.tests.untouched.is_empty(), "{name}: {failure:?}");
+        }
         let record = adlc_packs::base_failures::statement_record(&s.state, "build", &tree);
         assert_eq!(record.is_some(), verified, "{name}");
         if let Some(record) = record {
@@ -5257,7 +5395,14 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
                 commands: vec![adlc_packs::related_plan::PlannedCommand {
                     command: format!("{command} -- lock::"),
                     reason: "The changed module".into(),
-                    tests: vec![],
+                    tests: change
+                        .iter()
+                        .filter(|(path, _)| path.starts_with("tests/"))
+                        .map(|(path, _)| adlc_packs::related_plan::PlannedTest {
+                            path: (*path).into(),
+                            name: None,
+                        })
+                        .collect(),
                 }],
                 uncertainty: None,
             };
