@@ -28,7 +28,7 @@ When one agent writes the tests and then the code in one session, its own title 
 
 ## Outside states
 
-- OpenCode — a reply carries a new main session title: the session shows `P4 Build · Tests + code` while the tests are written. Test: `crates/adlc-next/tests/support/builder_session.rs`
+- OpenCode — a reply carries a new main session title: the session shows P4 Build and Tests + code while the tests are written. Test: `crates/adlc-next/tests/support/builder_session.rs`
 - OpenCode — a reply carries no main session title: the session keeps its last title. Cannot happen: every main session reply at this step carries a title, as before.
 
 ---
