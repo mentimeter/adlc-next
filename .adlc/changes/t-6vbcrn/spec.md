@@ -78,6 +78,22 @@ Test: `crates/adlc-next/tests/it/dashboard_render.rs`
 - Unchanged: Done rows, `session gone` and the column widths keep their behavior.
   - `crates/adlc-next/tests/it/dashboard_render.rs`
 
+Test: `crates/adlc-core/src/dashboard/tests.rs`
+- Unchanged: `step_elapsed` is read and not changed, and its own cases still hold.
+  - `crates/adlc-core/src/dashboard/tests.rs`
+
+Test: `crates/adlc-next/tests/it/dashboard.rs`
+- Unchanged: these tests call `render::table` to check grouping, hidden runs and notes, not the In step time.
+  - `crates/adlc-next/tests/it/dashboard.rs`
+
+Test: `crates/adlc-gate/tests/it/gate_practices.rs`
+- Unchanged: its `render` is a gate helper that has nothing to do with the dashboard.
+  - `crates/adlc-gate/tests/it/gate_practices.rs`
+
+Test: `crates/adlc-packs/tests/it/reconcile_vectors.rs`
+- Unchanged: its `render` is a reconcile helper that has nothing to do with the dashboard.
+  - `crates/adlc-packs/tests/it/reconcile_vectors.rs`
+
 ### Checks
 
 Check 1: `cargo test --offline -p adlc-next --test it dashboard_live::key_lines_put_each_key_in_the_column_of_the_key_above`
