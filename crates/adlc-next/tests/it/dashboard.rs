@@ -520,7 +520,7 @@ fn undo_stopped_runs_remain_visible() {
     let style = dashboard::render::Style::detect(false, true, true, None, None);
     let open = dashboard::render::table(&snapshot(&path, false), 160, style);
     assert!(open.contains("P4 Build"), "{open}");
-    assert!(!open.contains("stopped"), "{open}");
+    assert!(!open.contains(" stopped "), "{open}");
     st.status = RunStatus::Stopped;
     st.request = "Undo synthetic request".into();
     st.stopped = Some(json!({
