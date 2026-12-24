@@ -528,6 +528,8 @@ fn doctor_with_limit(
             timeout: limit.saturating_sub(started.elapsed()),
             tail_bytes: 64 * 1024,
             log: Some(own_log.clone()),
+
+            git_config: Default::default(),
         };
         let ran = match adlc_packs::command::run_test_with_progress(&repo.top, one, &limits) {
             Ok(ran) => ran,

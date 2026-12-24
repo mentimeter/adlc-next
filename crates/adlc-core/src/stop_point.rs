@@ -6,6 +6,38 @@ use crate::git::Repo;
 use crate::state::{Need, RunState};
 use adlc_paths::config::RoundLimits;
 
+/// The path that reached the stop decision. Each log event names its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum StopPath {
+    /// The tries at a step ran out.
+    Tries,
+    /// A `done` repeated on the same checkout.
+    UnchangedRepeat,
+    /// Setup refusals reached the cap.
+    Setup,
+    /// The reminders after a turn end ran out.
+    SpentReminders,
+    /// A command stopped at its time limit.
+    TimeLimit,
+    /// The agent reported a blocker.
+    #[serde(rename = "report", alias = "blocker")]
+    Blocker,
+}
+
+impl StopPath {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Tries => "tries",
+            Self::UnchangedRepeat => "unchanged-repeat",
+            Self::Setup => "setup",
+            Self::SpentReminders => "spent-reminders",
+            Self::TimeLimit => "time-limit",
+            Self::Blocker => "report",
+        }
+    }
+}
+
 /// What the core does at a stop.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Outcome {
@@ -32,6 +64,8 @@ pub(crate) struct Limit {
 pub(crate) struct Ending {
     pub limit: Option<Limit>,
     pub cost_note: Option<String>,
+    /// The first sentence of the end report, for a stop that is not a failed check.
+    pub intro: Option<String>,
 }
 
 /// The run's cost so far in US dollars, and whether the harness reported all of it.
@@ -193,6 +227,7 @@ mod tests {
     #[serde(rename_all = "camelCase")]
     struct Line {
         id: String,
+        path: StopPath,
         need: Option<Need>,
         cause_rounds: u32,
         run_rounds: u32,
@@ -221,6 +256,7 @@ mod tests {
         let mut count = 0;
         for line in vectors.lines().filter(|line| !line.trim().is_empty()) {
             let line: Line = serde_json::from_str(line).unwrap();
+            assert!(!line.path.as_str().is_empty(), "{}", line.id);
             let mut limits = line
                 .limits
                 .map_or_else(RoundLimits::default, |(c, r)| RoundLimits {

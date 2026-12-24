@@ -62,7 +62,7 @@ impl Role {
             "builder" => Ok(Self::Builder),
             "verifier" => Ok(Self::Verifier),
             "fixer" => Ok(Self::Fixer),
-            "judge" => Ok(Self::Judge),
+            "triage" | "judge" => Ok(Self::Judge),
             "second-opinion" => Ok(Self::SecondOpinion),
             "premortem" => Ok(Self::Premortem),
             "approver" => Ok(Self::Approver),
@@ -76,7 +76,7 @@ impl Role {
                 {
                     return Ok(Self::Reviewer(id.into()));
                 }
-                Err("Choose planner, builder, reviewer.<id>, verifier, fixer, judge, second-opinion, premortem, approver or tour.".into())
+                Err("Choose planner, builder, reviewer.<id>, verifier, fixer, triage, second-opinion, premortem, approver or tour.".into())
             }
         }
     }
@@ -88,7 +88,7 @@ impl Role {
             Self::Reviewer(id) => format!("reviewer.{id}"),
             Self::Verifier => "verifier".into(),
             Self::Fixer => "fixer".into(),
-            Self::Judge => "judge".into(),
+            Self::Judge => "triage".into(),
             Self::SecondOpinion => "second-opinion".into(),
             Self::Premortem => "premortem".into(),
             Self::Approver => "approver".into(),

@@ -109,7 +109,7 @@ Run doctor again after you move the binary.
 |---|---|
 | `modelProvider` | The provider id to report when the session's model has none. |
 | `openSpec` | Opens the spec when the plan approval asks for it. With OpenChamber's own tool, the agent opens it with `file.open`. Otherwise the plugin runs the system opener: `cursor`, `code`, then `open`, `explorer.exe` or `xdg-open`. It never runs under CI or over SSH. The default is on. Set `false` to never open it. |
-| `judgeDispatch` | Lets the signal judge run as a subagent at `start` and `done`. It is the only route for the signal judge. The plugin forwards the agent's `judgeReplies`. The default is on. Set `false` to add the signals that need a judgment without asking. See [contract §5](../../docs/contract.md#the-judge-through-the-harness). |
+| `triageDispatch` | Lets the signal triage subagent run as a subagent at `start` and `done`. The old option name `judgeDispatch` is an alias. It is the only route for the signal triage subagent. The plugin forwards the agent's `triageReplies` (or the old `judgeReplies`). The default is on. Set `false` to add the signals that need a judgment without asking. See [contract §5](../../docs/contract.md#the-judge-through-the-harness). |
 
 ## Known limitation
 

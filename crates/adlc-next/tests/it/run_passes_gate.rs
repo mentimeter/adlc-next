@@ -1518,15 +1518,6 @@ fn failed_at_build(run: &Run, frozen: &[&str], untouched: &[&str]) {
     .unwrap();
 }
 
-/// The run's run record, as the core derives it from run state.
-fn decisions(run: &Run) -> Vec<Value> {
-    let st: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
-    adlc_core::run_record::build(&st)["decisions"]
-        .as_array()
-        .unwrap()
-        .clone()
-}
-
 /// Saves the record of a failed `build` check at HEAD that names failed unit tests by kind.
 fn unit_tests_failed_at_build(run: &Run, frozen: &[&str], changed: &[&str], untouched: &[&str]) {
     let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
@@ -1539,9 +1530,9 @@ fn unit_tests_failed_at_build(run: &Run, frozen: &[&str], changed: &[&str], unto
     .unwrap();
 }
 
-/// The builder reports a failed test at build. Only a failure in tests outside the change
-/// asks the owner, with words that fit the failure record; a failure in the run's own tests
-/// goes back to the builder, which may fix them. Each part names what it checks.
+/// The builder reports a failed test at build. Refusals that still need no owner stay
+/// refusals; a report with a base verdict goes on recorded, or counts a try when the base
+/// passes. A failure in the run's own tests goes back to the builder.
 #[test]
 fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     if fixture::isolated(
@@ -1552,160 +1543,29 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     let report = "tests/expected.rs expects 41, but the approved plan says 42.";
     let run = Run::test_first_open();
     run.repo.commit("tests/expected.rs", WRONG_TEST);
+    let tries = |run: &Run| {
+        run.call(&["status"])["flail"]["count"]
+            .as_u64()
+            .unwrap_or(0)
+    };
     // Before build, `text` on done is no report: test-first runs its check as always.
     assert_eq!(
         run.call(&["done", "--test-report", report])["step"],
         "build"
     );
     let at_build = Snapshot::take(&run);
-    {
-        let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
-        // No build check failed at HEAD yet: nothing to report.
-        let refused = run.serve(json!({"op":"done","step":"build","text":report}));
-        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-        assert_eq!(tries(&run), 0, "a refused report spends no try");
-        // The test of test-first fails at build: the builder fixes it, the owner is not asked.
-        assert_eq!(run.call(&["done"])["refusal"]["code"], "not-ready");
-        let refused = run.call(&["done", "--test-report", report]);
-        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-        assert!(refused["questions"].is_null(), "{refused}");
-        let next = refused["refusal"]["next"].as_str().unwrap();
-        assert!(next.contains("may change when it is wrong"), "{refused}");
-        let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
-        let allowed = run.serve(edit);
-        assert_eq!(allowed["decision"], "allow", "{allowed}");
-    }
+    // No build check failed at HEAD yet: nothing to report and no try.
+    let refused = run.serve(json!({"op":"done","step":"build","text":report}));
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert_eq!(tries(&run), 0, "a refused report spends no try");
     at_build.restore(&run);
-    {
-        // The change adds a helper under tests/ that is no test target of its own. A build
-        // check fails: the record says it failed, but sorts no test, so the report is
-        // refused with what happened and what to do, and asks no one.
-        let tries = |run: &Run| run.call(&["status"])["flail"]["count"].as_u64().unwrap();
-        let helper = "tests/common/mod.rs";
-        std::fs::create_dir_all(run.repo.0.join("tests/common")).unwrap();
-        run.repo.commit(helper, "// Synthetic helper.\n");
-        let unsorted = adlc_packs::steps::unclassified_text(&[helper.to_string()]);
-        let checked = run.call(&["done"]);
-        assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
-        let message = checked["refusal"]["message"].as_str().unwrap();
-        assert!(message.contains(&unsorted), "{checked}");
-        let spent = tries(&run);
-        let refused = run.call(&["done", "--test-report", report]);
-        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-        assert!(refused["questions"].is_null(), "{refused}");
-        let message = refused["refusal"]["message"].as_str().unwrap();
-        for part in [
-            "The last build check at HEAD failed, but it recorded no test outside the change.",
-            unsorted.as_str(),
-        ] {
-            assert!(message.contains(part), "{part}: {refused}");
-        }
-        let next = refused["refusal"]["next"].as_str().unwrap();
-        assert!(
-            next.contains(adlc_packs::steps::UNCLASSIFIED_NEXT),
-            "{refused}"
-        );
-        assert_eq!(tries(&run), spent, "a refused report spends no try");
-        // The record keeps the failure: a retry of the check runs it again.
-        let checked = run.call(&["done"]);
-        assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
-    }
-    at_build.restore(&run);
-    let tries = |run: &Run| run.call(&["status"])["flail"]["count"].as_u64().unwrap();
-    // The run folder's copy of the base test run, as `start` saves it from doctor's record.
-    let base_tests = run.dir().join("base-tests.json");
-    let base_run_named = |outcome: &str, seconds: u64, failed: Value, tests: Value| {
-        std::fs::write(
-            &base_tests,
-            json!({"schema":"adlc.base-tests/1","commit":"1".repeat(40),"tree":"2".repeat(40),
-                "command":"cargo test --no-fail-fast","outcome":outcome,
-                "exit":if outcome == "passed" { 0 } else { 101 },
-                "seconds":seconds,"failed":failed,"tests":tests})
-            .to_string(),
-        )
-        .unwrap();
-    };
-    // A record without test names, as an older doctor writes it.
-    let base_run = |outcome: &str, seconds: u64, failed: Value| {
-        base_run_named(outcome, seconds, failed, Value::Null);
-    };
-
-    // Unit tests by kind. A unit test outside the change failed again alone: the question
-    // names it and says it is outside the change. With no base test run, the core cannot
-    // tell why it fails, so it recommends nothing and names no cause.
-    let report = "lock::tests::free fails under load; this change does not touch it.";
-    let spent = tries(&run);
-    unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
-    // The old flag name still sends the report.
-    let asked = run.call(&["done", "--frozen-test-wrong", report]);
-    let question = &asked["questions"][0];
-    assert_eq!(question["id"], "handover-build", "{asked}");
-    assert_eq!(question["options"], json!(["fix", "retry", "stop"]));
-    assert!(question["recommended"].is_null(), "{asked}");
-    assert!(question["reason"].is_null(), "{asked}");
-    let text = question["text"].as_str().unwrap();
-    for part in [
-        "failed in tests that this run did not write or change: `lock::tests::free`",
-        "They are outside the change.",
-        "runs them once more, alone, before it asks",
-        "An untouched test can still fail because of the change.",
-        "treat that report as unverified, not a proven cause",
-        "No base test run is recorded for this run's base",
-        report,
-    ] {
-        assert!(text.contains(part), "unit tests: {part}: {text}");
-    }
-    assert_eq!(tries(&run), spent, "a report spends no try");
-    run.call(&["answer", "handover-build", "retry"]);
-    // The base test run passed: the unit test did not fail on the run base.
-    base_run("passed", 65, json!([]));
-    unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
-    let asked = run.call(&["done", "--test-report", report]);
-    let text = asked["questions"][0]["text"].as_str().unwrap();
-    assert!(
-        text.contains("passed, so these tests did not fail there."),
-        "{text}"
-    );
-    assert!(asked["questions"][0]["recommended"].is_null(), "{asked}");
-    run.call(&["answer", "handover-build", "retry"]);
-    // The base test run failed in the same test by name: a retry fails the same way until a
-    // fix reaches the run, so the core recommends stop (never blind retry) and never offers
-    // continue for a red test suite. Another failed test recommends nothing.
-    for (base_names, recommended) in [
-        (json!(["lock::tests::free"]), json!("stop")),
-        (json!(["lock::tests::other"]), Value::Null),
-    ] {
-        base_run_named("failed", 185, json!(["report"]), base_names);
-        unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
-        let asked = run.call(&["done", "--test-report", report]);
-        let question = &asked["questions"][0];
-        assert_eq!(question["recommended"], recommended, "{asked}");
-        if recommended.is_null() {
-            assert!(question["reason"].is_null(), "{asked}");
-        } else {
-            let reason = question["reason"].as_str().unwrap();
-            assert!(
-                reason.contains(
-                    "The same tests failed in the base evidence for this run's exact base"
-                ),
-                "{asked}"
-            );
-            assert!(!reason.contains("machine"), "{asked}");
-            assert!(
-                question["text"].as_str().unwrap().contains(
-                    "failed in the same tests: `lock::tests::free`. They failed before the change."
-                ),
-                "{asked}"
-            );
-        }
-        // No answer skips the check: after retry, build runs its test command again.
-        run.call(&["answer", "handover-build", "retry"]);
-    }
-    // A test that the change wrote or changed failed too: no question, the builder fixes it.
+    // A test that the build check failed, but that the change wrote or changed, still goes
+    // back to the builder and asks no one.
     for (frozen, changed) in [
         (&[][..], &["plan::tests::mine"][..]),
         (&["expected_mod::tests::answer"][..], &[][..]),
     ] {
+        let spent = tries(&run);
         unit_tests_failed_at_build(&run, frozen, changed, &["lock::tests::free"]);
         let refused = run.call(&["done", "--test-report", report]);
         assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
@@ -1719,123 +1579,89 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         assert!(refused["questions"].is_null(), "{refused}");
         assert_eq!(tries(&run), spent, "a refused report spends no try");
     }
-
-    // The question says whether the base test run failed the same tests.
-    std::fs::remove_file(&base_tests).unwrap();
-    let report = "tests/report.rs fails on this machine; this change does not touch it.";
-    let ask = |run: &Run, report: &str| {
-        failed_at_build(run, &[], &["report"]);
-        let asked = run.call(&["done", "--test-report", report]);
-        let question = asked["questions"][0].clone();
-        assert_eq!(question["id"], "handover-build", "{asked}");
-        assert_eq!(question["options"], json!(["fix", "retry", "stop"]));
-        run.call(&["answer", "handover-build", "retry"]);
-        let text = question["text"].as_str().unwrap().to_string();
-        assert!(text.contains("No answer skips a check"), "{text}");
-        text
-    };
-    let text = ask(&run, report);
-    assert!(
-        text.contains("No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. `adlc-next doctor --run-base-tests` records one"),
-        "{text}"
-    );
-    // An older record names only targets: the same target is not proof of the same test.
-    base_run("failed", 185, json!(["report", "other"]));
-    let text = ask(&run, report);
-    assert!(
-        text.contains("The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s) failed in the same test targets: `report`. Its record does not name the failed tests, so the core cannot say whether the same tests failed there."),
-        "{text}"
-    );
-    // The record only informs: after `retry`, build still runs its test command.
-    let checked = run.call(&["done"]);
-    assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
-    assert!(
-        !run.chain()
-            .iter()
-            .any(|(_, st)| st.predicate.step == "build"),
-        "a base test run records no build statement"
-    );
-    base_run("failed", 185, json!(["other"]));
-    let text = ask(&run, report);
-    assert!(text.contains("did not fail in `report`"), "{text}");
-    std::fs::remove_file(&base_tests).unwrap();
-
-    // The owner is asked only when every test that failed at HEAD is outside the change.
-    let own = |run: &Run| {
+    // An unclassified failure refuses with what happened and what to do, and asks no one.
+    {
+        let helper = "tests/common/mod.rs";
+        std::fs::create_dir_all(run.repo.0.join("tests/common")).unwrap();
+        run.repo.commit(helper, "// Synthetic helper.\n");
+        let unsorted = adlc_packs::steps::unclassified_text(&[helper.to_string()]);
+        let checked = run.call(&["done"]);
+        assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
+        let spent = tries(&run);
+        assert!(
+            checked["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&unsorted)
+        );
         let refused = run.call(&["done", "--test-report", report]);
         assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
         assert!(refused["questions"].is_null(), "{refused}");
-        refused["refusal"]["message"].as_str().unwrap().to_string()
-    };
-    failed_at_build(&run, &["expected"], &["report"]);
-    assert!(own(&run).contains("wrote or changed: `expected`"));
-    // A record of an older tree names nothing at HEAD.
-    failed_at_build(&run, &[], &["report"]);
-    let lib = std::fs::read_to_string(run.repo.0.join("src/lib.rs")).unwrap();
-    run.repo
-        .commit("src/lib.rs", "pub fn answer() -> u32 { 41 }\n");
-    assert!(own(&run).contains("recorded no failed test"));
-    run.repo.commit("src/lib.rs", &lib);
-
-    // Only tests outside the change failed: the words fit that, and `retry` and `stop` act.
-    let report = "tests/report.rs fails on the base branch too; this change does not touch it.";
-    let spent = tries(&run);
-    failed_at_build(&run, &[], &["report"]);
-    let asked = run.call(&["done", "--test-report", report]);
-    let question = &asked["questions"][0];
-    assert_eq!(question["id"], "handover-build", "{asked}");
-    assert_eq!(question["options"], json!(["fix", "retry", "stop"]));
-    let text = question["text"].as_str().unwrap();
-    for part in [
-        "failed in tests that this run did not write or change: `report`",
-        report,
-        "No answer skips a check",
-        "fix it on the base branch in a separate pull request",
-        "this machine or its setup",
-        "the run record keeps your words",
-        "- `fix`: let the agent investigate and fix",
-        "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run",
-        "- `stop`: end the run. Start a new run once the fix is on the base branch",
-    ] {
-        assert!(text.contains(part), "{part}: {text}");
+        let message = refused["refusal"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(
+                "The last build check at HEAD failed, but it recorded no test outside the change."
+            ),
+            "{refused}"
+        );
+        assert!(
+            refused["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains(adlc_packs::steps::UNCLASSIFIED_NEXT),
+            "{refused}"
+        );
+        assert_eq!(tries(&run), spent, "a refused report spends no try");
     }
-    assert!(!text.contains("- `continue`"), "{text}");
-    assert!(asked["dispatch"].is_null(), "{asked}");
-    assert_eq!(tries(&run), spent, "a report spends no try");
-    // No answer but `retry` and `stop`: an answer never reads as accepting the failure.
-    for other in ["pre-existing", "environmental", "accept"] {
-        let refused = run.call(&["answer", "handover-build", other]);
-        assert!(refused["refusal"].is_object(), "{other}: {refused}");
-    }
-    // `retry` with the owner's reason: the record keeps their words.
-    let reason = "Pre-existing: it fails on the base branch; the machine is fixed now.";
-    let retried =
-        run.serve(json!({"op":"answer","question":"handover-build","text":"retry","reply":reason}));
-    assert!(retried["questions"].is_null(), "{retried}");
-    assert_eq!(retried["step"], "build", "{retried}");
-    let entry = decisions(&run).pop().unwrap();
-    assert_eq!(entry["id"], "handover-build", "{entry}");
-    assert_eq!(entry["kind"], "handover", "{entry}");
-    assert_eq!(entry["source"], "owner", "{entry}");
-    assert_eq!(entry["answer"], "retry", "{entry}");
-    assert_eq!(entry["reply"], reason, "{entry}");
-    // `retry` skips no check: build still runs its test command, and the wrong test fails.
-    let checked = run.call(&["done"]);
-    assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
-    assert_eq!(tries(&run), spent + 1, "{checked}");
+    // A report with no safe later step still asks the owner (the eval and human-gate runs
+    // keep their questions too).
+    // With no base verdict for the tree at HEAD, ADLC records the failure and goes on.
+    failed_at_build(&run, &[], &["report"]);
+    let report = "tests/report.rs fails on this machine; this change does not touch it.";
+    let went_on = run.call(&["done", "--test-report", report]);
+    assert_eq!(went_on["refusal"]["code"], "not-ready", "{went_on}");
+    assert!(went_on["questions"].is_null(), "{went_on}");
+    let next = went_on["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("went on to step"), "{went_on}");
+    assert!(next.contains("base verdict is `no-verdict`"), "{went_on}");
     assert!(
-        !run.chain()
-            .iter()
-            .any(|(_, st)| st.predicate.step == "build"),
-        "a retry records no build statement"
+        went_on["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unverified hypothesis"),
+        "{went_on}"
     );
-    // `stop` ends the run.
-    failed_at_build(&run, &[], &["report"]);
-    run.call(&["done", "--test-report", report]);
-    let stopped = run.call(&["answer", "handover-build", "stop"]);
-    assert_eq!(run.state()["status"], "stopped", "{stopped}");
-    let entry = decisions(&run).pop().unwrap();
-    assert_eq!(entry["answer"], "stop", "{entry}");
+    // A base verdict that passes the failed tests counts the report as a try.
+    at_build.restore(&run);
+    let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    std::fs::write(
+        run.dir().join(adlc_packs::base_failures::VERDICT_FILE),
+        json!({"schema":"adlc.base-verdict/1","tree":tree,"command":"cargo test --offline",
+            "verdict":"passes-on-base","reason":null,"tests":["lock::tests::free"]})
+        .to_string(),
+    )
+    .unwrap();
+    unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
+    let spent = tries(&run);
+    let refused = run.call(&["done", "--test-report", report]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(refused["questions"].is_null(), "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    for part in [
+        "`lock::tests::free`",
+        "pass on the run base with the same git setup",
+        "this change can cause them",
+    ] {
+        assert!(message.contains(part), "{part}: {refused}");
+    }
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("Fix the change so the tests pass"),
+        "{refused}"
+    );
+    assert_eq!(tries(&run), spent + 1, "a passing base counts a try");
 }
 
 #[test]
@@ -5909,15 +5735,14 @@ fn build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe
     .unwrap();
     assert_eq!(offline_ci["status"], "unavailable", "{offline_ci}");
 
-    // 2. Untouched test failing *because of the change* -> the owner handover offers explicit
-    //    `fix`, `retry` and `stop`, never `continue` for a red test suite. `fix` records
-    //    explicit scope.
+    // 2. An untouched test that fails because of the change: the builder's report with no
+    //    base verdict records the failure and goes on through the safe steps, with no owner
+    //    question. The gate stays red and the pull request stays a draft.
     let run = Run::open_with(
         true,
         json!({"command": "cargo test --offline --no-fail-fast"}),
         Run::default_static_checks(),
         |repo| {
-            // Passes on the base (`answer() == 0`), fails when the change sets `answer() == 42`.
             repo.commit(
                 "tests/untouched_contract.rs",
                 "#[test]\nfn keeps_zero() { assert_eq!(synthetic_answer::answer(), 0); }\n",
@@ -5931,77 +5756,33 @@ fn build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe
     assert_eq!(run.call(&["done"])["step"], "build");
     run.repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    // First build done fails in `keeps_zero` (untouched test broken by the change).
     let first = run.call(&["done"]);
     assert_eq!(first["refusal"]["code"], "not-ready", "{first}");
-    // A failed test at `build` runs again on a repeat on the same checkout, so no unchanged
-    // repeat asks the owner. The builder reports the failed test instead, and the core asks.
     let repeat = run.call(&[
         "done",
         "--test-report",
         "`keeps_zero` fails. It is outside the change, and I cannot tell why it fails.",
     ]);
-    assert_eq!(repeat["waitingFor"], "owner", "{repeat}");
-    let packet = run.call(&["next"]);
-    let question = &packet["questions"][0];
-    assert_eq!(question["id"], "handover-build", "{packet}");
-    assert_eq!(
-        question["options"],
-        json!(["fix", "retry", "stop"]),
-        "{packet}"
+    assert_eq!(repeat["refusal"]["code"], "not-ready", "{repeat}");
+    assert!(repeat["questions"].is_null(), "{repeat}");
+    let message = repeat["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("`keeps_zero`"), "{repeat}");
+    assert!(
+        message.contains("pass on the run base with the same git setup"),
+        "{repeat}"
     );
     assert!(
-        question["recommended"].is_null(),
-        "unknown/changed failure must not get a blind recommendation: {packet}"
-    );
-    let q_text = question["text"].as_str().unwrap();
-    assert!(q_text.contains("- `fix`:"), "{q_text}");
-    assert!(q_text.contains("`keeps_zero`"), "{q_text}");
-    assert!(!q_text.contains("- `continue`:"), "{q_text}");
-
-    // Owner picks `fix`: explicit scope is recorded in state and shown in the build packet.
-    let fixed = run.call(&["answer", "handover-build", "fix"]);
-    assert_eq!(fixed["step"], "build", "{fixed}");
-    assert!(fixed["questions"].is_null(), "{fixed}");
-    let fix_notice = fixed["notice"].as_str().unwrap_or_default();
-    assert!(
-        fix_notice.contains("explicit scope") && fix_notice.contains("`keeps_zero`"),
-        "{fixed}"
-    );
-    assert!(
-        fixed["instruction"]
+        repeat["refusal"]["next"]
             .as_str()
-            .unwrap_or_default()
-            .contains("explicit scope"),
-        "{fixed}"
+            .unwrap()
+            .contains("Fix the change so the tests pass"),
+        "{repeat}"
     );
-    assert!(
-        run.state()["buildFixScope"]["tests"]
-            .as_array()
-            .is_some_and(|tests| tests.iter().any(|t| t == "keeps_zero")),
-        "{}",
-        run.state()
+    assert_eq!(
+        run.call(&["status"])["flail"]["count"],
+        2,
+        "a passing base counts a try"
     );
-
-    // Build fails again, and the builder's report opens the handover again. The owner cannot
-    // carry a red test suite through the later phases: `continue` is refused.
-    let again1 = run.call(&["done"]);
-    assert_eq!(again1["refusal"]["code"], "not-ready", "{again1}");
-    let again2 = run.call(&[
-        "done",
-        "--test-report",
-        "`keeps_zero` still fails. It is outside the change.",
-    ]);
-    assert_eq!(again2["waitingFor"], "owner", "{again2}");
-    let refused = run.serve(json!({
-        "op": "answer",
-        "question": "handover-build",
-        "text": "continue",
-        "reply": "Proceed to review while we investigate keeps_zero."
-    }));
-    assert_eq!(refused["refusal"]["code"], "not-an-answer", "{refused}");
-    let stopped = run.call(&["answer", "handover-build", "stop"]);
-    assert_eq!(run.state()["status"], "stopped", "{stopped}");
 }
 
 fn review_finding() -> Response {

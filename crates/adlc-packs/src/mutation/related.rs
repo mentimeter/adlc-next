@@ -954,6 +954,8 @@ fn output_lines(
         timeout,
         tail_bytes: SAME_BUILD_OUTPUT,
         log: None,
+
+        git_config: Default::default(),
     };
     let ran = crate::trace::without_causes(|| command::run_test(top, command, &limits)).ok()?;
     // Lossy decoding never shrinks text, so cut output stays within 3 bytes of the cap.

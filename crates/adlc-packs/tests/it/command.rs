@@ -1,7 +1,7 @@
 #![cfg(unix)]
 use crate::evidence_repo;
 use crate::support;
-use adlc_packs::command::{Exit, Limits, run, run_test};
+use adlc_packs::command::{Exit, GitConfig, Limits, run, run_test};
 use std::time::Duration;
 
 #[test]
@@ -345,6 +345,46 @@ fn git_environment_is_removed_even_from_leading_assignments() {
             "{}",
             ran.tail
         );
+    }
+    // Head and base test commands get the same Git config. With `isolated`, the global
+    // config and its include are not visible. With `user`, both sides see them.
+    let home = top.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        format!(
+            "[include]\n\tpath = {}\n",
+            home.join("synthetic.gitconfig").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("synthetic.gitconfig"),
+        "[user]\n\tname = Synthetic User\n",
+    )
+    .unwrap();
+    let command = format!(
+        "GIT_CONFIG_GLOBAL={} HOME={} git config --global --list",
+        home.join(".gitconfig").display(),
+        home.display()
+    );
+    for (mode, visible) in [(GitConfig::Isolated, false), (GitConfig::User, true)] {
+        let limits = Limits {
+            git_config: mode,
+            tail_bytes: 1024 * 1024,
+            ..Limits::default()
+        };
+        let seen = run_test(&top, &command, &limits).unwrap();
+        assert!(seen.passed(), "{mode:?}: {}", seen.tail);
+        assert_eq!(
+            seen.tail.contains("synthetic.gitconfig"),
+            visible,
+            "{mode:?}: {}",
+            seen.tail
+        );
+        if !visible {
+            assert!(seen.tail.trim().is_empty(), "{mode:?}: {}", seen.tail);
+        }
     }
 }
 

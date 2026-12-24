@@ -24,7 +24,7 @@ pub const NUDGE_SPACING_MS: u64 = 60_000;
 pub const DECISION_HOLD_MS: u64 = 10 * 60_000;
 /// The sentence that every reminder after the first adds.
 pub const OWN_QUESTION: &str = "A question that you ask the owner in your own words does not pause the run. Only the core's questions and confirmations wait for the owner.";
-pub const CAPABILITIES: [&str; 14] = [
+pub const CAPABILITIES: [&str; 16] = [
     "toolHook",
     "subagents",
     "modelPerDispatch",
@@ -36,6 +36,8 @@ pub const CAPABILITIES: [&str; 14] = [
     "approvalPage",
     "confirmPrompt",
     "usage",
+    "triageDispatch",
+    "triageStart",
     "judgeDispatch",
     "nativeQuestion",
     "notifyTool",
@@ -1395,6 +1397,7 @@ impl Engine {
             Ok(repo) => repo,
             Err(_) => return Ok(silent),
         };
+        let _owner_dir = crate::owner_message::set_common_dir(&repo.common_dir);
         crate::native_question::note_attended(&repo.common_dir, session, obj);
         // The parent that the harness names for this session, as `tool-before` takes it.
         let parent = obj
@@ -2122,18 +2125,15 @@ impl Engine {
                 // with spent nudges").
                 let refused = st
                     .counted_refusal
-                    .as_ref()
+                    .clone()
                     .filter(|refusal| refusal.step == step.id);
-                let text = match (expired_flight, refused) {
+                let current = adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(dir));
+                let text = match (&expired_flight, &refused) {
                     _ if review => review_turns_text(step.id),
                     (Some(flight), _) => expired_spent_nudges_text(step.id, &flight.role),
-                    (None, Some(refusal)) => refused_spent_nudges_text(
-                        step.id,
-                        refusal,
-                        adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(dir))
-                            .as_deref(),
-                        now,
-                    ),
+                    (None, Some(refusal)) => {
+                        refused_spent_nudges_text(step.id, refusal, current.as_deref(), now)
+                    }
                     // A refusal before the try count saves no state; the log keeps it.
                     (None, None) => match handover::latest_done_refusal(dir, step.id) {
                         Some((message, _, at)) => {
@@ -2145,6 +2145,139 @@ impl Engine {
                         ),
                     },
                 };
+                // After planning, spent reminders get a round, then an end (contract §7.2).
+                // A review-like step, an eval run, a human gate policy and an expired
+                // dispatch keep today's path.
+                let path_rule = !review
+                    && expired_flight.is_none()
+                    && crate::owner_waits::after_planning(step.id)
+                    && !crate::human_gates::retries_handover(
+                        repo,
+                        st,
+                        &format!("{HANDOVER_PREFIX}{}", step.id),
+                    );
+                if path_rule {
+                    let key = crate::stop_point::cause_key(step.id, Some("spent-reminders"));
+                    let limits = crate::stop_point::limits(repo, st);
+                    let cost = limits
+                        .max_cost_usd
+                        .and_then(|_| crate::stop_point::cost(repo, st));
+                    let decision = crate::stop_point::decide(
+                        None,
+                        crate::stop_point::cause_rounds(st, &key),
+                        crate::stop_point::run_rounds(st),
+                        limits,
+                        cost,
+                    );
+                    match decision {
+                        crate::stop_point::Outcome::Round => {
+                            crate::stop_point::take_round(st, &key);
+                            st.nudges.remove(step.id);
+                            let _ = state::append_log(
+                                dir,
+                                &json!({"ts":now_millis(),"event":"auto-retry","by":"core","step":step.id,"code":"not-ready","cause":"spent-reminders","tries":FLAIL_LIMIT,"path":crate::stop_point::StopPath::SpentReminders.as_str()}),
+                            );
+                            let nudge = match &refused {
+                                Some(refusal) => format!(
+                                    "The agent called done at step `{}` and ADLC refused it: {}\n{}\nADLC gave the agent {NUDGE_LIMIT} more reminders at step `{}`.",
+                                    step.id, refusal.message, refusal.next, step.id
+                                ),
+                                None => match handover::latest_done_refusal(dir, step.id) {
+                                    Some((message, next, _)) => format!(
+                                        "The agent called done at step `{}` and ADLC refused it: {message}\n{next}\nADLC gave the agent {NUDGE_LIMIT} more reminders at step `{}`.",
+                                        step.id, step.id
+                                    ),
+                                    None => format!(
+                                        "The agent ended its turn at step `{}` without calling done. ADLC gave the agent {NUDGE_LIMIT} more reminders at step `{}`.",
+                                        step.id, step.id
+                                    ),
+                                },
+                            };
+                            let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
+                            stage_turn_reply(st, session, commit, &mut reply);
+                            notifications.persist(
+                                repo,
+                                dir,
+                                st,
+                                &Value::Object(obj.clone()),
+                                &mut reply,
+                                None,
+                            )?;
+                            finish_turn_reply(dir, st, session, commit)?;
+                            return Ok(reply);
+                        }
+                        crate::stop_point::Outcome::Limit(limit) => {
+                            let cost_note =
+                                crate::stop_point::unchecked_cost_sentence(limits, cost);
+                            let message = refused
+                                .as_ref()
+                                .map(|refusal| refusal.message.clone())
+                                .unwrap_or_else(|| {
+                                    format!(
+                                        "The agent stopped responding at step `{}` after {NUDGE_LIMIT} reminders without calling done.",
+                                        step.id
+                                    )
+                                });
+                            let facts = refused
+                                .as_ref()
+                                .and_then(|refusal| refusal.facts.clone())
+                                .unwrap_or_default();
+                            let why = format!(
+                                "The agent stopped responding at step `{}` after {NUDGE_LIMIT} reminders.",
+                                step.id
+                            );
+                            if step.id == "build"
+                                && refused.is_some()
+                                && let Some(next) = self.go_on_at_build(st, repo, Some(limit), &why)
+                            {
+                                let mut reply = titled_open(st, json!({"ok":true,"nudge":next}));
+                                stage_turn_reply(st, session, commit, &mut reply);
+                                notifications.persist(
+                                    repo,
+                                    dir,
+                                    st,
+                                    &Value::Object(obj.clone()),
+                                    &mut reply,
+                                    None,
+                                )?;
+                                finish_turn_reply(dir, st, session, commit)?;
+                                return Ok(reply);
+                            }
+                            let intro = format!("{why} ADLC ended the run and asks you nothing.");
+                            let next = match crate::unresolved::end(
+                                repo,
+                                st,
+                                step.id,
+                                "not-ready",
+                                &message,
+                                &facts,
+                                &crate::stop_point::Ending {
+                                    limit: Some(limit),
+                                    cost_note,
+                                    intro: Some(intro),
+                                },
+                            ) {
+                                Ok(report) => Self::unresolved_next(st, &report),
+                                Err(error) => format!(
+                                    "Cannot record the end of the run in the run log: {error}."
+                                ),
+                            };
+                            let mut reply = titled_open(st, json!({"ok":true,"nudge":next}));
+                            stage_turn_reply(st, session, commit, &mut reply);
+                            notifications.persist(
+                                repo,
+                                dir,
+                                st,
+                                &Value::Object(obj.clone()),
+                                &mut reply,
+                                None,
+                            )?;
+                            finish_turn_reply(dir, st, session, commit)?;
+                            return Ok(reply);
+                        }
+                        crate::stop_point::Outcome::Ask(_) => {}
+                    }
+                }
                 let (id, _) = Self::open_handover_with(
                     st,
                     step.id,
@@ -2585,13 +2718,17 @@ mod done_running_tests {
             assert!(nudge.starts_with("The open step is `stub-one`."), "{nudge}");
             assert_eq!(nudges(&dir, &run), (count, 0));
         }
+        // After planning, spent reminders give a round that states the refusal again; no
+        // owner question opens.
         let reply = ask(&engine, claude_stop(false));
         assert!(
             reply["nudge"]
                 .as_str()
-                .is_some_and(|nudge| nudge.contains("handover-stub-one")),
+                .is_some_and(|nudge| nudge.contains("ADLC gave the agent 3 more reminders")),
             "{reply}"
         );
+        let st = state::load(&git::discover(&engine.cwd).unwrap().common_dir, &run).unwrap();
+        assert!(st.questions.is_empty(), "{:?}", st.questions);
         for name in ["stale", "legacy", "malformed", "missing"] {
             let (_top, engine, dir, run) = started(name);
             if name == "stale" {

@@ -79,6 +79,9 @@ const fn flag(name: &'static str) -> Flag {
 /// The older name of `done --test-report`. The parser still takes it; help and completion
 /// name only the new flag.
 pub(crate) const OLD_TEST_REPORT_FLAG: &str = "--frozen-test-wrong";
+/// The older name of `done --triage-reply`. The parser still takes it; help and completion
+/// name only the new flag.
+pub(crate) const OLD_JUDGE_REPLY_FLAG: &str = "--judge-reply";
 
 const fn valued(name: &'static str, value: Values) -> Flag {
     Flag {
@@ -178,14 +181,14 @@ pub const VERBS: &[Verb] = &[
             valued("--step", Values::Steps),
             valued("--test-report", Values::Free),
             valued("--description", Values::Free),
-            valued("--judge-reply", Values::Free),
+            valued("--triage-reply", Values::Free),
         ],
         args: &[],
-        help: "  done [--step ID] [--test-report REPORT] [--description TEXT] [--judge-reply ID=PATH]…
+        help: "  done [--step ID] [--test-report REPORT] [--description TEXT] [--triage-reply ID=PATH]…
                           report the open step finished; at build, --test-report
                           reports a failing test outside the change and asks the owner;
                           at pull-request, --description checks the description and
-                          saves it as the body file; --judge-reply reads a packet reply
+                          saves it as the body file; --triage-reply reads a packet reply
                           from a file",
     },
     Verb {

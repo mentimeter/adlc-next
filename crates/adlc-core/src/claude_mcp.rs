@@ -8,7 +8,8 @@
 
 use crate::claude_code::{
     MCP_ANSWERS, MCP_FIELDS, MCP_JUDGE_REPLIES, MCP_LEADER_ANSWER, MCP_OVERRIDES, MCP_PARAMS,
-    MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL, mcp_actions, mcp_field_list, owner_relay, takes_reply,
+    MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL, MCP_TRIAGE_REPLIES, mcp_actions, mcp_field_list,
+    owner_relay, takes_reply,
 };
 use crate::refusal::Refusal;
 use serde_json::{Map, Value, json};
@@ -59,10 +60,15 @@ pub fn tool() -> Value {
         "required": ["session", "action"],
         "additionalProperties": false,
     });
+    schema["properties"][MCP_TRIAGE_REPLIES] = json!({
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+        "description": "Only for start and done, after a judge-dispatch refusal: each triage subagent's reply text under its packet id, as the refusal's next names. Keep the earlier replies of the same call.",
+    });
     schema["properties"][MCP_JUDGE_REPLIES] = json!({
         "type": "object",
         "additionalProperties": {"type": "string"},
-        "description": "Only for start and done, after a judge-dispatch refusal: each judge subagent's reply text under its packet id, as the refusal's next names. Keep the earlier replies of the same call.",
+        "description": "The old name of triageReplies. ADLC still reads it.",
     });
     schema["properties"][MCP_OVERRIDES] = json!({
         "type": "array",
@@ -112,7 +118,8 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     };
     let mut request = Map::new();
     for (key, value) in object {
-        if key == MCP_JUDGE_REPLIES
+        if key == MCP_TRIAGE_REPLIES
+            || key == MCP_JUDGE_REPLIES
             || key == MCP_ANSWERS
             || key == MCP_OVERRIDES
             || key == MCP_PARAMS

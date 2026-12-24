@@ -16,8 +16,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The `start` field that carries harness judge replies, keyed by packet id.
-pub(crate) const REPLIES_FIELD: &str = "judgeReplies";
+/// The `start` field that carries harness triage replies, keyed by packet id.
+pub(crate) const REPLIES_FIELD: &str = "triageReplies";
+/// The old name of [`REPLIES_FIELD`]; ADLC still reads it.
+pub(crate) const OLD_REPLIES_FIELD: &str = "judgeReplies";
+
+/// Whether `field` is one of the reply fields.
+pub(crate) fn is_replies_field(field: &str) -> bool {
+    field == REPLIES_FIELD || field == OLD_REPLIES_FIELD
+}
 /// Packets larger than this skip the harness and add their signals.
 const PACKET_LIMIT: usize = 1024 * 1024;
 
@@ -49,14 +56,15 @@ pub(crate) type Dispatch = dyn Fn(&str, &str, Marks) -> Value;
 /// files go away when the core reads a reply, so the repeat count cannot come from them.
 const TITLES_FILE: &str = "titles.json";
 
-/// Read `judgeReplies`: an object of packet ids to reply text.
+/// Read `triageReplies` (or its old name `judgeReplies`): an object of packet ids to
+/// reply text.
 pub(crate) fn replies(value: Option<&Value>) -> Result<BTreeMap<String, String>, Refusal> {
     let invalid = || {
         Refusal::new(
             "bad-request",
             format!("`{REPLIES_FIELD}` must be an object of packet ids to reply text."),
             format!(
-                "Pass each judge subagent's reply as text under its packet id in `{REPLIES_FIELD}`, or omit the field."
+                "Pass each triage subagent's reply as text under its packet id in `{REPLIES_FIELD}`, or omit the field."
             ),
         )
     };
@@ -69,6 +77,40 @@ pub(crate) fn replies(value: Option<&Value>) -> Result<BTreeMap<String, String>,
         .iter()
         .map(|(id, text)| Ok((id.clone(), text.as_str().ok_or_else(invalid)?.to_string())))
         .collect()
+}
+
+/// Read both `triageReplies` and the old `judgeReplies` from a request object. A packet
+/// id with two different replies refuses `bad-request`.
+pub(crate) fn replies_from(
+    object: &serde_json::Map<String, Value>,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut merged = BTreeMap::new();
+    for field in [REPLIES_FIELD, OLD_REPLIES_FIELD] {
+        for (id, text) in replies(object.get(field))? {
+            if let Some(existing) = merged.get(&id)
+                && existing != &text
+            {
+                return Err(Refusal::new(
+                    "bad-request",
+                    format!(
+                        "`{REPLIES_FIELD}` and `{OLD_REPLIES_FIELD}` give two different replies for `{id}`."
+                    ),
+                    "Pass one reply text for each packet id, in `triageReplies` or its old name `judgeReplies`.",
+                ));
+            }
+            merged.insert(id, text);
+        }
+    }
+    Ok(merged)
+}
+
+/// Whether the adapter reports triage dispatch: `triageDispatch`, or its old name
+/// `judgeDispatch` when the first is absent.
+pub(crate) fn triage_dispatch(capabilities: &BTreeMap<String, bool>) -> bool {
+    capabilities
+        .get("triageDispatch")
+        .or_else(|| capabilities.get("judgeDispatch"))
+        == Some(&true)
 }
 
 pub(crate) fn packet_id(text: &str) -> String {
@@ -184,7 +226,7 @@ impl HarnessJudge {
             "judge-dispatch",
             format!("The {what} goes through a harness judge.{stale}"),
             format!(
-                "Dispatch refusal.dispatch to a subagent once. Then call {verb} again{same} with `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier judge reply of this {verb} in the same object. If the subagent fails, times out or refuses, pass empty text for {id}; the core then {fallback}. The judge gets one try: a repeat without this reply {fallback}.",
+                "Dispatch refusal.dispatch to a subagent once. Then call {verb} again{same} with `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier triage reply of this {verb} in the same object. If the subagent fails, times out or refuses, pass empty text for {id}; the core then {fallback}. The triage subagent gets one try: a repeat without this reply {fallback}.",
                 verb = self.verb,
                 same = if self.verb == "start" { " with the same request" } else { "" },
             ),
@@ -267,7 +309,7 @@ impl HarnessJudge {
             "judge-dispatch",
             format!("{what} goes through the harness."),
             format!(
-                "Dispatch refusal.dispatch to a subagent once. Then call {verb} again with `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier judge reply of this {verb} in the same object. If the subagent fails, times out or refuses, pass empty text for {id}; {otherwise} The subagent gets one try: a repeat without this reply counts as a failure.",
+                "Dispatch refusal.dispatch to a subagent once. Then call {verb} again with `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier triage reply of this {verb} in the same object. If the subagent fails, times out or refuses, pass empty text for {id}; {otherwise} The subagent gets one try: a repeat without this reply counts as a failure. On the command line, save the reply to a file and pass `--triage-reply <id>=<file>`.",
                 verb = self.verb,
             ),
         )
@@ -308,7 +350,7 @@ impl AfterDone {
         replies: BTreeMap<String, String>,
     ) -> Self {
         Self {
-            dispatch: capabilities.get("judgeDispatch") == Some(&true),
+            dispatch: triage_dispatch(capabilities),
             replies,
             session: session.to_string(),
             common_dir: common_dir.to_path_buf(),
@@ -364,7 +406,7 @@ pub(crate) fn for_point(
     harness: Option<adlc_models::Harness>,
     replies: BTreeMap<String, String>,
 ) -> Option<HarnessJudge> {
-    if capabilities.get("judgeDispatch") != Some(&true) {
+    if !triage_dispatch(capabilities) {
         return None;
     }
     let (verb, step) = match point {
@@ -407,9 +449,7 @@ pub(crate) fn for_cheap_fallback(
     harness: Option<adlc_models::Harness>,
     replies: BTreeMap<String, String>,
 ) -> Option<HarnessJudge> {
-    if capabilities.get("judgeDispatch") != Some(&true)
-        || capabilities.get("modelPerDispatch") != Some(&true)
-    {
+    if !triage_dispatch(capabilities) || capabilities.get("modelPerDispatch") != Some(&true) {
         return None;
     }
     let config = crate::models::load(top).ok()?;
@@ -461,8 +501,8 @@ pub(crate) fn guard_denial(
     crate::launch_env::writes_guarded_folder(&root, &parent, &folder, tool, args).map(|write| {
         crate::launch_env::guarded_denial(
             write,
-            "the signal judge's packet folder",
-            "Return the judge's reply as text, and pass it to start or done in `judgeReplies`.",
+            "the signal triage subagent's packet folder",
+            "Return the triage subagent's reply as text, and pass it to start or done in `triageReplies`.",
         )
     })
 }

@@ -218,19 +218,20 @@ fn cli_reply_rows() {
     fs::write(repo.join("reply.json"), "{}").unwrap();
     fs::write(repo.join("large.json"), vec![b'x'; 256 * 1024 + 1]).unwrap();
     for (args, expected) in [
-        (vec!["--judge-reply", "ab=reply.json"], 1), // parsed; no run exists
-        (vec!["--judge-reply", "ab=missing.json"], 2),
+        (vec!["--triage-reply", "ab=reply.json"], 1), // parsed; no run exists
+        (vec!["--judge-reply", "ab=reply.json"], 1),  // the old alias still works
+        (vec!["--triage-reply", "ab=missing.json"], 2),
         (vec!["--judge-reply", "ab=large.json"], 2),
         (
             vec![
-                "--judge-reply",
+                "--triage-reply",
                 "ab=reply.json",
                 "--judge-reply",
                 "ab=reply.json",
             ],
             2,
         ),
-        (vec!["--judge-reply", "invalid=reply.json"], 2),
+        (vec!["--triage-reply", "invalid=reply.json"], 2),
     ] {
         let out = crate::support::command()
             .env("ADLC_NEXT_STEP_TABLE", "stubs")
@@ -647,14 +648,15 @@ fn subagent_hand_back_rows() {
     for _ in 0..4 {
         scenario.ask_as("main-agent", "turn-ended", json!({"harness":"opencode"}));
     }
-    assert!(state().questions.iter().any(|q| q.id == "handover-build"));
-    let retry = scenario.ask_as(
-        "main-agent",
-        "answer",
-        json!({"question":"handover-build", "text":"retry"}),
+    // After planning, spent reminders get a round instead of an owner question.
+    let after_spent = state();
+    assert!(
+        after_spent.questions.is_empty(),
+        "{:?}",
+        after_spent.questions
     );
-    assert_eq!(retry["ok"], true, "{retry}");
-    assert!(state().questions.is_empty());
+    assert!(!after_spent.rounds.is_empty(), "{:?}", after_spent.rounds);
+    assert_eq!(after_spent.waiting_for, adlc_core::state::WaitingFor::Agent);
 
     // The first done adopts the builder. Its refusal must hand the judge back even though
     // rollback restores the main agent as holder.

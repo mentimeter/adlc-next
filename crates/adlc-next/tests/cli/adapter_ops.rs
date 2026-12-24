@@ -2126,20 +2126,17 @@ fn nudge_handover_excludes_scheduled_wake_and_opens_for_a_builder() {
     let (_, state) = nudge_state(&repo, &run);
     assert_eq!(state.session, "child");
     assert_eq!(state.builder.as_deref(), Some("child"));
-    // The builder's spent-nudge turn end reaches the owner.
-    assert_eq!(
-        turn(&e, "child")["nudge"],
-        "Call adlc_next with action next to see the owner question `handover-build`."
+    // The builder's spent-nudge turn end gets a round after planning.
+    assert!(
+        turn(&e, "child")["nudge"]
+            .as_str()
+            .unwrap()
+            .contains("ADLC gave the agent 3 more reminders")
     );
     let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Owner);
-    assert_eq!(state.questions.len(), 1);
-    assert_eq!(state.questions[0].id, "handover-build");
-    assert_eq!(state.questions[0].options, ["retry", "stop"]);
+    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
+    assert!(state.questions.is_empty(), "{:?}", state.questions);
     assert!(state.flail.is_empty(), "no try");
-    assert!(turn(&e, "child")["nudge"].is_null());
-    let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.questions.len(), 1);
 }
 
 #[test]
@@ -2200,12 +2197,14 @@ fn review_like_handover_opens_after_bounded_silent_turns() {
             "{id}"
         );
         assert_eq!(state.questions.len(), 1, "{id}");
-        assert_eq!(
-            state.questions[0].text,
-            format!(
+        let text = state.questions[0].text.as_str();
+        assert!(
+            text.contains(&format!(
                 "The agent ended 14 turns at step `{id}` without progress. A verifier may still be running.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
-            )
+            )),
+            "{id}: {text}"
         );
+        assert!(text.contains(" stopped: "), "{id}: {text}");
         assert_eq!(state.questions[0].options, ["retry", "stop"], "{id}");
         assert!(state.flail.is_empty(), "{id}: no try");
         assert!(turn(&e, "s-1")["nudge"].is_null(), "{id}: no repeat");

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
 
 // The option is on by default; only `false` turns it off.
-for (const [option, enabled] of [[undefined, true], [false, false], [true, true]]) test(`reports judgeDispatch ${enabled} for the plugin option ${option} and forwards judge replies`, { timeout: 5000 }, async t => {
+for (const [option, enabled] of [[undefined, true], [false, false], [true, true], [{ triageDispatch: false }, false], [{ triageDispatch: true, judgeDispatch: false }, true]]) test(`reports judgeDispatch ${enabled} for the plugin option ${JSON.stringify(option)} and forwards judge replies`, { timeout: 5000 }, async t => {
   const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
   let closed;
   const mock = t.mock.method(childProcess, "spawn", (_bin, _args, opts) => {
@@ -17,11 +17,13 @@ for (const [option, enabled] of [[undefined, true], [false, false], [true, true]
   });
   syncBuiltinESMExports();
   const plugin = await loadPlugin();
-  const fake = fakeContext(process.cwd(), option === undefined ? {} : { config: { judgeDispatch: option } });
+  const config = option === undefined ? {} : (typeof option === "object" ? option : { judgeDispatch: option });
+  const fake = fakeContext(process.cwd(), option === undefined ? {} : { config });
   const cleanup = await plugin.setup(fake.ctx);
   try {
     const schema = await fake.drive({ kind: "tool-schema" });
     assert.equal(schema.properties.judgeReplies.type, "object");
+    assert.equal(schema.properties.triageReplies.type, "object");
     const replies = { "0123456789abcdef": "{\"verdicts\":[]}" };
     assert.deepEqual(schema.properties.artifacts.enum, ["off", "complex", "most", "every"]);
     assert.deepEqual(schema.properties.diagram.enum, ["off", "complex", "most", "every"]);

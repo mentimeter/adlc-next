@@ -1,5 +1,6 @@
 //! Repository commands; other settings have other readers.
 use crate::PackError;
+use crate::command::GitConfig;
 pub use adlc_pack_model::config::{
     At, MutationMode, REPOSITORY_CHECK_PACK, RepositoryCheck, RepositoryCheckKind, ReviewTests,
     SelectedScope, SelectedTest,
@@ -381,6 +382,14 @@ pub fn test_command(top: &Path, at: At<'_>) -> Result<Option<String>, PackError>
     Ok(test_config(top, at)?.map(|test| test.command))
 }
 
+/// The repository-wide `test.gitConfig` setting. The run reads it from its config commit,
+/// like the other test settings. Absent means [`GitConfig::Isolated`].
+pub fn test_git_config(top: &Path, at: At<'_>) -> Result<GitConfig, PackError> {
+    Ok(test_config(top, at)?
+        .map(|test| test.git_config)
+        .unwrap_or_default())
+}
+
 /// The paths of each `test.scopes` entry. Empty without a test config.
 pub fn test_scope_paths(top: &Path, at: At<'_>) -> Result<Vec<Vec<String>>, PackError> {
     Ok(test_config(top, at)?
@@ -530,6 +539,7 @@ struct ScopedCommand {
 struct TestSettings {
     command: String,
     scopes: Vec<ScopedCommand>,
+    git_config: GitConfig,
 }
 
 fn greedy_cover(scopes: &[ScopedCommand], files: &[&String]) -> Vec<usize> {
@@ -910,13 +920,14 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             "broadTests",
             "ciChecks",
             "selection",
+            "gitConfig",
         ]
         .contains(&key.as_str())
         {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks and selection, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks, selection and gitConfig, then call done."
                 ),
             ));
         }
@@ -924,6 +935,7 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
     step_budget_of(test.get("budgetSeconds"))?;
     ci_checks_of(test)?;
     related_selection_of(test)?;
+    let git_config = git_config_of(test)?;
     let command = match test.get("command") {
         None | Some(Value::Null) if !test.contains_key("scopes") => return Ok(None),
         None | Some(Value::Null) => {
@@ -1059,7 +1071,28 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             "Remove one name from the dependents in that cycle, then call done.",
         ));
     }
-    Ok(Some(TestSettings { command, scopes }))
+    Ok(Some(TestSettings {
+        command,
+        scopes,
+        git_config,
+    }))
+}
+
+fn git_config_of(test: &serde_json::Map<String, Value>) -> Result<GitConfig, PackError> {
+    let error = |message: String| {
+        PackError::new(
+            format!(".adlc/config.json: {message}"),
+            "Set `test.gitConfig` to `isolated` or `user`, or remove it, then call done.",
+        )
+    };
+    match test.get("gitConfig") {
+        None | Some(Value::Null) => Ok(GitConfig::Isolated),
+        Some(Value::String(value)) if value == "isolated" => Ok(GitConfig::Isolated),
+        Some(Value::String(value)) if value == "user" => Ok(GitConfig::User),
+        Some(value) => Err(error(format!(
+            "test.gitConfig is {value}, not `isolated` or `user`."
+        ))),
+    }
 }
 
 fn dependents_error(message: String) -> PackError {

@@ -381,7 +381,7 @@ impl Engine {
         report: &str,
     ) -> Result<Option<SortedBlocker>, Refusal> {
         use crate::signals::harness_judge;
-        let replies = harness_judge::replies(obj.get(harness_judge::REPLIES_FIELD))?;
+        let replies = harness_judge::replies_from(obj)?;
         let harness = adapter::parse_harness(st.harness.as_ref())?;
         let Some(judge) = harness_judge::for_point(
             harness_judge::Point::Done(step),
@@ -457,7 +457,7 @@ impl Engine {
         obj: &Map<String, Value>,
     ) -> Result<bool, Refusal> {
         use crate::signals::harness_judge;
-        let replies = harness_judge::replies(obj.get(harness_judge::REPLIES_FIELD))?;
+        let replies = harness_judge::replies_from(obj)?;
         let judge = harness_judge::for_point(
             harness_judge::Point::Done("pull-request"),
             &st.session,
@@ -483,7 +483,7 @@ impl Engine {
         obj: &Map<String, Value>,
     ) -> Result<(), Refusal> {
         use crate::signals::harness_judge;
-        let replies = harness_judge::replies(obj.get(harness_judge::REPLIES_FIELD))?;
+        let replies = harness_judge::replies_from(obj)?;
         let judge = harness_judge::for_point(
             harness_judge::Point::Done(open),
             &st.session,
@@ -511,9 +511,7 @@ impl Engine {
             Ok(binding) => binding,
             Err(outcome) => return Ok(outcome),
         };
-        let replies = crate::signals::harness_judge::replies(
-            obj.get(crate::signals::harness_judge::REPLIES_FIELD),
-        )?;
+        let replies = crate::signals::harness_judge::replies_from(obj)?;
         let harness = adapter::parse_harness(st.harness.as_ref())?;
         let model = (st.capabilities.get("modelPerDispatch") == Some(&true))
             .then(|| crate::models::load(&repo.top).ok())
@@ -965,6 +963,7 @@ impl Engine {
                     self.sort_blocker(st, repo, obj, open.id, saved.as_deref(), report)?
                 };
                 blocker_fallback = sorted.as_ref().and_then(|sorted| sorted.fallback);
+                let mut blocker_verdict = None;
                 match sorted.map(|sorted| sorted.verdict) {
                     Some(Some(verdict)) if verdict.verdict == "agent-fix" => {
                         let mut event = json!({
@@ -1005,7 +1004,8 @@ impl Engine {
                             .into(),
                         ));
                     }
-                    Some(Some(_)) | None => {}
+                    Some(Some(verdict)) => blocker_verdict = Some(verdict),
+                    None => {}
                 }
                 if checked_report.is_none() {
                     if let Some(saved) = mismatch {
@@ -1013,7 +1013,7 @@ impl Engine {
                     }
                     let report = adlc_review::scrub::evidence_text(report.trim());
                     let report = handover::text_block(&report);
-                    let (plan_line, options) = if revise_plan {
+                    let (plan_line, options): (String, Vec<String>) = if revise_plan {
                         (
                             format!("\n{}", crate::file_reconcile::REVISE_PLAN_LINE),
                             vec![
@@ -1033,12 +1033,85 @@ impl Engine {
                         crate::stale_core::old_core_blocker_notice(repo, st, open.id, refusal_code)
                             .map(|notice| format!("\n\n{notice}"))
                             .unwrap_or_default();
-                    let text = format!(
+                    let legacy = format!(
                         "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}{core_notice}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: end the run.",
                         open.id
                     );
+                    let cause = st
+                        .counted_refusal
+                        .as_ref()
+                        .filter(|refusal| refusal.step == open.id)
+                        .map(|refusal| refusal.message.clone());
+                    let first_sentence = report
+                        .lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty() && !line.starts_with("```"))
+                        .unwrap_or("The agent reported a blocker.")
+                        .split_once(". ")
+                        .map_or_else(
+                            || {
+                                report
+                                    .lines()
+                                    .map(str::trim)
+                                    .find(|line| !line.is_empty() && !line.starts_with("```"))
+                                    .unwrap_or("The agent reported a blocker.")
+                                    .trim_end_matches('.')
+                                    .to_owned()
+                            },
+                            |(first, _)| first.to_owned(),
+                        );
+                    let message = crate::owner_message::OwnerMessage {
+                        headline: blocker_verdict
+                            .as_ref()
+                            .and_then(|verdict| verdict.headline.clone())
+                            .unwrap_or_else(|| {
+                                cause
+                                    .as_deref()
+                                    .and_then(|text| text.lines().next())
+                                    .unwrap_or("The agent reported a blocker.")
+                                    .to_owned()
+                            }),
+                        why: blocker_verdict
+                            .as_ref()
+                            .and_then(|verdict| verdict.why.clone())
+                            .unwrap_or(first_sentence),
+                        tried: blocker_verdict
+                            .as_ref()
+                            .and_then(|verdict| verdict.tried.clone())
+                            .unwrap_or_default(),
+                        choices: options
+                            .iter()
+                            .map(|word| crate::owner_message::OwnerChoice {
+                                word: word.clone(),
+                                effect: if word == "retry" {
+                                    "let the agent continue after you resolve the blocker.".into()
+                                } else if word == "stop" {
+                                    "end the run.".into()
+                                } else {
+                                    crate::file_reconcile::REVISE_PLAN_LINE
+                                        .trim_start_matches("- ")
+                                        .into()
+                                },
+                            })
+                            .collect(),
+                        recommended: None,
+                        details: if blocker_verdict.as_ref().is_some_and(|verdict| {
+                            verdict.headline.is_some()
+                                || verdict.why.is_some()
+                                || verdict.tried.is_some()
+                        }) {
+                            report.clone()
+                        } else {
+                            legacy.clone()
+                        },
+                    };
+                    let text = if crate::owner_waits::after_planning(open.id) {
+                        crate::owner_message::render_and_log(st, open.id, message, &options)
+                    } else {
+                        legacy
+                    };
                     let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
-                    let (id, _) = Self::open_handover_with(
+                    let (id, _) = Self::open_handover_raw(
                         st,
                         open.id,
                         text,
@@ -1091,9 +1164,7 @@ impl Engine {
             && let Some(question) =
                 crate::pull_request_step::tour::judge_question(&repo.top, &dir, &st.run, st.eval)
         {
-            let replies = crate::signals::harness_judge::replies(
-                obj.get(crate::signals::harness_judge::REPLIES_FIELD),
-            )?;
+            let replies = crate::signals::harness_judge::replies_from(obj)?;
             let judge = crate::signals::harness_judge::for_point(
                 crate::signals::harness_judge::Point::Done(open.id),
                 &st.session,
@@ -1466,9 +1537,7 @@ impl Engine {
             && open.id != "pull-request"
             && crate::signals::judges_after(open.id, closing);
         let harness_judge = if judge_diff {
-            let replies = crate::signals::harness_judge::replies(
-                obj.get(crate::signals::harness_judge::REPLIES_FIELD),
-            )?;
+            let replies = crate::signals::harness_judge::replies_from(obj)?;
             crate::signals::harness_judge::for_point(
                 crate::signals::harness_judge::Point::Done(open.id),
                 &st.session,
@@ -1860,7 +1929,7 @@ impl Engine {
                 Err(Refusal::new("not-ready", message, next))
             }
             Outcome::Setup { message, next } => {
-                Err(Self::setup_refusal(st, open.id, message, next))
+                Err(self.setup_refusal(st, repo, open.id, message, next))
             }
             Outcome::Refused(refusal) => {
                 if Self::immediate_handover(open.id).is_none()

@@ -30,6 +30,7 @@ fn limits(id: &str, timeout: Duration) -> Limits {
         timeout,
         tail_bytes: OUTPUT,
         log: None,
+        git_config: Default::default(),
     }
 }
 
@@ -2487,6 +2488,8 @@ impl CommandRunner<'_> {
             timeout,
             log: self.log.clone(),
             tail_bytes: 64 * 1024,
+
+            git_config: Default::default(),
         };
         let copy = build.layout.copy.clone();
         command::run_test_watched_with_env(&copy, command, &limits, watch, &env)

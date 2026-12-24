@@ -18,6 +18,62 @@ use std::{collections::BTreeMap, path::Path};
 
 /// The record of the last check whose failures the core verified on the run base.
 pub const FILE: &str = "base-test-failures.json";
+/// The base verdict of the last failed `build` check.
+pub const VERDICT_FILE: &str = "base-verdict.json";
+/// The schema of [`VERDICT_FILE`].
+pub const VERDICT_SCHEMA: &str = "adlc.base-verdict/1";
+
+/// What ADLC learned about a failed test command on the run base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BaseVerdict {
+    /// A complete report on both sides failed the same way.
+    SameComplete,
+    /// No complete report was possible, and the failed tests alone fail the same way.
+    SameNarrow,
+    /// The base passes every failed test, so the change can cause the failure.
+    PassesOnBase,
+    /// The base gives another result.
+    Differs,
+    /// No verdict, with the reason.
+    NoVerdict(String),
+}
+
+impl BaseVerdict {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::SameComplete => "same-complete",
+            Self::SameNarrow => "same-narrow",
+            Self::PassesOnBase => "passes-on-base",
+            Self::Differs => "differs",
+            Self::NoVerdict(_) => "no-verdict",
+        }
+    }
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::NoVerdict(reason) => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+/// The base verdict of one failed `build` check command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerdictRecord {
+    pub command: String,
+    pub verdict: BaseVerdict,
+    pub tests: Vec<String>,
+}
+
+impl VerdictRecord {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "command": self.command,
+            "verdict": self.verdict.as_str(),
+            "reason": self.verdict.reason(),
+            "tests": self.tests,
+        })
+    }
+}
 /// The trace cause of a `build` check that failed only in verified base failures. The run
 /// records a `fail` statement and goes on.
 pub const BUILD_CAUSE: &str = "test-failed-on-base";
@@ -320,6 +376,7 @@ fn kept_log(output: &str) -> String {
 pub(crate) struct Verifier {
     export: Option<Option<(BaseExport, String, String)>>,
     verified: Vec<BaseFailureCommand>,
+    records: Vec<VerdictRecord>,
 }
 
 impl Verifier {
@@ -327,6 +384,7 @@ impl Verifier {
         Self {
             export: None,
             verified: Vec::new(),
+            records: Vec::new(),
         }
     }
 
@@ -345,11 +403,85 @@ impl Verifier {
         output: Option<&str>,
         outside: &dyn Fn(&BaseFailedTest) -> bool,
     ) -> bool {
-        let Some(found) = self.check(ctx, step, id, command, ran, output, outside) else {
-            return false;
-        };
-        self.verified.push(found);
-        true
+        let (found, verdict, tests) = self.check(ctx, step, id, command, ran, output, outside);
+        self.records.push(VerdictRecord {
+            command: command.to_owned(),
+            verdict: verdict.clone(),
+            tests: tests.clone(),
+        });
+        let verified = found.is_some();
+        if let Some(found) = found {
+            self.verified.push(found);
+        }
+        verified && verdict == BaseVerdict::SameComplete
+    }
+
+    /// Records that a failed command could not be verified, so the aggregate verdict does
+    /// not claim a result that another failed command contradicts.
+    pub(crate) fn record_no_verdict(&mut self, command: &str, reason: &str) {
+        self.records.push(VerdictRecord {
+            command: command.to_owned(),
+            verdict: BaseVerdict::NoVerdict(reason.to_owned()),
+            tests: Vec::new(),
+        });
+    }
+
+    /// The verdict of the last failed build check's commands.
+    pub(crate) fn verdict(&self) -> BaseVerdict {
+        if self
+            .records
+            .iter()
+            .any(|record| record.verdict == BaseVerdict::PassesOnBase)
+        {
+            return BaseVerdict::PassesOnBase;
+        }
+        if !self.records.is_empty()
+            && self
+                .records
+                .iter()
+                .all(|record| record.verdict == BaseVerdict::SameComplete)
+        {
+            return BaseVerdict::SameComplete;
+        }
+        if !self.records.is_empty()
+            && self.records.iter().all(|record| {
+                matches!(
+                    record.verdict,
+                    BaseVerdict::SameComplete | BaseVerdict::SameNarrow
+                )
+            })
+        {
+            return BaseVerdict::SameNarrow;
+        }
+        if let Some(record) = self
+            .records
+            .iter()
+            .find(|record| record.verdict == BaseVerdict::Differs)
+        {
+            let _ = record;
+            return BaseVerdict::Differs;
+        }
+        self.records.first().map_or_else(
+            || BaseVerdict::NoVerdict("no failed build check was recorded".into()),
+            |r| r.verdict.clone(),
+        )
+    }
+
+    pub(crate) fn records(&self) -> &[VerdictRecord] {
+        &self.records
+    }
+
+    fn base_export(&mut self, ctx: &Ctx) -> Option<&(BaseExport, String, String)> {
+        self.export
+            .get_or_insert_with(|| {
+                let base = changes::base(ctx.run_dir).ok()?;
+                let base = base_proof::resolve_commit(ctx.top, &base).ok()?;
+                let head = base_proof::resolve_commit(ctx.top, "HEAD").ok()?;
+                let base_tree = adlc_evidence::subject(ctx.top, &base, None).ok()?.git_tree;
+                let tree = BaseExport::new(ctx.top, &base, &head, &[]).ok()?;
+                Some((tree, base, base_tree))
+            })
+            .as_ref()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -362,53 +494,269 @@ impl Verifier {
         ran: &Ran,
         output: Option<&str>,
         outside: &dyn Fn(&BaseFailedTest) -> bool,
-    ) -> Option<BaseFailureCommand> {
-        let exit = complete(ran)?;
-        let output = output?;
-        let (command, exit, output, tests) = match report(command, output, &roots(ctx.top)) {
-            Some(tests) => (command.to_owned(), exit, output.to_owned(), tests),
-            // A command that stopped at its first failed target never ran the targets after
-            // it. The core runs it once more with `--no-fail-fast` on the tree, and compares
-            // that complete report with the base.
-            None => complete_run(ctx, step, id, command, output)?,
+    ) -> (Option<BaseFailureCommand>, BaseVerdict, Vec<String>) {
+        let Some(exit) = complete(ran) else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the command did not give a complete output".into()),
+                Vec::new(),
+            );
         };
-        let command = command.as_str();
-        let output = output.as_str();
-        if !tests.iter().all(outside) {
-            return None;
+        let Some(output) = output else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the output of the command was cut".into()),
+                Vec::new(),
+            );
+        };
+        let complete_report = match report(command, output, &roots(ctx.top)) {
+            Some(tests) => Some((command.to_owned(), exit, output.to_owned(), tests)),
+            None => complete_run(ctx, step, id, command, output),
+        };
+        if let Some((command, exit, output, tests)) = complete_report {
+            let names: Vec<String> = tests.iter().map(|test| test.name.clone()).collect();
+            if !tests.iter().all(outside) {
+                return (None, BaseVerdict::Differs, names);
+            }
+            let Some(base) = self.base_export(ctx) else {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict("ADLC could not export the run base".into()),
+                    names,
+                );
+            };
+            let (tree, _, _) = base;
+            let Ok(limits) = crate::steps::limits(ctx, step, &format!("{id}-base")) else {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict("no step budget was left for the base run".into()),
+                    names,
+                );
+            };
+            let Ok((base_ran, _)) = base_proof::run_in_export(tree, &command, &limits, &[]) else {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict("the base run could not start".into()),
+                    names,
+                );
+            };
+            let Some(base_output) = limits
+                .log
+                .as_ref()
+                .and_then(|log| command::read_regular(log).ok())
+                .filter(|bytes| bytes.len() < command::LOG_BYTES)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            else {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict("the base output was cut".into()),
+                    names,
+                );
+            };
+            if base_ran.passed() {
+                let all_passed = tests.iter().all(|test| {
+                    base_output.lines().any(|line| {
+                        let line = line.trim();
+                        line.starts_with(&format!("test {}", test.name)) && line.ends_with("... ok")
+                    })
+                });
+                return (
+                    None,
+                    if all_passed {
+                        BaseVerdict::PassesOnBase
+                    } else {
+                        BaseVerdict::NoVerdict(
+                            "the base output did not show that each test ran and passed".into(),
+                        )
+                    },
+                    names,
+                );
+            }
+            let Some(base_exit) = complete(&base_ran) else {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict("the base run gave no complete output".into()),
+                    names,
+                );
+            };
+            let Some(on_base) = report(&command, &base_output, &roots(&tree.path())) else {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict("the base output was not a complete report".into()),
+                    names,
+                );
+            };
+            if tests.iter().all(|test| on_base.contains(test)) {
+                let record = BaseFailureCommand {
+                    command: command.clone(),
+                    exit,
+                    base_exit,
+                    tests,
+                    log: kept_log(&output),
+                    base_log: kept_log(&base_output),
+                };
+                return (Some(record), BaseVerdict::SameComplete, names);
+            }
+            return (None, BaseVerdict::Differs, names);
         }
-        let (tree, _, _) = self
-            .export
-            .get_or_insert_with(|| {
-                let base = changes::base(ctx.run_dir).ok()?;
-                let base = base_proof::resolve_commit(ctx.top, &base).ok()?;
-                let head = base_proof::resolve_commit(ctx.top, "HEAD").ok()?;
-                let base_tree = adlc_evidence::subject(ctx.top, &base, None).ok()?.git_tree;
-                let tree = BaseExport::new(ctx.top, &base, &head, &[]).ok()?;
-                Some((tree, base, base_tree))
+        self.narrow(ctx, step, id, command, output, outside)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn narrow(
+        &mut self,
+        ctx: &Ctx,
+        step: &str,
+        id: &str,
+        command: &str,
+        output: &str,
+        outside: &dyn Fn(&BaseFailedTest) -> bool,
+    ) -> (Option<BaseFailureCommand>, BaseVerdict, Vec<String>) {
+        if !command::is_cargo_command(command) {
+            return (
+                None,
+                BaseVerdict::NoVerdict(
+                    "the command is not a Cargo command, so ADLC cannot run the failed tests alone"
+                        .into(),
+                ),
+                Vec::new(),
+            );
+        }
+        let Some(found) = test_targets::cargo_failed_tests(command, output)
+            .or_else(|| test_targets::cargo_identified_failed_tests(command, output))
+        else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("ADLC could not name the failed tests".into()),
+                Vec::new(),
+            );
+        };
+        let names: Vec<String> = found.tests.iter().map(|test| test.name.clone()).collect();
+        if found.tests.is_empty() {
+            return (
+                None,
+                BaseVerdict::NoVerdict("ADLC named no failed test".into()),
+                names,
+            );
+        }
+        if !found.tests.iter().all(|test| {
+            outside(&BaseFailedTest {
+                target: test.target.clone(),
+                name: test.name.clone(),
+                lines: Vec::new(),
             })
-            .as_ref()?;
-        let limits = crate::steps::limits(ctx, step, &format!("{id}-base")).ok()?;
-        let (base_ran, _) = base_proof::run_in_export(tree, command, &limits, &[]).ok()?;
-        let base_exit = complete(&base_ran)?;
-        let base_output = limits
+        }) {
+            return (None, BaseVerdict::Differs, names);
+        }
+        let Some(base) = self.base_export(ctx) else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("ADLC could not export the run base".into()),
+                names,
+            );
+        };
+        let (tree, _, _) = base;
+        let limits = match crate::steps::limits(ctx, step, &format!("{id}-base-narrow")) {
+            Ok(limits) => limits,
+            Err(error) => {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict(format!(
+                        "no step budget was left for the narrow base run: {}",
+                        error.message
+                    )),
+                    names,
+                );
+            }
+        };
+        let narrow_command = test_targets::cargo_rerun_tests(command, &found.tests);
+        let Ok((base_ran, _)) = base_proof::run_in_export(tree, &narrow_command, &limits, &[])
+        else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the narrow base run could not start".into()),
+                names,
+            );
+        };
+        if matches!(base_ran.exit, Exit::TimedOut) {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the narrow base run stopped at its time limit".into()),
+                names,
+            );
+        }
+        if complete(&base_ran).is_none() {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the narrow base run gave no complete output".into()),
+                names,
+            );
+        }
+        let Some(base_output) = limits
             .log
             .as_ref()
             .and_then(|log| command::read_regular(log).ok())
             .filter(|bytes| bytes.len() < command::LOG_BYTES)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())?;
-        let on_base = report(command, &base_output, &roots(&tree.path()))?;
-        tests
-            .iter()
-            .all(|test| on_base.contains(test))
-            .then(|| BaseFailureCommand {
-                command: command.to_owned(),
-                exit,
-                base_exit,
-                tests,
-                log: kept_log(output),
-                base_log: kept_log(&base_output),
-            })
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the narrow base output was cut".into()),
+                names,
+            );
+        };
+        if base_ran.passed() {
+            let all_passed = found.tests.iter().all(|test| {
+                base_output.lines().any(|line| {
+                    let line = line.trim();
+                    line.starts_with(&format!("test {}", test.name)) && line.ends_with("... ok")
+                })
+            });
+            return (
+                None,
+                if all_passed {
+                    BaseVerdict::PassesOnBase
+                } else {
+                    BaseVerdict::NoVerdict(
+                        "the narrow base output did not show that each test ran and passed".into(),
+                    )
+                },
+                names,
+            );
+        }
+        let (Some(head_blocks), Some(base_blocks)) =
+            (failure_blocks(output), failure_blocks(&base_output))
+        else {
+            return (
+                None,
+                BaseVerdict::NoVerdict(
+                    "the output did not give a complete failure block for each test".into(),
+                ),
+                names,
+            );
+        };
+        let head_roots = roots(ctx.top);
+        let base_roots = roots(&tree.path());
+        for test in &found.tests {
+            let key = (test.target.clone(), test.name.clone());
+            let (Some(head_block), Some(base_block)) =
+                (head_blocks.get(&key), base_blocks.get(&key))
+            else {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict(
+                        "the narrow base output did not name each failed test".into(),
+                    ),
+                    names,
+                );
+            };
+            let head_lines = crate::static_base::failure_lines(&head_block.join("\n"), &head_roots);
+            let base_lines = crate::static_base::failure_lines(&base_block.join("\n"), &base_roots);
+            if head_lines != base_lines {
+                return (None, BaseVerdict::Differs, names);
+            }
+        }
+        (None, BaseVerdict::SameNarrow, names)
     }
 
     /// The commands that the core verified, in run order.
@@ -436,6 +784,55 @@ impl Verifier {
             },
         )
     }
+}
+
+/// Remove the old base verdict, or do nothing when there is none.
+pub fn clear_verdict(run_dir: &Path) -> Result<(), PackError> {
+    match std::fs::remove_file(run_dir.join(VERDICT_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!("Cannot remove {VERDICT_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )),
+    }
+}
+
+/// Write the base verdict of a failed `build` check at `tree`.
+pub fn save_verdict(
+    run_dir: &Path,
+    tree: &str,
+    records: &[VerdictRecord],
+    verdict: &BaseVerdict,
+) -> Result<(), PackError> {
+    let value = serde_json::json!({
+        "schema": VERDICT_SCHEMA,
+        "tree": tree,
+        "command": records.first().map(|record| record.command.clone()),
+        "verdict": verdict.as_str(),
+        "reason": verdict.reason(),
+        "tests": records.iter().flat_map(|record| record.tests.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(),
+        "commands": records.iter().map(VerdictRecord::to_json).collect::<Vec<_>>(),
+    });
+    let bytes = serde_json::to_vec(&value).map_err(|e| error(e.to_string()))?;
+    adlc_evidence::write_atomic(&run_dir.join(VERDICT_FILE), &bytes).map_err(|e| {
+        PackError::new(
+            format!("Cannot write {VERDICT_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )
+    })
+}
+
+/// The base verdict saved for `tree`, or `None` when there is no valid verdict for it.
+pub fn verdict_at(run_dir: &Path, tree: &str) -> Option<(String, Option<String>)> {
+    let bytes = std::fs::read(run_dir.join(VERDICT_FILE)).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    (value["schema"] == VERDICT_SCHEMA && value["tree"] == tree).then(|| {
+        (
+            value["verdict"].as_str().unwrap_or("no-verdict").to_owned(),
+            value["reason"].as_str().map(str::to_owned),
+        )
+    })
 }
 
 fn error(message: impl Into<String>) -> PackError {

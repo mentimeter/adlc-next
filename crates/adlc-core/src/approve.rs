@@ -1175,7 +1175,7 @@ fn ask_typed(
 ) -> Value {
     let holder = crate::engine::leader_wait::is_leader(repo, st, confirm.session)
         .then_some(st.session.as_str());
-    if st.capabilities.get("judgeDispatch") != Some(&true) {
+    if !crate::signals::harness_judge::triage_dispatch(&st.capabilities) {
         return typed_not_signed(
             quoted,
             "this harness cannot run the judge subagent",

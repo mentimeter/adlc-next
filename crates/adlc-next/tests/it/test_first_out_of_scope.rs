@@ -192,11 +192,9 @@ fn regenerated_file_counts_across_clean_before_checks() {
         packet["questions"][0]["id"], "handover-test-first",
         "{packet}"
     );
-    assert_eq!(
-        packet["questions"][0]["text"],
-        handover("generated.txt"),
-        "{packet}"
-    );
+    let text = packet["questions"][0]["text"].as_str().unwrap();
+    assert!(text.contains(&handover("generated.txt")), "{packet}");
+    assert!(text.contains(" stopped: "), "{packet}");
     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
 
@@ -302,11 +300,9 @@ fn mutation_command_regenerates_file_after_check() {
         packet["questions"][0]["id"], "handover-mutation",
         "{packet}"
     );
-    assert_eq!(
-        packet["questions"][0]["text"],
-        handover("generated.txt"),
-        "{packet}"
-    );
+    let text = packet["questions"][0]["text"].as_str().unwrap();
+    assert!(text.contains(&handover("generated.txt")), "{packet}");
+    assert!(text.contains(" stopped: "), "{packet}");
 }
 
 #[test]
@@ -335,11 +331,9 @@ fn mutation_out_of_scope_first_and_repeat_handover() {
         packet["questions"][0]["id"], "handover-mutation",
         "{packet}"
     );
-    assert_eq!(
-        packet["questions"][0]["text"],
-        handover("generated.txt"),
-        "{packet}"
-    );
+    let text = packet["questions"][0]["text"].as_str().unwrap();
+    assert!(text.contains(&handover("generated.txt")), "{packet}");
+    assert!(text.contains(" stopped: "), "{packet}");
     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
 
@@ -386,11 +380,9 @@ fn repeat_hands_over_with_stop_guidance() {
         packet["questions"][0]["id"], "handover-test-first",
         "{packet}"
     );
-    assert_eq!(
-        packet["questions"][0]["text"],
-        handover("Cargo.lock"),
-        "{packet}"
-    );
+    let text = packet["questions"][0]["text"].as_str().unwrap();
+    assert!(text.contains(&handover("Cargo.lock")), "{packet}");
+    assert!(text.contains(" stopped: "), "{packet}");
     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
 

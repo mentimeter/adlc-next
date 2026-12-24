@@ -183,20 +183,20 @@ if [ "$count" -gt 0 ] 2>/dev/null; then exit 0; fi
 
 Sessions without an open run keep the hook's own checks.
 
-### The signal judge
+### The signal triage subagent
 
-The judge decides signals that rules cannot decide, such as `behavior-change`. It runs as a subagent:
+The triage subagent decides signals that rules cannot decide, such as `behavior-change`. It runs as a subagent:
 
 1. A `start` or `done` through the `adlc_next` tool refuses with `judge-dispatch` and names a judge subagent.
 2. The agent runs that subagent once. It reads only its packet and returns a typed answer.
-3. The agent calls the same action again, with the subagent's reply in `judgeReplies`. The core checks the reply.
+3. The agent calls the same action again, with the subagent's reply in `triageReplies` (or the old `judgeReplies`). The core checks the reply.
 
-So a cloud session needs no key for the judge. See
+So a cloud session needs no key for the triage subagent. See
 [the judge through the harness](../../docs/contract.md#the-judge-through-the-harness).
 
 - A shell `adlc-next start` has no field for the reply. It adds those signals conservatively, so the run can have more
   steps. Use the `adlc_next` tool.
-- The subagent is the only route of the signal judge.
+- The subagent is the only route of the signal triage subagent.
 
 ### Update the core in a running cloud session
 
@@ -354,8 +354,8 @@ The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` t
 - The server checks a launch grant or eval mode against what Claude Code started with, as the command line does.
 - `answer` takes the owner's own words in `reply`, as `adlc-next answer --reply` does. Only `approve` also takes
   `reply`.
-- `start` and `done` take `judgeReplies`: each judge subagent's reply text under its packet id. See
-  [the signal judge](#the-signal-judge).
+- `start` and `done` take `triageReplies` (or the old `judgeReplies`): each triage subagent's reply text under its packet id. See
+  [the signal triage subagent](#the-signal-triage-subagent).
 - `start` takes `artifacts` only when you ask for it: the pull request artifacts level of this run, `off`, `complex`,
   `most` or `every`.
 - `start` takes `diagram` only when you ask for it: the plan diagram level of this run, with the same levels. See

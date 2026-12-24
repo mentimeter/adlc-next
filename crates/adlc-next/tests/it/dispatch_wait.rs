@@ -278,14 +278,16 @@ fn a_subagent_hung_past_the_limit_raises_the_handover() {
         assert_eq!(f.nudges(), count);
     }
     let reply = f.stop(false);
-    assert_eq!(
-        reply["nudge"],
-        "Call adlc_next with action next to see the owner question `handover-premortem`.",
+    assert!(
+        reply["nudge"]
+            .as_str()
+            .unwrap()
+            .contains("ADLC gave the agent 3 more reminders"),
         "{reply}"
     );
     let st = f.state();
-    assert_eq!(st.waiting_for, state::WaitingFor::Owner);
-    assert_eq!(st.questions[0].id, "handover-premortem");
+    assert_eq!(st.waiting_for, state::WaitingFor::Agent);
+    assert!(st.questions.is_empty(), "{:?}", st.questions);
 }
 
 #[test]
@@ -317,11 +319,14 @@ fn an_offer_without_a_dispatch_call_counts_as_before() {
         assert_eq!(f.nudges(), count);
     }
     let reply = f.stop(false);
-    assert_eq!(
-        reply["nudge"],
-        "Call adlc_next with action next to see the owner question `handover-premortem`.",
+    assert!(
+        reply["nudge"]
+            .as_str()
+            .unwrap()
+            .contains("ADLC gave the agent 3 more reminders"),
         "{reply}"
     );
+    assert!(f.state().questions.is_empty());
 }
 
 #[test]

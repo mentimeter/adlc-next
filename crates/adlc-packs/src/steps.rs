@@ -546,6 +546,7 @@ pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackErro
             Kind::Other
         },
         log: Some(log_path(ctx, step, id)),
+        git_config: config::test_git_config(ctx.top, config::At::Run(ctx.run_dir))?,
         ..Limits::default()
     };
     let remaining = ctx.deadline.saturating_duration_since(Instant::now());
@@ -3674,15 +3675,16 @@ fn run_checks_with(
                     failure.push_str(&unclassified_text(&unclassified));
                 }
                 failures.push(failure);
-                if only_verified && let Some(verify) = verify.as_deref_mut() {
+                if let Some(verify) = verify.as_deref_mut() {
                     let own = reruns.as_deref().or(verify.own.as_ref());
                     let log = std::fs::read(log_path(ctx, step, &check.id))
                         .ok()
                         .filter(|bytes| bytes.len() < command::LOG_BYTES)
                         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-                    only_verified = matches!(check.source, CheckSource::Test { .. })
-                        && own.is_some_and(|own| own.unsure.is_empty())
-                        && verify.verifier.verify(
+                    let can_verify = matches!(check.source, CheckSource::Test { .. })
+                        && own.is_some_and(|own| own.unsure.is_empty());
+                    if can_verify {
+                        let verified = verify.verifier.verify(
                             ctx,
                             step,
                             &check.id,
@@ -3701,6 +3703,14 @@ fn run_checks_with(
                                 })
                             },
                         );
+                        only_verified &= verified;
+                    } else {
+                        only_verified = false;
+                        verify.verifier.record_no_verdict(
+                            command,
+                            "the failed command could not be verified on the run base",
+                        );
+                    }
                 }
                 if only_on_base && failed_on_base(ctx, step, &check, &ran, &mut base_tree) {
                     on_base.push(label.clone());
@@ -4589,6 +4599,7 @@ fn build_check(
     clear_unproven(ctx.run_dir)?;
     crate::test_failure::clear(ctx.run_dir)?;
     crate::base_failures::clear(ctx.run_dir)?;
+    crate::base_failures::clear_verdict(ctx.run_dir)?;
     let (built, _, on_base) = build_checked(ctx, "build", full, plan)?;
     changes::save_built(ctx.run_dir, &built)?;
     // The tree was built and its tests ran, but the check failed in tests that fail the same
@@ -6681,6 +6692,28 @@ fn build_checked<'a>(
         }
         error
     });
+    if step == "build" && result.is_err() {
+        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .map(|subject| subject.git_tree)
+            .unwrap_or_default();
+        if let Some(verify) = verify.as_ref() {
+            crate::base_failures::save_verdict(
+                ctx.run_dir,
+                &tree,
+                verify.verifier.records(),
+                &verify.verifier.verdict(),
+            )?;
+        } else {
+            crate::base_failures::save_verdict(
+                ctx.run_dir,
+                &tree,
+                &[],
+                &crate::base_failures::BaseVerdict::NoVerdict(
+                    "no failed test command was recorded".into(),
+                ),
+            )?;
+        }
+    }
     if issues.is_empty() {
         // A failure only in tests that fail the same way on the run base still needs the
         // proof that the tests of test-first ran and passed. Without it, the failure refuses

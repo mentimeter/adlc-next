@@ -350,18 +350,9 @@ pub(crate) fn run_in_export(
     scope: &[(&'static str, std::ffi::OsString)],
 ) -> Result<(command::Ran, Option<String>), PackError> {
     let target = tree.cargo_target()?;
-    let mut env: Vec<(&str, &std::ffi::OsStr)> = vec![
-        ("CARGO_TARGET_DIR", target.as_os_str()),
-        ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
-        (
-            "GIT_CONFIG_GLOBAL",
-            std::ffi::OsStr::new(if cfg!(windows) { "NUL" } else { "/dev/null" }),
-        ),
-        ("GIT_CONFIG_COUNT", std::ffi::OsStr::new("0")),
-        ("GIT_ATTR_NOSYSTEM", std::ffi::OsStr::new("1")),
-        ("GIT_NO_LAZY_FETCH", std::ffi::OsStr::new("1")),
-        ("GIT_NO_REPLACE_OBJECTS", std::ffi::OsStr::new("1")),
-    ];
+    // `run_test_with_env` applies [`command::ISOLATED_GIT_ENV`] when the run config selects
+    // isolated Git config, so the base side gets the same list as the head side.
+    let mut env: Vec<(&str, &std::ffi::OsStr)> = vec![("CARGO_TARGET_DIR", target.as_os_str())];
     env.extend(scope.iter().map(|(key, value)| (*key, value.as_os_str())));
     command::run_test_with_env(
         &tree.path(),

@@ -32,7 +32,7 @@ flowchart TB
     agent <--> adapter
     subs <--> adapter
     adapter <-- every event --> core
-    core -- reviewers, judge --> models
+    core -- reviewers, triage subagent --> models
     core -- runs tests and checks --> repo
     core -- signed statements --> repo
     repo --> gh
@@ -191,7 +191,7 @@ The core refuses a commit that breaks the repository's pattern before it leaves 
 The `pullRequest.artifacts` level says how often the core publishes pages on the pull request's Artifacts tab: `off`,
 `complex`, `most` or `every`. Below `every`, a page appears only when it shows the reviewer something new. The run
 report appears only when something is unusual, such as a file that the plan did not name or a step that did not pass.
-The architecture tour appears only when the judge says that the reviewer needs it. A subagent writes it while the
+The architecture tour appears only when the triage subagent says that the reviewer needs it. A subagent writes it while the
 reviewers run. The core links each published page
 from one line near the top of the description. See [artifacts](contract.md#pull-request-artifacts).
 
@@ -251,13 +251,13 @@ The core splits the AI work into roles. It sends each role to a model of a set s
   artifacts are on, it also writes the architecture tour at `pull-request`: how the change alters the structure of the
   code. The core checks that answer against the diff and draws the page.
 
-**Roles that only judge** get a packet of text from the core and return a verdict:
+**Triage roles** get a packet of text from the core and return a verdict:
 
 - **Reviewers** look for problems in the diff. Each one has one focus, such as security, tests or correctness.
 - **Second opinion** is one more review, by a model from another family.
-- The **judge** decides signals that rules cannot decide.
+- The **triage subagent** decides signals that rules cannot decide.
 
-Reviewers, the second opinion, and the judge always run as harness subagents with a fresh context. A harness without
+Reviewers, the second opinion, and the triage subagent always run as harness subagents with a fresh context. A harness without
 subagents cannot run the second opinion.
 
 When more than one model family is configured, the core moves a reviewer to a family other than the builder's.
@@ -382,7 +382,7 @@ A **pack** is a folder of data. It holds no program code. It names the commands 
   commit, checks it as a whole and names its digest in the certificate. It only adds rules and prose. See
   [the contract](contract.md#external-rule-packs).
 - A **practice** is a part of an external rule pack that names the changes which need extra proof, by path, by changed
-  line, by another signal or by a judge's answer. The core raises one signal for it, `repository/<pack>/<practice>`, and
+  line, by another signal or by the triage subagent's answer. The core raises one signal for it, `repository/<pack>/<practice>`, and
   shows its cause in `why`. See [the contract](contract.md#practice-signals).
   A practice with a `measure` section also adds the step `measure`. The core runs the repository's measurement command
   on the run base and on the change, compares the counts with the pack's thresholds and signs the result. A failed or

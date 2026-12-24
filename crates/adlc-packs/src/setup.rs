@@ -543,6 +543,7 @@ pub(crate) fn run_planned(
             timeout: left,
             tail_bytes: limits.tail_bytes,
             log: limits.log.clone(),
+            git_config: limits.git_config,
         };
         let next = command::run_args(&top.join(&run.dir), &run.command, &run.files, &limits)
             .map_err(|error| program(error, Some(pack), label, static_check))?;

@@ -43,7 +43,7 @@ fn parallel_role_calls_append_whole_spend_lines() {
     assert_eq!(lines.lines().count(), 4);
     for line in lines.lines() {
         let value: Value = serde_json::from_str(line).unwrap();
-        assert_eq!(value["role"], "judge");
+        assert_eq!(value["role"], "triage");
     }
     assert_eq!(summary(&path).unwrap().run.calls, 4);
     assert_eq!(provider.requests().len(), 4);

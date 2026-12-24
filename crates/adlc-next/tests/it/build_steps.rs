@@ -303,7 +303,10 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
         } else {
             let question = packet["questions"][0]["text"].as_str().unwrap();
             assert!(
-                packet["instruction"].as_str().unwrap().contains(question),
+                packet["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains(question.trim()),
                 "{case}: {packet}"
             );
             assert!(packet["dispatch"].is_null(), "{case}: {packet}");
@@ -331,7 +334,10 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
         assert!(!question.contains(&secret), "{case}: {main}");
         assert!(main["dispatch"].is_null(), "{case}: {main}");
         assert!(
-            main["instruction"].as_str().unwrap().contains(question),
+            main["instruction"]
+                .as_str()
+                .unwrap()
+                .contains(question.trim()),
             "{case}: {main}"
         );
         let log = std::fs::read_to_string(s.state().join("log.jsonl")).unwrap();
