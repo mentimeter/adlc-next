@@ -1008,7 +1008,7 @@ fn late_test_first_checks_inline_tests_after_the_build_boundary() {
 
 #[cfg(unix)]
 #[test]
-fn temporary_tree_is_removed_after_success_refusal_timeout_and_signal() {
+fn base_tree_stays_in_the_kept_folder_after_success_refusal_timeout_and_signal() {
     for (body, budget) in [
         (
             "if test -f tests/new.rs; then exit 1; fi",
@@ -1019,7 +1019,7 @@ fn temporary_tree_is_removed_after_success_refusal_timeout_and_signal() {
         ("kill -TERM $$", steps::STEP_BUDGET),
     ] {
         let s = scripted(&format!(
-            "printf 'tree=%s\\n' \"$PWD\"\ntest -d .git || exit 9\ntest \"$CARGO_TARGET_DIR\" = \"$PWD/target\" || exit 9\n{body}"
+            "printf 'tree=%s\\n' \"$PWD\"\ntest -d .git || exit 9\ncase \"$CARGO_TARGET_DIR\" in */base/build/rust) ;; *) exit 9;; esac\n{body}"
         ));
         s.change();
         let mut ctx = s.ctx();
@@ -1030,8 +1030,11 @@ fn temporary_tree_is_removed_after_success_refusal_timeout_and_signal() {
             .lines()
             .find_map(|line| line.strip_prefix("tree="))
             .unwrap();
-        assert!(!Path::new(path).exists(), "{path}");
-        assert!(!Path::new(path).parent().unwrap().exists());
+        let tree = Path::new(path);
+        assert!(tree.ends_with("base/tree"), "{path}");
+        assert!(tree.exists(), "{path}");
+        let kept = tree.parent().unwrap().parent().unwrap();
+        let _ = std::fs::remove_dir_all(kept);
         assert_eq!(result.is_ok(), body.starts_with("if test"), "{result:?}");
     }
 }

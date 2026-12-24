@@ -1,6 +1,6 @@
 //! Raw object export, never checkout/archive (which apply attributes or filters).
 use super::error;
-use crate::PackError;
+use crate::{PackError, kept_folder, manifest};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
@@ -63,6 +63,63 @@ fn private_dir(path: &Path) -> Result<(), PackError> {
         .create(path)
         .map_err(|e| error(format!("Cannot create the base-proof folder: {e}.")))
 }
+fn private_dirs(path: &Path) -> Result<(), PackError> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(path)
+        .map_err(|e| error(format!("Cannot create the base-proof folder: {e}.")))
+}
+/// Removes `path` without following a link at it. A missing path is already gone.
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+            std::fs::remove_dir_all(path)
+        }
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+/// Makes sure `path` is a real folder, never a link. A link or file at it is removed first.
+fn ensure_private_dir(path: &Path) -> Result<(), PackError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(()),
+        Ok(_) => {
+            remove_path(path)
+                .map_err(|e| error(format!("Cannot replace the base-proof folder: {e}.")))?;
+            private_dirs(path)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => private_dirs(path),
+        Err(e) => Err(error(format!("Cannot inspect the base-proof folder: {e}."))),
+    }
+}
+/// Makes folders that a command left without write permission removable, without following links.
+#[cfg(unix)]
+fn make_removable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.is_dir() {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                make_removable(&entry.path());
+            }
+        }
+    }
+}
+#[cfg(not(unix))]
+fn make_removable(_path: &Path) {}
 impl Temp {
     pub(crate) fn new() -> Result<Self, PackError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -94,8 +151,153 @@ impl Drop for Temp {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Temp, file_matches, private_dir, stamp};
+    use super::{Temp, Tree, file_matches, private_dir, stamp};
+    use crate::kept_folder;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    struct Repo {
+        _scratch: adlc_conformance::fixture::Scratch,
+        root: PathBuf,
+        top: PathBuf,
+        base: String,
+        head: String,
+    }
+    impl Repo {
+        fn new(label: &str) -> Self {
+            let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let scratch =
+                adlc_conformance::fixture::Scratch::new(&base.join("target/tmp"), label).unwrap();
+            let top = scratch.path.join("repo");
+            std::fs::create_dir_all(&top).unwrap();
+            adlc_conformance::test_env::init_repo(&top);
+            for (path, text) in [
+                ("package.json", "{}\n"),
+                ("packages/a/package.json", "{}\n"),
+                ("packages/a/index.js", "export {};\n"),
+            ] {
+                let path = top.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            let git = |args: &[&str]| adlc_conformance::test_env::git_in(&top, args).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "--quiet", "-m", "base"]);
+            let base = git(&["rev-parse", "HEAD"]).trim().to_owned();
+            std::fs::write(top.join("packages/a/index.js"), "export const x = 1;\n").unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "--quiet", "-m", "head"]);
+            let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
+            let root = kept_folder::root_for(&top);
+            Self {
+                _scratch: scratch,
+                root,
+                top,
+                base,
+                head,
+            }
+        }
+    }
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn kept_base_export_reuses_its_path_build_and_caches() {
+        if adlc_conformance::test_env::in_git_isolated_child() {
+            return;
+        }
+        let repo = Repo::new("tree-kept");
+        let fixed = repo.root.join("base/tree");
+        let build = repo.root.join("base/build/rust");
+        let tree = Tree::new(&repo.top, &repo.base, &repo.head, &[]).unwrap();
+        assert_eq!(tree.path(), fixed);
+        assert_eq!(
+            tree.copy_env(),
+            vec![(
+                "CARGO_TARGET_DIR".to_owned(),
+                build.as_os_str().to_os_string()
+            )]
+        );
+        let marker = build.join("marker");
+        std::fs::write(&marker, "kept").unwrap();
+        drop(tree);
+
+        let mut tree = Tree::new(&repo.top, &repo.base, &repo.head, &[]).unwrap();
+        assert_eq!(tree.path(), fixed, "a new export uses the fixed path");
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "kept",
+            "a new export keeps the build folder"
+        );
+        for (path, text) in [
+            ("node_modules/.cache/cached.txt", "warm"),
+            ("packages/a/node_modules/.vite/nested.txt", "nested"),
+        ] {
+            let file = tree.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+        }
+        tree.stash_caches();
+        assert!(!tree.path().join("node_modules/.cache").exists());
+        assert!(!tree.path().join("packages/a/node_modules/.vite").exists());
+        for (path, text) in [
+            (
+                "base/caches/typescript/node_modules/.cache/cached.txt",
+                "warm",
+            ),
+            (
+                "base/caches/typescript/packages/a/node_modules/.vite/nested.txt",
+                "nested",
+            ),
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(repo.root.join(path)).unwrap(),
+                text,
+                "{path}"
+            );
+        }
+        tree.fresh().unwrap();
+        assert_eq!(tree.path(), fixed, "a fresh export keeps the path");
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "kept",
+            "a fresh export keeps the build folder"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tree.path().join("node_modules/.cache/cached.txt")).unwrap(),
+            "warm",
+            "a fresh export restores the kept cache"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tree.path().join("packages/a/node_modules/.vite/nested.txt"))
+                .unwrap(),
+            "nested"
+        );
+        std::fs::write(tree.path().join("node_modules/.cache/from-b.txt"), "b").unwrap();
+        drop(tree);
+
+        let tree = Tree::new(&repo.top, &repo.base, &repo.head, &[]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tree.path().join("node_modules/.cache/from-b.txt")).unwrap(),
+            "b",
+            "a new export restores the cache left in the export"
+        );
+        drop(tree);
+
+        let held = kept_folder::acquire(&repo.top).unwrap();
+        let fallback = Tree::new(&repo.top, &repo.base, &repo.head, &[]).unwrap();
+        assert_ne!(fallback.path(), fixed, "a busy lock uses a cold path");
+        let ephemeral = fallback.path().parent().unwrap().to_path_buf();
+        drop(fallback);
+        assert!(
+            !ephemeral.exists(),
+            "the cold export is removed when it drops"
+        );
+        drop(held);
+    }
 
     #[test]
     fn private_dir_creates_folder_with_mode_0700() {
@@ -399,9 +601,97 @@ impl RemoteRefs {
     }
 }
 
+struct KeepCache {
+    pack: String,
+    /// The cache folder relative to the export, with `/` as its separator.
+    rel: String,
+}
+/// One folder in the export that a build keeps, and its same relative place in the kept caches.
+fn keep_caches(packs: &[manifest::Pack], base: &BTreeMap<String, Entry>) -> Vec<KeepCache> {
+    let tracked = |path: &str| {
+        if base.contains_key(path) {
+            return true;
+        }
+        let prefix = format!("{path}/");
+        base.range(prefix.clone()..)
+            .next()
+            .is_some_and(|(key, _)| key.starts_with(&prefix))
+    };
+    let mut caches = Vec::new();
+    for pack in packs {
+        for keep in &pack.copies.keep {
+            let mut package_dirs = BTreeSet::new();
+            package_dirs.insert(String::new());
+            for path in base.keys() {
+                let (parent, name) = path
+                    .rsplit_once('/')
+                    .map_or(("", path.as_str()), |(parent, name)| (parent, name));
+                if keep.next_to.iter().any(|next| next == name) {
+                    package_dirs.insert(parent.to_owned());
+                }
+            }
+            for dir in package_dirs {
+                let rel = if dir.is_empty() {
+                    keep.dir.clone()
+                } else {
+                    format!("{dir}/{}", keep.dir)
+                };
+                if tracked(&rel)
+                    || caches
+                        .iter()
+                        .any(|cache: &KeepCache| cache.pack == pack.id && cache.rel == rel)
+                {
+                    continue;
+                }
+                caches.push(KeepCache {
+                    pack: pack.id.clone(),
+                    rel,
+                });
+            }
+        }
+    }
+    caches
+}
+fn copy_env_for(work: &Path, path: &Path) -> Result<Vec<(String, OsString)>, PackError> {
+    let mut vars = Vec::new();
+    let dir = path
+        .to_str()
+        .ok_or_else(|| error("Set TMPDIR to a UTF-8 path, then retry base-proof."))?;
+    for pack in manifest::builtin()? {
+        if pack.copies.env.is_empty() {
+            continue;
+        }
+        let build_dir = work.join("build").join(&pack.id);
+        if pack
+            .copies
+            .env
+            .iter()
+            .any(|entry| entry.value.contains("{build}"))
+        {
+            ensure_private_dir(&work.join("build"))?;
+            ensure_private_dir(&build_dir)?;
+        }
+        let build = build_dir
+            .to_str()
+            .ok_or_else(|| error("Set TMPDIR to a UTF-8 path, then retry base-proof."))?;
+        for entry in &pack.copies.env {
+            let value = entry.value.replace("{build}", build).replace("{dir}", dir);
+            vars.push((entry.name.clone(), OsString::from(value)));
+        }
+    }
+    Ok(vars)
+}
+
 pub(crate) struct Tree {
-    temp: Temp,
+    view: Temp,
     path: PathBuf,
+    work: PathBuf,
+    #[allow(dead_code)]
+    lease: Option<kept_folder::Lease>,
+    copy_env: Vec<(String, OsString)>,
+    caches: Vec<KeepCache>,
+    /// True while the kept caches are in the export (restored and not stashed).
+    restored: std::sync::Mutex<bool>,
     base: BTreeMap<String, Entry>,
     head: BTreeMap<String, Entry>,
     checkout: PathBuf,
@@ -418,9 +708,23 @@ impl Tree {
         head: &str,
         tests: &[String],
     ) -> Result<Self, PackError> {
-        let temp = Temp::new()?;
-        let view = temp.0.join("objects.git");
-        let target = view
+        let view = Temp::new()?;
+        let (lease, work, path) = match kept_folder::acquire(top) {
+            Some(lease) => {
+                let work = lease.root.join("base");
+                ensure_private_dir(&work)?;
+                let path = work.join("tree");
+                (Some(lease), work, path)
+            }
+            None => {
+                let work = view.0.join("work");
+                let path = view.0.join("tree");
+                (None, work, path)
+            }
+        };
+        ensure_private_dir(&work)?;
+        let objects_git = view.0.join("objects.git");
+        let target = objects_git
             .to_str()
             .ok_or_else(|| error("Set TMPDIR to a UTF-8 path, then retry base-proof."))?;
         let format = git(top, &["rev-parse", "--show-object-format"])?;
@@ -452,12 +756,12 @@ impl Tree {
         }
         // Share objects only: no clone config, hooks, attributes, index or refs.
         std::fs::write(
-            view.join("objects/info/alternates"),
+            objects_git.join("objects/info/alternates"),
             format!("{common}/objects\n"),
         )
         .map_err(|e| error(e.to_string()))?;
-        let base = entries(&view, base_commit)?;
-        let head = entries(&view, head)?;
+        let base = entries(&objects_git, base_commit)?;
+        let head = entries(&objects_git, head)?;
         let ids: BTreeSet<_> = base
             .values()
             .chain(tests.iter().filter_map(|p| head.get(p)))
@@ -465,13 +769,20 @@ impl Tree {
             .map(|entry| entry.oid.as_bytes().to_vec())
             .collect();
         let objects = ids.iter().map(|id| (id.clone(), id.clone())).collect();
-        let blobs = crate::changes::blob_contents(&view, &objects, &ids)?;
+        let blobs = crate::changes::blob_contents(&objects_git, &objects, &ids)?;
         let remote_refs = RemoteRefs::read(top, format.trim())?;
+        let copy_env = copy_env_for(&work, &path)?;
+        let caches = keep_caches(manifest::builtin()?, &base);
         let tree = Self {
-            path: temp.0.join("tree"),
+            view,
+            path,
+            work,
+            lease,
+            copy_env,
+            caches,
+            restored: std::sync::Mutex::new(false),
             base,
             head,
-            temp,
             checkout: top.into(),
             blobs,
             commit: base_commit.into(),
@@ -479,11 +790,13 @@ impl Tree {
             remote_refs,
             stamps: std::sync::Mutex::new(BTreeMap::new()),
         };
+        tree.clear_export()?;
         tree.init_tree()?;
         for (path, entry) in &tree.base {
             tree.write(path, entry)?;
         }
         super::deps::copy(&tree.checkout, &tree.path, tree.base.keys())?;
+        tree.restore_caches();
         Ok(tree)
     }
     /// Whether the exported commit has `path`.
@@ -493,11 +806,39 @@ impl Tree {
     pub(crate) fn path(&self) -> PathBuf {
         self.path.clone()
     }
-    /// A new private folder next to the export, removed with it.
+    /// A new private folder in the ephemeral view folder, removed with it.
     pub(crate) fn folder(&self, name: &str) -> Result<PathBuf, PackError> {
-        let path = self.temp.0.join(name);
+        let path = self.view.0.join(name);
         private_dir(&path)?;
         Ok(path)
+    }
+    /// Removes the old export at the fixed path, without following links. A folder that a
+    /// command left without write permission is made removable first; one that still cannot
+    /// be removed is moved aside so the new export can take its place.
+    fn clear_export(&self) -> Result<(), PackError> {
+        match remove_path(&self.path) {
+            Ok(()) => return Ok(()),
+            Err(_) => {
+                make_removable(&self.path);
+                if remove_path(&self.path).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let aside = self.work.join(format!(
+            "tree-old-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::rename(&self.path, &aside)
+            .map_err(|e| error(format!("Cannot replace the base-proof export folder: {e}.")))?;
+        let _ = remove_path(&aside);
+        Ok(())
     }
     fn init_tree(&self) -> Result<(), PackError> {
         private_dir(&self.path)?;
@@ -517,7 +858,7 @@ impl Tree {
                 path,
             ],
         )?;
-        let objects = self.temp.0.join("objects.git/objects");
+        let objects = self.view.0.join("objects.git/objects");
         let objects = objects
             .to_str()
             .ok_or_else(|| error("Set TMPDIR to a UTF-8 path, then retry base-proof."))?;
@@ -542,22 +883,20 @@ impl Tree {
     pub(super) fn missing_dependencies(&self) -> Result<Option<(String, String)>, PackError> {
         super::deps::missing(&self.checkout, self.base.keys())
     }
-    /// Only cargo's build cache survives Run A; Run B gets a separate base export
-    /// with a fresh copy of the checkout's installed dependencies.
+    /// Rebuilds the export at the same path for Run B. Its build and cache folders live
+    /// outside the export, so they survive the rebuild.
     pub(super) fn fresh(&mut self) -> Result<(), PackError> {
-        let previous = self.path();
-        let target = self.cargo_target()?;
-        self.path = self.temp.0.join("tree-b");
+        self.stash_caches();
+        if let Ok(mut stamps) = self.stamps.lock() {
+            stamps.clear();
+        }
+        self.clear_export()?;
         self.init_tree()?;
         for (path, entry) in &self.base {
             self.write(path, entry)?;
         }
         super::deps::copy(&self.checkout, &self.path, self.base.keys())?;
-        let fresh_target = self.cargo_target()?;
-        if target.is_dir() && !fresh_target.exists() {
-            std::fs::rename(target, fresh_target).map_err(|e| error(e.to_string()))?;
-        }
-        let _ = std::fs::remove_dir_all(previous);
+        self.restore_caches();
         Ok(())
     }
     pub(super) fn validate_tests(&self, paths: &[String]) -> Result<(), PackError> {
@@ -656,10 +995,125 @@ impl Tree {
         }
         Ok(())
     }
-    pub(super) fn cargo_target(&self) -> Result<PathBuf, PackError> {
-        let path = self.path().join("target");
-        no_links(&self.path(), "target")?;
-        Ok(path)
+    /// The environment variables that each built-in pack gives its build folder.
+    pub(super) fn copy_env(&self) -> Vec<(String, OsString)> {
+        self.copy_env.clone()
+    }
+    fn export_cache(&self, cache: &KeepCache) -> PathBuf {
+        let rel: PathBuf = cache.rel.split('/').collect();
+        self.path.join(rel)
+    }
+    fn kept_cache(&self, cache: &KeepCache) -> PathBuf {
+        let rel: PathBuf = cache.rel.split('/').collect();
+        self.work.join("caches").join(&cache.pack).join(rel)
+    }
+    /// Makes the kept parent folders of a cache real folders, never links.
+    fn prepare_cache_parent(&self, cache: &KeepCache) -> Option<()> {
+        let mut path = self.work.join("caches");
+        ensure_private_dir(&path).ok()?;
+        path.push(&cache.pack);
+        ensure_private_dir(&path).ok()?;
+        let parts: Vec<_> = cache.rel.split('/').collect();
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            path.push(part);
+            ensure_private_dir(&path).ok()?;
+        }
+        Some(())
+    }
+    /// The cache folder's parent has no link in the export, so removing or adding the folder
+    /// itself cannot reach out of the export.
+    fn cache_parent_has_no_links(&self, cache: &KeepCache) -> bool {
+        match cache.rel.rsplit_once('/') {
+            Some((parent, _)) => no_links(&self.path, parent).is_ok(),
+            None => true,
+        }
+    }
+    fn restored(&self) -> bool {
+        self.restored
+            .lock()
+            .map(|restored| *restored)
+            .unwrap_or(false)
+    }
+    fn set_restored(&self, value: bool) {
+        if let Ok(mut restored) = self.restored.lock() {
+            *restored = value;
+        }
+    }
+    /// Moves the kept caches into the export, replacing any copy that came from the checkout.
+    /// With no kept cache, the export starts with no cache folder. Does nothing when the
+    /// caches are already in the export.
+    pub(super) fn restore_caches(&self) {
+        if self.restored() {
+            return;
+        }
+        for cache in &self.caches {
+            if !self.cache_parent_has_no_links(cache) {
+                continue;
+            }
+            let export = self.export_cache(cache);
+            if remove_path(&export).is_err() {
+                make_removable(&export);
+                if remove_path(&export).is_err() {
+                    continue;
+                }
+            }
+            let kept = self.kept_cache(cache);
+            let Ok(meta) = std::fs::symlink_metadata(&kept) else {
+                continue;
+            };
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                let _ = remove_path(&kept);
+                continue;
+            }
+            if self.prepare_cache_parent(cache).is_none() {
+                continue;
+            }
+            let Some(parent) = export.parent() else {
+                continue;
+            };
+            if std::fs::create_dir_all(parent).is_err() {
+                continue;
+            }
+            if std::fs::rename(&kept, &export).is_err() {
+                let _ = remove_path(&kept);
+            }
+        }
+        self.set_restored(true);
+    }
+    /// Moves the caches out of the export into the kept cache folders. A link is never moved
+    /// into a kept folder; it stays in the export until the export is removed. Does nothing
+    /// when the caches are not in the export.
+    pub(super) fn stash_caches(&self) {
+        if !self.restored() {
+            return;
+        }
+        for cache in &self.caches {
+            if !self.cache_parent_has_no_links(cache) {
+                continue;
+            }
+            let export = self.export_cache(cache);
+            let Ok(meta) = std::fs::symlink_metadata(&export) else {
+                continue;
+            };
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                let _ = remove_path(&export);
+                continue;
+            }
+            if self.prepare_cache_parent(cache).is_none() {
+                continue;
+            }
+            let kept = self.kept_cache(cache);
+            if remove_path(&kept).is_err() {
+                make_removable(&kept);
+                if remove_path(&kept).is_err() {
+                    continue;
+                }
+            }
+            if std::fs::rename(&export, &kept).is_err() {
+                let _ = remove_path(&export);
+            }
+        }
+        self.set_restored(false);
     }
     fn write(&self, path: &str, entry: &Entry) -> Result<(), PackError> {
         no_links(&self.path(), path)?;
@@ -732,5 +1186,10 @@ impl Tree {
             }
         }
         Ok(())
+    }
+}
+impl Drop for Tree {
+    fn drop(&mut self) {
+        self.stash_caches();
     }
 }

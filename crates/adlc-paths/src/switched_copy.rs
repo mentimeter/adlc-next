@@ -13,6 +13,10 @@ use std::path::{Component, Path, PathBuf};
 /// The start of the name of a switched folder.
 pub const PREFIX: &str = "adlc-next-switched-";
 
+/// The start of the name of a kept build folder, which holds the switched folder of the
+/// checkout in its `switched` folder.
+pub const KEPT_PREFIX: &str = "adlc-next-kept-";
+
 /// The file in a switched folder that names its checkout, as JSON with `top`.
 pub const OWNER_FILE: &str = "owner.json";
 
@@ -27,7 +31,10 @@ pub fn denied(root: &str, real: &Path) -> bool {
         folder
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.to_ascii_lowercase().starts_with(PREFIX))
+            .is_some_and(|name| {
+                let name = name.to_ascii_lowercase();
+                name.starts_with(PREFIX) || name.starts_with(KEPT_PREFIX)
+            })
             && std::fs::read(folder.join(OWNER_FILE))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())

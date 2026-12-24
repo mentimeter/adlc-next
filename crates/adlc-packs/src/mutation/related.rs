@@ -1707,6 +1707,7 @@ pub(crate) fn prepare_plans(
         switch,
         kept: BTreeMap::new(),
         no_switch: None,
+        no_switch_files: BTreeSet::new(),
     };
     Ok((prepared, why))
 }
@@ -1724,4 +1725,6 @@ pub(crate) struct Prepared {
     pub kept: BTreeMap<String, super::kept_switch::KeptFull>,
     /// Why a file of the change has no switch form, when the core tried one for it.
     pub no_switch: Option<String>,
+    /// The files whose kept selection had no full command for a switch.
+    pub no_switch_files: BTreeSet<String>,
 }

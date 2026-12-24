@@ -12,31 +12,29 @@ const FILE: &str = "syntax-covered.json";
 /// The schema of that file. A file with another schema is never read.
 const SCHEMA: &str = "adlc.syntax-covered/1";
 
-/// The shipped command of the static check of `pack` that covers its `syntaxCheck`.
-pub(crate) fn covering(pack: &Pack) -> Option<&str> {
-    pack.syntax_check.as_ref()?;
-    pack.static_checks
-        .iter()
-        .find(|check| check.covers_syntax_check)
-        .map(|check| check.command.as_str())
-}
-
 /// Forgets the packs of the last static checks. Every static-checks check starts here.
 pub(crate) fn clear(run_dir: &Path) {
     let _ = fs::remove_file(run_dir.join(FILE));
 }
 
-/// Keeps the packs whose covering command passed on the tree of `snapshot`. A failed write
+/// Keeps each pack whose covering command passed on the tree of `snapshot`. `packs` gives
+/// the pack and the command that actually ran and covered its `syntaxCheck`. A failed write
 /// keeps nothing, so mutation runs each baseline syntax check.
-pub(crate) fn save(top: &Path, run_dir: &Path, base: &str, snapshot: &Value, packs: &[&Pack]) {
+pub(crate) fn save(
+    top: &Path,
+    run_dir: &Path,
+    base: &str,
+    snapshot: &Value,
+    packs: &[(&Pack, String)],
+) {
     let covered = packs
         .iter()
-        .filter_map(|pack| {
+        .filter_map(|(pack, command)| {
             Some((
                 pack.id.clone(),
                 json!({
                     "syntaxCheck": pack.syntax_check.as_deref()?,
-                    "coveredBy": covering(pack)?,
+                    "coveredBy": command,
                 }),
             ))
         })
@@ -86,5 +84,11 @@ pub(crate) fn covers(
             .syntax_check
             .as_deref()
             .is_some_and(|syntax| entry["syntaxCheck"] == syntax)
-        && covering(pack).is_some_and(|command| entry["coveredBy"] == command)
+        && pack
+            .static_checks
+            .iter()
+            .any(|check| check.covers_syntax_check)
+        && entry["coveredBy"]
+            .as_str()
+            .is_some_and(|command| !command.trim().is_empty())
 }

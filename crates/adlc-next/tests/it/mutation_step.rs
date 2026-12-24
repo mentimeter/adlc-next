@@ -505,12 +505,14 @@ fn mutation_reports_status_totals_and_carries_only_kills() {
     assert_eq!(totals["skipped"]["test file"], 2);
     assert!(totals["ms"].as_u64().unwrap() >= 100_000);
     assert_eq!(totals["ms"], after["ms"]);
+    assert_eq!(totals["classicReasons"], after["classicReasons"]);
     for mutant in mutants {
         assert_eq!(mutant["outcome"], "killed");
         if let Some(old) = killed.iter().find(|m| m["id"] == mutant["id"]) {
             assert_eq!(mutant["carried"], true);
             assert_eq!(mutant["ms"], old["ms"]);
             assert_eq!(mutant["command"], old["command"]);
+            assert_eq!(mutant.get("classicReason"), old.get("classicReason"));
         } else {
             assert_ne!(mutant["carried"], true);
             assert_eq!(mutant["command"], "cargo test --offline");

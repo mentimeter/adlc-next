@@ -50,6 +50,40 @@
     "ignoreLists": { "$ref": "#/$defs/globs" },
     "ignorePatternConfigs": { "$ref": "#/$defs/globs" },
     "localCaches": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "copies": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "env": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "value"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+              "value": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "keep": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["dir", "nextTo"],
+            "properties": {
+              "dir": { "type": "string", "minLength": 1 },
+              "nextTo": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
     "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "compiled": { "type": "boolean" },
     "mutation": {
@@ -368,6 +402,20 @@
           "kind": { "enum": ["format"] },
           "besideTests": { "const": true },
           "coversSyntaxCheck": { "const": true },
+          "covers": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "compilesLike": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
           "configuredBy": {
             "type": "array",
             "minItems": 1,

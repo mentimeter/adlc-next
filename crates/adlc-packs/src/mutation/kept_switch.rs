@@ -257,6 +257,7 @@ pub(crate) fn add(
             }
             Err(reason) => {
                 prepared.no_switch.get_or_insert(reason);
+                prepared.no_switch_files.insert(file.clone());
             }
         }
     }

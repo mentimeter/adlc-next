@@ -139,7 +139,8 @@ An explicit `staticChecks` entry takes precedence over package scripts. Otherwis
 first eligible root `package.json` script: `typecheck:affected`, then `typecheck`. A script is eligible when its text
 and the package manager settings match the run's base commit.
 
-If neither script is eligible, the pack uses its shipped type-check command. [The contract](contract.md#package-scripts)
+If neither script is eligible, the pack uses its shipped type-check command. A `staticChecks` override changes only the
+command: the check keeps its key, format kind, `covers` relations and `coversSyntaxCheck`. [The contract](contract.md#package-scripts)
 has the exact rules.
 
 A `staticChecks` key for a pack check that moved to a repository check is refused. The error names the move and the
@@ -158,9 +159,22 @@ the pack checks:
 - `name` uses ASCII letters, digits, `-` and `_`. The check's key is `repository/<name>`.
 - `paths` is optional. Then the check runs only when a changed file matches one of the globs. Without `paths`, it
   runs for every change.
+- `covers` is optional. It is a nonempty list of check keys that this check also covers, such as `["rust/check"]`.
+  A covered check is skipped when the covering check runs in the same step, checks every file it would check and, at
+  `test-first`, judges at least as strictly. Keys name a built-in pack check or a `repository/<name>` check. No check
+  can cover itself, repeat a key, cover a lint check or make a cover cycle. A format check can cover only a format
+  check. See [checks that cover other checks](contract.md#checks-that-cover-other-checks).
 - `{files}` in the command expands to the matching changed files.
+- Each entry accepts only `name`, `command`, `paths`, `kind` and `covers`. The core refuses an unknown field.
 - A run reads the list from the base branch. An open run picks up a change to the list at its next check
   ([the run's config](contract.md#the-runs-config)).
+- `adlc-next doctor` prints one `covers:` line for each covers relation among the checks that run. It prints a
+  `covers: warning:` line when a pack check with `compilesLike` and a whole-project repository check compile the same
+  code and neither covers the other. For Rust, add `"covers": ["rust/check"]` to a whole-project Clippy check. A
+  check narrowed to a package or path gets no warning. Doctor also prints one
+  `kept-builds:` line for each kept build folder in the system temporary folder, with the `switched` and `base`
+  sizes. A `kept-builds:` line that ends with `; checkout gone, removed at next mutation call` names a folder that
+  the next mutation call removes.
 
 `kind` is optional. It tells the core that the check runs the repository's formatter or linter, whatever the tool is:
 
@@ -176,11 +190,12 @@ Python tools:
 ```json
 { "repositoryChecks": [
     { "name": "format", "kind": "format", "command": "rustfmt --check --edition 2024 {files}", "paths": ["**/*.rs"] },
-    { "name": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings", "paths": ["**/*.rs", "**/Cargo.toml", "Cargo.lock"] } ] }
+    { "name": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings", "covers": ["rust/check"], "paths": ["**/*.rs", "**/Cargo.toml", "Cargo.lock"] } ] }
 ```
 
 Clippy has no `kind`: it compiles the code, so at `test-first` it would refuse a new test that calls code that does not
-exist yet. Without `kind`, it runs only at `static-checks`.
+exist yet. Without `kind`, it runs only at `static-checks`. `covers` tells the core that this check replaces the pack's
+`rust/check`, so the two do not both compile the code.
 
 ```json
 { "repositoryChecks": [

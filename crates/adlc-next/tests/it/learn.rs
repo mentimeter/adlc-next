@@ -431,6 +431,25 @@ fn stats_vectors_pass() {
                 .collect();
             assert_eq!(json!(rows), v["expect"]["rows"], "{}", case.at());
         }
+        // The classic-path counts are checked where the vector states them.
+        if let Some(want) = v["expect"].get("classicPath") {
+            let telemetry: Vec<Vec<Value>> = v["telemetry"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|lines| {
+                    let text: String = lines
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|line| format!("{}\n", line.as_str().unwrap()))
+                        .collect();
+                    adlc_core::stats::log_entries(&text)
+                })
+                .collect();
+            let got = adlc_core::stats::classic_path(&telemetry);
+            assert_eq!(&got, want, "{}", case.at());
+        }
         // The review raises are checked where the vector states them.
         if let Some(want) = v["expect"].get("reviewRaises") {
             let logs: Vec<Vec<Value>> = v["logs"]
@@ -493,7 +512,8 @@ fn stats_vectors_pass() {
                     json!({"step": row.step, "runs": row.runs, "visits": row.visits,
                         "wallP50Ms": row.wall_p50_ms, "wallP90Ms": row.wall_p90_ms,
                         "wallUnknown": row.wall_unknown, "coreMs": row.core_ms,
-                        "coreComplete": row.core_complete, "refused": row.refused,
+                        "coreComplete": row.core_complete, "buildMs": row.build_ms,
+                        "testMs": row.test_ms, "refused": row.refused,
                         "causes": row.causes, "causesUnknown": row.causes_unknown})
                 })
                 .collect();
@@ -504,6 +524,18 @@ fn stats_vectors_pass() {
                 "startCoreMs": run_time.start_core_ms,
                 "startCoreComplete": run_time.start_core_complete});
             assert_eq!(run_time, v["expect"]["runTime"], "{}", case.at());
+            if let Some(want) = v["expect"].get("repeats") {
+                let named: Vec<(String, Vec<Value>)> = logs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entries)| (format!("runs/r{}", index + 1), entries.clone()))
+                    .collect();
+                let repeats: Vec<Value> = adlc_core::stats::repeats(&named)
+                    .iter()
+                    .map(adlc_core::stats::Repeat::to_json)
+                    .collect();
+                assert_eq!(json!(repeats), *want, "{}", case.at());
+            }
         }
     }
 }
@@ -617,6 +649,16 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     .map(|entry| format!("{entry}\n"))
     .collect();
     std::fs::write(base.join("runs/T-1/log.jsonl"), log).unwrap();
+    std::fs::create_dir_all(base.join("runs/T-1/mutation")).unwrap();
+    std::fs::write(
+        base.join("runs/T-1/mutation/telemetry.jsonl"),
+        concat!(
+            r#"{"schema":"adlc.mutation-telemetry/1","outcomes":{"killed":4,"survived":1,"pending":2},"classicReasons":{"no-switch-form":2,"verdict-undecided":1}}"#, "\n",
+            "not json\n",
+            r#"{"outcomes":{"killed":1,"pending":0},"classicReasons":{"build-not-used":1}}"#, "\n",
+        ),
+    )
+    .unwrap();
     let before = tree(&dir.join(".git"));
 
     let (code, out, err) = stats(dir, &[]);
@@ -642,13 +684,18 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     let table: Vec<_> = out.lines().map(words).collect();
     for row in [
         &[
-            "step", "runs", "visits", "wall_p50", "wall_p90", "core", "refused", "top", "causes",
+            "step", "runs", "visits", "wall_p50", "wall_p90", "core", "build", "test", "refused",
+            "top", "causes",
         ][..],
-        &["build", "1", "2", "10s", "10s", "2s", "0"],
-        &["review", "1", "1", "2s", "2s", "1s", "0"],
+        &["build", "1", "2", "10s", "10s", "2s", "0ms", "0ms", "0"],
+        &["review", "1", "1", "2s", "2s", "1s", "0ms", "0ms", "0"],
     ] {
         assert!(table.iter().any(|line| line == row), "{row:?}: {out}");
     }
+    assert!(
+        table.iter().any(|line| line == &["repeats:", "none"]),
+        "{out}"
+    );
     assert!(
         out.contains(
             "runs: 1 of 1 finished, 0 stopped, 0 open, run time median 12s, p90 12s, start core 1s"
@@ -657,6 +704,12 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     );
     assert!(
         out.contains("review raises: 1 of 1 light runs (100%)\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "classic path: 4 of 6 mutants used the classic path (build-not-used: 1, no-switch-form: 2, verdict-undecided: 1)\n"
+        ),
         "{out}"
     );
     assert!(!out.contains("proposal:"), "{out}");
@@ -674,8 +727,14 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     assert_eq!(
         reply["steps"][0],
         json!({"step":"build","runs":1,"visits":2,"wallP50Ms":10000,"wallP90Ms":10000,
-            "wallUnknown":0,"coreMs":2000,"coreComplete":true,"refused":0,"causes":{},
-            "causesUnknown":0})
+            "wallUnknown":0,"coreMs":2000,"coreComplete":true,"buildMs":0,"testMs":0,
+            "refused":0,"causes":{},"causesUnknown":0})
+    );
+    assert_eq!(reply["repeats"], json!([]));
+    assert_eq!(
+        reply["classicPath"],
+        json!({"mutants": 6, "classic": 4,
+            "reasons": {"build-not-used": 1, "no-switch-form": 2, "verdict-undecided": 1}})
     );
     assert_eq!(
         reply["runTime"],

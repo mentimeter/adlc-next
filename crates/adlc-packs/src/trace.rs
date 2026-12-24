@@ -1,7 +1,10 @@
 //! Request-local command metadata. Command text is never recorded.
 use crate::command::{Exit, Limits};
 use serde_json::{Value, json};
-use std::{cell::RefCell, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    time::Duration,
+};
 
 pub const COMMAND_LIMIT: usize = 1000;
 
@@ -45,6 +48,11 @@ pub struct Trace {
     /// The test commands of this request that did not pass. Only the owner's handover text
     /// reads them; the run log never records command text.
     pub failed: Vec<FailedRun>,
+    /// The tree label of this request's commands, when the run inputs can be read.
+    pub tree: Option<String>,
+    /// For each recorded command: true when it ran off the builder tree ([`without_tree`])
+    /// and so carries no tree label.
+    pub untreed: Vec<bool>,
 }
 
 /// A test command of this request that did not pass: its text, its log and how long it ran.
@@ -61,6 +69,8 @@ const FAILED_LIMIT: usize = 16;
 
 thread_local! {
     static ACTIVE: RefCell<Option<Trace>> = const { RefCell::new(None) };
+    static RERUN: Cell<u32> = const { Cell::new(0) };
+    static WITHOUT_TREE: Cell<u32> = const { Cell::new(0) };
 }
 
 pub fn recording<T>(f: impl FnOnce() -> T) -> (T, Trace) {
@@ -105,15 +115,85 @@ pub(crate) fn absorb_commands(other: Trace) {
     ACTIVE.with(|active| {
         let mut active = active.borrow_mut();
         let Some(trace) = active.as_mut() else { return };
-        for command in other.commands {
+        let tree = trace.tree.clone();
+        let mut untreed = other.untreed.into_iter();
+        for mut command in other.commands {
+            let untreed = untreed.next().unwrap_or(false);
+            if !untreed
+                && let Some(tree) = &tree
+                && command.get("tree").is_none()
+            {
+                command["tree"] = json!(tree);
+            }
             if trace.commands.len() == COMMAND_LIMIT {
                 trace.commands_dropped += 1;
             } else {
                 trace.commands.push(command);
+                trace.untreed.push(untreed);
             }
         }
         trace.commands_dropped += other.commands_dropped;
     });
+}
+
+/// Sets the tree label that this request's command entries carry.
+pub fn tree(label: impl Into<String>) {
+    ACTIVE.with(|active| {
+        if let Some(trace) = active.borrow_mut().as_mut() {
+            trace.tree = Some(label.into());
+        }
+    });
+}
+
+/// The tree label of this request, when one is set and `without_tree` is not active.
+pub(crate) fn current_tree() -> Option<String> {
+    if WITHOUT_TREE.with(Cell::get) > 0 {
+        return None;
+    }
+    ACTIVE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .and_then(|trace| trace.tree.clone())
+    })
+}
+
+/// Runs `f` with the commands it runs marked as running off the builder's tree: their
+/// command entries carry no `tree` field, also when another thread absorbs them.
+pub(crate) fn without_tree<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WITHOUT_TREE.with(|count| count.set(self.0));
+        }
+    }
+    let _restore = Restore(WITHOUT_TREE.with(|count| {
+        let old = count.get();
+        count.set(old.saturating_add(1));
+        old
+    }));
+    f()
+}
+
+/// Runs `f` with the commands it runs marked as contract-required reruns.
+pub fn command_rerun<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RERUN.with(|count| count.set(self.0));
+        }
+    }
+    let _restore = Restore(RERUN.with(|count| {
+        let old = count.get();
+        count.set(old.saturating_add(1));
+        old
+    }));
+    f()
+}
+
+/// True while the current thread runs a contract-required rerun command.
+pub(crate) fn is_rerun() -> bool {
+    RERUN.with(|count| count.get() > 0)
 }
 
 pub fn cause(cause: &'static str) {
@@ -191,17 +271,24 @@ pub(crate) fn failed_run(command: &str, limits: &Limits, took: Duration, exit: E
 }
 
 pub(crate) fn command(limits: &Limits, took: Duration, exit: Option<Exit>) {
-    record_command(limits, None, took, exit);
+    record_command(limits, None, took, exit, None);
 }
 
 /// Records a command that ran, with the key of its text (see
 /// [`crate::command::running::key`]). The trace never holds the text itself.
-pub(crate) fn command_ran(limits: &Limits, text: &str, took: Duration, exit: Exit) {
+pub(crate) fn command_ran(
+    limits: &Limits,
+    text: &str,
+    took: Duration,
+    exit: Exit,
+    build: Option<Duration>,
+) {
     record_command(
         limits,
         Some(crate::command::running::key(text)),
         took,
         Some(exit),
+        build,
     );
 }
 
@@ -222,7 +309,13 @@ pub fn command_keys() -> Vec<String> {
     })
 }
 
-fn record_command(limits: &Limits, key: Option<String>, took: Duration, exit: Option<Exit>) {
+fn record_command(
+    limits: &Limits,
+    key: Option<String>,
+    took: Duration,
+    exit: Option<Exit>,
+    build: Option<Duration>,
+) {
     ACTIVE.with(|active| {
         let mut active = active.borrow_mut();
         let Some(trace) = active.as_mut() else { return };
@@ -236,13 +329,83 @@ fn record_command(limits: &Limits, key: Option<String>, took: Duration, exit: Op
             Some(Exit::TimedOut) => json!("timeout"),
             None => json!("not-run"),
         };
+        let ms = took.as_millis().min(u64::MAX as u128) as u64;
         let mut command = json!({
             "id": limits.id, "kind": limits.kind.as_str(),
-            "ms": took.as_millis().min(u64::MAX as u128) as u64, "exit": exit
+            "ms": ms, "exit": exit
         });
         if let Some(key) = key {
             command["key"] = json!(key);
         }
+        if matches!(limits.kind, Kind::Test | Kind::Baseline)
+            && let Some(build) = build
+        {
+            let build_ms = build.as_millis().min(u64::MAX as u128) as u64;
+            command["buildMs"] = json!(build_ms);
+            command["testMs"] = json!(ms.saturating_sub(build_ms));
+        }
+        if is_rerun() {
+            command["rerun"] = json!(true);
+        }
+        let untreed = WITHOUT_TREE.with(Cell::get) > 0;
+        if !untreed && let Some(tree) = &trace.tree {
+            command["tree"] = json!(tree);
+        }
         trace.commands.push(command);
+        trace.untreed.push(untreed);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_tree_drops_the_tree_label_also_when_absorbed() {
+        let (_, trace) = recording(|| {
+            tree("tree-a");
+            without_tree(|| {
+                record_command(
+                    &Limits::default(),
+                    Some("k".into()),
+                    Duration::ZERO,
+                    Some(Exit::Code(0)),
+                    None,
+                );
+            });
+            record_command(
+                &Limits::default(),
+                Some("k".into()),
+                Duration::ZERO,
+                Some(Exit::Code(0)),
+                None,
+            );
+        });
+        assert!(trace.commands[0].get("tree").is_none(), "{trace:?}");
+        assert_eq!(trace.commands[1]["tree"], "tree-a", "{trace:?}");
+        let ((), other) = recording(|| {
+            without_tree(|| {
+                record_command(
+                    &Limits::default(),
+                    Some("k".into()),
+                    Duration::ZERO,
+                    Some(Exit::Code(0)),
+                    None,
+                );
+            });
+            record_command(
+                &Limits::default(),
+                Some("k".into()),
+                Duration::ZERO,
+                Some(Exit::Code(0)),
+                None,
+            );
+        });
+        let ((), parent) = recording(|| {
+            tree("tree-a");
+            absorb_commands(other);
+        });
+        assert!(parent.commands[0].get("tree").is_none(), "{parent:?}");
+        assert_eq!(parent.commands[1]["tree"], "tree-a", "{parent:?}");
+    }
 }

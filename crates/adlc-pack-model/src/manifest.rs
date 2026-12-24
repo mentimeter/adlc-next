@@ -67,6 +67,11 @@ pub struct StaticCheck {
     /// The pack's `setAsideBy` markers, on a command check only. When one of them is at the
     /// run base, the shipped command does not run (contract §11.1, "Packs that step aside").
     pub set_aside_by: Vec<ConfigMarker>,
+    /// Check keys that this check also covers, such as `rust/check` on a clippy check.
+    pub covers: Vec<String>,
+    /// The leading command words that mean this check compiles the same project code, such
+    /// as `[["cargo", "check"], ["cargo", "clippy"]]`.
+    pub compiles_like: Vec<Vec<String>>,
 }
 /// A file at the repository root, and optionally a table and a key in it, that shows that the
 /// repository configures a tool.
@@ -403,6 +408,24 @@ pub struct TestModules {
     /// The attribute key that names a module's file instead, such as `path`.
     pub module_path_attribute: Option<String>,
 }
+/// Folders and environment variables that the core copies to a worker's build folder.
+#[derive(Debug, Clone, Default)]
+pub struct Copies {
+    pub env: Vec<CopyEnv>,
+    pub keep: Vec<CopyKeep>,
+}
+/// One environment variable that a copied build sets.
+#[derive(Debug, Clone)]
+pub struct CopyEnv {
+    pub name: String,
+    pub value: String,
+}
+/// One folder that each build keeps next to a package manifest.
+#[derive(Debug, Clone)]
+pub struct CopyKeep {
+    pub dir: String,
+    pub next_to: Vec<String>,
+}
 #[derive(Debug, Clone)]
 pub struct Pack {
     pub id: String,
@@ -426,6 +449,8 @@ pub struct Pack {
     /// Root files that show that another toolchain runs the pack's files. When one is at the
     /// run base, the pack's tools step aside (contract §11.1, "Packs that step aside").
     pub set_aside_by: Vec<ConfigMarker>,
+    /// The environment and folders that the core copies to a worker's build folder.
+    pub copies: Copies,
 }
 /// The packs with the repository's own test file globs of `test.files` (contract §6,
 /// "Repository test files"). Each glob joins the `testFiles` of each pack that owns a file
@@ -510,7 +535,13 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         return Err(error(
             violations
                 .iter()
-                .map(|v| format!("{}: {}", v.pointer, v.message))
+                .map(|v| {
+                    format!(
+                        "{}: {}",
+                        static_check_pointer(&value, &v.pointer),
+                        v.message
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n"),
         ));
@@ -1243,6 +1274,86 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 ))
             })?,
         };
+        let covers = match check.get("covers") {
+            None => Vec::new(),
+            Some(covers) => {
+                let entries = covers
+                    .as_array()
+                    .filter(|entries| !entries.is_empty())
+                    .ok_or_else(|| {
+                        error(format!(
+                            "/staticChecks/{id}/covers: list at least one check key such as `{source}/check`. Remove covers or add one."
+                        ))
+                    })?;
+                let mut found: Vec<String> = Vec::new();
+                for entry in entries {
+                    let key = entry.as_str().ok_or_else(|| {
+                        error(format!(
+                            "/staticChecks/{id}/covers: entry `{entry}` must be a check key `{source}/<id>`. Use strings such as `{source}/check`."
+                        ))
+                    })?;
+                    let valid = key.split_once('/').is_some_and(|(pack, target)| {
+                        pack == source && safe_id(pack) && safe_id(target)
+                    });
+                    if !valid {
+                        return Err(error(format!(
+                            "/staticChecks/{id}/covers: entry `{key}` must be a check key of this pack as `{source}/<id>`, with letters, numbers or hyphens in each name. Change it to a check of `{source}`."
+                        )));
+                    }
+                    if key == format!("{source}/{id}") {
+                        return Err(error(format!(
+                            "/staticChecks/{id}/covers: `{key}` names the check itself. Name another check of `{source}`."
+                        )));
+                    }
+                    if found.iter().any(|entry| entry == key) {
+                        return Err(error(format!(
+                            "/staticChecks/{id}/covers repeats `{key}`. List each covered check once."
+                        )));
+                    }
+                    found.push(key.to_owned());
+                }
+                found
+            }
+        };
+        let compiles_like = match check.get("compilesLike") {
+            None => Vec::new(),
+            Some(entries) => {
+                let entries = entries
+                    .as_array()
+                    .filter(|entries| !entries.is_empty())
+                    .ok_or_else(|| {
+                        error(format!(
+                            "/staticChecks/{id}/compilesLike: list at least one nonempty list of command words, such as [\"cargo\", \"check\"]. Remove compilesLike or add one."
+                        ))
+                    })?;
+                entries
+                    .iter()
+                    .map(|entry| {
+                        let words = entry.as_array().filter(|words| !words.is_empty()).ok_or_else(|| {
+                            error(format!(
+                                "/staticChecks/{id}/compilesLike: entry `{entry}` must be a nonempty list of command words, such as [\"cargo\", \"check\"]."
+                            ))
+                        })?;
+                        words
+                            .iter()
+                            .map(|word| {
+                                let text = word.as_str().ok_or_else(|| {
+                                    error(format!(
+                                        "/staticChecks/{id}/compilesLike: word `{word}` must be a plain command word with letters, digits, `-`, `_`, `.` or `/` and no whitespace."
+                                    ))
+                                })?;
+                                if !plain_compiles_word(text) {
+                                    return Err(error(format!(
+                                        "/staticChecks/{id}/compilesLike: word `{text}` must use only letters, digits, `-`, `_`, `.` or `/`, with no whitespace."
+                                    )));
+                                }
+                                Ok(text.to_owned())
+                            })
+                            .collect::<Result<Vec<_>, PackError>>()
+                    })
+                    .collect::<Result<Vec<_>, PackError>>()?
+            }
+        };
         checks.push(StaticCheck {
             id: id.into(),
             command: command
@@ -1260,12 +1371,72 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             nearest,
             configured_by,
             set_aside_by: Vec::new(),
+            covers,
+            compiles_like,
         });
     }
     if !safe_id(source) {
         return Err(error(
             "/id must be a simple name, with letters, numbers or hyphens.".into(),
         ));
+    }
+    let prefix = format!("{source}/");
+    for check in &checks {
+        for key in &check.covers {
+            let target_id = key.strip_prefix(&prefix).expect("covers key was validated");
+            let target = checks.iter().find(|target| target.id == target_id).ok_or_else(|| {
+                error(format!(
+                    "/staticChecks/{}/covers: `{key}` names no check of this pack. Name a check id from staticChecks, such as `{prefix}check`.",
+                    check.id
+                ))
+            })?;
+            if target.lint.is_some() {
+                return Err(error(format!(
+                    "/staticChecks/{}/covers: `{key}` is a lint check, which the core runs itself and cannot be covered. Remove `{key}` from covers or cover a command check.",
+                    check.id
+                )));
+            }
+            if check.format != target.format {
+                let kind = if check.format { "format" } else { "non-format" };
+                let target_kind = if target.format {
+                    "format"
+                } else {
+                    "non-format"
+                };
+                return Err(error(format!(
+                    "/staticChecks/{}/covers: {kind} check `{}` can cover only a {kind} check, but `{key}` is {target_kind}. Remove `{key}` or cover a {kind} check.",
+                    check.id, check.id
+                )));
+            }
+        }
+    }
+    let graph: Vec<Vec<usize>> = checks
+        .iter()
+        .map(|check| {
+            check
+                .covers
+                .iter()
+                .filter_map(|key| {
+                    let target = key.strip_prefix(&prefix)?;
+                    checks.iter().position(|check| check.id == target)
+                })
+                .collect()
+        })
+        .collect();
+    if let Some((from, cycle)) = find_cover_cycle(&graph) {
+        let bad = format!(
+            "{prefix}{}",
+            checks[*cycle.last().expect("a cycle has a node")].id
+        );
+        let chain = cycle
+            .iter()
+            .map(|&index| format!("{prefix}{}", checks[index].id))
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        return Err(error(format!(
+            "/staticChecks/{}/covers: `{bad}` makes a cover cycle (`{chain}`). Remove one of the covers.",
+            checks[from].id
+        )));
     }
     let mut grammars = Vec::new();
     if let Some(entries) = value["grammars"].as_array() {
@@ -1376,6 +1547,73 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             return Err(error(
                 "/setup/dependencies needs /setup/packageFile, the file that marks the package folder.".into(),
             ));
+        }
+    }
+    let mut copies = Copies::default();
+    if let Some(copies_value) = value.get("copies") {
+        if let Some(env) = copies_value.get("env") {
+            let entries = env.as_array().ok_or_else(|| {
+                error("/copies/env must be a list of {name, value} entries.".into())
+            })?;
+            for (index, entry) in entries.iter().enumerate() {
+                let name = entry["name"].as_str().unwrap_or("");
+                let value = entry["value"].as_str().unwrap_or("");
+                let plain_name = name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !plain_name {
+                    return Err(error(format!(
+                        "/copies/env/{index}/name: `{name}` must start with an ASCII letter or `_` and use only letters, digits and `_`."
+                    )));
+                }
+                if value.is_empty() || value.contains(['\0', '\r', '\n']) {
+                    return Err(error(format!(
+                        "/copies/env/{index}/value: the value of `{name}` must be a nonempty string on one line without NUL."
+                    )));
+                }
+                copies.env.push(CopyEnv {
+                    name: name.to_owned(),
+                    value: value.to_owned(),
+                });
+            }
+        }
+        if let Some(keep) = copies_value.get("keep") {
+            let entries = keep.as_array().ok_or_else(|| {
+                error("/copies/keep must be a list of {dir, nextTo} entries.".into())
+            })?;
+            for (index, entry) in entries.iter().enumerate() {
+                let dir = entry["dir"].as_str().unwrap_or("");
+                if !plain_output(dir) {
+                    return Err(error(format!(
+                        "/copies/keep/{index}/dir: `{dir}` must be a plain relative path with `/` and no empty, `.` or `..` part."
+                    )));
+                }
+                let next_to = entry
+                    .get("nextTo")
+                    .and_then(Value::as_array)
+                    .filter(|names| !names.is_empty())
+                    .ok_or_else(|| {
+                        error(format!(
+                            "/copies/keep/{index}/nextTo: list at least one plain file name such as package.json."
+                        ))
+                    })?;
+                let mut next_to_found = Vec::new();
+                for name in next_to {
+                    let name = name.as_str().unwrap_or("");
+                    if !plain_next_to(name) {
+                        return Err(error(format!(
+                            "/copies/keep/{index}/nextTo: `{name}` must be a plain file name without `/`, such as package.json."
+                        )));
+                    }
+                    next_to_found.push(name.to_owned());
+                }
+                copies.keep.push(CopyKeep {
+                    dir: dir.to_owned(),
+                    next_to: next_to_found,
+                });
+            }
         }
     }
     Ok(Pack {
@@ -1564,7 +1802,87 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         check_outputs,
         version_checks,
         set_aside_by,
+        copies,
     })
+}
+
+fn static_check_pointer(value: &Value, pointer: &str) -> String {
+    let Some(rest) = pointer.strip_prefix("/staticChecks/") else {
+        return pointer.to_owned();
+    };
+    let (index, tail) = match rest.find('/') {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, ""),
+    };
+    let named = tail == "/covers"
+        || tail.starts_with("/covers/")
+        || tail == "/compilesLike"
+        || tail.starts_with("/compilesLike/");
+    if !named {
+        return pointer.to_owned();
+    }
+    let Some(id) = index
+        .parse::<usize>()
+        .ok()
+        .and_then(|index| value["staticChecks"].get(index))
+        .and_then(|check| check.get("id"))
+        .and_then(Value::as_str)
+    else {
+        return pointer.to_owned();
+    };
+    format!("/staticChecks/{id}{tail}")
+}
+
+fn plain_compiles_word(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+}
+
+fn plain_next_to(name: &str) -> bool {
+    !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\', '\0', '\r', '\n'])
+}
+
+fn find_cover_cycle(graph: &[Vec<usize>]) -> Option<(usize, Vec<usize>)> {
+    fn visit(
+        node: usize,
+        graph: &[Vec<usize>],
+        state: &mut [u8],
+        stack: &mut Vec<usize>,
+    ) -> Option<(usize, Vec<usize>)> {
+        state[node] = 1;
+        stack.push(node);
+        for &next in &graph[node] {
+            if state[next] == 1 {
+                let at = stack
+                    .iter()
+                    .position(|&item| item == next)
+                    .expect("a visiting node is on the stack");
+                let mut cycle = stack[at..].to_vec();
+                cycle.push(next);
+                return Some((node, cycle));
+            }
+            if state[next] == 0
+                && let Some(found) = visit(next, graph, state, stack)
+            {
+                return Some(found);
+            }
+        }
+        stack.pop();
+        state[node] = 2;
+        None
+    }
+    let mut state = vec![0u8; graph.len()];
+    for start in 0..graph.len() {
+        if state[start] == 0 {
+            let mut stack = Vec::new();
+            if let Some(found) = visit(start, graph, &mut state, &mut stack) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 /// The `leaveOut` of a related form: a package key, the places of the dependency lists, and

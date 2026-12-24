@@ -117,14 +117,27 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         ..Default::default()
     });
     state::save_atomic(&dir, &before).unwrap();
-    // The run had a switched mutation copy in the system temp folder. The stop removes it.
-    // scratch: allow: the copy of a run is in the system temp folder; the stop removes it.
-    let switched = std::env::temp_dir().join(format!(
-        "{}stop{}",
-        adlc_packs::mutation::switched_folder::PREFIX,
-        std::process::id()
-    ));
+    // The run had a kept build folder with its switched copy and build in the system temp
+    // folder. The stop removes the run's switch folder and keeps the copy and build.
+    let top = path.canonicalize().unwrap();
+    let root = adlc_packs::kept_folder::root_for(&top);
+    let _ = std::fs::remove_dir_all(&root);
+    drop(adlc_packs::kept_folder::acquire(&top).unwrap());
+    let switched = root.join(adlc_packs::kept_folder::SWITCHED_DIR);
+    let switch_name = "ADLC_SWITCH_0123456789ABCDEF";
+    let run_switches = switched.join(switch_name);
+    std::fs::create_dir_all(run_switches.join("reach")).unwrap();
+    std::fs::create_dir_all(switched.join("src")).unwrap();
     std::fs::create_dir_all(switched.join("build")).unwrap();
+    std::fs::create_dir_all(dir.join("mutation")).unwrap();
+    std::fs::write(run_switches.join("active"), "1").unwrap();
+    std::fs::write(switched.join("src/lib.rs"), "// copy\n").unwrap();
+    std::fs::write(switched.join("build/out"), "built").unwrap();
+    std::fs::write(
+        dir.join("mutation/switched.json"),
+        json!({"name": switch_name}).to_string(),
+    )
+    .unwrap();
     std::fs::write(
         dir.join(adlc_packs::mutation::switched_folder::RECORD),
         json!({"path": switched}).to_string(),
@@ -139,11 +152,17 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         reply,
         json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"endChildren":[],"notice":format!("Stopping keeps run {run}'s commits and its folder. It removes nothing and certifies nothing. The branch holds its folder `.adlc/changes/{run_folder}/`. The core cannot read the gate mode of the run base. In enforce mode, the pull request check fails while this folder is in the branch. In warn or off mode, it reports the folder and does not fail. A new run here cannot check the earlier commits while the folder is in the branch. To remove it, ask the owner. In a session that can show the core's page, call confirm with kind remove-stopped-run, params.run `{run}` and a short reason, and follow the reply's instruction to ask the owner. After the owner confirms, the core removes only that folder in one commit. In a session that cannot show the page, the owner removes the folder in one commit: `git rm -r -- .adlc/changes/{run_folder}`, then `git commit -m \"chore: remove stopped run {run}\" -- .adlc/changes/{run_folder}`. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.")})
     );
-    assert!(!switched.exists(), "the stop leaves the switched copy");
+    assert!(
+        !run_switches.exists(),
+        "the stop leaves the run's switch folder"
+    );
+    assert!(switched.join("src/lib.rs").is_file());
+    assert!(switched.join("build/out").is_file());
     assert!(
         !dir.join(adlc_packs::mutation::switched_folder::RECORD)
             .exists()
     );
+    let _ = std::fs::remove_dir_all(&root);
     let mut expected = before;
     expected.status = RunStatus::Stopped;
     expected.questions.clear();

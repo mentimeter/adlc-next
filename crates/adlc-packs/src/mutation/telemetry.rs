@@ -223,6 +223,7 @@ fn line(
         "schema": SCHEMA,
         "attempt": attempt,
         "paths": count_by(mutants, "path"),
+        "classicReasons": classic_reason_counts(mutants),
         "tests": count_by(mutants, "tests"),
         "stages": stages(result, call),
         "outcomes": outcomes,
@@ -310,6 +311,7 @@ pub fn summary(run_dir: &Path) -> Option<Value> {
         "attempts": saved.len(),
         "last": {
             "paths": last["paths"],
+            "classicReasons": last.get("classicReasons").cloned().unwrap_or_else(|| json!({})),
             "tests": last["tests"],
             "stages": last["stages"],
             "outcomes": last["outcomes"],
@@ -460,6 +462,57 @@ mod tests {
                 None => assert_eq!(got["fullReasons"], json!({}), "{name}: {got}"),
             }
         }
+    }
+
+    /// Each row: the mutants with their classicReason, the line field, and the summary field.
+    #[test]
+    fn classic_reasons_are_counted_on_each_line_and_in_the_summary() {
+        let reasons = |mutant: Value, reason: Option<&str>| {
+            let mut mutant = mutant;
+            if let Some(reason) = reason {
+                mutant["classicReason"] = json!(reason);
+            }
+            mutant
+        };
+        let mutants = [
+            reasons(mutant("a", 1, "killed"), Some("verdict-undecided")),
+            reasons(mutant("b", 2, "survived"), Some("verdict-undecided")),
+            reasons(mutant("c", 3, "killed"), Some("no-switch-form")),
+            {
+                let mut m = mutant("d", 4, "killed");
+                m["path"] = json!("switch");
+                m
+            },
+            reasons(mutant("p", 5, "pending"), None),
+        ];
+        let result = json!({"mutants": mutants, "ms": 1});
+        let got = line(1, &result, 5, Duration::ZERO, &[], &[]);
+        assert_eq!(got["schema"], SCHEMA, "{got}");
+        assert_eq!(
+            got["classicReasons"],
+            json!({"no-switch-form": 1, "verdict-undecided": 2}),
+            "{got}"
+        );
+        // A run without classic-path mutants still has an empty object.
+        let empty = line(
+            2,
+            &json!({"mutants": [mutant("s", 1, "killed")], "ms": 1}),
+            1,
+            Duration::ZERO,
+            &[],
+            &[],
+        );
+        assert_eq!(empty["classicReasons"], json!({}), "{empty}");
+        // The summary carries the classic reasons of the last line.
+        let scratch = adlc_conformance::fixture::Scratch::temp("adlc-telemetry-reasons");
+        fs::create_dir_all(scratch.path.join("mutation")).unwrap();
+        fs::write(scratch.path.join("mutation").join(FILE), format!("{got}\n")).unwrap();
+        let summary = summary(&scratch.path).unwrap();
+        assert_eq!(
+            summary["last"]["classicReasons"],
+            json!({"no-switch-form": 1, "verdict-undecided": 2}),
+            "{summary}"
+        );
     }
 
     #[test]

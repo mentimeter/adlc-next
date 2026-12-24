@@ -2052,7 +2052,7 @@ fn static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time
     );
     assert!(
         reply["notice"].as_str().unwrap().contains(
-            "Step `static-checks` reused the passing `typescript/typecheck` that ran beside build's tests on the same tree."
+            "Step `static-checks` reused the passing `typescript/typecheck` that ran in step `build` on the same tree."
         ),
         "{reply}"
     );
@@ -2083,7 +2083,7 @@ fn static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time
     );
     let stored: Value = serde_json::from_str(&raw).unwrap();
     let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
-    assert_eq!(stored["schema"], "adlc.static-overlap/1");
+    assert_eq!(stored["schema"], "adlc.static-overlap/2");
     assert_eq!(stored["step"], "build");
     assert_eq!(stored["tree"], tree.trim());
     assert!(
@@ -2099,6 +2099,111 @@ fn static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time
         checks[0]["command"],
         "node node_modules/typescript/bin/tsc --noEmit"
     );
+    assert_eq!(checks[0]["step"], "build", "{stored}");
+    assert!(checks[0]["ms"].is_u64(), "{stored}");
+}
+
+#[test]
+fn build_reuses_the_shipped_check_that_ran_at_test_first_and_records_it() {
+    if fixture::isolated(
+        "run_passes_gate::build_reuses_the_shipped_check_that_ran_at_test_first_and_records_it",
+    ) {
+        return;
+    }
+    if !adlc_conformance::mutator::needs_node(
+        "run_passes_gate::build_reuses_the_shipped_check_that_ran_at_test_first_and_records_it",
+    ) {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        Run::test_config(true, Some("node run-test.cjs")),
+        json!({"rust/check":"git --version"}),
+        |repo| {
+            repo.commit("package.json", "{\"name\":\"synthetic\"}\n");
+            std::fs::create_dir_all(repo.0.join("node_modules/typescript/bin")).unwrap();
+            repo.commit(
+                "node_modules/typescript/bin/tsc",
+                "console.log('synthetic tsc ran');\n",
+            );
+            repo.commit(
+                "run-test.cjs",
+                "const fs = require('fs');\n\
+                 const path = '.git/test-calls';\n\
+                 const calls = fs.existsSync(path) ? Number(fs.readFileSync(path, 'utf8')) : 0;\n\
+                 fs.writeFileSync(path, String(calls + 1));\n\
+                 process.exit(calls < 1 ? 1 : 0);\n",
+            );
+        },
+    );
+    std::fs::create_dir_all(run.repo.0.join("web")).unwrap();
+    run.repo
+        .commit("web/input.test.ts", "export const value: number = 1;\n");
+    let failing = run.call(&["done"]);
+    assert_eq!(failing["step"], "build", "{failing}");
+    let folder = run.repo.0.join(format!(".git/adlc-next/runs/{}", run.id));
+    let test_first_log = folder.join("output/test-first/typescript-typecheck.log");
+    assert!(
+        test_first_log.exists(),
+        "test-first ran the shipped typecheck"
+    );
+    std::fs::remove_file(&test_first_log).unwrap();
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    assert!(
+        !test_first_log.exists(),
+        "build reused the pass from test-first and did not run the check again"
+    );
+    assert!(
+        !folder
+            .join("output/static-checks/typescript-typecheck.log")
+            .exists(),
+        "build did not run the reused check"
+    );
+    assert!(
+        built["notice"].as_str().unwrap().contains(
+            "Step `build` reused the passing `typescript/typecheck` that ran in step `test-first` on the same tree."
+        ),
+        "{built}"
+    );
+    let chain = run.chain();
+    let statement = &chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "build")
+        .expect("passing build statement")
+        .1;
+    assert_eq!(statement.predicate.result, StepResult::Pass);
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == "reused-static-checks")
+        .expect("reused-static-checks evidence");
+    let digest = entry.digest.strip_prefix("sha256:").unwrap();
+    let raw = git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{}:sha256/{digest}",
+                adlc_evidence::shard(&run.id),
+                run.id
+            ),
+        ],
+    );
+    let stored: Value = serde_json::from_str(&raw).unwrap();
+    let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(stored["schema"], "adlc.static-overlap/2");
+    assert_eq!(stored["step"], "test-first");
+    assert_eq!(stored["tree"], tree.trim());
+    let checks = stored["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 1, "{stored}");
+    assert_eq!(checks[0]["check"], "typescript/typecheck");
+    assert_eq!(
+        checks[0]["command"],
+        "node node_modules/typescript/bin/tsc --noEmit"
+    );
+    assert_eq!(checks[0]["step"], "test-first", "{stored}");
     assert!(checks[0]["ms"].is_u64(), "{stored}");
 }
 

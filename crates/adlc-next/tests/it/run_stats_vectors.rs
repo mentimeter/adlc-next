@@ -40,6 +40,11 @@ fn run_stats_vectors_pass() {
             let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
             fs::write(dir.join(adlc_core::host_load::FILE), text).unwrap();
         }
+        if let Some(lines) = case.value["telemetry"].as_array() {
+            fs::create_dir_all(dir.join("mutation")).unwrap();
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            fs::write(dir.join("mutation/telemetry.jsonl"), text).unwrap();
+        }
         for (step, review) in case.value["reviewStates"].as_object().into_iter().flatten() {
             fs::write(dir.join(format!("{step}.json")), review.to_string()).unwrap();
         }

@@ -301,6 +301,15 @@ fn rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant() {
     rust_test_that_panics_in_setup_keeps_its_reach(&result);
     rust_test_whose_name_starts_another_name_runs_alone(&result, &exact_marker(&scratch.path));
     rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds(&result);
+    // The one-off reply exposes the classic-path reasons at the top level too.
+    for reason in ["outside-code", "noswitch", "dropped-by-syntax-check"] {
+        assert!(
+            result["classicReasons"][reason]
+                .as_u64()
+                .is_some_and(|n| n > 0),
+            "{reason}: {result}"
+        );
+    }
 }
 
 /// The mutants of `result` on the given lines.
@@ -352,6 +361,7 @@ fn rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them(result: 
     for mutant in on_lines(result, FEE) {
         assert_eq!(mutant["outcome"], "killed", "{mutant}");
         assert_eq!(mutant["path"], "switch", "{mutant}");
+        assert!(mutant.get("classicReason").is_none(), "{mutant}");
         assert_eq!(
             mutant["reach"],
             json!({"units":1,"tests":1,"complete":true,
@@ -398,6 +408,10 @@ fn rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way(result
         assert!(!has_switch(result, mutant));
         // The full command decided each of them on the builder's tree.
         assert_eq!(mutant["path"], "classic", "{mutant}");
+        assert_eq!(
+            mutant["classicReason"], "dropped-by-syntax-check",
+            "{mutant}"
+        );
         assert_eq!(mutant["command"], RELATED, "{mutant}");
         assert_eq!(mutant["tests"], "related", "{mutant}");
         assert!(mutant.get("reach").is_none(), "{mutant}");
@@ -422,6 +436,7 @@ fn rust_mutant_outside_code_has_no_switch(result: &Value) {
         assert!(!has_switch(result, mutant), "{mutant}");
         assert!(result["switched"]["dropped"][mutant["id"].as_str().unwrap()].is_null());
         assert_eq!(mutant["path"], "classic", "{mutant}");
+        assert_eq!(mutant["classicReason"], "outside-code", "{mutant}");
     }
 }
 
@@ -595,7 +610,9 @@ fn rust_switched_path_never_writes_the_source() {
     assert!(mutants.len() > 10);
     // Every mutant was decided on the copy: kills by the test and survivors without one.
     assert!(
-        mutants.iter().all(|mutant| mutant["path"] == "switch"),
+        mutants
+            .iter()
+            .all(|mutant| mutant["path"] == "switch" && mutant.get("classicReason").is_none()),
         "{result}"
     );
     assert!(mutants.iter().any(|mutant| mutant["outcome"] == "killed"));
@@ -640,7 +657,9 @@ fn rust_tests_that_need_a_git_clone_pass_on_the_copy() {
     let mutants = result["mutants"].as_array().unwrap();
     assert!(!mutants.is_empty());
     assert!(
-        mutants.iter().all(|mutant| mutant["path"] == "switch"),
+        mutants
+            .iter()
+            .all(|mutant| mutant["path"] == "switch" && mutant.get("classicReason").is_none()),
         "{result}"
     );
     assert!(mutants.iter().any(|mutant| mutant["outcome"] == "killed"));
@@ -677,6 +696,7 @@ fn rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds(result: &Va
         assert!(!has_switch(result, mutant), "{mutant}");
         assert!(result["switched"]["dropped"][id].is_null(), "{result}");
         assert_eq!(mutant["path"], "classic", "{mutant}");
+        assert_eq!(mutant["classicReason"], "noswitch", "{mutant}");
     }
     // The code after the `let … else` keeps its switches.
     for mutant in on_lines(result, AFTER_LET_ELSE) {

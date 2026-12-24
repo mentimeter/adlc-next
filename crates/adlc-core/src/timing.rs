@@ -82,7 +82,14 @@ pub(crate) fn log_fields(request: &Value, reply: &Value) -> Map<String, Value> {
         };
         fields.insert("ms".into(), json!(ms));
         if request["op"] == "done" {
-            for command in &mut trace.commands {
+            for (index, command) in trace.commands.iter_mut().enumerate() {
+                let untreed = trace.untreed.get(index).copied().unwrap_or(false);
+                if !untreed
+                    && let Some(tree) = &trace.tree
+                    && command.get("tree").is_none()
+                {
+                    command["tree"] = json!(tree);
+                }
                 command["step"] = json!(step);
             }
             fields.insert("phases".into(), json!(phases));
@@ -143,6 +150,8 @@ struct StepTiming {
     visits: Vec<Visit>,
     core: u64,
     core_unknown: bool,
+    build_ms: u64,
+    test_ms: u64,
     machine_wait: u64,
     machine_wait_unknown: bool,
     done: u64,
@@ -317,6 +326,12 @@ fn run_timing(entries: &[Value]) -> RunTiming {
                         } else {
                             timing.commands_unknown = true;
                         }
+                        if let Some(build) = command["buildMs"].as_u64() {
+                            timing.build_ms = timing.build_ms.saturating_add(build);
+                        }
+                        if let Some(test) = command["testMs"].as_u64() {
+                            timing.test_ms = timing.test_ms.saturating_add(test);
+                        }
                     }
                     if entry["commandsDropped"].as_u64().unwrap_or(0) > 0 {
                         timing.commands_unknown = true;
@@ -476,6 +491,9 @@ pub(crate) struct StepStats {
     pub owner_wait_ms: u64,
     /// `None` when a line of the step has no `ms`.
     pub core_ms: Option<u64>,
+    /// The build and test time of the step's test and baseline commands.
+    pub build_ms: u64,
+    pub test_ms: u64,
     /// The refusals by cause. `unknown` counts the refusals whose line names no cause.
     pub refusals: BTreeMap<String, u64>,
 }
@@ -515,6 +533,8 @@ pub(crate) fn step_stats(entries: &[Value], now: u64) -> Vec<StepStats> {
                     wall_ms,
                     owner_wait_ms: timing.owner_wait,
                     core_ms: (!timing.core_unknown).then_some(timing.core),
+                    build_ms: timing.build_ms,
+                    test_ms: timing.test_ms,
                     refusals,
                 },
             )
@@ -534,6 +554,9 @@ pub struct StepVisits {
     pub core_ms: u64,
     /// False when a line of the step has no `ms`.
     pub core_complete: bool,
+    /// The build and test time of the step's test and baseline commands.
+    pub build_ms: u64,
+    pub test_ms: u64,
     pub refused: u64,
     pub causes: BTreeMap<String, u64>,
     /// Refusals whose line names no cause.
@@ -608,6 +631,8 @@ pub fn visits(entries: &[Value]) -> RunVisits {
                 wall_ms,
                 core_ms: timing.core,
                 core_complete: !timing.core_unknown,
+                build_ms: timing.build_ms,
+                test_ms: timing.test_ms,
                 refused: timing.refused,
                 causes: timing.causes,
                 uncaused: timing.uncaused,

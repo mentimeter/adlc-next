@@ -46,6 +46,52 @@ fn recording_lists_each_command_with_kind_id_ms_and_exit() {
         assert!(!record.to_string().contains("./check"));
     }
     assert_eq!(trace.commands_dropped, 0);
+
+    // A test run that prints the start of its tests records its build and test phases.
+    evidence_repo::write_executable(
+        &top.join("phase"),
+        "#!/bin/sh\nsleep 0.2\necho 'running 1 test'\nsleep 0.2\n",
+        0o755,
+    );
+    let ((), trace) = trace::recording(|| {
+        trace::tree("0123456789ab");
+        trace::command_rerun(|| {
+            run_test(
+                &top,
+                "./phase",
+                &Limits {
+                    id: "phase".into(),
+                    kind: Kind::Test,
+                    ..Limits::default()
+                },
+            )
+            .unwrap();
+        });
+        run(
+            &top,
+            "true",
+            &Limits {
+                id: "check".into(),
+                kind: Kind::Check,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+    });
+    let phase = &trace.commands[0];
+    assert_eq!(phase["tree"], "0123456789ab");
+    assert_eq!(phase["rerun"], true);
+    let ms = phase["ms"].as_u64().unwrap();
+    let build_ms = phase["buildMs"].as_u64().unwrap();
+    let test_ms = phase["testMs"].as_u64().unwrap();
+    assert!(build_ms >= 100, "{phase}");
+    assert!(test_ms >= 100, "{phase}");
+    assert_eq!(build_ms + test_ms, ms, "{phase}");
+    let check = &trace.commands[1];
+    assert_eq!(check["tree"], "0123456789ab");
+    assert!(check.get("buildMs").is_none(), "{check}");
+    assert!(check.get("testMs").is_none(), "{check}");
+    assert!(check.get("rerun").is_none(), "{check}");
 }
 
 #[test]

@@ -1094,7 +1094,21 @@ fn done_line_has_phases_and_commands() {
             key.len() == 12 && key.chars().all(|c| c.is_ascii_hexdigit()),
             "{command}"
         );
-        assert_eq!(command.as_object().unwrap().len(), 6);
+        let tree = command["tree"].as_str().unwrap();
+        assert!(
+            tree.len() == 12 && tree.chars().all(|c| c.is_ascii_hexdigit()),
+            "{command}"
+        );
+        if kind == "test" && command.get("buildMs").is_some() {
+            let build = command["buildMs"].as_u64().unwrap();
+            let test = command["testMs"].as_u64().unwrap();
+            assert_eq!(build + test, command["ms"].as_u64().unwrap(), "{command}");
+            assert_eq!(command.as_object().unwrap().len(), 9);
+        } else {
+            assert!(command.get("buildMs").is_none(), "{command}");
+            assert!(command.get("testMs").is_none(), "{command}");
+            assert_eq!(command.as_object().unwrap().len(), 7);
+        }
     }
 }
 
