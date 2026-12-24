@@ -51,17 +51,20 @@
       "reason": "The request names an outside dependency or one of its states."
     }
   ],
-  "size": "light",
+  "size": "full",
   "steps": [
     "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
     "build",
     "static-checks",
     "mutation",
     "review"
   ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Show P4 Build in the main session title while one builder writes tests and code"
 }
