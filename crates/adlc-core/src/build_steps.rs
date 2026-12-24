@@ -77,7 +77,7 @@ const JOINED_TEST_BRIEF_AT_START: &str = joined_test_brief!(start);
 macro_rules! build_brief {
     ($config:literal) => {
         concat!(
-    "Build the approved change for run {run}. ", adlc_review::core_only!(), " Read .adlc/changes/{folder}/ticket.json and spec.md. ", $config, " A test that this run wrote at test-first may change when it is wrong; the pull request comment names it. If a test outside the change fails and the change does not cause it, do not edit it and do not retry: call done with a report that names the test and why, as `text` (`--test-report <report>` on the command line). The core then asks the owner. Change the implementation so the test command and every Check N in the Appendix pass. Fix every failure that a refusal lists, tests and static checks, before the next done. If `{premortemFile}` has items, commit .adlc/changes/{folder}/premortem-cover.json with one entry per item, in order: {\"schema\":\"adlc.premortem-cover/1\",\"items\":[{\"item\":1,\"status\":\"covered\",\"by\":\"<test or spec change>\"}]}, or status dismissed with a reason in place of by; done refuses without it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. ", run_checks_here!(), "After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
+    "Build the approved change for run {run}. ", adlc_review::core_only!(), " Read .adlc/changes/{folder}/ticket.json and spec.md. ", $config, " A test that this run wrote at test-first may change when it is wrong; the pull request comment names it. If a test outside the change fails and the change does not cause it, do not edit it and do not retry: call done with a report that names the test and why, as `text` (`--test-report <report>` on the command line). The core then asks the owner. Change the implementation so the test command and every Check N in the Appendix pass. If `{premortemFile}` has items, commit .adlc/changes/{folder}/premortem-cover.json with one entry per item, in order: {\"schema\":\"adlc.premortem-cover/1\",\"items\":[{\"item\":1,\"status\":\"covered\",\"by\":\"<test or spec change>\"}]}, or status dismissed with a reason in place of by; done refuses without it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. ", run_checks_here!(), "After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
     done_checks_note!(), " ", blocker_note!(full)
         )
     };
@@ -90,7 +90,7 @@ const PLANNED_CONFIG_BUILD_BRIEF: &str = build_brief!(
 );
 const STATIC_FIX_BRIEF: &str = concat!(
     adlc_review::core_only!(),
-    " Call done to run the applicable language packs' static checks. If a check fails, fix it without changing .adlc/config.json and ticket.json. Fix every failure that a refusal lists, tests and static checks, before the next done. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. If a refusal says to dispatch the builder, do that work yourself. Keep following \"Continue as the builder\" in this session. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
+    " Call done to run the applicable language packs' static checks. If a check fails, fix it without changing .adlc/config.json and ticket.json. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. If a refusal says to dispatch the builder, do that work yourself. Keep following \"Continue as the builder\" in this session. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
     done_checks_note!(),
     " ",
     blocker_note!(full)
@@ -132,7 +132,7 @@ pub(crate) fn test_first_brief(joined: bool, at_start: bool) -> &'static str {
 macro_rules! existing_build_brief {
     () => {
         concat!(
-            "Call done. Only change code to make a failing check pass. Fix every failure that a refusal lists, tests and static checks, before the next done. ",
+            "Call done. Only change code to make a failing check pass. ",
             adlc_review::core_only!(),
             " ",
             run_checks_here!(),

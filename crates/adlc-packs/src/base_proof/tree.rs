@@ -232,27 +232,26 @@ mod tests {
             "kept",
             "a new export keeps the build folder"
         );
-        for (path, text) in [
-            ("node_modules/.cache/cached.txt", "warm"),
-            ("packages/a/node_modules/.vite/nested.txt", "nested"),
-        ] {
+        let packs = crate::manifest::builtin().unwrap();
+        let pack = packs
+            .iter()
+            .find(|pack| pack.copies.keep.len() >= 2)
+            .unwrap();
+        let cache_a = pack.copies.keep[0].dir.clone();
+        let cache_b = pack.copies.keep[1].dir.clone();
+        let top_cache = format!("{cache_a}/cached.txt");
+        let nested_cache = format!("packages/a/{cache_b}/nested.txt");
+        for (path, text) in [(&top_cache, "warm"), (&nested_cache, "nested")] {
             let file = tree.path().join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, text).unwrap();
         }
         tree.stash_caches();
-        assert!(!tree.path().join("node_modules/.cache").exists());
-        assert!(!tree.path().join("packages/a/node_modules/.vite").exists());
-        for (path, text) in [
-            (
-                "base/caches/typescript/node_modules/.cache/cached.txt",
-                "warm",
-            ),
-            (
-                "base/caches/typescript/packages/a/node_modules/.vite/nested.txt",
-                "nested",
-            ),
-        ] {
+        assert!(!tree.path().join(&cache_a).exists());
+        assert!(!tree.path().join(format!("packages/a/{cache_b}")).exists());
+        let kept_a = format!("base/caches/{}/{cache_a}/cached.txt", pack.id);
+        let kept_b = format!("base/caches/{}/packages/a/{cache_b}/nested.txt", pack.id);
+        for (path, text) in [(&kept_a, "warm"), (&kept_b, "nested")] {
             assert_eq!(
                 std::fs::read_to_string(repo.root.join(path)).unwrap(),
                 text,
@@ -267,21 +266,21 @@ mod tests {
             "a fresh export keeps the build folder"
         );
         assert_eq!(
-            std::fs::read_to_string(tree.path().join("node_modules/.cache/cached.txt")).unwrap(),
+            std::fs::read_to_string(tree.path().join(&top_cache)).unwrap(),
             "warm",
             "a fresh export restores the kept cache"
         );
         assert_eq!(
-            std::fs::read_to_string(tree.path().join("packages/a/node_modules/.vite/nested.txt"))
-                .unwrap(),
+            std::fs::read_to_string(tree.path().join(&nested_cache)).unwrap(),
             "nested"
         );
-        std::fs::write(tree.path().join("node_modules/.cache/from-b.txt"), "b").unwrap();
+        let from_b = format!("{cache_a}/from-b.txt");
+        std::fs::write(tree.path().join(&from_b), "b").unwrap();
         drop(tree);
 
         let tree = Tree::new(&repo.top, &repo.base, &repo.head, &[]).unwrap();
         assert_eq!(
-            std::fs::read_to_string(tree.path().join("node_modules/.cache/from-b.txt")).unwrap(),
+            std::fs::read_to_string(tree.path().join(&from_b)).unwrap(),
             "b",
             "a new export restores the cache left in the export"
         );

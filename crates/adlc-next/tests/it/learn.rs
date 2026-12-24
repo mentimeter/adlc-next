@@ -655,7 +655,7 @@ fn stats_sums_runs_and_archive_and_only_reads() {
         concat!(
             r#"{"schema":"adlc.mutation-telemetry/1","outcomes":{"killed":4,"survived":1,"pending":2},"classicReasons":{"no-switch-form":2,"verdict-undecided":1}}"#, "\n",
             "not json\n",
-            r#"{"outcomes":{"killed":1,"pending":0},"classicReasons":{"build-not-used":1}}"#, "\n",
+            r#"{"outcomes":{"killed":5,"survived":1,"pending":2},"classicReasons":{"no-switch-form":2,"verdict-undecided":1,"build-not-used":1}}"#, "\n",
         ),
     )
     .unwrap();

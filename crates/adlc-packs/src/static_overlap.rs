@@ -746,7 +746,7 @@ mod tests {
     fn evidence_names_the_reusing_step_the_runner_tree_and_each_time() {
         let (_, run) = folders();
         let mut other = reused_pass();
-        other.check = "typescript/typecheck".into();
+        other.check = "demo/typecheck".into();
         other.from = "test-first".into();
         save_reused(
             &run,
@@ -765,7 +765,7 @@ mod tests {
                 "configDigest": "sha256:config",
                 "checks": [
                     {"check":"rust/check","command":"cargo check","ms":1200,"step":"build"},
-                    {"check":"typescript/typecheck","command":"cargo check","ms":1200,"step":"test-first"},
+                    {"check":"demo/typecheck","command":"cargo check","ms":1200,"step":"test-first"},
                 ],
             })
         );

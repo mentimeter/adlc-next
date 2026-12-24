@@ -13,8 +13,6 @@ pub const MISSING_TEST_COMMAND: &str = "The repository has no test.command.";
 const REPOSITORY_CHECKS: usize = 32;
 /// The longest name of a repository check.
 const REPOSITORY_CHECK_NAME_BYTES: usize = 64;
-/// The built-in pack ids that a repository check may cover.
-const REPOSITORY_COVER_PACKS: &[&str] = &["rust", "typescript", "python", "ruby"];
 
 /// The text of the run's config ([`At::Run`]), or `None` when neither commit holds it.
 pub fn run_config_text(top: &Path, run_dir: &Path) -> Result<Option<String>, PackError> {
@@ -202,7 +200,7 @@ pub fn validate_repository_covers(
             }
             let Some(definition) = packs.iter().find(|candidate| candidate.id == pack) else {
                 return Err(error(format!(
-                    "repositoryChecks[{index}].covers: unknown pack `{pack}` in `{key}`; name a built-in pack id (rust, typescript, python, ruby) or repository."
+                    "repositoryChecks[{index}].covers: unknown pack `{pack}` in `{key}`; name a built-in pack id or repository."
                 )));
             };
             let Some(target) = definition
@@ -374,9 +372,12 @@ pub fn repository_checks_from(text: &str) -> Result<Vec<RepositoryCheck>, PackEr
                             "{field}.covers repeats `{key}`; list each covered check once."
                         )));
                     }
-                    if pack != REPOSITORY_CHECK_PACK && !REPOSITORY_COVER_PACKS.contains(&pack) {
+                    if pack != REPOSITORY_CHECK_PACK
+                        && crate::manifest::builtin()
+                            .is_ok_and(|packs| !packs.iter().any(|known| known.id == pack))
+                    {
                         return Err(error(format!(
-                            "{field}.covers: unknown pack `{pack}` in `{key}`; name a built-in pack id (rust, typescript, python, ruby) or repository."
+                            "{field}.covers: unknown pack `{pack}` in `{key}`; name a built-in pack id or repository."
                         )));
                     }
                     found.push(key.to_owned());
