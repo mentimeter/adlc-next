@@ -18,6 +18,12 @@ fn repository_config_is_accepted_by_every_reader() {
         Some(full_command)
     );
 
+    // CI runs the broad tests, and the named check is the one workflow job that needs
+    // every Rust test job.
+    assert_eq!(
+        adlc_packs::config::ci_checks(&root, adlc_packs::config::At::Worktree).unwrap(),
+        Some(vec!["rust (ubuntu-latest)".to_string()])
+    );
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     let scopes = value["test"]["scopes"].as_array().unwrap();
     let crates: Vec<_> = std::fs::read_dir(root.join("crates"))
