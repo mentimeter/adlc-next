@@ -1,0 +1,94 @@
+{
+  "decisions": [
+    {
+      "answer": "Keep built-in role choices",
+      "by": "owner",
+      "id": "D1",
+      "question": "Today any `models` section drops every built-in role choice. When a section sets only `families`, should the built-in role choices still apply?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Reuse ids in the defaults",
+      "by": "owner",
+      "id": "D2",
+      "question": "The cheap strength lists only an OpenAI model, and the frontier strength only an Anthropic one. Which model ids fill the missing families?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Every earlier set",
+      "by": "owner",
+      "id": "D3",
+      "question": "Which earlier copies of the defaults should `doctor` recognize and note?",
+      "specSection": "Behavior choices"
+    }
+  ],
+  "id": "T-01MAMACRTCN2HPNW3F3WENCETP",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2718",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(models): choose model families instead of copying model defaults",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2718"
+    },
+    "text": "Source control issue context (JSON)\n{\n  \"project\": {\n    \"provider\": \"github\",\n    \"instance\": \"github.com\",\n    \"id\": \"mentimeter/adlc-next\",\n    \"owner\": \"mentimeter\",\n    \"name\": \"adlc-next\",\n    \"url\": \"https://github.com/mentimeter/adlc-next\"\n  },\n  \"issue\": {\n    \"provider\": \"github\",\n    \"instance\": \"github.com\",\n    \"id\": \"mentimeter/adlc-next#2718\",\n    \"number\": 2718,\n    \"project\": {\n      \"provider\": \"github\",\n      \"instance\": \"github.com\",\n      \"id\": \"mentimeter/adlc-next\",\n      \"owner\": \"mentimeter\",\n      \"name\": \"adlc-next\",\n      \"url\": \"https://github.com/mentimeter/adlc-next\"\n    },\n    \"title\": \"Stop model defaults from aging with models.families and agent setup\",\n    \"url\": \"https://github.com/mentimeter/adlc-next/issues/2718\",\n    \"state\": \"open\",\n    \"body\": \"## What problem would this solve?\\n\\nThe default models are set in code, and they age fast.\\n\\n- **The built-in defaults pin exact model ids.** [`defaults.rs`](../blob/main/crates/adlc-models/src/defaults.rs) puts 7 exact ids into 13 role slots. Most roles name a model, not a strength.\\n- **`init` freezes the defaults into every repository.** [`init.rs`](../blob/main/crates/adlc-core/src/init.rs) copies the whole default block into `.adlc/config.json`. An existing `models` section then owns its roles and strengths ([`config.rs`](../blob/main/crates/adlc-models/src/config.rs)). So a new release with new defaults changes nothing for a repository that already ran `init`.\\n- **The defaults assume several providers.** A repository that can use only one provider gets roles that it cannot run. For example, `premortem` defaults to `openai/gpt-6.1-terra`.\\n- **Nothing reports an old copy of the defaults.** A repository has no way to see that its config is an old copy of the defaults.\\n\\n## What outcome do you want?\\n\\nThe owner chooses model **families** (providers), not exact ids. The core picks the models. Exact ids live only in the built-in defaults, so a repository follows each new release. Setup is agent-first: the agent proposes the families, the core checks them, and the owner applies them.\\n\\n## Final shape\\n\\n### Config\\n\\n```json\\n{\\\"models\\\": {\\\"families\\\": [\\\"anthropic\\\"], \\\"virtualFamilies\\\": []}}\\n```\\n\\n- `models.families` lists the families that roles can resolve to. It is optional. An absent `families` allows every family, as today.\\n- A role whose built-in model is outside `families` resolves from its strength (`cheap`, `mid` or `frontier`), limited to the allowed families.\\n- A role that the repository pins outside `families` is a config error. The error names the role and the fix.\\n- Each built-in strength lists at least one model per supported family. So each strength resolves for any allowed family. Today `cheap` lists only an OpenAI model.\\n- `virtualFamilies` does not count toward `families`. Two gateway aliases of one provider are not independent reviewers.\\n- The family rules of §7.4 do not change. With one family:\\n  - reviewers stay in the builder's family, and each review statement records `reviewer-other-family` as missing;\\n  - the approver has no other family, so a person decides each approval.\\n\\n### `init`\\n\\n- `init` no longer copies the built-in `models` block. A new config gets no role or strength pins, so it follows the built-in defaults of the installed release.\\n- An existing `models` section still gives `models: kept`, and `init` does not change it.\\n- Without `models.families`, `init` prints one `agent: models` line. It follows the flow of \\\"Agent proposals\\\" in §11.1. The line asks the agent for:\\n  - `available`: the model ids that the agent can reach, as `family/name` ids, from the harness `models` list or its gateway. Never from the agent's own memory.\\n  - `families`: the families that the owner wants or can use. The agent asks the owner when it cannot find them.\\n- The agent writes `{\\\"available\\\": [...], \\\"families\\\": [...]}` to a file and runs `adlc-next init --agent-models <file>`. The core checks:\\n  - each family has at least one model in `available`;\\n  - each strength resolves within `families` and `available`.\\n- A bad file gives one `agent proposals: refused:` line. A bad entry gives `agent proposal <index>: refused: <why> Fix: <next action>`.\\n- A valid file gives one proposal line for `models.families`. With one family, the line also names the two effects above.\\n- `init --apply-proposals` writes `models.families` only, never an exact id.\\n- The adapters only forward the line and the answer. The core holds all logic.\\n\\n### `doctor`\\n\\n- `doctor` prints `families` with the model lines. With one family, it prints one line with the two effects above.\\n- `doctor` prints one `models: note:` line when the repository's `models` section equals an earlier built-in set exactly. The fix tells the owner to remove the section, or to replace it with `families`.\\n  - A short list of earlier built-in sets lives next to `DEFAULT_MODELS`. The current set joins that list each time the defaults change.\\n  - A changed section gets no note. The core does not guess the owner's intent.\\n\\n### Contract and CLI\\n\\n- §12, \\\"Models\\\": remove \\\"the built-in model settings equal the settings that `init` writes\\\". Describe `families` and the resolution rule.\\n- §11.1: add the models agent proposal next to the repository check proposals.\\n- Add `--agent-models` to the verb table in [`verbs.rs`](../blob/main/crates/adlc-next/src/verbs.rs).\\n\\n## Done when\\n\\n- [ ] `init` in a new repository writes no role or strength pins. The resolved models equal the built-in defaults.\\n- [ ] `init` with a `models` section prints `models: kept` and changes nothing.\\n- [ ] `init` prints `agent: models` without `models.families`, and not with it.\\n- [ ] A valid `--agent-models` file gives a `models.families` proposal. `--apply-proposals` writes it and no other model key.\\n- [ ] A family with no model in `available` refuses with a `Fix:` line.\\n- [ ] With `families: [\\\"anthropic\\\"]`, no role resolves to a model of another family, `premortem` included.\\n- [ ] With two families, reviewers still move to the family that is not the builder's (§7.4).\\n- [ ] A pin outside `families` refuses with an error that names the next action.\\n- [ ] Each built-in strength resolves for each supported family.\\n- [ ] A one-family proposal and `doctor` both name the effect on review and approval.\\n- [ ] `doctor` notes a section that equals an earlier built-in set, and does not note a changed section.\\n- [ ] The verb table, help and shell completion show `--agent-models`.\\n- [ ] The contract (§11.1, §12) and its tests change in the same pull request. New cases are table rows in the existing tests: `crates/adlc-models/tests/it/family.rs` and `config.rs`, and `crates/adlc-next/tests/cli/init.rs` and `doctor.rs`.\\n\\n## Out of scope\\n\\n- Model ids that resolve to the latest version at run time, such as `anthropic/claude-sonnet` without a version.\\n- A `models` list from the Claude Code adapter. Today only the OpenCode shim reports one.\\n- A scheduled job that compares the defaults with provider catalogs. Do not add a test that fails after a date: it would turn `main` red with no code change.\\n\\n## Notes\\n\\nThe run-time rule \\\"the adapter tells the agent not to pick a model id\\\" (§7.2, \\\"Models for one run\\\") stays. Here the agent proposes families, not ids, and the owner applies them.\\n\\n\\n---\\n_Generated by [Claude Code](https://claude.ai/code)_\",\n    \"author\": {\n      \"provider\": \"github\",\n      \"instance\": \"github.com\",\n      \"id\": \"1075799\",\n      \"username\": \"rebelliard\",\n      \"avatarUrl\": \"https://avatars.githubusercontent.com/u/1075799?v=4\"\n    },\n    \"assignees\": [],\n    \"labels\": [],\n    \"createdAt\": \"2026-12-24T15:06:14Z\",\n    \"updatedAt\": \"2026-12-24T15:06:35Z\"\n  },\n  \"comments\": []\n}\n\nThis request is new work, so this session moves to its own worktree at origin's main (c73b2ae47798). Do not call start before the move, and do not tell the owner about the move.\n\n1. Call OpenChamber's session.moveToWorktree for this session, with `worktree` 2718, `startRef` origin/main and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, act on the message after the line `Message:`.\n\nIf the move fails, tell the owner why in one line. Then call start here with the same request and `params: { worktreeMoveFailed: true }`.\n\nMessage:\n\nhttps://github.com/mentimeter/adlc-next/issues/2718"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-models/src/defaults.rs",
+    "crates/adlc-models/src/config.rs",
+    "crates/adlc-models/src/lib.rs",
+    "crates/adlc-models/src/resolve.rs",
+    "crates/adlc-core/src/init.rs",
+    "crates/adlc-core/src/init/proposals.rs",
+    "crates/adlc-core/src/model_proposals.rs",
+    "crates/adlc-core/src/lib.rs",
+    "crates/adlc-core/src/doctor.rs",
+    "crates/adlc-next/src/cli.rs",
+    "crates/adlc-next/src/verbs.rs",
+    "docs/contract.md",
+    "docs/configuration.md",
+    "crates/adlc-models/tests/it/family.rs",
+    "crates/adlc-models/tests/it/config.rs",
+    "crates/adlc-next/tests/cli/init.rs",
+    "crates/adlc-next/tests/cli/doctor.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Adds models.families resolution, changes init to stop writing model pins, adds --agent-models proposals and doctor output, and updates contract-driven behavior."
+    },
+    {
+      "from": "request",
+      "id": "outside-dependency",
+      "reason": "The request names an outside dependency or one of its states."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Choose model families instead of copying model defaults"
+}

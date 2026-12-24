@@ -592,16 +592,19 @@ pub const VERBS: &[Verb] = &[
             flag("--verify-ci"),
             flag("--apply-proposals"),
             valued("--agent-checks", Values::Free),
+            valued("--agent-models", Values::Free),
         ],
         args: &[],
-        help: "  init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals] [--agent-checks <file>]
-                          add missing repository test, signing and model settings;
+        help: "  init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals] [--agent-checks <file>] [--agent-models <file>]
+                          add missing repository test, signing and rule pack settings;
                           --learn-ci also adds the weekly learn job to CI, which signs its learn
                           statements unless --unsigned; --verify-ci also adds a CI job that
                           checks each pull request's certificate with the newest public release;
                           --apply-proposals applies the detected signal and repository check
                           proposals and writes the Storybook practice; --agent-checks checks the
-                          agent's repositoryChecks proposals in <file> and proposes the valid ones",
+                          agent's repositoryChecks proposals in <file> and proposes the valid ones;
+                          --agent-models checks the agent's available models and families in
+                          <file> and proposes models.families",
     },
     Verb {
         name: "settings",

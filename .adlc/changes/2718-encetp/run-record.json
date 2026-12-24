@@ -1,0 +1,134 @@
+{
+  "decisions": [
+    {
+      "answer": "Keep built-in role choices",
+      "answeredAt": 1798126430793,
+      "askedAt": 1798126266436,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Keep built-in role choices",
+        "Section owns all roles"
+      ],
+      "question": "Today any `models` section drops every built-in role choice. When a section sets only `families`, should the built-in role choices still apply?",
+      "source": "owner"
+    },
+    {
+      "answer": "Reuse ids in the defaults",
+      "answeredAt": 1798126430850,
+      "askedAt": 1798126266436,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Reuse ids in the defaults",
+        "Anthropic and OpenAI only"
+      ],
+      "question": "The cheap strength lists only an OpenAI model, and the frontier strength only an Anthropic one. Which model ids fill the missing families?",
+      "source": "owner"
+    },
+    {
+      "answer": "Every earlier set",
+      "answeredAt": 1798126430896,
+      "askedAt": 1798126266436,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Every earlier set",
+        "Only the set replaced now"
+      ],
+      "question": "Which earlier copies of the defaults should `doctor` recognize and note?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798126586474,
+      "id": "approval-428853d3715d",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "final": "full",
+    "start": "light"
+  },
+  "run": "T-01MAMACRTCN2HPNW3F3WENCETP",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "The spec keeps the family rules of section 7.4 unchanged: each gateway alias stays its own family, and models.virtualFamilies does not count toward models.families. The existing tests each_virtual_alias_is_its_own_family and unpinned_reviewer_moves_to_another_virtual_alias in crates/adlc-models/tests/it/family.rs cover that rule.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The request says two gateway aliases of one provider are not independent reviewers, but the spec says aliases remain separate under the §7.4 family rules. Should reviewer independence treat those aliases as one family, or does the existing family rule take precedence?"
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "Roles keep their built-in models inside the allowed families. Other roles use their strength. A section with roles or strengths still owns them.",
+            "label": "Keep built-in role choices"
+          },
+          {
+            "effect": "As today, every role in such a repository uses only its strength, never its built-in model.",
+            "label": "Section owns all roles"
+          }
+        ],
+        "reason": "The issue lets a role fall back to its strength only when its built-in model is outside the families.",
+        "recommended": "Keep built-in role choices",
+        "text": "Today any `models` section drops every built-in role choice. When a section sets only `families`, should the built-in role choices still apply?"
+      },
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "Each missing slot gets that family's model from today's defaults, such as google/gemini-4-argon. No new model ids.",
+            "label": "Reuse ids in the defaults"
+          },
+          {
+            "effect": "Only these two families get a model per strength. A repository that allows only Google or DeepSeek must set its own strengths.",
+            "label": "Anthropic and OpenAI only"
+          }
+        ],
+        "reason": "It invents no model ids, and every family in the defaults can then run each role.",
+        "recommended": "Reuse ids in the defaults",
+        "text": "The cheap strength lists only an OpenAI model, and the frontier strength only an Anthropic one. Which model ids fill the missing families?"
+      },
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "Each version that the defaults had since `init` first wrote them gets the note, about ten sets.",
+            "label": "Every earlier set"
+          },
+          {
+            "effect": "Only a copy of the defaults from just before this change gets the note.",
+            "label": "Only the set replaced now"
+          }
+        ],
+        "reason": "Repositories set up at any earlier release then learn that their copy is old.",
+        "recommended": "Every earlier set",
+        "text": "Which earlier copies of the defaults should `doctor` recognize and note?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}

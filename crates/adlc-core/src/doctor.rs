@@ -2545,16 +2545,30 @@ fn publication_line(
     }
 }
 
+/// The note for a `models` section that equals an earlier built-in set. A changed section gets
+/// no note: the core does not guess the owner's intent.
+fn earlier_defaults_note(top: &Path) -> Option<String> {
+    let text = adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")).ok()?;
+    let root: serde_json::Value = serde_json::from_str(&text).ok()?;
+    adlc_models::is_earlier_default(root.get("models")?).then(|| {
+        "models: note: the models section equals an earlier built-in set, so it keeps the model ids of an older release. Fix: remove the models section to follow the built-in defaults of the installed release, or replace it with models.families to choose model families.".into()
+    })
+}
+
 fn model_checks(out: &mut impl Write) -> io::Result<()> {
     use adlc_models::{
         ModelsConfig, Role, Strength, resolve, resolve_fix_reviewer, resolve_reviewer,
     };
+    let mut earlier = None;
     let config = match std::env::current_dir()
         .ok()
         .and_then(|cwd| crate::git::discover(&cwd).ok())
     {
         Some(repo) => match crate::models::load(&repo.top) {
-            Ok(config) => config,
+            Ok(config) => {
+                earlier = earlier_defaults_note(&repo.top);
+                config
+            }
             Err(error) => {
                 writeln!(out, "models: {} {}", error.message, error.next)?;
                 return Ok(());
@@ -2562,6 +2576,23 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         },
         None => ModelsConfig::builtin(),
     };
+    if let Some(note) = earlier {
+        writeln!(out, "{note}")?;
+    }
+    match config.allowed_families() {
+        Some(families) => {
+            let names: Vec<&str> = families.iter().map(String::as_str).collect();
+            writeln!(out, "models: families: {}", names.join(", "))?;
+            if let [family] = names.as_slice() {
+                writeln!(
+                    out,
+                    "models: note: {}. Fix: add a second family to models.families to get reviews from another family and model approvals.",
+                    crate::model_proposals::one_family_effects(family)
+                )?;
+            }
+        }
+        None => writeln!(out, "models: families: any (models.families is not set)")?,
+    }
     let builder = resolve(&config, &Role::Builder);
     for prefix in config.unused_virtual_families() {
         writeln!(

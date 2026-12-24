@@ -1429,20 +1429,23 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             use adlc_core::learn::ci::Signing;
             let init_usage = || {
                 usage(
-                    "Use adlc-next init, with --apply-proposals to apply setup proposals, --agent-checks <file> to check the agent's repository check proposals, --learn-ci [--unsigned] to add the learn job and --verify-ci to add the pull request verify job.",
+                    "Use adlc-next init, with --apply-proposals to apply setup proposals, --agent-checks <file> to check the agent's repository check proposals, --agent-models <file> to check the agent's model families, --learn-ci [--unsigned] to add the learn job and --verify-ci to add the pull request verify job.",
                 )
             };
             let (mut learn, mut unsigned, mut verify_ci, mut apply_proposals) =
                 (false, false, false, false);
             let mut agent_checks = None;
+            let mut agent_models = None;
             let mut flags = rest.iter();
             while let Some(flag) = flags.next() {
-                if flag == "--agent-checks" {
+                if flag == "--agent-checks" || flag == "--agent-models" {
                     let file = flags.next().ok_or_else(init_usage)?;
-                    if agent_checks
-                        .replace(std::path::PathBuf::from(file))
-                        .is_some()
-                    {
+                    let seen = if flag == "--agent-checks" {
+                        &mut agent_checks
+                    } else {
+                        &mut agent_models
+                    };
+                    if seen.replace(std::path::PathBuf::from(file)).is_some() {
                         return Err(init_usage());
                     }
                     continue;
@@ -1471,6 +1474,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 adlc_core::init::Proposing {
                     apply: apply_proposals,
                     agent_checks,
+                    agent_models,
                 },
             ));
         }

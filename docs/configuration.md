@@ -14,7 +14,7 @@ every setting, with its exact rules.
 
 ## Repository settings
 
-`adlc-next init` creates `.adlc/config.json` with the `test`, `signing`, `models` and `packs` sections.
+`adlc-next init` creates `.adlc/config.json` with the `test`, `signing` and `packs` sections. It writes no `models` section, so the built-in model defaults apply.
 Commit the file before you start a run.
 
 > `.adlc/config.json` is a **trust root**. A change to it during a run adds checks and needs plan approval.
@@ -490,14 +490,42 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 - The core cannot see the vendor behind an alias. So the statement lists the independence as assumed, not proven.
 - Point each alias of one prefix at a different vendor. Otherwise the family rule claims an independence that is not
   real.
-- `init` writes an empty list. `adlc-next doctor` marks each role whose model is under a listed prefix. It also names
-  a prefix that no model uses.
+- `adlc-next doctor` marks each role whose model is under a listed prefix. It also names a prefix that no model uses.
+
+#### Choose the families of a repository
+
+`models.families` lists the families that roles can resolve to. Choose families, not exact model ids. The core picks
+the models, so the repository follows each new release of the built-in defaults.
+
+```json
+{ "models": { "families": ["anthropic", "openai"] } }
+```
+
+- Without `families`, every family is allowed.
+- A role whose built-in model is outside `families` resolves from its strength (`cheap`, `mid` or `frontier`), limited
+  to the allowed families. Each built-in strength lists a model for each supported family.
+- A role that you pin outside `families` is an error. The error names the role. Add its family to `families` or pin a
+  model of an allowed family.
+- A section that sets only `families` keeps the built-in role choices.
+- `virtualFamilies` does not count toward `families`.
+- With two or more families, reviewers still use a family other than the builder's. With one family, reviewers stay in
+  the builder's family and each review statement records `reviewer-other-family` as missing. The approver has no other
+  family, so a person decides each approval.
+
+`adlc-next init` writes no `models` section, so a new repository follows the built-in defaults. Without
+`models.families`, `init` prints one `agent: models` line. The agent lists the models that it can reach and the
+families that you want, writes them to a file as `{"available": [...], "families": [...]}`, and runs
+`adlc-next init --agent-models <file>`. The core checks the answer and proposes `models.families`.
+`adlc-next init --apply-proposals` writes it.
+
+`adlc-next doctor` prints the allowed families. It also notes a `models` section that equals an earlier copy of the
+built-in defaults. Remove such a section, or replace it with `families`.
 
 ### Other repository settings
 
 | Key | What it does |
 |---|---|
-| `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role, and the virtual family prefixes (see [model families](#model-families)). `init` writes defaults. `adlc-next start --model <role>=<model>` sets the model of `planner`, `builder` or `fixer` for one run. See [models for one run](contract.md#models-for-one-run). |
+| `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role, the allowed model families and the virtual family prefixes (see [model families](#model-families)). Without a section, the built-in defaults apply; `init` writes none. `adlc-next start --model <role>=<model>` sets the model of `planner`, `builder` or `fixer` for one run. See [models for one run](contract.md#models-for-one-run). |
 | `mutation.mode` | `off` or `on`: whether the mutation step runs mutants. With `off`, the step writes a [preview](contract.md#mutation-preview) of what it would run, and the run goes on without a mutation pass. The default is `off`. A personal `off` or `on` wins over it, and the owner can turn it off for one run. The core reads it from the run base when the run starts. See [mutation off](contract.md#mutation-off). |
 | `mutation.workers` | How many [workers](contract.md#mutation-parallel-workers) run mutants at the same time: from 1 to 8, or `auto` for half of the cores that the process may use. The default is 1, which turns workers off. Only packs that allow workers use them: the TypeScript pack in worker copies, and the Rust pack on its switched build. The core uses at most one worker per core. |
 | `mutation.runawayMinutes` | The estimated time, in whole minutes from 0 to 1440, above which a mutation run [pauses for the owner](contract.md#mutation-runaway-pause) before its first mutant. The owner replies `retry` or `continue`; mutation never ends the run. After `retry`, a run that takes this long beyond its estimate pauses again. After `continue`, the run does not pause again. The default is two step budgets (normally 50 minutes). Set 0 to pause every fresh run with pending mutants, with no later pause. The core reads this setting from the run's [config commit](contract.md#the-runs-config). |

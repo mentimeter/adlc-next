@@ -216,6 +216,8 @@ pub(super) struct Proposals {
     story: Option<StoryMove>,
     /// The `repositoryChecks` entries to add.
     repository_checks: Vec<Value>,
+    /// The `models.families` list to write.
+    model_families: Option<Vec<String>>,
 }
 
 pub(super) fn detect(top: &Path, config: &Value, rules: &adlc_signals::RepoRules) -> Proposals {
@@ -636,6 +638,12 @@ impl Proposals {
         self.lines.extend(found.lines);
     }
 
+    /// Adds the model families proposal or its refusals.
+    pub fn add_model_families(&mut self, found: crate::model_proposals::Proposals) {
+        self.lines.extend(found.lines);
+        self.model_families = found.families;
+    }
+
     /// Whether the config names the removed built-in `storybook` pack, so that applying moves it.
     pub fn moves_builtin_storybook(&self) -> bool {
         self.story.as_ref().is_some_and(|story| story.from_builtin)
@@ -697,6 +705,11 @@ impl Proposals {
             if set_path(text, &["repositoryChecks"], json!(checks)) {
                 changed.push("repositoryChecks");
             }
+        }
+        if let Some(families) = &self.model_families
+            && set_path(text, &["models", "families"], json!(families))
+        {
+            changed.push("models.families");
         }
         if let Some(paths) = &self.sensitive
             && set_path(text, &["signals", "sensitive-code", "paths"], json!(paths))

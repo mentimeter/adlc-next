@@ -401,6 +401,8 @@ pub struct Proposing {
     pub apply: bool,
     /// `--agent-checks <file>`: the agent's `repositoryChecks` proposals.
     pub agent_checks: Option<std::path::PathBuf>,
+    /// `--agent-models <file>`: the agent's model families and the models it can reach.
+    pub agent_models: Option<std::path::PathBuf>,
 }
 
 /// Run from any folder in the working tree. Never stage or commit settings.
@@ -705,6 +707,16 @@ fn initialize(
         })?),
         None => None,
     };
+    let agent_models = match &proposing.agent_models {
+        Some(file) => Some(fs::read_to_string(cwd.join(file)).map_err(|e| {
+            Refusal::new(
+                "init-config",
+                format!("Cannot read the --agent-models file {}: {e}.", file.display()),
+                "Write the agent's {\"available\": [...], \"families\": [...]} to a readable file, then run adlc-next init --agent-models <file> again.",
+            )
+        })?),
+        None => None,
+    };
     let folder = repo.top.join(".adlc");
     let path = folder.join("config.json");
     check_type(&folder, true)?;
@@ -825,11 +837,13 @@ fn initialize(
     if object.contains_key("models") {
         lines.push("models: kept".into());
     } else {
-        additions.push((
-            "models",
-            serde_json::from_str(DEFAULT_MODELS).expect("built-in models are JSON"),
-        ));
-        lines.push("models: added".into());
+        lines.push("models: built-in defaults apply (no models section written; the installed release picks the models)".into());
+    }
+    let families_set = object
+        .get("models")
+        .is_some_and(|models| models.get("families").is_some());
+    if agent_models.is_none() && !families_set {
+        lines.push(crate::model_proposals::agent_line());
     }
     if object.contains_key("packs") {
         lines.push("rule packs: kept".into());
@@ -852,6 +866,9 @@ fn initialize(
         agent_checks.as_deref(),
     );
     proposals.add_repository_checks(checks);
+    if let Some(text) = agent_models.as_deref() {
+        proposals.add_model_families(crate::model_proposals::proposals(&value, text));
+    }
     let mut merged = if additions.is_empty() {
         original.as_deref().unwrap_or("{\n}\n").to_owned()
     } else {
@@ -873,7 +890,9 @@ fn initialize(
                 && applied.contains(&"signals.behavior-change.judgePaths"))
             || (line.starts_with("proposal: Storybook") && applied.contains(&"packs.storybook"))
             || (line.starts_with("proposal: repositoryChecks")
-                && applied.contains(&"repositoryChecks"));
+                && applied.contains(&"repositoryChecks"))
+            || (line.starts_with("proposal: models.families")
+                && applied.contains(&"models.families"));
         lines.push(if applied_line {
             line.replace(
                 "review and apply; not written",

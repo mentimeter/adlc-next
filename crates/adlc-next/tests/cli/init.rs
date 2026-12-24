@@ -514,7 +514,8 @@ fn package_managers_and_missing_dependency() {
         assert_eq!(v["test"]["command"], expected);
         assert!(config.ends_with('\n'));
         assert!(config.find("\"test\"") < config.find("\"signing\""));
-        assert!(config.find("\"signing\"") < config.find("\"models\""));
+        assert!(config.find("\"signing\"") < config.find("\"packs\""));
+        assert!(!config.contains("\"models\""), "{config}");
         assert!(text.contains("packs: typescript (package.json)"), "{text}");
         assert!(
             text.contains("warning") && text.contains("typescript"),
@@ -550,7 +551,7 @@ fn stub_tsconfig_and_no_pack_have_no_test() {
         assert!(text.contains(&format!("packs: {pack}")), "{text}");
         let v: Value = serde_json::from_str(&r.config()).unwrap();
         assert!(v.get("test").is_none());
-        assert!(v.get("signing").is_some() && v.get("models").is_some());
+        assert!(v.get("signing").is_some() && v.get("models").is_none());
     }
 }
 
@@ -965,7 +966,7 @@ fn append_preserves_prefix_order_indent_and_line_endings() {
         assert_eq!(r.config(), merged);
         assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), before);
         assert!(
-            text.contains("signing: kept") && text.contains("models: kept"),
+            text.contains("signing: kept") && text.contains("models: built-in defaults apply"),
             "{text}"
         );
     }
@@ -976,7 +977,7 @@ fn present_owned_values_and_this_repository_are_unchanged() {
     let own =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.adlc/config.json"))
             .unwrap();
-    for original in [own, "{\"models\":{},\"test\":{\"command\":\"custom test\"},\"signing\":{\"mode\":\"unsigned\"},\"packs\":{\"use\":[\"typescript-lint\",\"accessibility\",\"rust-lint\"]}}".into()] {
+    for original in [own, "{\"models\":{},\"test\":{\"command\":\"custom test\"},\"signing\":{\"mode\":\"unsigned\"},\"packs\":{\"use\":[\"typescript-lint\",\"accessibility\",\"rust-lint\"]}}".into(), "{\"models\":{\"families\":[\"anthropic\"]},\"test\":{\"command\":\"custom test\"},\"signing\":{\"mode\":\"unsigned\"},\"packs\":{\"use\":[\"typescript-lint\",\"accessibility\",\"rust-lint\"]}}".into()] {
         let r = Repo::new(); r.put(".adlc/config.json", &original);
         let path = r.0.join(".adlc/config.json"); let modified = fs::metadata(&path).unwrap().modified().unwrap();
         let text = r.success();
@@ -1580,8 +1581,8 @@ fn initialized_models_equal_builtin_role_choices() {
     assert_eq!(code, 0, "{text}");
     let written = fs::read_to_string(repo.0.join(".adlc/config.json")).unwrap();
     let root: Value = serde_json::from_str(&written).unwrap();
-    let defaults: Value = serde_json::from_str(adlc_models::DEFAULT_MODELS).unwrap();
-    assert_eq!(root["models"], defaults);
+    assert!(root.get("models").is_none(), "{written}");
+    assert!(!text.contains("models: added"), "{text}");
     let initialized = adlc_models::ModelsConfig::from_config_json(Some(&written)).unwrap();
     let builtin = adlc_models::ModelsConfig::builtin();
     use adlc_models::{Role, resolve, resolve_reviewer};
@@ -1592,6 +1593,9 @@ fn initialized_models_equal_builtin_role_choices() {
         Role::Fixer,
         Role::SecondOpinion,
         Role::Judge,
+        Role::Premortem,
+        Role::Approver,
+        Role::Tour,
     ] {
         assert_eq!(
             resolve(&initialized, &role).model,
@@ -1603,6 +1607,473 @@ fn initialized_models_equal_builtin_role_choices() {
         resolve_reviewer(&initialized, &role, &resolve(&initialized, &Role::Builder)).model,
         resolve_reviewer(&builtin, &role, &resolve(&builtin, &Role::Builder)).model
     );
+}
+
+const ANTHROPIC_MODELS: [&str; 2] = ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"];
+const OPENAI_MODELS: [&str; 2] = ["openai/gpt-6-luna", "openai/gpt-6.2-sol"];
+
+fn available(lists: &[&[&str]]) -> Vec<String> {
+    lists
+        .iter()
+        .flat_map(|list| list.iter().map(|id| id.to_string()))
+        .collect()
+}
+
+fn models_of(config: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(config)
+        .unwrap()
+        .get("models")
+        .cloned()
+}
+
+fn put_models(r: &Repo, models: Option<&str>) {
+    if let Some(models) = models {
+        r.put(".adlc/config.json", &format!("{{\"models\":{models}}}"));
+    }
+}
+
+fn original_models(models: Option<&str>) -> Option<Value> {
+    models.map(|models| serde_json::from_str(models).unwrap())
+}
+
+/// Runs `init` with the agent's models file `agent-models.json` and the extra arguments.
+fn init_agent_models(r: &Repo, extra: &[&str]) -> String {
+    let o = r
+        .command(BIN)
+        .args(["init", "--agent-models", "agent-models.json"])
+        .args(extra)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(o.status.code(), Some(0), "{text}");
+    text
+}
+
+/// The first run proposes; the second applies. The config of the first run is not written.
+fn proposed_then_applied(r: &Repo, file: &str) -> (String, String) {
+    r.put("agent-models.json", file);
+    let first = init_agent_models(r, &[]);
+    let applied = init_agent_models(r, &["--apply-proposals"]);
+    (first, applied)
+}
+
+fn model_proposals(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.starts_with("proposal: models.families = "))
+        .collect()
+}
+
+#[test]
+fn init_asks_the_agent_for_model_families() {
+    for (existing, asks) in [
+        (None, true),
+        (Some(r#"{}"#), true),
+        (Some(r#"{"strengths":{"mid":"acme/m"}}"#), true),
+        (Some(r#"{"families":["anthropic"]}"#), false),
+        (
+            Some(
+                r#"{"families":["anthropic","openai"],"roles":{"builder":"anthropic/claude-sonnet-5.5"}}"#,
+            ),
+            false,
+        ),
+    ] {
+        let r = Repo::new();
+        put_models(&r, existing);
+        let text = r.success();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("agent: models"))
+            .collect();
+        assert_eq!(lines.len(), usize::from(asks), "{existing:?}\n{text}");
+        if asks {
+            for word in ["--agent-models", "available", "families", "harness"] {
+                assert!(lines[0].contains(word), "{word}: {}", lines[0]);
+            }
+        }
+        let expected = original_models(existing);
+        assert_eq!(models_of(&r.config()), expected, "{existing:?}");
+        // Applying without an answer writes no model key.
+        let applied = r
+            .command(BIN)
+            .args(["init", "--apply-proposals"])
+            .output()
+            .unwrap();
+        assert!(applied.status.success(), "{applied:?}");
+        assert_eq!(models_of(&r.config()), expected, "{existing:?}");
+        let again = r.success();
+        assert_eq!(
+            again
+                .lines()
+                .filter(|line| line.starts_with("agent: models"))
+                .count(),
+            usize::from(asks),
+            "{again}"
+        );
+    }
+}
+
+#[test]
+fn agent_model_proposals_are_checked_and_applied() {
+    let anthropic = available(&[&ANTHROPIC_MODELS]);
+    let both = available(&[&ANTHROPIC_MODELS, &OPENAI_MODELS]);
+    let pinned = r#"{"roles":{"builder":"anthropic/claude-sonnet-5.5"}}"#;
+    for (existing, families, ids, one_family, written) in [
+        (
+            None,
+            vec!["anthropic"],
+            &anthropic,
+            true,
+            serde_json::json!({"families":["anthropic"]}),
+        ),
+        (
+            None,
+            vec!["anthropic", "openai"],
+            &both,
+            false,
+            serde_json::json!({"families":["anthropic","openai"]}),
+        ),
+        (
+            Some(pinned),
+            vec!["anthropic"],
+            &anthropic,
+            true,
+            serde_json::json!({"roles":{"builder":"anthropic/claude-sonnet-5.5"},"families":["anthropic"]}),
+        ),
+        (
+            Some(r#"{"families":["openai"]}"#),
+            vec!["anthropic"],
+            &anthropic,
+            true,
+            serde_json::json!({"families":["anthropic"]}),
+        ),
+    ] {
+        let r = Repo::new();
+        put_models(&r, existing);
+        let answer = serde_json::json!({"available": ids, "families": families});
+        let context = format!("{existing:?} {answer}");
+        r.put("agent-models.json", &answer.to_string());
+        let first = init_agent_models(&r, &[]);
+        let lines = model_proposals(&first);
+        assert_eq!(lines.len(), 1, "{context}\n{first}");
+        let proposed: Value = serde_json::from_str(
+            lines[0]
+                .strip_prefix("proposal: models.families = ")
+                .unwrap()
+                .split(" (from ")
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(proposed, serde_json::json!(families), "{context}");
+        for phrase in ["reviewer-other-family", "a person decides"] {
+            assert_eq!(
+                lines[0].contains(phrase),
+                one_family,
+                "{phrase}: {}",
+                lines[0]
+            );
+        }
+        assert!(!first.contains("refused:"), "{first}");
+        // The proposal alone writes nothing.
+        assert_eq!(
+            models_of(&r.config()),
+            original_models(existing),
+            "{context}"
+        );
+        let applied = init_agent_models(&r, &["--apply-proposals"]);
+        assert_eq!(
+            models_of(&r.config()),
+            Some(written),
+            "{context}\n{applied}"
+        );
+        assert!(
+            applied
+                .lines()
+                .any(|line| line.starts_with("proposals: applied")
+                    && line.contains("models.families")),
+            "{applied}"
+        );
+        adlc_models::ModelsConfig::from_config_json(Some(&r.config())).unwrap();
+        // A second run proposes nothing and changes nothing.
+        let config = r.config();
+        let again = init_agent_models(&r, &["--apply-proposals"]);
+        assert_eq!(r.config(), config, "{context}");
+        assert!(model_proposals(&again).is_empty(), "{again}");
+        assert!(!again.contains("proposals: applied"), "{again}");
+    }
+}
+
+#[test]
+fn agent_model_proposals_refuse_a_conflict_and_a_bad_file() {
+    let anthropic = available(&[&ANTHROPIC_MODELS]);
+    let good = |families: Value| {
+        serde_json::json!({"available": anthropic, "families": families}).to_string()
+    };
+    let conflict = r#"{"roles":{"builder":"openai/gpt-6.2-sol"}}"#;
+    for (existing, file, whole_file) in [
+        (Some(conflict), good(serde_json::json!(["anthropic"])), false),
+        (None, "not json".to_string(), true),
+        (None, "[]".to_string(), true),
+        (None, String::new(), true),
+        (None, r#"{"families":["anthropic"]}"#.to_string(), true),
+        (
+            None,
+            serde_json::json!({"available": anthropic}).to_string(),
+            true,
+        ),
+        (
+            None,
+            serde_json::json!({"available": anthropic, "families": ["anthropic"], "extra": 1})
+                .to_string(),
+            true,
+        ),
+        (
+            None,
+            serde_json::json!({"available": "anthropic/claude-opus-5.5", "families": ["anthropic"]})
+                .to_string(),
+            true,
+        ),
+        (
+            None,
+            serde_json::json!({"available": ["--"], "families": ["anthropic"]}).to_string(),
+            true,
+        ),
+        (
+            None,
+            serde_json::json!({"available": ["claude-opus-5.5"], "families": ["anthropic"]})
+                .to_string(),
+            true,
+        ),
+        (None, good(serde_json::json!("anthropic")), true),
+        (None, good(serde_json::json!([])), true),
+    ] {
+        let r = Repo::new();
+        put_models(&r, existing);
+        let context = format!("{existing:?} {file}");
+        let (first, applied) = proposed_then_applied(&r, &file);
+        for text in [&first, &applied] {
+            assert!(model_proposals(text).is_empty(), "{context}\n{text}");
+            assert!(!text.contains("proposals: applied"), "{context}\n{text}");
+            let refusals: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("refused:"))
+                .collect();
+            assert!(!refusals.is_empty(), "{context}\n{text}");
+            assert!(
+                refusals.iter().all(|line| line.contains("Fix:")),
+                "{refusals:?}"
+            );
+            if whole_file {
+                let count = refusals
+                    .iter()
+                    .filter(|line| line.starts_with("agent proposals: refused:"))
+                    .count();
+                assert_eq!(count, 1, "{context}\n{text}");
+            }
+        }
+        assert_eq!(
+            models_of(&r.config()),
+            original_models(existing),
+            "{context}"
+        );
+    }
+}
+
+#[test]
+fn agent_model_proposals_refuse_unreachable_families() {
+    let anthropic = available(&[&ANTHROPIC_MODELS]);
+    let openai = available(&[&OPENAI_MODELS]);
+    for (families, ids, refused_indexes, mentions, exact) in [
+        // A family with no model in `available`: only that family is refused.
+        (
+            vec!["anthropic", "openai"],
+            anthropic.clone(),
+            vec![1],
+            vec!["openai"],
+            Some(1),
+        ),
+        (
+            vec!["openai", "anthropic"],
+            anthropic.clone(),
+            vec![0],
+            vec!["openai"],
+            Some(1),
+        ),
+        // An empty list refuses each family.
+        (
+            vec!["anthropic", "openai"],
+            vec![],
+            vec![0, 1],
+            vec!["anthropic", "openai"],
+            None,
+        ),
+        (
+            vec!["anthropic"],
+            openai.clone(),
+            vec![0],
+            vec!["anthropic"],
+            None,
+        ),
+        // The bare `--`, a model id and a repeated family are no families.
+        (vec!["--"], anthropic.clone(), vec![0], vec!["--"], None),
+        (
+            vec!["anthropic/claude-opus-5.5"],
+            anthropic.clone(),
+            vec![0],
+            vec![],
+            None,
+        ),
+        (
+            vec!["anthropic", "anthropic"],
+            anthropic.clone(),
+            vec![1],
+            vec![],
+            Some(1),
+        ),
+    ] {
+        let r = Repo::new();
+        let answer = serde_json::json!({"available": ids, "families": families});
+        let context = answer.to_string();
+        let (first, applied) = proposed_then_applied(&r, &context);
+        for text in [&first, &applied] {
+            assert!(model_proposals(text).is_empty(), "{context}\n{text}");
+            for index in &refused_indexes {
+                let line = text
+                    .lines()
+                    .find(|line| line.starts_with(&format!("agent proposal {index}: refused:")))
+                    .unwrap_or_else(|| panic!("{context}: no refusal of {index}\n{text}"));
+                assert!(line.contains("Fix:"), "{line}");
+            }
+            for family in &mentions {
+                assert!(
+                    text.lines()
+                        .any(|line| line.contains("refused:") && line.contains(family)),
+                    "{context}: {family}\n{text}"
+                );
+            }
+            let count = text
+                .lines()
+                .filter(|line| line.contains("refused:"))
+                .count();
+            if let Some(exact) = exact {
+                assert_eq!(count, exact, "{context}\n{text}");
+            }
+        }
+        assert_eq!(models_of(&r.config()), None, "{context}");
+    }
+    // A strength with no model that is both allowed and available.
+    let r = Repo::new();
+    let answer =
+        serde_json::json!({"available": ["anthropic/claude-opus-5.5"], "families": ["anthropic"]});
+    let (first, applied) = proposed_then_applied(&r, &answer.to_string());
+    for text in [&first, &applied] {
+        assert!(model_proposals(text).is_empty(), "{text}");
+        let refusals: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("refused:"))
+            .collect();
+        assert!(
+            refusals.iter().all(|line| line.contains("Fix:")),
+            "{refusals:?}"
+        );
+        for strength in ["cheap", "mid"] {
+            assert!(
+                refusals.iter().any(|line| line.contains(strength)),
+                "{strength}: {text}"
+            );
+        }
+        assert!(
+            !refusals.iter().any(|line| line.contains("frontier")),
+            "{text}"
+        );
+    }
+    assert_eq!(models_of(&r.config()), None);
+}
+
+#[test]
+fn one_family_effect_is_named_by_init_and_doctor() {
+    support::opencode_beside_binary();
+    // Doctor finds the repository through git, so git stays on the PATH.
+    let mut paths = vec![Path::new(BIN).parent().unwrap().to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path = std::env::join_paths(paths).unwrap();
+    for (models, line, effect) in [
+        (None, None, false),
+        (
+            Some(r#"{"families":["anthropic"]}"#),
+            Some("models: families: anthropic"),
+            true,
+        ),
+        (
+            Some(r#"{"families":["anthropic","openai"]}"#),
+            Some("models: families: anthropic, openai"),
+            false,
+        ),
+    ] {
+        let r = Repo::new();
+        put_models(&r, models);
+        let settings = r.0.join("personal-settings.json");
+        fs::write(&settings, r#"{"harnesses":{"opencode":"on"}}"#).unwrap();
+        let output = r
+            .command(BIN)
+            .arg("doctor")
+            .env("PATH", &path)
+            .env("XDG_CONFIG_HOME", r.0.join("config"))
+            .env("ADLC_NEXT_SETTINGS", &settings)
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.lines().any(|l| l.starts_with("model planner:")),
+            "{text}"
+        );
+        let families: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("models: families:"))
+            .collect();
+        if let Some(line) = line {
+            assert_eq!(families.len(), 1, "{models:?}\n{text}");
+            assert!(families[0].starts_with(line), "{}", families[0]);
+        } else {
+            assert!(families.len() <= 1, "{text}");
+        }
+        let effects: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("models: note:") && l.contains("reviewer-other-family"))
+            .collect();
+        assert_eq!(effects.len(), usize::from(effect), "{models:?}\n{text}");
+        if effect {
+            assert!(effects[0].contains("a person decides"), "{}", effects[0]);
+        }
+    }
+    // The proposal of init names the same effect for one family, and not for two.
+    for (families, ids, effect) in [
+        (vec!["anthropic"], available(&[&ANTHROPIC_MODELS]), true),
+        (
+            vec!["anthropic", "openai"],
+            available(&[&ANTHROPIC_MODELS, &OPENAI_MODELS]),
+            false,
+        ),
+    ] {
+        let r = Repo::new();
+        let answer = serde_json::json!({"available": ids, "families": families});
+        let (first, _) = proposed_then_applied(&r, &answer.to_string());
+        let lines = model_proposals(&first);
+        assert_eq!(lines.len(), 1, "{first}");
+        for phrase in ["reviewer-other-family", "a person decides"] {
+            assert_eq!(lines[0].contains(phrase), effect, "{phrase}: {}", lines[0]);
+        }
+    }
 }
 
 #[test]
@@ -2189,7 +2660,11 @@ fn repository_check_proposal_vectors_drive_init_and_doctor() {
         if &proposed != expected {
             failures.push(format!("{}: init proposes {proposed:?}\n{text}", case.at()));
         }
-        let count = |prefix: &str| text.lines().filter(|line| line.starts_with(prefix)).count();
+        let count = |prefix: &str| {
+            text.lines()
+                .filter(|line| line.starts_with(prefix) && !line.starts_with("agent: models"))
+                .count()
+        };
         if Some(count("agent: ") as u64) != expect["agentLines"].as_u64() {
             failures.push(format!("{}: agent lines differ\n{text}", case.at()));
         }
