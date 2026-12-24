@@ -1761,9 +1761,12 @@ fn nudge_handover_opens_once_after_three_reminders() {
     assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Owner);
     assert_eq!(state.questions.len(), 1);
     assert_eq!(state.questions[0].id, "handover-plan");
+    let run = run["run"].as_str().unwrap();
     assert_eq!(
         state.questions[0].text,
-        "The agent ended its turn at step `plan` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
+        format!(
+            "The agent ended its turn at step `plan` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back."
+        )
     );
     assert_eq!(state.questions[0].options, ["retry", "stop"]);
     assert!(state.flail.is_empty());

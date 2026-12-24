@@ -17,6 +17,21 @@ use std::path::Path;
 /// Puts back a run record that differs from the core's last write, and logs a `run-record`
 /// event with `moment: restore`. A failed restore changes nothing: the agent-write check
 /// refuses as before.
+/// The owner's text of an agent blocker at `step` of run `run`. Its `stop` choice names the
+/// resumption (contract §7.1, "Resume a stopped run").
+pub(super) fn blocker_text(
+    step: &str,
+    report: &str,
+    core_notice: &str,
+    plan_line: &str,
+    run: &str,
+) -> String {
+    format!(
+        "The agent cannot finish step `{step}` without a decision or action. Its report is below.\n\n{report}{core_notice}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: {}",
+        crate::resume::stop_effect(run)
+    )
+}
+
 fn restore_run_record(top: &Path, dir: &Path, st: &mut RunState, step: &str) {
     let mut event =
         json!({"ts": now_millis(), "event": "run-record", "moment": "restore", "step": step});
@@ -1033,10 +1048,7 @@ impl Engine {
                         crate::stale_core::old_core_blocker_notice(repo, st, open.id, refusal_code)
                             .map(|notice| format!("\n\n{notice}"))
                             .unwrap_or_default();
-                    let legacy = format!(
-                        "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}{core_notice}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: end the run.",
-                        open.id
-                    );
+                    let legacy = blocker_text(open.id, &report, &core_notice, &plan_line, &st.run);
                     let cause = st
                         .counted_refusal
                         .as_ref()
@@ -1086,7 +1098,7 @@ impl Engine {
                                 effect: if word == "retry" {
                                     "let the agent continue after you resolve the blocker.".into()
                                 } else if word == "stop" {
-                                    "end the run.".into()
+                                    crate::resume::stop_effect(&st.run)
                                 } else {
                                     crate::file_reconcile::REVISE_PLAN_LINE
                                         .trim_start_matches("- ")

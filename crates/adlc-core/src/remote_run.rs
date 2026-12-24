@@ -269,7 +269,7 @@ fn require_open(st: &RunState) -> Result<(), Refusal> {
         RunStatus::Stopped => Err(refused(
             "run-stopped",
             "The run is already stopped.",
-            "Start a new run if needed.",
+            crate::resume::stopped_next(st),
         )),
     }
 }
@@ -783,7 +783,7 @@ fn request_as(
         Action::Stop => (
             "Yes, stop this run",
             "Keep the run going",
-            "Stopping clears pending questions. It keeps commits and the run folder, and certifies nothing. It does not end an agent that is already running in the holder chat.".to_string(),
+            "Stopping clears pending questions. It keeps commits and the run folder, and certifies nothing. The owner can resume the run later, on the core's page in a chat or in a terminal. It does not end an agent that is already running in the holder chat.".to_string(),
         ),
         Action::Answer => (
             "Yes, send this answer",

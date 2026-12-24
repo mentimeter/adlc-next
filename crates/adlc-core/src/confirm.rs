@@ -1072,6 +1072,7 @@ fn remote_confirmation(
             | "agent-question"
             | "reopen"
             | "move"
+            | "resume"
             | "remove-stopped-run"
             | "repin"
             | "remote-decision"
@@ -1416,7 +1417,7 @@ fn request_inner(
                     return Err(refused(
                         "run-stopped",
                         "The run is already stopped.",
-                        "Start a new run if needed.",
+                        crate::resume::stopped_next(&st),
                     ));
                 }
                 RunStatus::Open => {}
@@ -1431,7 +1432,7 @@ fn request_inner(
             let dir = state::run_dir(&repo.common_dir, &st.run);
             let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
             let mut detail = format!(
-                "Run: {}\nStep: {}\nStopping clears pending questions. It keeps commits and the run folder, and certifies nothing.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
+                "Run: {}\nStep: {}\nStopping clears pending questions. It keeps commits and the run folder, and certifies nothing. The owner can resume the run later, on the core's page in a chat or in a terminal.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
                 st.run,
                 step,
                 one_line(st.branch.as_deref().unwrap_or("detached")),
@@ -1620,6 +1621,17 @@ fn request_inner(
             run = Some(prepared.run);
             snapshot = Some(prepared.snapshot);
             (prepared.detail, crate::move_page::YES, crate::move_page::NO)
+        }
+        crate::resume_page::KIND => {
+            let prepared = crate::resume_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            run = Some(prepared.run);
+            snapshot = Some(prepared.snapshot);
+            (
+                prepared.detail,
+                crate::resume_page::YES,
+                crate::resume_page::NO,
+            )
         }
         crate::stopped_run_page::KIND => {
             let prepared = crate::stopped_run_page::request(repo, &params, reason, session)?;
@@ -2520,6 +2532,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         || pending["kind"] == crate::grant_page::KIND
         || pending["kind"] == crate::repin_page::KIND
         || pending["kind"] == crate::move_page::KIND
+        || pending["kind"] == crate::resume_page::KIND
         || pending["kind"] == crate::stopped_run_page::KIND
         || pending["kind"] == crate::leader_answer::KIND
     {
@@ -2616,6 +2629,9 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     {
         let code = if pending["kind"] == "stop" {
             "stop-cancelled"
+        } else if pending["kind"] == crate::resume_page::KIND {
+            // The owner kept the run stopped, as a terminal resume that the owner did not confirm.
+            "resume-cancelled"
         } else {
             "confirmation-cancelled"
         };
@@ -2757,6 +2773,10 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         }
         Some(crate::move_page::KIND) => {
             return crate::move_page::confirmed(repo, &pending, answerer)
+                .map(|reply| continue_in_holder(repo, &pending, answerer, reply));
+        }
+        Some(crate::resume_page::KIND) => {
+            return crate::resume_page::confirmed(repo, &pending, answerer)
                 .map(|reply| continue_in_holder(repo, &pending, answerer, reply));
         }
         // The reply tells the agent to call start again.

@@ -15,7 +15,7 @@ This page covers the problems that people meet most often.
 | A command is denied in a step. | Run the program as a plain call from inside the worktree, without `bash -c`, `env` or another wrapper. Put longer code in a script file. |
 | A fetch of refs is refused. | Update git and check HTTPS access to the remote. Follow the next action in the error. |
 | You want to stop the run. | Tell the agent in the chat. It relays your words, or shows the core's page. As a last route, run `adlc-next stop` in a terminal, on the run's branch, and type `stop`. |
-| You stopped a run and want to continue it. | Run `adlc-next resume` in a terminal, on the run's branch, and type `resume`. The stopped step runs its checks again. |
+| You stopped a run and want to continue it. | In an OpenCode chat, ask the agent to resume the run, and confirm on the core's page. Or run `adlc-next resume` in a terminal, on the run's branch, and type `resume`. The stopped step runs its checks again. |
 
 ## Read doctor's output
 

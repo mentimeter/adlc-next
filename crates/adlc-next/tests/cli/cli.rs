@@ -656,7 +656,7 @@ fn owner_commands_without_a_terminal_name_the_routes_of_the_harness() {
     let (_, started) = run(&repo, &["start", "Add a note"]);
     let id = started["run"].as_str().unwrap().to_owned();
     // (command, refusal, text that the next action holds under Claude Code, and under OpenCode).
-    let rows: [(Vec<&str>, &str, &str, &str); 4] = [
+    let rows: [(Vec<&str>, &str, &str, &str); 5] = [
         (
             vec!["stop", "--run", &id],
             "person-stop-required",
@@ -666,6 +666,12 @@ fn owner_commands_without_a_terminal_name_the_routes_of_the_harness() {
         (
             vec!["move", "--run", &id],
             "person-move-required",
+            "in an OpenCode chat",
+            "in an OpenCode chat",
+        ),
+        (
+            vec!["resume", "--run", &id],
+            "person-resume-required",
             "in an OpenCode chat",
             "in an OpenCode chat",
         ),

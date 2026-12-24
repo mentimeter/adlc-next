@@ -1344,3 +1344,123 @@ fn a_refused_prompt_report_keeps_the_confirmation_and_refuses_a_mismatch() {
     assert_eq!(accepted["ok"], true, "{accepted}");
     assert_eq!(current(&model, &run)["status"], "stopped");
 }
+
+/// Gives the answered page to `adlc-next approve --chat` with the step table of a
+/// `Model::new` run, so the click checks the run against the same table.
+fn stubs_page(model: &Model, input: &Value, data: Value) -> Value {
+    let mut child = support::command()
+        .current_dir(&model.repo)
+        .env(
+            "ADLC_NEXT_SETTINGS",
+            model.repo.join(".git/personal/settings.json"),
+        )
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = json!({"session":"s-1","tool":"openchamber_render","input":input,"data":data,"nonces":model.nonces()});
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+/// `confirm` kind `resume` opens the stopped step as `adlc-next resume` does, and a cancel
+/// keeps the run stopped (contract §7.1, "Resume a stopped run").
+#[test]
+fn a_stopped_run_resumes_from_the_page_as_from_the_terminal() {
+    let mut model = Model::new("owner-confirm-resume-stopped").with_personal_settings();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"parentSession":null,"tool":"read","args":{"path":"README.md"}}),
+    ));
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let step = started["step"].clone();
+    let stop = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Pause the work"}),
+    ));
+    assert_eq!(stop["ok"], true, "{stop}");
+    let stopped = page(&model, &stop["confirmPage"], "Yes, stop this run");
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert_eq!(current(&model, &run)["status"], "stopped");
+    // A stopped run's refusal and packet name the page route before the terminal.
+    let refused = model.one(Call::send_with("done", json!({"run":run})));
+    assert_eq!(refused["refusal"]["code"], "run-stopped", "{refused}");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    let page_route = next.find("confirms kind resume").expect("page route");
+    let terminal = next
+        .find(&format!("adlc-next resume --run {run}"))
+        .expect("terminal route");
+    assert!(page_route < terminal, "{next}");
+
+    let request = json!({"kind":"resume","params":{"run":run},"reason":"Continue the work"});
+    for data in [Value::Null, json!({"button":"Keep the run stopped"})] {
+        let prompt = model.one(Call::send_with("confirm", request.clone()));
+        assert_eq!(prompt["ok"], true, "{prompt}");
+        let cancelled = stubs_page(&model, &prompt["confirmPage"], data);
+        assert_eq!(
+            cancelled["refusal"]["code"], "resume-cancelled",
+            "{cancelled}"
+        );
+        assert_eq!(current(&model, &run)["status"], "stopped");
+    }
+    let prompt = model.one(Call::send_with("confirm", request));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    for label in [
+        "Run: ",
+        "Branch: ",
+        "Request: ",
+        "Stopped at step: ",
+        "Stop reason: ",
+    ] {
+        assert!(html.contains(label), "{label}: {html}");
+    }
+    let resumed = stubs_page(
+        &model,
+        &prompt["confirmPage"],
+        json!({"button":"Yes, resume the stopped run"}),
+    );
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["status"], "open", "{resumed}");
+    assert_eq!(resumed["step"], step, "{resumed}");
+    let st = current(&model, &run);
+    assert_eq!(st["status"], "open");
+    assert_eq!(st["waiting_for"], "agent");
+    let resumes = st["resumes"].as_array().unwrap();
+    assert_eq!(resumes.len(), 1, "{st}");
+    assert_eq!(resumes[0]["step"], step, "{st}");
+    assert_eq!(resumes[0]["stopped"]["by"], "owner", "{st}");
+    let last = model.log(&run).pop().unwrap();
+    assert_eq!(
+        last["request"],
+        json!({"op":"resume","session":"s-1","run":run,"source":"page"})
+    );
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let saved = adlc_core::state::load(&repo.common_dir, &run).unwrap();
+    let record = adlc_core::run_record::build(&saved);
+    let kinds: Vec<&str> = record["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["kind"].as_str())
+        .filter(|kind| matches!(*kind, "stop" | "resume"))
+        .collect();
+    assert_eq!(kinds, ["stop", "resume"], "{record}");
+    // The page acts once.
+    let replay = stubs_page(
+        &model,
+        &prompt["confirmPage"],
+        json!({"button":"Yes, resume the stopped run"}),
+    );
+    assert_eq!(replay["ok"], false, "{replay}");
+}

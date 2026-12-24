@@ -224,6 +224,29 @@ fn edit_state(path: &Path, run: &str, edit: fn(&mut state::RunState)) {
     state::save_atomic(&state::run_dir(&repo.common_dir, run), &st).unwrap();
 }
 
+/// Asks for `confirm` kind `resume` in the top-level chat `holder` and answers its page: the
+/// yes choice when `yes`, else the no choice. The reply of the request when it refuses, else
+/// the reply of the click. The click checks the run against this process's step table.
+fn chat_resume(repo: &git::Repo, engine: &Engine, run: &str, yes: bool) -> Value {
+    state::record_root(&repo.common_dir, "holder").unwrap();
+    let prompt = support::serve(
+        engine,
+        &json!({"id":"r","session":"holder","op":"confirm","kind":"resume","params":{"run":run},"reason":"Continue the work"}),
+    );
+    if prompt["ok"] != true {
+        return prompt;
+    }
+    let button = if yes {
+        "Yes, resume the stopped run"
+    } else {
+        "Keep the run stopped"
+    };
+    adlc_core::approve::chat(
+        repo,
+        &json!({"session":"holder","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]}),
+    )
+}
+
 #[test]
 fn a_resumption_refuses_what_no_longer_matches_the_stop() {
     let cases = [
@@ -346,7 +369,7 @@ fn a_resumption_refuses_what_no_longer_matches_the_stop() {
     ];
     for case in cases {
         let label = format!("resume-{}", case.name.replace(' ', "-"));
-        let (path, _, run) = at_review_handover(&label, case.folder);
+        let (path, engine, run) = at_review_handover(&label, case.folder);
         if case.stop {
             stop_run(&path);
         }
@@ -361,6 +384,21 @@ fn a_resumption_refuses_what_no_longer_matches_the_stop() {
         )
         .unwrap_or_else(|refusal| refusal.to_json());
         let saved = state::load(&repo.common_dir, &run).unwrap();
+        if case.code != "ok" {
+            // The page route refuses with the same code; its cancel is the owner's choice.
+            let chat = chat_resume(&repo, &engine, &run, case.typed);
+            assert_eq!(
+                chat["refusal"]["code"], case.code,
+                "{} (page): {chat}",
+                case.name
+            );
+            assert_eq!(
+                state::load(&repo.common_dir, &run).unwrap(),
+                before,
+                "{} (page): a refusal changes nothing",
+                case.name
+            );
+        }
         if case.code == "ok" {
             assert_eq!(reply["ok"], true, "{}: {reply}", case.name);
             // Only a stop without a saved branch tip has the notice.

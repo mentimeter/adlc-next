@@ -1,5 +1,5 @@
-//! The owner resumes a stopped run in a terminal (contract §7.1, "Resume a stopped run:
-//! `adlc-next resume`").
+//! The owner resumes a stopped run in a terminal, or on the core's page with `confirm` kind
+//! `resume` (contract §7.1, "Resume a stopped run: `adlc-next resume`").
 //!
 //! A resumption opens the step that the run stopped at again, as a `retry` answer does. It
 //! carries no result over: the agent calls `done` for that step, and the step's checks run again
@@ -31,7 +31,7 @@ pub(crate) fn stopped_next(st: &RunState) -> String {
         return "Call start <request> to begin a new run.".into();
     }
     format!(
-        "Tell the owner that run {run} is stopped. To continue it, the owner runs `adlc-next resume --run {run}` in a terminal. To begin again, call start <request>.",
+        "Tell the owner that run {run} is stopped. To continue it, the owner confirms kind resume with params.run `{run}` on the core's page in an OpenCode chat, or runs `adlc-next resume --run {run}` in a terminal. To begin again, call start <request>.",
         run = st.run
     )
 }
@@ -39,9 +39,44 @@ pub(crate) fn stopped_next(st: &RunState) -> String {
 /// The sentence of a stopped run's packet that names the resumption.
 pub(crate) fn resume_sentence(st: &RunState) -> String {
     format!(
-        "To continue it, the owner runs `adlc-next resume --run {}` in a terminal.",
-        st.run
+        "To continue it, the owner confirms kind resume with params.run `{run}` on the core's page in an OpenCode chat, or runs `adlc-next resume --run {run}` in a terminal.",
+        run = st.run
     )
+}
+
+/// What a resumption keeps, for the `stop` choice of a handover.
+fn stop_keeps(run: &str) -> String {
+    format!(
+        "The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back."
+    )
+}
+
+/// What the `stop` choice of a handover does.
+pub(crate) fn stop_effect(run: &str) -> String {
+    format!("end the run. {}", stop_keeps(run))
+}
+
+/// The text of a handover of run `run` whose `stop` choice names the resumption. A text that
+/// names it already stays as it is. Otherwise the sentence follows each `end the run.` and
+/// `ends the run.`, and a text without these phrases gets it as a last paragraph. A handover
+/// without a `stop` choice stays as it is.
+pub(crate) fn name_resume_at_stop(text: String, options: &[String], run: &str) -> String {
+    if !options.iter().any(|option| option == "stop") || text.contains("adlc-next resume") {
+        return text;
+    }
+    let keeps = stop_keeps(run);
+    let mut named = text;
+    let mut found = false;
+    for end in ["end the run.", "ends the run."] {
+        if named.contains(end) {
+            named = named.replace(end, &format!("{end} {keeps}"));
+            found = true;
+        }
+    }
+    if found {
+        return named;
+    }
+    format!("{}\n\nA `stop` ends the run. {keeps}", named.trim_end())
 }
 
 /// The refusal of a call that needs an open run, on the stopped run `st`.
@@ -70,6 +105,28 @@ pub fn resume(
     run: Option<&str>,
     confirm: &mut dyn Confirm,
 ) -> Result<Value, Refusal> {
+    resume_from(repo, table, run, confirm, Source::Terminal)
+}
+
+/// Where the owner confirmed a resumption.
+pub(crate) enum Source<'a> {
+    Terminal,
+    /// The core's page of `confirm` kind `resume`, clicked in chat `session`. `current` runs
+    /// under the run lock and refuses a page that is no longer current.
+    Page {
+        session: &'a str,
+        current: &'a mut dyn FnMut() -> Result<(), Refusal>,
+    },
+}
+
+/// The checks, the owner's confirmation and the resumption, for every source.
+pub(crate) fn resume_from(
+    repo: &Repo,
+    table: &StepTable,
+    run: Option<&str>,
+    confirm: &mut dyn Confirm,
+    source: Source<'_>,
+) -> Result<Value, Refusal> {
     let st = select(repo, run)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let notice = check(repo, &st)?;
@@ -93,6 +150,15 @@ pub fn resume(
     let mut open = st.clone();
     open.status = RunStatus::Open;
     crate::base_move::check_run(repo, &dir, &open).map_err(Refusal::for_owner)?;
+    let request = match source {
+        Source::Terminal => {
+            json!({"op":"resume","session":"cli","run":st.run,"source":"terminal"})
+        }
+        Source::Page { session, current } => {
+            current()?;
+            json!({"op":"resume","session":session,"run":st.run,"source":"page"})
+        }
+    };
     let step = state::step_id(&dir, st.open);
     reopen(&dir, &mut st, step.clone());
     let mut reply = json!({
@@ -109,7 +175,6 @@ pub fn resume(
     if let Some(notice) = notice {
         reply["notice"] = json!(notice);
     }
-    let request = json!({"op":"resume","session":"cli","run":st.run,"source":"terminal"});
     persist(&dir, &st, &request, &reply, None)?;
     Ok(reply)
 }
@@ -138,7 +203,7 @@ fn select(repo: &Repo, run: Option<&str>) -> Result<RunState, Refusal> {
 
 /// The checks of a resumption. `Ok(Some(notice))` when the core cannot tell whether the branch
 /// changed after the stop: the stop is older than the record of the branch tip.
-fn check(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
+pub(crate) fn check(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
     if st.eval {
         return Err(refuse(
             "resume-eval",
@@ -229,7 +294,7 @@ fn check(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
     }
 }
 
-fn prompt(repo: &Repo, st: &RunState, step: Option<&str>) -> String {
+pub(crate) fn prompt(repo: &Repo, st: &RunState, step: Option<&str>) -> String {
     let reason = st
         .stopped
         .as_ref()

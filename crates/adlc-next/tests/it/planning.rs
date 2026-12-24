@@ -5065,7 +5065,7 @@ fn free_plan_refusals_stop_at_three_and_retry_resets_them() {
         text,
         format!(
             "The agent could not finish step `plan` after 3 tries: the plan files break the plan rules.\n\n- {}\n\n\
-             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run.",
+             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back.",
             first["refusal"]["message"].as_str().unwrap(),
         )
     );
