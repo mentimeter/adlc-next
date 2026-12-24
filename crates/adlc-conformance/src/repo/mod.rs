@@ -55,19 +55,13 @@ pub fn assert_batch_trace_phases(trace: &Path, expected: &[String], phases: usiz
     let mut requests = std::collections::BTreeSet::new();
     let mut batches = 0;
     let mut closed = 0;
-    let mut opens = Vec::new();
-    for (line_number, line) in std::fs::read_to_string(trace).unwrap().lines().enumerate() {
+    for line in std::fs::read_to_string(trace).unwrap().lines() {
         let event: serde_json::Value = serde_json::from_str(line).unwrap();
-        if event["event"] == "adlc_batch_open" {
-            opens.push(event.clone());
-        }
         if event["event"] == "adlc_batch_request" {
             let oid = event["oid"].as_str().unwrap();
             assert!(
                 requests.insert(oid.to_string()),
-                "repeated batch request for {oid} at trace line {} in batch {}; open batches: {opens:?}",
-                line_number + 1,
-                event["batch"]
+                "repeated batch request for {oid}"
             );
         }
         if event["event"] != "start" {

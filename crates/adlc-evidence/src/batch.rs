@@ -79,7 +79,6 @@ pub(crate) enum RefAnswer {
 }
 
 pub(crate) struct Batch {
-    id: u64,
     child: Child,
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
@@ -106,15 +105,9 @@ impl Batch {
             .map_err(failure)?;
         #[cfg(test)]
         crate::git::SPAWNS.set(crate::git::SPAWNS.get() + 1);
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        trace(
-            serde_json::json!({"event":"adlc_batch_open", "id":id, "repo":repo.display().to_string()}),
-        );
         let input = child.stdin.take();
         let output = BufReader::new(child.stdout.take().expect("piped batch output"));
         Ok(Self {
-            id,
             child,
             input,
             output,
@@ -184,7 +177,7 @@ impl Batch {
         if self.child.try_wait().map_err(failure)?.is_some() {
             return Err(failure("batch process exited before the object request"));
         }
-        trace(serde_json::json!({"event":"adlc_batch_request", "oid":oid, "batch":self.id}));
+        trace(serde_json::json!({"event":"adlc_batch_request", "oid":oid}));
         writeln!(
             self.input.as_mut().expect("open batch input"),
             "contents {oid}"
@@ -272,9 +265,7 @@ impl Drop for Batch {
         }
         let reaped = status.is_ok();
         let success = status.is_ok_and(|status| status.success());
-        trace(
-            serde_json::json!({"event":"adlc_batch_closed", "id":self.id, "reaped":reaped, "success":success}),
-        );
+        trace(serde_json::json!({"event":"adlc_batch_closed", "reaped":reaped, "success":success}));
     }
 }
 

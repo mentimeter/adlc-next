@@ -42,17 +42,24 @@ fn clean_log_passes() {
 
 #[test]
 fn symlink_skip_is_allowed_only_on_windows() {
-    let line = "skipped: tool-before.symlinked-root-path-by-alias-allowed needs Unix symlinks (fixture.symlinks)";
-    for os in ["Windows", "Linux", "macOS"] {
-        let output = check_log(&format!("{line}\n"), os);
-        assert_eq!(output.status.success(), os == "Windows", "{os}: {output:?}");
-        if os != "Windows" {
-            assert!(String::from_utf8_lossy(&output.stderr).contains(line));
+    let plain = "skipped: tool-before.symlinked-root-path-by-alias-allowed needs Unix symlinks (fixture.symlinks)";
+    for suffix in ["", "\u{1b}[0m"] {
+        let line = format!("{plain}{suffix}");
+        for os in ["Windows", "Linux", "macOS"] {
+            let output = check_log(&format!("{line}\n"), os);
+            assert_eq!(output.status.success(), os == "Windows", "{os}: {output:?}");
+            if os != "Windows" {
+                assert!(String::from_utf8_lossy(&output.stderr).contains(plain));
+            }
         }
+        // An allowed line must not hide another skip in the same log.
+        let output = check_log(&format!("{line}\nskipped: node not found\n"), "Windows");
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("skipped: node not found"));
     }
-    // An allowed line must not hide another skip in the same log.
-    let output = check_log(&format!("{line}\nskipped: node not found\n"), "Windows");
-    assert!(!output.status.success());
+    // A colored unexpected skip must still fail and name the skip.
+    let output = check_log("\u{1b}[31mskipped: node not found\u{1b}[0m\n", "Windows");
+    assert!(!output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("skipped: node not found"));
 }
 

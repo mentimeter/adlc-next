@@ -3189,7 +3189,11 @@ mod tests {
                 "not a turbo command",
                 "pnpm run lint",
                 &["apps/api/src/list.test.ts"][..],
-                NarrowFallback::RunnerForm,
+                if cfg!(windows) {
+                    NarrowFallback::NotOnePackage
+                } else {
+                    NarrowFallback::RunnerForm
+                },
             ),
         ] {
             assert_eq!(

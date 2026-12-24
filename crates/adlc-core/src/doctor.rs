@@ -1276,6 +1276,7 @@ fn install_plugin_with_temp_names(
 pub(crate) fn running_binary() -> io::Result<PathBuf> {
     std::env::current_exe()
         .and_then(|path| path.canonicalize())
+        .map(crate::git::plain_path)
         .map_err(|e| {
             io::Error::other(format!(
                 "Cannot locate the running binary: {e}. Run doctor from an installed adlc-next binary"
