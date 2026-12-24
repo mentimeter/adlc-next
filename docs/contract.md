@@ -1657,16 +1657,18 @@ General rules:
 #### Review findings that raise the level
 
 A reviewer can tag a finding as sensitive, a contract change or hard to undo (§6, "Review: findings that raise the level").
-The reviewer chooses the tag. The verifier confirms the finding, not the tag. A tag raises the level only when all of
-these hold:
+The reviewer chooses the tag. The verifier confirms the finding and, in a separate tag verdict, its tag (§6, "Review:
+verifier verdicts"). A tag raises the level only when all of these hold:
 
 - the verifier confirmed the finding;
+- the verifier confirmed the tag;
 - the tag is `sensitive` or `hard-to-undo`;
 - the finding's path is production code;
 - a reviewer other than `tests` raised the finding.
 
 Then the core adds `sensitive-code` from review. That signal raises the run to `deep`, even when the paths and diff
-counts did not raise it. An untagged, dismissed or unverified finding does not raise this signal.
+counts did not raise it. An untagged, dismissed or unverified finding, or a finding whose tag the verifier did not
+confirm, does not raise this signal.
 
 A `contract` tag does not raise the level yet. The core does not record it as evidence. The finding is still confirmed,
 fixed and checked again.
@@ -7480,12 +7482,18 @@ A confirmed `sensitive` or `hard-to-undo` finding on production code adds `sensi
 (§5, "Review findings that raise the level"). A `contract` tag does not raise the level yet. The core adds the steps
 that have not run yet. A person's approval of the same plan carries over; without one, the run asks for approval once.
 
+A tag raises the level only when the verifier confirmed both the finding and the tag: the verdict has
+`tagVerdict.verdict` `confirmed`. A `not-confirmed` tag verdict, a missing tag verdict and a tag verdict that the core
+cannot read record no tag. An older verifier reply without `tagVerdict` still parses and records no tag. The tag verdict
+never changes the finding's verdict: the finding is still confirmed, fixed and checked again.
+
 A finding without a tag does not raise the level this way. A `dismissed` or `design-change` verdict and a follow-up that
 the verifier did not check do not raise it either. A dismissal that its check changes to confirmed does not count as a
 verifier confirmation. The signal remains after the finding is fixed.
 
-The signed review statement refers to `review-tags` evidence. It has schema `adlc.review-tags/1` and lists confirmed
-tags with the finding id and a short reason. The gate reads that evidence without making a model call.
+The signed review statement refers to `review-tags` evidence. It has schema `adlc.review-tags/1` and lists each
+confirmed tag that the verifier confirmed, with the finding id and a short reason. The gate reads that evidence
+without making a model call.
 
 The record is at most 60 KiB. It sorts the findings by id and tag and drops later entries when needed. It keeps at
 least one confirmed tag, or refuses to record the evidence if even one does not fit.
@@ -7575,7 +7583,8 @@ counts each run of white space as one space.
 - It takes the highest severity of its sources.
 - It keeps the risk kind of the first source that has one.
 - It keeps one tag: `sensitive` when a source has it, else `hard-to-undo`, else `contract`. A tag of the `tests`
-  reviewer never counts.
+  reviewer never counts. The verifier's tag verdict judges that one kept tag, and each recorded copy of the merged
+  verdict keeps the tag verdict.
 
 A **risk key** names one risk: a finding's `path`, its `line` and its risk kind. A reviewer gives the risk kind in
 `risk`, a field of each finding in its answer:
@@ -7613,6 +7622,7 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | `checked.paths` | Each repository path the verifier read. It includes the finding's path, exactly as the finding gives it. |
 | `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
 | `witness` | Only with `design-change`: `{"approved", "observed", "remedy", "consequence"}` (see "Review: design changes"). |
+| `tagVerdict` | Only for a finding with `tag`: `{"verdict": "confirmed" or "not-confirmed", "reason": ...}`. The core puts the reason on one line, scrubs it and keeps at most 200 characters. |
 
 The core adds `providerCheck` to the recorded verdict of each dismissal that the dismissal check checked. It holds
 `model`, `upheld` and `reason`. The verifier does not write this field.
@@ -7621,8 +7631,12 @@ The core refuses a reply with a missing, repeated or unknown verdict, a verdict 
 command. It also refuses a verdict whose `checked.paths` does not cite the finding's path, and a `witness` on a verdict
 other than `design-change`. The refusal names each bad verdict or finding by its id, or by its place in the list when it
 has no id, with the reason for each. A `design-change` verdict with a bad witness does not refuse (see "Review: design
-changes"). The pinning test is
+changes"). The core refuses no verdict for a missing or unreadable `tagVerdict`: it records no tag for it, and drops a
+`tagVerdict` given for a finding without `tag`. The pinning test is
 `verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+The tag verdict vectors are in [`tag-verdicts.jsonl`](../conformance/vectors/review/tag-verdicts.jsonl), run by
+`tag_verdict_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs) at `review` and at
+`second-opinion`.
 
 #### Review: design changes
 

@@ -86,6 +86,12 @@ fn verdict(id: &Value, path: &Value) -> Value {
     json!({"id":id,"verdict":"confirmed","reason":"Read the synthetic code.","checked":{"paths":[path],"commands":[]}})
 }
 
+fn tagged_verdict(id: &Value, path: &Value) -> Value {
+    let mut verdict = verdict(id, path);
+    verdict["tagVerdict"] = json!({"verdict":"confirmed","reason":"Confirmed the synthetic tag."});
+    verdict
+}
+
 fn write_verdicts(repo: &Repo, verdicts: Vec<Value>) {
     repo.write(
         &format!(".adlc/changes/{RUN}/review-verdicts.json"),
@@ -131,7 +137,7 @@ fn identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart() 
         write_verdicts(
             &repo,
             vec![
-                verdict(&merged["id"], path),
+                tagged_verdict(&merged["id"], path),
                 verdict(&findings[1]["id"], path),
                 verdict(&findings[2]["id"], path),
                 verdict(&json!("R1-tests-1"), path),
@@ -144,7 +150,7 @@ fn identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart() 
         write_verdicts(
             &repo,
             vec![
-                verdict(&merged["id"], path),
+                tagged_verdict(&merged["id"], path),
                 verdict(&findings[1]["id"], path),
                 dismissed,
             ],
@@ -161,6 +167,7 @@ fn identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart() 
             .expect("the merged source keeps a verdict");
         assert_eq!(copy["verdict"], "confirmed");
         assert_eq!(copy["mergedInto"], "R1-correctness-1");
+        assert_eq!(copy["tagVerdict"]["verdict"], "confirmed");
 
         // The fixer gets the merged item with its sources.
         assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");

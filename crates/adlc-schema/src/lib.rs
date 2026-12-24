@@ -2854,6 +2854,31 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/tag-verdicts.jsonl",
+        id_prefix: "tag-verdicts.",
+        fields: &[
+            req("path", Ty::NonEmptyStr),
+            opt("tag", Ty::OneOf(&["sensitive", "contract", "hard-to-undo"])),
+            req("verdict", Ty::OneOf(&["confirmed", "dismissed"])),
+            opt("upheld", Ty::Bool),
+            // Some rows hold a malformed tag verdict on purpose, to pin that it records no tag.
+            opt("tagVerdict", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("fixer", Ty::Count),
+                    req("recorded", Ty::NonEmptyStrOrNull),
+                    req("saved", Ty::OneOf(&["confirmed", "not-confirmed", "none"])),
+                    opt("tagReasonChars", Ty::Count),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "review/large-files.jsonl",
         id_prefix: "large-files.",
         fields: &[

@@ -4660,7 +4660,13 @@ fn review_verdict(run: &Run, verdict: &str) {
     let verdicts: Vec<_> = state
         .verifier_findings()
         .iter()
-        .map(|finding| json!({"id":finding.id,"verdict":verdict,"reason":"Checked the change","checked":{"paths":[finding.path],"commands":[]}}))
+        .map(|finding| {
+            let mut entry = json!({"id":finding.id,"verdict":verdict,"reason":"Checked the change","checked":{"paths":[finding.path],"commands":[]}});
+            if finding.tag.is_some() {
+                entry["tagVerdict"] = json!({"verdict":"confirmed","reason":"Confirmed the tag."});
+            }
+            entry
+        })
         .collect();
     if verdict == "dismissed" {
         // The dismissal check subagent checks each dismissal, and upholds it here.

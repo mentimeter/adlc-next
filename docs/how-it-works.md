@@ -139,9 +139,10 @@ required, with the reason `light change`. Light and higher levels always get a s
 need a person's plan approval.
 
 A run's level only grows. A confirmed review finding on production code, tagged sensitive or hard to undo, raises the
-`sensitive-code` signal and makes the level `deep`. A tag from the `tests` reviewer and a contract tag do not raise the
-level. The core adds the steps that have not run yet, such as a second opinion. An untagged, dismissed or unverified
-finding does not raise the level this way.
+`sensitive-code` signal and makes the level `deep` when the verifier also confirms the tag. A tag that the verifier does
+not confirm, a tag from the `tests` reviewer and a contract tag do not raise the level. The core adds the steps that
+have not run yet, such as a second opinion. An untagged, dismissed or unverified finding does not raise the level this
+way.
 
 The main chat reports the old and new levels, the added checks, whether the approval carries over and why the level
 changed. If the higher level adds `test-first` after build, the core uses the existing

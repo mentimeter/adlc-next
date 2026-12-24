@@ -2606,10 +2606,12 @@ fn record_review_tags(
         {
             continue;
         }
-        // An overturned dismissal is sent to the fixer, but the verifier did not confirm it.
-        if !decisions.iter().any(|d| {
-            d.id == finding.id && d.verdict == Verdict::Confirmed && d.provider_check.is_none()
-        }) {
+        // Only a finding and a tag that the verifier both confirmed record the tag. An
+        // overturned dismissal is sent to the fixer, but the verifier did not confirm it.
+        if !decisions
+            .iter()
+            .any(|d| d.id == finding.id && d.tag_confirmed())
+        {
             continue;
         }
         let clean = crate::scrub::evidence_text(&finding.text);
