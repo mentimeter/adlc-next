@@ -181,6 +181,7 @@ fn in_shell(repo: &Path, shell: &str, args: &[&str], code: &str) -> Vec<String> 
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
         .env("PATH", path_with_binary())
         .env("HOME", repo)
+        .env("USERPROFILE", repo)
         .output()
         .unwrap();
     assert!(out.status.success(), "{shell}: {out:?}");

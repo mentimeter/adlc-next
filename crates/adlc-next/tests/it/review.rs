@@ -2118,10 +2118,22 @@ fn review_write_decisions_read_windows_separators_and_keep_the_git_folder_closed
     }
     // A short 8.3 name may be the repository itself, so the resolver cannot prove that a
     // path through it stays out of the git folder.
-    let reply = decision(&format!(
-        r"C:\Users\FIXTUR~1\repo/{}",
-        response.replace('/', "\\")
-    ));
+    let call = || {
+        decision(&format!(
+            r"C:\Users\FIXTUR~1\repo/{}",
+            response.replace('/', "\\")
+        ))
+    };
+    let reply = if cfg!(windows) {
+        // The synthetic path does not exist on Windows; a failed disk model gives the same
+        // fail-closed answer as the other hosts.
+        adlc_paths::normalise::short_names::with_model_disk(
+            |_| adlc_paths::normalise::short_names::Lookup::Failed,
+            call,
+        )
+    } else {
+        call()
+    };
     assert_eq!(reply["decision"], "deny", "{reply}");
 }
 

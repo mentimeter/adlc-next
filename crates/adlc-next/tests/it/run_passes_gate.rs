@@ -4918,19 +4918,27 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
         state["capabilities"]["subagents"] = json!(true);
     });
     let pre_review = run.call(&["next"]);
-    assert!(
-        pre_review["dispatches"]
-            .as_array()
-            .is_some_and(|dispatches| {
-                dispatches.iter().any(|dispatch| {
-                    dispatch["role"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .starts_with("reviewer.")
-                })
-            }),
-        "the first mutation may start pre-reviewers: {pre_review}"
-    );
+    if cfg!(windows) {
+        // A Windows run has no scratch folder, so pre-reviewers do not start.
+        assert!(
+            pre_review["dispatches"].is_null(),
+            "a Windows run starts no pre-reviewers: {pre_review}"
+        );
+    } else {
+        assert!(
+            pre_review["dispatches"]
+                .as_array()
+                .is_some_and(|dispatches| {
+                    dispatches.iter().any(|dispatch| {
+                        dispatch["role"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .starts_with("reviewer.")
+                    })
+                }),
+            "the first mutation may start pre-reviewers: {pre_review}"
+        );
+    }
     std::fs::write(run.dir().join("state.json"), initial_state).unwrap();
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "review", "{packet}");

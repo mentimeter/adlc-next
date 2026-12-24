@@ -387,6 +387,13 @@ fn owner_words_change_settings_for_one_run() {
             env.push(("ADLC_NEXT_EVAL", config.to_str().unwrap().to_string()));
         }
         if let Some(body) = row.issue {
+            if cfg!(windows) {
+                eprintln!(
+                    "Skipping {}: the stand-in gh is a shell script, so it runs only on Linux and macOS.",
+                    row.name
+                );
+                continue;
+            }
             let issue = folder.join("issue.json");
             let issue_json = json!({
                 "number": 17,

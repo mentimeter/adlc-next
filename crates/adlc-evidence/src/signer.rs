@@ -244,7 +244,7 @@ pub fn signed_by(repo: &Path, commit: &str, key: &str) -> bool {
 /// Makes the run key at `key`: an Ed25519 SSH key pair with no passphrase and no comment.
 /// The folder of `key` must exist. Returns the public key.
 pub fn generate_run_key(repo: &Path, key: &Path) -> Result<String, Error> {
-    let program = crate::program::trusted_program("ssh-keygen", repo)?;
+    let program = crate::sign::signing_ssh_keygen(repo)?;
     let cannot = || {
         Error::new(
             "Cannot make the run's signer key.",
@@ -258,7 +258,7 @@ pub fn generate_run_key(repo: &Path, key: &Path) -> Result<String, Error> {
     }
     let status = std::process::Command::new(&program.executable)
         .args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"])
-        .arg(key)
+        .arg(crate::sign::ssh_path(key))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

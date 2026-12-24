@@ -52,6 +52,7 @@ impl Batch {
         let mut child = adlc_conformance::test_env::git()
             .current_dir(repo)
             .env("HOME", repo)
+            .env("USERPROFILE", repo)
             .env("GNUPGHOME", &keyring)
             .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
             .env("GIT_CONFIG_NOSYSTEM", "1")

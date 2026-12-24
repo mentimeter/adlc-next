@@ -1072,10 +1072,12 @@ fn open_run_may_change_owner_away() {
         engine.handle(&json!({"op":"start","session":"s","request":"Synthetic change"}))["ok"],
         true
     );
-    let command = format!(
-        "'{}' settings set owner.away 10m",
-        std::env::current_exe().unwrap().display()
-    );
+    let exe = std::env::current_exe()
+        .unwrap()
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let command = format!("'{exe}' settings set owner.away 10m");
     let reply = engine.handle(
         &json!({"op":"tool-before","session":"s","tool":"bash","args":{"command":command}}),
     );
@@ -1195,7 +1197,7 @@ fn missing_file_uses_defaults() {
 #[test]
 fn agents_may_change_approval_settings_in_and_outside_a_run() {
     let exe = std::env::current_exe().unwrap();
-    let exe = exe.display();
+    let exe = exe.display().to_string().replace('\\', "/");
     for open in [false, true] {
         let repo = fixture::Repo::new();
         let engine = adlc_core::engine::Engine::new(repo.0.clone(), adlc_core::steps::stubs());

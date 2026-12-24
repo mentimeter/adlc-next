@@ -20,6 +20,10 @@ check_log() {
   fi
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
+    # Nextest can wrap a line in ANSI color even when stdout is a pipe.
+    while [[ $line =~ $'\033'\[[0-9\;]*m ]]; do
+      line=${line/"${BASH_REMATCH[0]}"/}
+    done
     case "$line" in
       *skipped:*)
         skip="skipped:${line#*skipped:}"

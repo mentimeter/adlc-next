@@ -740,8 +740,8 @@ fn the_update_command_names_the_confirm_params_of_its_target() {
         ("pr 42", Some(json!({"target":"pr","pr":42}))),
         ("pr #42", Some(json!({"target":"pr","pr":42}))),
         (
-            "local /home/a/my clone",
-            Some(json!({"target":"local","path":"/home/a/my clone"})),
+            "local {local}",
+            Some(json!({"target":"local","path":"{local}"})),
         ),
         ("release main", None),
         ("release v1.2.3 extra", None),
@@ -756,7 +756,20 @@ fn the_update_command_names_the_confirm_params_of_its_target() {
         ("main now", None),
         ("something else", None),
     ] {
-        match (super::command_text(arguments), params) {
+        let local = if cfg!(windows) {
+            r"C:\home\a\my clone"
+        } else {
+            "/home/a/my clone"
+        };
+        let arguments = arguments.replace("{local}", local);
+        let params = params.map(|params| {
+            if params["target"] == "local" {
+                json!({"target":"local","path":local})
+            } else {
+                params
+            }
+        });
+        match (super::command_text(&arguments), params) {
             (Ok(text), Some(params)) => {
                 assert!(
                     text.contains(&format!(

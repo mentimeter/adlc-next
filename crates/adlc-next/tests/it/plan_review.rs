@@ -1143,6 +1143,7 @@ fn off_keeps_the_approval_packet() {
     let repo = adlc_core::git::discover(&model.repo).unwrap();
     let spec = repo.top.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let path = spec.to_string_lossy().replace('\\', "/");
+    let escaped_path = spec.to_string_lossy().replace('\\', "\\\\");
     let placeholder = "<repo>/.adlc/changes/<folder>/spec.md";
     let nonce = packet["forward"].as_str().expect("serve forwards a nonce");
     assert!(
@@ -1158,6 +1159,7 @@ fn off_keeps_the_approval_packet() {
     let actual = actual
         .replace(&format!("<{path}>"), placeholder)
         .replace(&path, placeholder)
+        .replace(&escaped_path, placeholder)
         .replace(&adlc_evidence::run_folder::name(run, None), "<folder>")
         .replace(run, "<run>");
     let golden = r####"{

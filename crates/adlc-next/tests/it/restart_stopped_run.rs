@@ -24,7 +24,7 @@ impl Confirm for Yes {
 struct Fixture {
     path: PathBuf,
     repo: git::Repo,
-    serve: Serve,
+    serve: Option<Serve>,
     base: String,
     // Keep the guard last so its dependents drop first.
     _scratch: adlc_conformance::fixture::Scratch,
@@ -62,7 +62,7 @@ impl Fixture {
         Self {
             path,
             repo,
-            serve,
+            serve: Some(serve),
             base,
             _scratch: scratch,
         }
@@ -70,6 +70,8 @@ impl Fixture {
 
     fn start(&mut self, request: Option<&str>) -> Value {
         self.serve
+            .as_mut()
+            .expect("the serve process is running")
             .ask(
                 &json!({"id":"start","op":"start","session":"holder","request":request})
                     .to_string(),
@@ -132,6 +134,8 @@ impl Fixture {
     fn ask(&mut self, mut request: Value) -> Value {
         request["id"] = json!("ask");
         self.serve
+            .as_mut()
+            .expect("the serve process is running")
             .ask(&request.to_string(), Duration::from_secs(30))
             .unwrap()
     }
@@ -214,7 +218,7 @@ fn leader_removal_in_linked_worktree() {
         );
         f.path = child.clone();
         f.repo = git::discover(&child).unwrap();
-        f.serve = Serve::start_with_env(Path::new(support::BIN), &child, &[]).unwrap();
+        f.serve = Some(Serve::start_with_env(Path::new(support::BIN), &child, &[]).unwrap());
         f.root("leader");
         let link = f.ask(
             json!({"op":"tool-before","session":"holder","parentSession":null,
@@ -239,6 +243,10 @@ fn leader_removal_in_linked_worktree() {
         let mut leader_serve =
             Serve::start_with_env(Path::new(support::BIN), &leader, &[]).unwrap();
         if case == "missing before request" {
+            if cfg!(windows) {
+                // Windows cannot move or remove a folder that is the working folder of a live process.
+                f.serve = None;
+            }
             git(
                 &leader,
                 &["worktree", "remove", "--force", child.to_str().unwrap()],
@@ -304,6 +312,9 @@ fn leader_removal_in_linked_worktree() {
                 git(&child, &["commit", "--allow-empty", "-m", "Later"]);
             }
             "worktree moved" => {
+                if cfg!(windows) {
+                    f.serve = None;
+                }
                 git(
                     &leader,
                     &[
@@ -315,6 +326,9 @@ fn leader_removal_in_linked_worktree() {
                 );
             }
             "worktree removed" => {
+                if cfg!(windows) {
+                    f.serve = None;
+                }
                 git(
                     &leader,
                     &["worktree", "remove", "--force", child.to_str().unwrap()],
@@ -519,6 +533,8 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
     {
         reply = f
             .serve
+            .as_mut()
+            .expect("the serve process is running")
             .ask(
                 &json!({"id":"answer","op":"answer","session":"holder","question":reply["questions"][0]["id"],"text":"These commits"}).to_string(),
                 Duration::from_secs(30),

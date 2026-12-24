@@ -291,7 +291,8 @@ fn an_inventory_command_runs_the_pack_files_of_the_run_base() {
         write(&top, "evals/a.txt", "two\n");
         write(&top, ".adlc-packs/p/inventory.sh", "exit 9\n");
         crate::support::commit(&top);
-        let command = command.replace("{top}", &top.display().to_string());
+        let top_shown = top.display().to_string().replace('\\', "/");
+        let command = command.replace("{top}", &top_shown);
         let ran = reconcile::run_inventory(&top, &base, &command, pack_dir);
         match (ran, part) {
             (Ok((base, head)), None) => {

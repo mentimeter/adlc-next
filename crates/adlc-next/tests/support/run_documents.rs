@@ -58,6 +58,7 @@ impl Repo {
         command
             .current_dir(&self.0)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("XDG_CONFIG_HOME", self.0.join("home-config"))
             .env("GIT_CONFIG_GLOBAL", self.0.join("absent-global"))
             .env("GIT_CONFIG_NOSYSTEM", "1")

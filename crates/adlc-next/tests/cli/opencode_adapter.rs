@@ -2633,7 +2633,7 @@ fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
     let Some(r) = fake_scaled_with(
         "slow-done-short",
         0.01,
-        json!({"firstReplyLatency":500,"realFirst":1}),
+        json!({"firstReplyLatency":500,"realTimeouts":[60000]}),
         &[
             json!({"kind":"queued-behind-done","turn":true,"deadline":12000}),
             json!({"kind":"timers"}),

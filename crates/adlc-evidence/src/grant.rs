@@ -144,7 +144,7 @@ fn verify_ssh_signature(
     };
     std::fs::write(&signers, lines).map_err(io)?;
     std::fs::write(&sig, signature).map_err(io)?;
-    let program = crate::program::trusted_program("ssh-keygen", repo).map_err(SshFailure::Other)?;
+    let program = crate::sign::signing_ssh_keygen(repo).map_err(SshFailure::Other)?;
     let cannot = || {
         SshFailure::Other(Error::new(
             "Cannot run ssh-keygen to check the signature.",
@@ -153,9 +153,9 @@ fn verify_ssh_signature(
     };
     let mut child = std::process::Command::new(&program.executable)
         .args(["-Y", "verify", "-I", PRINCIPAL, "-n", namespace, "-f"])
-        .arg(&signers)
+        .arg(crate::sign::ssh_path(&signers))
         .arg("-s")
-        .arg(&sig)
+        .arg(crate::sign::ssh_path(&sig))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -195,11 +195,11 @@ pub fn sign_remote_decision(repo: &Path, key: &Path, decision: &[u8]) -> Result<
                 "Pass --key with the path of your SSH key, then retry.",
             )
         })?;
-    let program = crate::program::trusted_program("ssh-keygen", repo)?;
+    let program = crate::sign::signing_ssh_keygen(repo)?;
     let status = std::process::Command::new(&program.executable)
         .args(["-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
-        .arg(&key)
-        .arg(&file)
+        .arg(crate::sign::ssh_path(&key))
+        .arg(crate::sign::ssh_path(&file))
         // A page click has no person at stdin, and serve's stdin carries requests. A key
         // passphrase is read from the terminal, not from stdin.
         .stdin(std::process::Stdio::null())

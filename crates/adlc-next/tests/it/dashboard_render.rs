@@ -623,6 +623,7 @@ fn colour_only_on_terminal_and_no_color() {
             .env("LC_ALL", "C.UTF-8")
             .env("COLUMNS", "60")
             .env("HOME", &path)
+            .env("USERPROFILE", &path)
             .env("XDG_STATE_HOME", path.join("state"))
             .env("ADLC_NEXT_REPOS", "");
         if no_color {
@@ -669,6 +670,7 @@ fn colour_only_on_terminal_and_no_color() {
                 .env("LC_ALL", "C.UTF-8")
                 .env("COLUMNS", "80")
                 .env("HOME", &path)
+                .env("USERPROFILE", &path)
                 .env("XDG_STATE_HOME", path.join("state"));
             if let Some(value) = value {
                 command.env("NO_COLOR", value);
@@ -848,6 +850,7 @@ fn cli_ascii_flag_and_help() {
         .current_dir(&path)
         .args(["dash", "--once", "--ascii"])
         .env("HOME", &path)
+        .env("USERPROFILE", &path)
         .env("ADLC_NEXT_REPOS", "")
         .output()
         .unwrap();

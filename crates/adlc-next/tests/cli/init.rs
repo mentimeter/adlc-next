@@ -15,6 +15,15 @@ impl Repo {
         let dir = adlc_conformance::fixture::outside_git_scratch("init-test");
         #[cfg(not(unix))]
         let dir = adlc_conformance::target_scratch!("init");
+        Self::at(dir)
+    }
+    /// A repository outside every enclosing checkout, for the outside-repository tests.
+    fn outside() -> Self {
+        Self::at(adlc_conformance::fixture::outside_git_scratch(
+            "init-outside",
+        ))
+    }
+    fn at(dir: adlc_conformance::fixture::Scratch) -> Self {
         let repo = Self(dir);
         repo.git(&["init", "--quiet", "--initial-branch=master"]);
         repo.git(&["config", "user.email", "fixture@example.test"]);
@@ -24,6 +33,7 @@ impl Repo {
         let mut c = adlc_conformance::core::isolated_command(program);
         c.current_dir(&self.0)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("GIT_CONFIG_GLOBAL", self.0.join("absent-global"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", self.0.parent().unwrap())
@@ -1537,7 +1547,7 @@ fn symlinks_and_wrong_types_are_refused() {
 
 #[test]
 fn outside_repo_and_extra_arguments() {
-    let r = Repo::new();
+    let r = Repo::outside();
     let o: Output = r.command(BIN).args(["init", "extra"]).output().unwrap();
     assert_eq!(o.status.code(), Some(2));
     assert!(!r.0.join(".adlc").exists());

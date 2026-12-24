@@ -123,10 +123,38 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
             .to_owned()
     };
     let dir = state::run_dir(&repo.common_dir, run);
+    let shown = |file: &str| {
+        let path = dir.join(file);
+        if !cfg!(windows) {
+            return path.display().to_string();
+        }
+        let common = path
+            .ancestors()
+            .find_map(|dir| {
+                let runs = dir.parent()?;
+                let adlc = runs.parent()?;
+                (runs.file_name()? == "runs" && adlc.file_name()? == "adlc-next")
+                    .then(|| adlc.parent())
+                    .flatten()
+            })
+            .unwrap();
+        let root = match common.file_name() {
+            Some(name) if name == ".git" => common.parent().unwrap_or(common),
+            _ => common,
+        };
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("{}/{}", root.display(), relative)
+    };
     let files = format!(
         "\nPull request guide (run folder): `{}`. Body file: `{}`.",
-        dir.join("pull-request-guide.md").display(),
-        dir.join("pull-request-body.md").display()
+        shown("pull-request-guide.md"),
+        shown("pull-request-body.md")
     );
     for settings in [
         r#"{"pullRequest":{"draft":false}}"#,

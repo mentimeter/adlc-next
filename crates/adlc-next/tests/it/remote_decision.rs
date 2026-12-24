@@ -112,11 +112,12 @@ impl World {
             ],
         );
         let ssh = dir.path.join("ssh");
+        let bare_shown = bare.display().to_string().replace('\\', "/");
         std::fs::write(
             &ssh,
             format!(
                 "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in\n  git-upload-pack*) exec git-upload-pack '{0}' ;;\n  git-receive-pack*) exec git-receive-pack '{0}' ;;\nesac\nexit 1\n",
-                bare.display()
+                bare_shown
             ),
         )
         .unwrap();
@@ -125,7 +126,7 @@ impl World {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let ssh = ssh.to_str().unwrap().to_string();
+        let ssh = ssh.display().to_string().replace('\\', "/");
         Some(Self {
             dir,
             owner_key,

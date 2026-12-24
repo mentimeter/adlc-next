@@ -285,6 +285,30 @@ pub fn approve_in_terminal(bin: &Path, repo: &Path, run: &str) {
     assert!(output.status.success(), "{output:?}");
 }
 
+/// Approves the plan that `packet` asks about, for `run` in `repo`. On Unix it types `approve`
+/// in a terminal. On Windows, which has no `script`, it relays the owner's approval through
+/// `approve(op, fields)`, the `serve` call that the agent makes on the owner's behalf.
+pub fn approve_plan(
+    bin: &Path,
+    repo: &Path,
+    run: &str,
+    packet: &Value,
+    mut approve: impl FnMut(&str, Value) -> Value,
+) {
+    if cfg!(unix) {
+        approve_in_terminal(bin, repo, run);
+        return;
+    }
+    let id = packet["questions"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the plan approval packet has no question id: {packet}"));
+    let reply = approve(
+        "approve",
+        serde_json::json!({"question": id, "reply": "approve"}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
 pub fn bin_or_skip(test: &str) -> Option<PathBuf> {
     match std::env::var_os(BIN_ENV) {
         Some(value) if !value.is_empty() => Some(PathBuf::from(value)),

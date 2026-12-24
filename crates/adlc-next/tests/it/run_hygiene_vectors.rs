@@ -25,6 +25,7 @@ impl Repo {
         let output = adlc_conformance::core::isolated_command("git")
             .current_dir(&self.0)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("GIT_CONFIG_GLOBAL", self.0.join("no-global"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("GIT_CONFIG_COUNT")

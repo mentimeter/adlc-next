@@ -453,7 +453,12 @@ fn mutation_added_type_error_is_refused_by_final_static_checks() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains(path));
+    let shown = Path::new("test")
+        .join("mutation-added.test.ts")
+        .display()
+        .to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(path) || stdout.contains(&shown), "{stdout}");
     commit(&model.repo, path);
     let denied = model.one(Call::send("done"));
     assert_refusal(&denied, "not-ready");
@@ -461,7 +466,7 @@ fn mutation_added_type_error_is_refused_by_final_static_checks() {
     assert!(
         message.contains("typescript/typecheck")
             && message.contains("TS2322")
-            && message.contains(path),
+            && (message.contains(path) || message.contains(&shown)),
         "{denied}"
     );
     let next = model.one(Call::send("next"));

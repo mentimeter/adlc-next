@@ -504,7 +504,12 @@ fn command_object(line: &str) -> Result<Value, String> {
     let Some(program) = rest.first() else {
         return Err("names no program.".into());
     };
-    let outside = std::path::Path::new(program).is_absolute()
+    let program_path = std::path::Path::new(program);
+    let outside = program_path.has_root()
+        || matches!(
+            program_path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        )
         || program.split(['/', '\\']).any(|part| part == "..");
     if outside {
         return Err(format!(

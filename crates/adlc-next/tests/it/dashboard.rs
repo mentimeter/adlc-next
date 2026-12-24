@@ -158,6 +158,7 @@ fn cli(path: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("ADLC_NEXT_REPOS", "")
         .env("HOME", path)
+        .env("USERPROFILE", path)
         .env("XDG_STATE_HOME", path.join("state"))
         .output()
         .unwrap()
@@ -208,6 +209,7 @@ fn start_registers_repo() {
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
         .env("ADLC_NEXT_REPOS", &list)
         .env("HOME", &path)
+        .env("USERPROFILE", &path)
         .env("XDG_STATE_HOME", path.join("state"))
         .output()
         .unwrap();
@@ -242,6 +244,7 @@ fn start_registers_repo() {
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
         .env("ADLC_NEXT_REPOS", &blocked_list)
         .env("HOME", &other)
+        .env("USERPROFILE", &other)
         .env("XDG_STATE_HOME", other.join("state"))
         .output()
         .unwrap();
@@ -547,7 +550,9 @@ fn undo_stopped_runs_remain_visible() {
     other.status = RunStatus::Finished;
     save(&common, &other, NOW - dashboard::DONE_AFTER);
     let old = std::time::UNIX_EPOCH + std::time::Duration::from_millis(NOW - dashboard::DONE_AFTER);
-    std::fs::File::open(state::run_dir(&common, &other.run).join("state.json"))
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(state::run_dir(&common, &other.run).join("state.json"))
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(old))
         .unwrap();
@@ -2033,6 +2038,7 @@ mod opencode_data {
                 .args(args)
                 .env("ADLC_NEXT_REPOS", "")
                 .env("HOME", &path)
+                .env("USERPROFILE", &path)
                 .env("XDG_STATE_HOME", path.join("state"))
                 .env("COLUMNS", "160")
                 .output()

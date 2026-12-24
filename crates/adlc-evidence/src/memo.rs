@@ -5,6 +5,19 @@ use std::path::{Path, PathBuf};
 
 type Key = (PathBuf, Vec<String>);
 
+/// A repository path as a cache key. On Windows, Rust canonicalization adds a `\\?\`
+/// prefix; the plain slash form lets the plain and verbatim spellings share one entry.
+pub(crate) fn repo_key(repo: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(crate::windows_path(repo))
+    }
+    #[cfg(not(windows))]
+    {
+        repo.to_path_buf()
+    }
+}
+
 /// A change diff: the repository, git's resolved head and base commit ids, and the run.
 type DiffKey = (PathBuf, String, String, String);
 
@@ -174,7 +187,7 @@ pub(crate) fn write_batch<T>(
     if !active() {
         return None;
     }
-    let key = (repo.to_path_buf(), kind);
+    let key = (repo_key(repo), kind);
     // Take the writer out of the memo: starting one reads the write settings through it.
     let mut writer = match MEMO.with_borrow_mut(|memo| memo.writes.remove(&key)) {
         Some(writer) => writer,
@@ -213,13 +226,13 @@ pub(crate) fn publisher(
     if !active() {
         return build().map(std::rc::Rc::new);
     }
-    if let Some(publisher) = MEMO.with_borrow(|memo| memo.publishers.get(repo).cloned()) {
+    if let Some(publisher) = MEMO.with_borrow(|memo| memo.publishers.get(&repo_key(repo)).cloned())
+    {
         return Ok(publisher);
     }
     let publisher = std::rc::Rc::new(build()?);
     MEMO.with_borrow_mut(|memo| {
-        memo.publishers
-            .insert(repo.to_path_buf(), publisher.clone());
+        memo.publishers.insert(repo_key(repo), publisher.clone());
     });
     Ok(publisher)
 }
@@ -233,7 +246,7 @@ pub(crate) fn config_scan(
     if !active() {
         return build().map(std::rc::Rc::new);
     }
-    if let Some(scan) = MEMO.with_borrow(|memo| memo.config_scans.get(repo).cloned()) {
+    if let Some(scan) = MEMO.with_borrow(|memo| memo.config_scans.get(&repo_key(repo)).cloned()) {
         return Ok(scan);
     }
     let scan = std::rc::Rc::new(build()?);
@@ -242,7 +255,7 @@ pub(crate) fn config_scan(
         return Ok(scan);
     }
     MEMO.with_borrow_mut(|memo| {
-        memo.config_scans.insert(repo.to_path_buf(), scan.clone());
+        memo.config_scans.insert(repo_key(repo), scan.clone());
     });
     Ok(scan)
 }
@@ -265,16 +278,18 @@ pub fn reuse_remotes<E>(
     if !active() {
         return read().map(list);
     }
-    if let Some(kept) =
-        MEMO.with_borrow_mut(|memo| memo.remotes.get_mut(repo).and_then(|kept| kept.take(repo)))
-    {
+    if let Some(kept) = MEMO.with_borrow_mut(|memo| {
+        memo.remotes
+            .get_mut(&repo_key(repo))
+            .and_then(|kept| kept.take(repo))
+    }) {
         return Ok(kept);
     }
     let stamp = config_stamp(repo);
     let names = list(read()?);
     MEMO.with_borrow_mut(|memo| {
         memo.remotes
-            .insert(repo.to_path_buf(), Kept::new(names.clone(), stamp))
+            .insert(repo_key(repo), Kept::new(names.clone(), stamp))
     });
     Ok(names)
 }
@@ -309,12 +324,12 @@ pub(crate) fn writer(
     if !shared {
         return build().map(std::rc::Rc::new);
     }
-    if let Some(writer) = MEMO.with_borrow(|memo| memo.writers.get(repo).cloned()) {
+    if let Some(writer) = MEMO.with_borrow(|memo| memo.writers.get(&repo_key(repo)).cloned()) {
         return Ok(writer);
     }
     let writer = std::rc::Rc::new(build()?);
     MEMO.with_borrow_mut(|memo| {
-        memo.writers.insert(repo.to_path_buf(), writer.clone());
+        memo.writers.insert(repo_key(repo), writer.clone());
     });
     Ok(writer)
 }
@@ -357,7 +372,7 @@ pub(crate) fn object_size(repo: &Path, oid: &str) -> Option<Result<(String, usiz
 pub(crate) fn object_kept(repo: &Path, oid: &str) -> bool {
     MEMO.with_borrow(|memo| {
         memo.objects
-            .get(repo)
+            .get(&repo_key(repo))
             .is_some_and(|objects| objects.borrow().contains_key(oid))
     })
 }
@@ -376,7 +391,7 @@ pub(crate) fn message(repo: &Path, oid: &str) -> Option<Result<Option<Vec<u8>>, 
 /// person's check can change config. The checkout scan of the filter settings reads the same
 /// keys, so a read phase that has that scan needs no other git process for them.
 fn utf8_messages(repo: &Path) -> Result<bool, crate::Error> {
-    if let Some(utf8) = MEMO.with_borrow(|memo| memo.encodings.get(repo).copied()) {
+    if let Some(utf8) = MEMO.with_borrow(|memo| memo.encodings.get(&repo_key(repo)).copied()) {
         return Ok(utf8);
     }
     let scanned = crate::program::GitReader::open_with_settings(repo)
@@ -387,7 +402,7 @@ fn utf8_messages(repo: &Path) -> Result<bool, crate::Error> {
         None => crate::batch::utf8_output(repo)?,
     };
     if active() {
-        MEMO.with_borrow_mut(|memo| memo.encodings.insert(repo.to_path_buf(), utf8));
+        MEMO.with_borrow_mut(|memo| memo.encodings.insert(repo_key(repo), utf8));
     }
     Ok(utf8)
 }
@@ -403,22 +418,22 @@ fn from_batch<T>(
         return None;
     }
     // The batch needs the object id width. Read it before the memo is borrowed.
-    let width = if MEMO.with_borrow(|memo| memo.batches.contains_key(repo)) {
+    let width = if MEMO.with_borrow(|memo| memo.batches.contains_key(&repo_key(repo))) {
         None
     } else {
         full_width(repo)
     };
     Some(MEMO.with_borrow_mut(|memo| {
-        if !memo.batches.contains_key(repo) {
-            let objects = memo.objects.entry(repo.to_path_buf()).or_default().clone();
+        if !memo.batches.contains_key(&repo_key(repo)) {
+            let objects = memo.objects.entry(repo_key(repo)).or_default().clone();
             memo.batches.insert(
-                repo.to_path_buf(),
+                repo_key(repo),
                 crate::batch::Batch::new(repo, objects, width)?,
             );
         }
-        let result = read(memo.batches.get_mut(repo).expect("opened batch"));
+        let result = read(memo.batches.get_mut(&repo_key(repo)).expect("opened batch"));
         if result.is_err() {
-            memo.batches.remove(repo);
+            memo.batches.remove(&repo_key(repo));
         }
         result
     }))
@@ -433,7 +448,7 @@ pub(crate) fn ask_ref(repo: &Path, name: &str) -> Option<crate::batch::RefAnswer
         return None;
     }
     // The batch needs the object id width. Read it before the memo is borrowed.
-    let width = if MEMO.with_borrow(|memo| memo.batches.contains_key(repo)) {
+    let width = if MEMO.with_borrow(|memo| memo.batches.contains_key(&repo_key(repo))) {
         None
     } else {
         Some(full_width(repo)?)
@@ -454,14 +469,16 @@ pub(crate) fn ask_ref(repo: &Path, name: &str) -> Option<crate::batch::RefAnswer
             return None;
         }
         let _opening = Opening;
-        let objects = MEMO
-            .with_borrow_mut(|memo| memo.objects.entry(repo.to_path_buf()).or_default().clone());
+        let objects =
+            MEMO.with_borrow_mut(|memo| memo.objects.entry(repo_key(repo)).or_default().clone());
         let batch = crate::batch::Batch::new(repo, objects, Some(width)).ok()?;
-        MEMO.with_borrow_mut(|memo| memo.batches.insert(repo.to_path_buf(), batch));
+        MEMO.with_borrow_mut(|memo| memo.batches.insert(repo_key(repo), batch));
     }
     let (answer, broken) = MEMO.with_borrow_mut(|memo| {
-        let answer = memo.batches.get_mut(repo)?.ref_id(name);
-        let broken = answer.is_err().then(|| memo.batches.remove(repo));
+        let answer = memo.batches.get_mut(&repo_key(repo))?.ref_id(name);
+        let broken = answer
+            .is_err()
+            .then(|| memo.batches.remove(&repo_key(repo)));
         Some((answer.ok(), broken))
     })?;
     // Close a broken batch outside the borrow: it waits for its git process to end.
@@ -483,10 +500,7 @@ pub(crate) fn key(repo: &Path, args: &[&str], input: &[u8]) -> Option<Key> {
     if !crate::object_id(oid) {
         return None;
     }
-    Some((
-        repo.to_path_buf(),
-        args.iter().map(|s| s.to_string()).collect(),
-    ))
+    Some((repo_key(repo), args.iter().map(|s| s.to_string()).collect()))
 }
 
 pub(crate) fn subject_key(repo: &Path, head: &str, base: Option<&str>) -> Option<SubjectKey> {
@@ -497,7 +511,7 @@ pub(crate) fn subject_key(repo: &Path, head: &str, base: Option<&str>) -> Option
         return None;
     }
     Some(SubjectKey {
-        repo: repo.to_path_buf(),
+        repo: repo_key(repo),
         head: head.into(),
         base: base.map(str::to_string),
         run: None,
@@ -537,7 +551,7 @@ pub(crate) fn known_commit(repo: &Path, reference: &str) -> bool {
             memo.depth > 0
                 && memo
                     .commits
-                    .contains(&(repo.to_path_buf(), reference.to_string()))
+                    .contains(&(repo_key(repo), reference.to_string()))
         })
 }
 
@@ -545,8 +559,7 @@ pub(crate) fn known_commit(repo: &Path, reference: &str) -> bool {
 pub(crate) fn insert_commit(repo: &Path, commit: &str) {
     MEMO.with_borrow_mut(|memo| {
         if memo.depth > 0 && crate::object_id(commit) {
-            memo.commits
-                .insert((repo.to_path_buf(), commit.to_string()));
+            memo.commits.insert((repo_key(repo), commit.to_string()));
         }
     });
 }
@@ -585,13 +598,8 @@ pub fn reuse_ancestry<E>(
     descendant: &str,
     check: impl FnOnce() -> Result<bool, E>,
 ) -> Result<bool, E> {
-    let key = (known_commit(repo, ancestor) && known_commit(repo, descendant)).then(|| {
-        (
-            repo.to_path_buf(),
-            ancestor.to_string(),
-            descendant.to_string(),
-        )
-    });
+    let key = (known_commit(repo, ancestor) && known_commit(repo, descendant))
+        .then(|| (repo_key(repo), ancestor.to_string(), descendant.to_string()));
     if let Some(answer) = key
         .as_ref()
         .and_then(|key| MEMO.with_borrow(|memo| memo.ancestry.get(key).copied()))
@@ -623,7 +631,7 @@ pub fn reuse_merge_base<E>(
     read: impl FnOnce() -> Result<String, E>,
 ) -> Result<String, E> {
     let key = (known_commit(repo, base) && known_commit(repo, head))
-        .then(|| (repo.to_path_buf(), base.to_string(), head.to_string()));
+        .then(|| (repo_key(repo), base.to_string(), head.to_string()));
     if let Some(merge) = key
         .as_ref()
         .and_then(|key| MEMO.with_borrow(|memo| memo.merge_bases.get(key).cloned()))
@@ -716,7 +724,7 @@ pub fn once_per_request<E>(key: &str, step: impl FnOnce() -> Result<(), E>) -> R
 pub(crate) fn diff_key(repo: &Path, head: &str, change: crate::Change<'_>) -> Option<DiffKey> {
     (active() && known_commit(repo, head) && known_commit(repo, change.base)).then(|| {
         (
-            repo.to_path_buf(),
+            repo_key(repo),
             head.to_string(),
             change.base.to_string(),
             change.run.to_string(),
@@ -779,10 +787,7 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
         "objects",
     ] = read
     {
-        return Some((
-            repo.to_path_buf(),
-            args.iter().map(|s| s.to_string()).collect(),
-        ));
+        return Some((repo_key(repo), args.iter().map(|s| s.to_string()).collect()));
     }
     let oids: Vec<String> = match read {
         ["cat-file", "commit" | "blob" | "-t", spec] | ["show", spec] => vec![named(spec)],
@@ -812,10 +817,7 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
     {
         return None;
     }
-    Some((
-        repo.to_path_buf(),
-        args.iter().map(|s| s.to_string()).collect(),
-    ))
+    Some((repo_key(repo), args.iter().map(|s| s.to_string()).collect()))
 }
 
 /// Whether `options` of `ls-tree` only choose which entries of the tree it lists and how
@@ -834,7 +836,7 @@ fn listing(options: &[&str]) -> bool {
 /// Git names the object format once per request. Without an answer, no read of
 /// `repo` is kept.
 pub(crate) fn full_width(repo: &Path) -> Option<usize> {
-    if let Some(width) = MEMO.with_borrow(|memo| memo.widths.get(repo).copied()) {
+    if let Some(width) = MEMO.with_borrow(|memo| memo.widths.get(&repo_key(repo)).copied()) {
         return width;
     }
     let width = crate::git_read_command(repo).ok().and_then(|mut command| {
@@ -844,7 +846,7 @@ pub(crate) fn full_width(repo: &Path) -> Option<usize> {
         width_of(out.stdout.strip_suffix(b"\n")?)
     });
     if active() {
-        MEMO.with_borrow_mut(|memo| memo.widths.insert(repo.to_path_buf(), width));
+        MEMO.with_borrow_mut(|memo| memo.widths.insert(repo_key(repo), width));
     }
     width
 }
@@ -885,7 +887,7 @@ pub fn note_object_format(repo: &Path, format: &str) {
     if active() {
         let width = width_of(format.as_bytes());
         MEMO.with_borrow_mut(|memo| {
-            memo.widths.entry(repo.to_path_buf()).or_insert(width);
+            memo.widths.entry(repo_key(repo)).or_insert(width);
         });
     }
 }
@@ -908,7 +910,7 @@ pub fn reuse_layout_read<E>(
     if !active() {
         return read();
     }
-    let key = (top.to_path_buf(), kind);
+    let key = (repo_key(top), kind);
     if let Some(kept) = MEMO.with_borrow(|memo| memo.layouts.get(&key).cloned()) {
         return Ok(kept);
     }
@@ -1005,7 +1007,7 @@ pub fn reuse_blob_bytes<E>(
     if !active() {
         return read(ids);
     }
-    let key = |id: &[u8]| (repo.to_path_buf(), id.to_vec());
+    let key = |id: &[u8]| (repo_key(repo), id.to_vec());
     let kept = |id: &[u8]| MEMO.with_borrow(|memo| memo.blobs.get(&key(id)).cloned());
     let mut missing: Vec<&[u8]> = Vec::new();
     for id in ids {
@@ -1297,17 +1299,33 @@ mod tests {
             })
             .unwrap()
         };
+        // Windows has no config stamp, so each check boundary reads the remote list again.
+        let boundary_reads = usize::from(cfg!(windows));
         reuse_object_reads(|| {
             counted();
             check_boundary(|| assert_eq!(counted().len(), 3));
-            assert_eq!(reads.get(), 1, "an unchanged config keeps the list");
+            let unchanged = if cfg!(windows) {
+                "a check boundary reads again without a config stamp"
+            } else {
+                "an unchanged config keeps the list"
+            };
+            assert_eq!(reads.get(), 1 + boundary_reads, "{unchanged}");
             change(4);
             check_boundary(|| assert_eq!(counted().len(), 4));
-            assert_eq!(reads.get(), 2, "a changed config reads again");
+            let changed = if cfg!(windows) {
+                "a changed config reads again at each boundary"
+            } else {
+                "a changed config reads again"
+            };
+            assert_eq!(reads.get(), 2 + boundary_reads, "{changed}");
             crate::git::fixtures::git(top, &["config", "include.path", "extra.config"]);
             check_boundary(counted);
             check_boundary(counted);
-            assert_eq!(reads.get(), 4, "an include reads again after each boundary");
+            assert_eq!(
+                reads.get(),
+                4 + boundary_reads,
+                "an include reads again after each boundary"
+            );
         });
     }
 

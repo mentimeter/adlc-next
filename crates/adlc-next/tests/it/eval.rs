@@ -88,11 +88,16 @@ fn conflicting_start_does_not_write_policy_with_mismatched_eval_mode() {
 fn eval_start_ignores_personal_titles_and_planning_preferences() {
     let mut model = support::model::Model::builtin("eval-personal-prefs").with_personal_settings();
     let (_, path, _eval) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    #[cfg(unix)]
     let stub = support::notifier::Stub::new(&model.repo, true, "");
-    model = model.with_env(vec![
+    #[cfg(unix)]
+    let env = vec![
         ("ADLC_NEXT_EVAL", path.to_str().unwrap().into()),
         (stub.env().0, stub.env().1.into()),
-    ]);
+    ];
+    #[cfg(not(unix))]
+    let env = vec![("ADLC_NEXT_EVAL", path.to_str().unwrap().into())];
+    model = model.with_env(env);
     let file = ".git/personal/settings.json";
     model.replay(vec![support::model::Call::write(
         file,
@@ -2710,6 +2715,7 @@ fn eval_start_skips_a_named_issue_and_says_so() {
 }
 
 /// A repository, a signed eval config and its key, for the signer-file tests.
+#[cfg(unix)]
 fn signed_config(name: &str) -> (Scratch, PathBuf, Scratch) {
     let repo = support::scratch_repo(name);
     let (_, path, eval) = config(&repo, json!({"schema":"adlc.eval/1"}));
@@ -2723,6 +2729,7 @@ fn signed_config(name: &str) -> (Scratch, PathBuf, Scratch) {
     (repo, path, eval)
 }
 
+#[cfg(unix)]
 fn signers_files(pid: u32) -> Vec<PathBuf> {
     let prefix = format!("adlc-eval-signers-{pid}-");
     // scratch: allow: the test reads the folder where production writes signer files.
@@ -2768,8 +2775,10 @@ fn start_removes_only_stale_signer_files() {
     assert!(link_kept, "a symlink stays");
 }
 
+#[cfg(unix)]
 #[test]
 fn killed_serve_leaves_no_signer_file_after_the_next_start() {
+    // Windows has no stale signer sweep (the sweep uses Unix process and owner checks).
     if adlc_conformance::test_env::skip_without_ssh_keygen(
         "killed_serve_leaves_no_signer_file_after_the_next_start",
     ) {

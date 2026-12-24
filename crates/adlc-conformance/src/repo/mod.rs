@@ -258,7 +258,13 @@ impl Drop for Repo {
             }
         }
         #[cfg(windows)]
-        writable(&self.0);
+        {
+            writable(&self.0);
+            // A git batch child may still hold a file in the folder when this test returns.
+            // The folder name is unique, so leave it for the runner's cleanup instead.
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+        #[cfg(not(windows))]
         std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
@@ -272,6 +278,7 @@ pub fn output(repo: &Path, args: &[&str], input: &[u8]) -> std::process::Output 
     command
         .current_dir(repo)
         .env("HOME", repo)
+        .env("USERPROFILE", repo)
         .env("GNUPGHOME", &keyring)
         .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -327,6 +334,7 @@ pub fn isolated(name: &str) -> bool {
         .env("ADLC_SIGNING_TEST", name)
         .env("ADLC_NEXT_SETTINGS", &settings)
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env("GNUPGHOME", gnupg_home(&keyring))
         .env(KEYRING_FOLDER, &keyring)
         .env("GIT_CONFIG_GLOBAL", home.0.join("no-global"))
@@ -338,6 +346,7 @@ pub fn isolated(name: &str) -> bool {
     let cleanup = run_command(
         Command::new("gpgconf")
             .env("HOME", &home.0)
+            .env("USERPROFILE", &home.0)
             .env("GNUPGHOME", gnupg_home(&keyring))
             .args(["--kill", "gpg-agent"]),
         &[],

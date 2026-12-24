@@ -20,6 +20,33 @@ pub fn windows_path(path: &Path) -> String {
     }
 }
 
+/// The `ssh-keygen` program that signs evidence. On Windows prefer Git for Windows' MSYS
+/// `ssh-keygen`, as verification does: it matches Git's signing protocol. Fall back to the
+/// trusted program on PATH.
+pub(crate) fn signing_ssh_keygen(repo: &Path) -> Result<crate::program::TrustedProgram, Error> {
+    #[cfg(unix)]
+    {
+        crate::program::trusted_program("ssh-keygen", repo)
+    }
+    #[cfg(not(unix))]
+    {
+        let bundled = crate::git_read_command(repo)
+            .ok()
+            .and_then(|git| crate::program::bundled_ssh_keygen(repo, Path::new(git.get_program())));
+        bundled.map_or_else(|| crate::program::trusted_program("ssh-keygen", repo), Ok)
+    }
+}
+
+/// A path that an `ssh-keygen` operand names. On Windows MSYS `ssh-keygen` needs a plain path,
+/// not Rust's `\\?\` verbatim form.
+pub(crate) fn ssh_path(path: &Path) -> std::path::PathBuf {
+    if cfg!(windows) {
+        std::path::PathBuf::from(windows_path(path))
+    } else {
+        path.to_path_buf()
+    }
+}
+
 #[cfg(any(not(unix), test))]
 fn windows_verifier_environment(
     command: &mut std::process::Command,
@@ -266,7 +293,7 @@ fn write(
         );
         if let Some(path) = eval_key {
             eval_key_path(path)?;
-            let program = crate::program::trusted_program("ssh-keygen", repo)?;
+            let program = signing_ssh_keygen(repo)?;
             ssh = format!("gpg.ssh.program={}", config_path(&program.executable));
             args.splice(0..0, ["-c", &ssh]);
             key = format!("user.signingkey={}", config_path(path));
@@ -275,7 +302,7 @@ fn write(
     }
     if let Signer::RunKey { key: run_key } = signer {
         eval_key_path(run_key)?;
-        let program = crate::program::trusted_program("ssh-keygen", repo)?;
+        let program = signing_ssh_keygen(repo)?;
         run_ssh = format!("gpg.ssh.program={}", config_path(&program.executable));
         run_signing_key = format!("user.signingkey={}", config_path(run_key));
         args.splice(
@@ -341,10 +368,10 @@ pub fn validate_eval_key(repo: &Path, key: &Path) -> Result<(), Error> {
 /// SSH options stay separate from the absolute, regular-file operand.
 pub fn eval_public_key(repo: &Path, key: &Path) -> Result<String, Error> {
     eval_key_path(key)?;
-    let program = crate::program::trusted_program("ssh-keygen", repo)?;
+    let program = signing_ssh_keygen(repo)?;
     let out = std::process::Command::new(program.executable)
         .args(["-y", "-P", "", "-f"])
-        .arg(key)
+        .arg(ssh_path(key))
         .arg("--")
         .stdin(std::process::Stdio::null())
         .output()

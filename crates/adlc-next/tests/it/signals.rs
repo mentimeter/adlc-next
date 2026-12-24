@@ -732,6 +732,15 @@ fn signal_start_saves_a_pre_existing_ignore_file_and_later_checks_its_hidden_fil
     }
 }
 
+/// Whether any part of `path` holds a name that Windows cannot create.
+fn has_windows_illegal_name(path: &str) -> bool {
+    path.split('/').any(|part| {
+        part.contains(['<', '>', ':', '"', '|', '?', '*'])
+            || part.ends_with('.')
+            || part.ends_with(' ')
+    })
+}
+
 /// The local-exclude and new-ignore-file kinds of the start-ignore vectors need a
 /// signal-driven table.
 #[test]
@@ -759,8 +768,11 @@ fn signal_start_local_exclude_vectors() {
             tool_owned_case(case);
             continue;
         }
-        if !cfg!(unix) && case.str("before").contains(':') {
-            eprintln!("{}: skipped, Windows names cannot hold ':'", case.at());
+        if !cfg!(unix) && has_windows_illegal_name(case.str("before")) {
+            eprintln!(
+                "{}: skipped, Windows file names cannot hold these characters",
+                case.at()
+            );
             continue;
         }
         ran += 1;
@@ -877,7 +889,7 @@ fn signal_start_local_exclude_vectors() {
             case.at()
         );
     }
-    assert_eq!(ran, if cfg!(unix) { 18 } else { 17 });
+    assert_eq!(ran, if cfg!(unix) { 18 } else { 16 });
     if let Some((before, path)) = template {
         assert_eq!(crate::template::digest(&path), before);
     }
@@ -3326,7 +3338,7 @@ for f in $(find evals -type f | sort); do
     evals/old.txt) id=scenario:gone ;;
     *) id="file:$f" ;;
   esac
-  d=$(shasum -a 256 "$f" | cut -d' ' -f1)
+  if command -v sha256sum >/dev/null 2>&1; then d=$(sha256sum "$f" | cut -d' ' -f1); else d=$(shasum -a 256 "$f" | cut -d' ' -f1); fi
   out="$out$sep{\"id\":\"$id\",\"path\":\"$f\",\"digest\":\"sha256:$d\"}"
   sep=,
 done
@@ -8261,10 +8273,12 @@ fn signal_write_interrupted_before_rename_accepts_previous_digest() {
 /// Replaces the run id, folder, scratch folder, hex digests and times, which differ between runs.
 fn normalized(value: &Value, run: &str, repo: &str) -> Value {
     let folder = adlc_evidence::run_folder::name(run, None);
+    let slashed_repo = repo.replace('\\', "/");
     match value {
         Value::String(text) => {
             let text = text
                 .replace(repo, "<repo>")
+                .replace(&slashed_repo, "<repo>")
                 .replace(run, "<run>")
                 .replace(&folder, "<folder>");
             let digest = text.strip_prefix("sha256:").unwrap_or(&text);

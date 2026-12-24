@@ -428,7 +428,8 @@ fn scenario_with_usage(
         assert_eq!(failed["refusal"]["code"], "not-ready", "{failed}");
         let message = failed["refusal"]["message"].as_str().unwrap();
         assert!(message.contains("Static check `rust/check`"), "{failed}");
-        assert!(message.contains("tests/broken.rs"), "{failed}");
+        let broken_shown = Path::new("tests").join("broken.rs").display().to_string();
+        assert!(message.contains(&broken_shown), "{failed}");
         assert!(
             adlc_evidence::read_chain(&repo.0, run)
                 .unwrap()

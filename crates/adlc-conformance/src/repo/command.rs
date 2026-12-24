@@ -14,7 +14,9 @@ pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 // https://github.com/mentimeter/adlc-next/issues/144#issuecomment-6895233352
 // Its ~133 s planning peak gave ~1.8x at 240 s. Our selected no-group pair
 // peaked at 157.491 s (~1.52x); the 180 s goal remains open.
-pub const ISOLATED_TIMEOUT: Duration = Duration::from_secs(240);
+// Windows hosted runners need more time for the same work: a moved-run test timed out at
+// 240 s in a manual Windows run. Keep the Unix limit and give Windows more room.
+pub const ISOLATED_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 600 } else { 240 });
 
 struct Capture(PathBuf);
 impl Capture {

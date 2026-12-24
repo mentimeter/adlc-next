@@ -138,11 +138,16 @@ fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
     assert!(line.contains("Keep exported rows readable."), "{line}");
     assert!(line.contains("### Done when\n- "), "{line}");
     let spec = packet["openSpec"]["path"].as_str().unwrap();
+    let linked = if cfg!(windows) {
+        spec.replace('\\', "/")
+    } else {
+        spec.to_owned()
+    };
     let run_folder = adlc_evidence::run_folder::name(&run, None);
     assert!(spec.ends_with(&format!("{run_folder}/spec.md")), "{packet}");
     assert!(
-        line.contains(&format!("[See full spec]({spec})"))
-            || line.contains(&format!("[See full spec](<{spec}>)")),
+        line.contains(&format!("[See full spec]({linked})"))
+            || line.contains(&format!("[See full spec](<{linked}>)")),
         "{line}"
     );
     assert!(
@@ -162,7 +167,7 @@ fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
         text.contains("If no buttons show, reply `approve` here or say what to change."),
         "{text}"
     );
-    let visible = text.replace(spec, "");
+    let visible = text.replace(&linked, "");
     let nonce = packet["forward"].as_str().unwrap();
     for id in [
         packet["questions"][0]["id"].as_str().unwrap(),
@@ -171,7 +176,7 @@ fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
         "sha256:",
     ] {
         assert!(!visible.contains(id), "{id}: {text}");
-        assert!(!line.replace(spec, "").contains(id), "{id}: {line}");
+        assert!(!line.replace(&linked, "").contains(id), "{id}: {line}");
     }
 
     let request = json!({"session":"owner","input":input,"answers":[["Approve"]],"nonces":[nonce]});

@@ -138,10 +138,11 @@ pub(crate) fn forget() {
 /// another process moves before the next read, must be read fresh. A kept listing of another
 /// path drops too: the path can name the same repository.
 pub(crate) fn updated(repo: &Path, reference: &str, oid: &str) {
+    let repo = crate::memo::repo_key(repo);
     KEPT.with_borrow_mut(HashMap::clear);
     LISTINGS.with_borrow_mut(|listings| {
         listings.retain(|(entry_repo, names), answers| {
-            if entry_repo != repo {
+            if entry_repo != &repo {
                 return false;
             }
             for (name, answer) in names.iter().zip(answers.iter_mut()) {
@@ -184,7 +185,7 @@ pub(crate) fn kept(repo: &Path, reference: &str) -> Option<Option<String>> {
         return None;
     }
     KEPT.with_borrow(|kept| {
-        kept.get(&(repo.to_path_buf(), reference.to_string()))
+        kept.get(&(crate::memo::repo_key(repo), reference.to_string()))
             .cloned()
     })
 }
@@ -193,7 +194,7 @@ pub(crate) fn kept(repo: &Path, reference: &str) -> Option<Option<String>> {
 pub(crate) fn keep(repo: &Path, reference: &str, answer: Option<String>) {
     if crate::memo::active() {
         KEPT.with_borrow_mut(|kept| {
-            kept.insert((repo.to_path_buf(), reference.to_string()), answer)
+            kept.insert((crate::memo::repo_key(repo), reference.to_string()), answer)
         });
     }
 }
@@ -225,7 +226,7 @@ pub(crate) fn reuse_listing<E>(
     if !crate::memo::active() {
         return read();
     }
-    let key = (repo.to_path_buf(), names.to_vec());
+    let key = (crate::memo::repo_key(repo), names.to_vec());
     if let Some(answer) = LISTINGS.with_borrow(|kept| kept.get(&key).cloned()) {
         return Ok(answer);
     }

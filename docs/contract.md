@@ -22951,7 +22951,8 @@ git worktree add [-q] [--detach] [-b <new-branch>] <folder> [<commit>]
 - `--force`, `--lock`, `--no-checkout`, an abbreviated option and any other option are refused.
 - The folder is as written. The guard reads where it leads on disk, through links and `..`. It refuses the folder when
   it is this worktree, inside it, or a parent of it. It refuses a folder that is the git folder of the repository,
-  inside it, or a parent of it. It refuses a folder with a `.git` part in its path. A Windows path is not read.
+  inside it, or a parent of it. It refuses a folder with a `.git` part in its path. A Windows path is not read, and a
+  Windows host refuses `git worktree add`.
 - The working folder is a folder of this worktree that is not a nested repository. In `questions` and `plan-approval`
   it is the repository root.
 - A broad step, one with `mayWrite` of `**` and no protected file, keeps its older rules for a form that this reader

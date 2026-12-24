@@ -86,7 +86,15 @@ fn a_sibling_folder_passes_in_every_step() {
             format!("git worktree add --detach {}/other HEAD", r.base.display()),
             "git worktree add ../repo-copy".to_string(),
         ] {
-            assert_eq!(run(&ctx, &command), Decision::Allow, "{step}: {command}");
+            let decision = run(&ctx, &command);
+            if cfg!(windows) {
+                assert!(
+                    matches!(decision, Decision::Deny { .. }),
+                    "{step}: {command}: {decision:?}"
+                );
+            } else {
+                assert_eq!(decision, Decision::Allow, "{step}: {command}");
+            }
         }
     }
 }
@@ -144,10 +152,15 @@ fn a_linked_worktree_may_not_add_into_the_shared_git_folder() {
         &["worktree", "add", "--quiet", linked.to_str().unwrap()],
     );
     let ctx = context(&linked, "build", &["src/**"]);
-    assert_eq!(
-        run(&ctx, "git worktree add -b topic ../third HEAD"),
-        Decision::Allow
-    );
+    let decide_worktree = run(&ctx, "git worktree add -b topic ../third HEAD");
+    if cfg!(windows) {
+        assert!(
+            matches!(decide_worktree, Decision::Deny { .. }),
+            "{decide_worktree:?}"
+        );
+    } else {
+        assert_eq!(decide_worktree, Decision::Allow);
+    }
     for command in [
         format!("git worktree add {}/x", r.root.join(".git").display()),
         format!(
@@ -176,7 +189,11 @@ fn the_working_folder_must_be_in_this_worktree_and_no_nested_repository() {
         )
     };
     // From `src`, `../../x` is beside the repository, and `../x` is inside it.
-    assert_eq!(with("src", "../../x"), Decision::Allow);
+    if cfg!(windows) {
+        assert!(matches!(with("src", "../../x"), Decision::Deny { .. }));
+    } else {
+        assert_eq!(with("src", "../../x"), Decision::Allow);
+    }
     assert!(matches!(with("src", "../x"), Decision::Deny { .. }));
     assert!(matches!(
         with("vendor/lib", "../../../x"),
