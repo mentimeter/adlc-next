@@ -369,9 +369,14 @@ struct Held {
 ///    oldest first, then the oldest copy.
 ///
 /// A copy that names no run yet stays until it is too old or the cap needs it: an install sees
-/// only the runs of one repository. It returns each deleted copy with its reason.
+/// only the runs of one repository. Cleanup deletes only in a real folder that the user owns and
+/// that others cannot write, as `keep` does; in a link or any other folder it deletes nothing.
+/// It returns each deleted copy with its reason.
 pub fn prune(folder: &Path, now: u64, is_open: impl Fn(&Path) -> bool) -> Vec<(String, Pruned)> {
     let mut deleted = Vec::new();
+    if !fs::symlink_metadata(folder).is_ok_and(|meta| private(&meta, true)) {
+        return deleted;
+    }
     let Ok(entries) = fs::read_dir(folder) else {
         return deleted;
     };

@@ -1902,6 +1902,8 @@ pub const SPECS: &[Spec] = &[
             // A cleanup case: the copies in the folder, and the names that are left after cleanup.
             opt("copies", Ty::List),
             opt("kept", Ty::StrList),
+            // What the folder itself is, when it is not a private real folder. Cleanup must leave it alone.
+            opt("folder", Ty::OneOf(&["link", "group-writable"])),
         ],
         check: |v| {
             let use_case =
@@ -1919,6 +1921,9 @@ pub const SPECS: &[Spec] = &[
             }
             if cleanup && (v.get("copies").is_none() || v.get("kept").is_none()) {
                 return Err("a cleanup case has copies and kept".into());
+            }
+            if use_case && v.get("folder").is_some() {
+                return Err("folder belongs to a cleanup case".into());
             }
             for copy in v
                 .get("copies")

@@ -148,6 +148,16 @@ fn prune_case(case: &vectors::Case, dir: &Path, failures: &mut Vec<String>) {
         let sidecar = json!({"build": null, "keptAt": kept_at, "runs": runs});
         std::fs::write(builds.join(format!("{sha}.json")), sidecar.to_string()).unwrap();
     }
+    // The folder may be a link to the real one, or open to others; cleanup must still leave it alone.
+    match case.value.get("folder").and_then(|v| v.as_str()) {
+        Some("link") => {
+            let real = dir.join("real");
+            std::fs::rename(&builds, &real).unwrap();
+            symlink(&real, &builds).unwrap();
+        }
+        Some("group-writable") => mode(&builds, 0o770),
+        _ => {}
+    }
     let deleted = kept_build::prune(&builds, NOW, kept_build::run_is_open);
     let mut left: Vec<String> = std::fs::read_dir(&builds)
         .unwrap()

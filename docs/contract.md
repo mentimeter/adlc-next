@@ -33310,12 +33310,13 @@ the core"). The hash ties a file in the writable place to a record in the protec
 4. While more than `KEPT_MAX` copies are left: the oldest copy that no open run names, then the oldest copy.
 
 A copy whose sidecar names no run stays until rule 2 or rule 4 deletes it, because an install sees only the runs of one
-repository. Deleting a copy deletes its sidecar. A run whose copy is gone is refused as without a copy.
+repository. Deleting a copy deletes its sidecar. Cleanup deletes only in a folder that passes the folder check of the table above. It
+deletes nothing in a link or in a folder that others can write. A run whose copy is gone is refused as without a copy.
 
 - [`kept-build.jsonl`](../conformance/vectors/run-state/kept-build.jsonl) holds the cases. A use case has `recorded`
   (what the run's `binary.json` holds), `copy` (what the folder holds) and `expect` (`usable` or the name in the table).
   A cleanup case has `copies`, each with `ageDays` and `runs` (`none`, `open`, `closed` or `gone`), and `kept`, the
-  copies that are left.
+  copies that are left. It may have `folder` (`link` or `group-writable`) when the folder is not private.
 - The `step-table.kept-build-differs` case in `step-table.jsonl` pins the refusal when the copy's bytes are not the
   recorded build.
 
