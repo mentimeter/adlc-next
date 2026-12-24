@@ -283,6 +283,10 @@ test("this repository's workspace reads, and a change to adlc-core's library tes
   // adlc-lint's tests do not use the conformance library, so a change to it does not test adlc-lint.
   const conformance = plan("pull_request", ["crates/adlc-conformance/src/core.rs"], real).packages;
   assert.ok(conformance?.includes("adlc-core") && !conformance.includes("adlc-lint"), String(conformance));
+  // A vector that only the schema registry declares tests the schema and conformance suites, not its dependents.
+  const vector = plan("pull_request", ["conformance/vectors/retroactive/entry.jsonl"], real);
+  assert.deepEqual(vector.packages, ["adlc-conformance", "adlc-schema"]);
+  assert.equal(vector.filter, "package(=adlc-conformance) | package(=adlc-schema)");
   // A committed spec runs only the test module that reads it. Other run data is no Rust work.
   const spec = ".adlc/changes/T-sample/spec.md";
   assert.equal(plan("pull_request", [spec], real).filter, "(binary_id(=adlc-ticket::it) & test(/^spec::/))");
@@ -290,6 +294,51 @@ test("this repository's workspace reads, and a change to adlc-core's library tes
   // When that module no longer reads the run folders, the script cannot tell who does.
   const moved = new Map(real).set("adlc-ticket", { ...real.get("adlc-ticket")!, tests: new Map() });
   assert.equal(plan("pull_request", [spec], moved).packages, null);
+});
+
+// A workspace where the conformance library depends on the schema library. The schema library declares two
+// vectors in its SPECS registry: lint/rust.jsonl, which middle's gamma test module also names, and
+// packs/only-schema.jsonl, which no other crate names. It also reads real/read.jsonl in code as well as declares it.
+const schemaWorkspace: Workspace = new Map([
+  ["adlc-conformance", crate("adlc-conformance", ["adlc-schema"], 'vectors::load("adapter/serve.jsonl")')],
+  ["adlc-schema", crate("adlc-schema", [], [
+    'pub const SPECS: &[Spec] = &[',
+    '    Spec { file: "lint/rust.jsonl", check: |_| Ok(()) },',
+    '    Spec { file: "packs/only-schema.jsonl", check: |_| Ok(()) },',
+    '    Spec { file: "real/read.jsonl", check: |_| Ok(()) },',
+    '];',
+    'pub fn raw() -> &\'static str { include_str!("../../../conformance/vectors/real/read.jsonl") }',
+  ].join("\n"))],
+  ["middle", crate("middle", ["adlc-conformance"], "", { "tests/it/main.rs": "mod gamma;\n", "tests/it/gamma.rs": 'load("lint/rust.jsonl")' }, { it: ["gamma"] })],
+  ["leaf", crate("leaf", ["adlc-conformance"], "", { "tests/runner.rs": 'read("config/runner.toml")' })],
+]);
+
+test("a vector that the schema registry declares", () => {
+  const extraDep = new Map(schemaWorkspace).set("extra", crate("extra", ["adlc-schema"]));
+  const devOnly = new Map(schemaWorkspace).set("extra", {
+    ...crate("extra", ["adlc-conformance", "adlc-schema"]), devDeps: ["adlc-schema"],
+  });
+  const cases: [string, Workspace, string[], string[] | null, string | null][] = [
+    ["that only the registry declares: the schema and conformance tests", schemaWorkspace,
+      ["conformance/vectors/packs/only-schema.jsonl"], ["adlc-conformance", "adlc-schema"],
+      "package(=adlc-conformance) | package(=adlc-schema)"],
+    ["that the registry declares and one test module names: that module, the schema and conformance tests",
+      schemaWorkspace, ["conformance/vectors/lint/rust.jsonl"], ["adlc-conformance", "adlc-schema", "middle"],
+      "package(=adlc-conformance) | package(=adlc-schema) | (binary_id(=middle::it) & test(/^gamma::/))"],
+    ["that the schema library reads in code as well as declares: every crate", schemaWorkspace,
+      ["conformance/vectors/real/read.jsonl"], null, null],
+    ["when another crate depends on the schema library: every crate", extraDep,
+      ["conformance/vectors/packs/only-schema.jsonl"], null, null],
+    ["when another crate uses the schema library only in its tests: the schema and conformance tests", devOnly,
+      ["conformance/vectors/packs/only-schema.jsonl"], ["adlc-conformance", "adlc-schema"],
+      "package(=adlc-conformance) | package(=adlc-schema)"],
+  ];
+  for (const [name, ws, files, packages, filter] of cases) {
+    const result = plan("pull_request", files, ws);
+    assert.equal(result.rust, true, name);
+    assert.deepEqual(result.packages, packages, name);
+    assert.equal(result.filter, filter, name);
+  }
 });
 
 test("in this repository, a change to an OpenCode test helper tests every test that reads it, and not every crate", () => {
