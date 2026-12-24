@@ -4,7 +4,7 @@ use crate::{
     findings::Finding,
     packet::Packet,
     run::{self, Status},
-    state::{self, Phase, State},
+    state::{self, Phase, RoundItem, State},
     verify::{self, Verdict},
 };
 use adlc_models::{ModelsConfig, Provider};
@@ -711,16 +711,67 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
         // An accepted handover passes on the reviewed tree. A later change
         // reopens review like a passed step, and the acceptance ends.
         Phase::Owner if state.accepted => {
+            let had_conflicts = !state.conflicts.is_empty();
+            if had_conflicts {
+                let conflicts = std::mem::take(&mut state.conflicts);
+                let findings = state.verifier_findings();
+                let round = state.round_items_round.unwrap_or(0);
+                for id in conflicts {
+                    let decision = state
+                        .verdicts
+                        .iter()
+                        .rev()
+                        .find(|d| d.id == id)
+                        .cloned()
+                        .ok_or_else(|| {
+                            "The saved conflict has no verdict. Restore the saved run state, then call done.".to_string()
+                        })?;
+                    let finding = findings.iter().find(|f| f.id == id).ok_or_else(|| {
+                        "The saved conflict has no finding. Restore the saved run state, then call done.".to_string()
+                    })?;
+                    state.name_decision(
+                        ctx.kind,
+                        finding,
+                        Some(format!("design-change: {}", decision.reason)),
+                        decision.witness.clone(),
+                    );
+                    if let Some(entry) = state
+                        .unfixed
+                        .iter_mut()
+                        .find(|u| u.finding.id == finding.id && u.group == state::Group::NotFixed)
+                    {
+                        entry.kept_in_round = Some(round);
+                        entry.design_change = true;
+                        if entry.decision.is_none() {
+                            entry.decision = decision.witness.clone();
+                        }
+                    }
+                }
+            }
             // A saved handover that left confirmed findings unfixed: they stay unfixed.
-            if std::mem::take(&mut state.fix_after_accept) {
+            let fix_after_accept = std::mem::take(&mut state.fix_after_accept);
+            if fix_after_accept {
                 for finding in state.confirmed.clone() {
                     state.name_unfixed(ctx.kind, state::Group::NotFixed, &finding, None);
                 }
             }
             state.accepted = false;
-            let action = passed(ctx, &mut state)?;
-            state.accepted = matches!(action, Action::Pass);
-            action
+            if had_conflicts && !fix_after_accept && !state.confirmed.is_empty() {
+                let after = state.to.clone();
+                state::write(
+                    ctx.run_dir,
+                    &ctx.kind.file("-findings.json"),
+                    &state.confirmed,
+                )?;
+                pin_snapshot(ctx, &mut state, &after)?;
+                clear_rerun_failure(ctx.run_dir, ctx.kind)?;
+                state.phase = Phase::Fixing;
+                Action::Continue
+            } else {
+                let action = passed(ctx, &mut state)?;
+                state.accepted = matches!(action, Action::Pass);
+                action
+            }
         }
         Phase::NotRun => Action::NotRun,
         Phase::Owner => Action::Owner(
@@ -817,6 +868,9 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         resolution: false,
         round_scope: None,
         round_scoped: false,
+        round_items: vec![],
+        round_items_round: None,
+        conflicts: vec![],
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -888,6 +942,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.round,
         &state.documents_from,
     )?;
+    packet.round_items = state.round_items.clone();
     state.controls = packet.controls.clone();
     packet.changed_checks = ctx.changed_checks.clone();
     packet.plan_warnings = ctx.plan_warnings.clone();
@@ -1717,9 +1772,11 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
         return Ok(Action::Pass);
     }
     state::write(ctx.run_dir, &ctx.kind.file("-findings.json"), &findings)?;
-    // The verifier is offered `design-change` only when a witness can quote an approved plan.
-    // A plan that the core cannot read still offers it: the witness check then refuses.
-    state.design_changes = ctx.covered.is_some_and(|read| !matches!(read(), Ok(None)));
+    // The verifier is offered `design-change` when a witness can quote an approved plan or a
+    // feedback-round item. A plan that the core cannot read still offers it: the witness check
+    // then refuses.
+    state.design_changes = !state.round_items.is_empty()
+        || ctx.covered.is_some_and(|read| !matches!(read(), Ok(None)));
     // Leave any prior verdict reply untouched. The verifier must change it
     // from this snapshot and use this round's finding ids.
     state.to = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;
@@ -1780,8 +1837,9 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
         Ok(None) => verify::Plan::None,
         Err(_) => verify::Plan::Unreadable,
     };
-    let mut decisions = verify::parse_verdicts(&value, &findings, plan)
-        .map_err(|error| error.replace("review-verdicts.json", &filename))?;
+    let mut decisions =
+        verify::parse_verdicts_with_items(&value, &findings, plan, &state.round_items)
+            .map_err(|error| error.replace("review-verdicts.json", &filename))?;
     for decision in &mut decisions {
         decision.reason = crate::scrub::evidence_text(&decision.reason);
         for path in &mut decision.checked.paths {
@@ -1947,18 +2005,27 @@ fn settle(
     state.confirmed = findings
         .iter()
         .filter(|f| {
-            decisions
-                .iter()
-                .any(|d| d.id == f.id && d.verdict == Verdict::Confirmed)
+            decisions.iter().any(|d| {
+                d.id == f.id && d.verdict == Verdict::Confirmed && d.conflict_item.is_none()
+            })
         })
         .cloned()
         .collect();
+    record_confirmed_paths(ctx, state)?;
+    // A finding that goes against an item the owner picked for this feedback round waits for
+    // one owner question. The owner accept records it as a design change kept in the round.
+    state.conflicts = decisions
+        .iter()
+        .filter(|d| d.verdict == Verdict::DesignChange && d.conflict_item.is_some())
+        .map(|d| d.id.clone())
+        .collect();
     // A design change never goes to the fixer. With a valid witness, it is a decision for the
     // owner on the pull request. With an invalid one, it is only not fixed: a bad witness never
-    // makes it confirmed, so no one builds an unapproved design.
+    // makes it confirmed, so no one builds an unapproved design. A conflict with a round item
+    // waits for the owner accept before it is named.
     for decision in decisions
         .iter()
-        .filter(|d| d.verdict == Verdict::DesignChange)
+        .filter(|d| d.verdict == Verdict::DesignChange && d.conflict_item.is_none())
     {
         let finding = findings
             .iter()
@@ -2015,6 +2082,9 @@ fn settle(
     // The verifier's committed reply is part of the reviewed tree. Record it
     // before any outcome, so the statement compares HEAD with this tree.
     state.to = after.clone();
+    if !state.conflicts.is_empty() {
+        return owner(ctx, state, &conflict_message(state));
+    }
     if state.confirmed.is_empty() {
         state.phase = Phase::Passed;
         pin_snapshot(ctx, state, &after)?;
@@ -2042,6 +2112,42 @@ fn settle(
     clear_rerun_failure(ctx.run_dir, ctx.kind)?;
     state.phase = Phase::Fixing;
     Ok(Action::Continue)
+}
+/// The owner question for each finding that goes against an item the owner picked for this
+/// feedback round.
+fn conflict_message(state: &State) -> String {
+    let findings = state.verifier_findings();
+    let mut lines = Vec::new();
+    for id in &state.conflicts {
+        let Some(decision) = state.verdicts.iter().rev().find(|d| d.id == *id) else {
+            continue;
+        };
+        let Some(finding) = findings.iter().find(|f| f.id == *id) else {
+            continue;
+        };
+        let item = match decision.conflict_item.as_deref() {
+            Some(item_id) => state
+                .round_items
+                .iter()
+                .find(|item| item.id == item_id)
+                .map(|item| format!("\"{}\" ({item_id})", item.text.trim()))
+                .unwrap_or_else(|| format!("\"{item_id}\"")),
+            None => "the round change".into(),
+        };
+        lines.push(format!(
+            "- {} ({}:{}, reviewer {}); the round item is {}.",
+            finding.text.trim(),
+            finding.path,
+            finding.line,
+            finding.reviewer,
+            item
+        ));
+    }
+    format!(
+        "The verifier found {} finding(s) that go against items the owner picked for this feedback round: {}. Answer accept to keep the round's change and record each finding as a design change kept in this round, or restart to review the change again.",
+        lines.len(),
+        lines.join(" ")
+    )
 }
 /// The fixer's reply in the run folder: the confirmed findings that it leaves for the owner.
 fn fix_reply_path(folder: &str, kind: Kind) -> String {
@@ -2286,6 +2392,23 @@ fn reopen_round(state: &mut State, kind: Kind, tree: String) {
         state.reviewers.clone()
     };
     start_round(state, tree, reviewers);
+}
+
+/// Set the items that the owner picked for a feedback round of this step. A design-change
+/// witness can quote the text of one item.
+pub fn set_round_items(
+    run_dir: &Path,
+    kind: Kind,
+    round: u32,
+    items: Vec<RoundItem>,
+) -> Result<()> {
+    let Some(mut state) = state::load_kind(run_dir, kind)? else {
+        return Ok(());
+    };
+    state.round_items = items;
+    state.round_items_round = Some(round);
+    state.conflicts.clear();
+    state::save_kind(run_dir, &state, kind)
 }
 
 /// Mark the next reopened round of a passed step with the work that the core chose from the
@@ -2537,6 +2660,54 @@ fn add_evidence(state: &mut State, evidence: adlc_evidence::EvidenceRef) {
     if !state.evidence.contains(&evidence) {
         state.evidence.push(evidence);
     }
+}
+
+/// Keep the paths of the confirmed findings across rounds in one evidence record, so the
+/// gate can re-derive the carried risk of a later feedback round (contract §10, "Feedback
+/// round scope at the gate").
+fn record_confirmed_paths(ctx: &StepContext, state: &mut State) -> Result<()> {
+    if state.confirmed.is_empty() {
+        return Ok(());
+    }
+    let mut paths: Vec<String> = state
+        .evidence
+        .iter()
+        .find(|entry| entry.name == adlc_evidence::CONFIRMED_FINDINGS_EVIDENCE)
+        .and_then(|reference| {
+            adlc_evidence::read_evidence(ctx.top, ctx.run, reference)
+                .ok()
+                .flatten()
+        })
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|record| record["paths"].as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|path| path.as_str().map(str::to_owned))
+        .collect();
+    for finding in &state.confirmed {
+        if !paths.contains(&finding.path) {
+            paths.push(finding.path.clone());
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    let record = json!({
+        "schema": adlc_evidence::CONFIRMED_FINDINGS_SCHEMA,
+        "paths": paths,
+    });
+    let mut evidence = adlc_evidence::put_evidence(
+        ctx.top,
+        ctx.run,
+        adlc_evidence::EvidenceKind::TestOutput,
+        record.to_string().as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    evidence.name = adlc_evidence::CONFIRMED_FINDINGS_EVIDENCE.into();
+    state
+        .evidence
+        .retain(|entry| entry.name != adlc_evidence::CONFIRMED_FINDINGS_EVIDENCE);
+    add_evidence(state, evidence);
+    Ok(())
 }
 pub fn terminal(run_dir: &Path) -> Result<Option<Terminal>> {
     terminal_kind(run_dir, Kind::Review)

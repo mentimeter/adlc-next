@@ -94,7 +94,7 @@ priority = 90
 max-threads = 1
 
 [[profile.ci.overrides]]
-filter = "binary_id(adlc-next::it) & test(/^run_passes_gate::(chat_reopen_by_the_owners_relayed_words|chat_reopen_needs_the_requesting_chats_page_and_binds_the_round|feedback_round_reopens_a_certified_run_and_passes_gate|reopen_recover_vectors_pass)$/)"
+filter = "binary_id(adlc-next::it) & test(/^run_passes_gate::(chat_reopen_by_the_owners_relayed_words|chat_reopen_needs_the_requesting_chats_page_and_binds_the_round|feedback_round_plan_revision_runs_the_planner_before_the_build|feedback_round_reopens_a_certified_run_and_passes_gate|reopen_recover_vectors_pass)$/)"
 test-group = "review-fixed-template"
 priority = 50
 

@@ -598,18 +598,33 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
     }
     if ctx.on_done
         && let Ok(state) = crate::state::load_from_dir(ctx.state_dir, ctx.run)
-        && crate::round_scope::plan_changed_in_round(
+    {
+        if crate::round_scope::plan_changed_in_round(
             ctx.top,
             ctx.state_dir,
             ctx.run,
             state.open,
             ctx.eval,
-        )
-    {
-        return Outcome::NotReady {
-            message: "The feedback round changed the approved plan: spec.md above the line or a covered ticket field differs from the latest approved plan. A feedback round never changes the approved plan.".into(),
-            next: "Restore the plan files with `git checkout <the certified commit> -- <paths>`, commit them, then call done again. To change the plan, the owner starts a new run.".into(),
-        };
+        ) {
+            return Outcome::NotReady {
+                message: "The feedback round changed the approved plan: spec.md above the line or a covered ticket field differs from the latest approved plan. A feedback round never changes the approved plan.".into(),
+                next: "Restore the plan files with `git checkout <the certified commit> -- <paths>`, commit them, then call done again. To change the plan, the owner starts a new run.".into(),
+            };
+        }
+        let needs =
+            crate::round_scope::plan_needs(ctx.top, ctx.state_dir, ctx.run, state.open, ctx.eval);
+        if !needs.is_empty() {
+            adlc_packs::trace::cause(crate::round_scope::PLAN_CAUSE);
+            let lines = needs
+                .iter()
+                .map(|need| format!("- {}", need.line()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Outcome::NotReady {
+                message: format!("This feedback round needs a plan change:\n{lines}"),
+                next: "Call done with a blocker report in `reason` that names the commitment. The core asks the owner whether to revise the plan.".into(),
+            };
+        }
     }
     if ctx.on_done
         && let Some(refused) = crate::unplanned_media::refusal(ctx)

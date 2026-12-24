@@ -374,6 +374,7 @@ mod tests {
             decision: None,
             design_change: false,
             fixed_in: None,
+            kept_in_round: None,
         }
     }
 

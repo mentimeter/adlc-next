@@ -8300,6 +8300,12 @@ fn reopen_report(
 /// [`reopen_report`], with a base that lists no grant key when `public` is `None`. The
 /// chain leaves out its last `trim` statements: with 1, the last round stops before its
 /// certificate.
+#[derive(Default)]
+struct RoundExtra {
+    confirmed_paths: Vec<String>,
+    round_scoped: bool,
+}
+
 fn reopen_report_until(
     approver: &str,
     public: Option<&str>,
@@ -8308,6 +8314,29 @@ fn reopen_report_until(
     remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
     host: &dyn HostVerifier,
     trim: usize,
+) -> Report {
+    reopen_report_until_extra(
+        approver,
+        public,
+        rounds,
+        items,
+        remote,
+        host,
+        trim,
+        &RoundExtra::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reopen_report_until_extra(
+    approver: &str,
+    public: Option<&str>,
+    rounds: u64,
+    items: &[&str],
+    remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
+    host: &dyn HostVerifier,
+    trim: usize,
+    extra: &RoundExtra,
 ) -> Report {
     let mut gates = json!({"level":"strict"});
     if let Some(public) = public {
@@ -8321,13 +8350,33 @@ fn reopen_report_until(
     let plan = head_covered(&f.repo.0, spec).hash();
     let checks = adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(spec).unwrap());
     let certified = f.head.clone();
+    let synthetic = !extra.confirmed_paths.is_empty() || extra.round_scoped;
+    let mut round_commits = Vec::new();
+    if synthetic {
+        std::fs::create_dir_all(f.repo.0.join("src")).unwrap();
+        for round in 1..=rounds {
+            round_commits.push(f.repo.commit(
+                "src/round.rs",
+                &format!("pub fn round() -> u8 {{ {round} }}\n"),
+            ));
+        }
+    }
     let mut records = Vec::new();
+    let mut base_commit = certified.clone();
     for round in 1..=rounds {
+        let head_commit = round_commits
+            .get(round as usize - 1)
+            .cloned()
+            .unwrap_or_else(|| base_commit.clone());
         let mut record = json!({"schema":"adlc.feedback-round/1","run":ID,"round":round,
-            "pullRequest":{"number":7,"url":"https://github.com/acme/app/pull/7","headSha":certified},
-            "base":certified,"untrusted":true,
+            "pullRequest":{"number":7,"url":"https://github.com/acme/app/pull/7","headSha":head_commit},
+            "base":base_commit,"untrusted":true,
             "items":items.iter().map(|id| json!({"id":id,"untrusted":true})).collect::<Vec<_>>()});
-        if let Some(value) = remote(round, &certified) {
+        if head_commit != base_commit {
+            record["head"] = json!(head_commit);
+            record["adopted"] = json!([{"sha": head_commit, "subject": "Synthetic round commit"}]);
+        }
+        if let Some(value) = remote(round, &base_commit) {
             record["remote"] = value;
         }
         let mut evidence = put_evidence(
@@ -8339,17 +8388,53 @@ fn reopen_report_until(
         .unwrap();
         evidence.name = FEEDBACK_ROUND_EVIDENCE.into();
         records.push(evidence);
+        base_commit = head_commit;
     }
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
+    let round_steps: Vec<&str> = if extra.round_scoped {
+        vec![
+            "build",
+            "static-checks",
+            "mutation",
+            "review",
+            "second-opinion",
+            "certificate",
+        ]
+    } else {
+        STEPS[1..].to_vec()
+    };
     for _ in 0..rounds {
         steps.push(FEEDBACK_ROUND_STEP);
-        steps.extend_from_slice(&STEPS[1..]);
+        steps.extend_from_slice(&round_steps);
     }
     assert!(trim < STEPS.len(), "a trim keeps the feedback round");
     steps.truncate(steps.len() - trim);
     reuse_object_reads(|| {
         f.chain_steps_by(&steps, true, approver, |index, st| {
+            if synthetic {
+                let round_before = steps[..index]
+                    .iter()
+                    .filter(|step| **step == FEEDBACK_ROUND_STEP)
+                    .count();
+                let round_at = steps[..=index]
+                    .iter()
+                    .filter(|step| **step == FEEDBACK_ROUND_STEP)
+                    .count();
+                let target = if st.predicate.step == FEEDBACK_ROUND_STEP {
+                    round_commits
+                        .get(round_at.saturating_sub(1))
+                        .cloned()
+                        .unwrap_or_else(|| certified.clone())
+                } else if round_before >= 1 {
+                    round_commits[round_before - 1].clone()
+                } else {
+                    certified.clone()
+                };
+                if target != f.head {
+                    st.subject[0].digest = subject(&f.repo.0, &target, Some(&f.base)).unwrap();
+                }
+            }
             if st.predicate.step == "plan-approval" {
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
                 st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
@@ -8363,6 +8448,31 @@ fn reopen_report_until(
                     .filter(|step| **step == FEEDBACK_ROUND_STEP)
                     .count();
                 st.predicate.evidence = vec![records[round].clone()];
+            }
+            if st.predicate.step == "second-opinion" {
+                st.predicate.missing_capabilities = vec!["round-scoped".into()];
+            }
+            if st.predicate.step == "review" && !extra.confirmed_paths.is_empty() {
+                let in_round = steps[..index]
+                    .iter()
+                    .filter(|step| **step == FEEDBACK_ROUND_STEP)
+                    .count()
+                    >= 1;
+                if in_round {
+                    let record = json!({
+                        "schema": adlc_evidence::CONFIRMED_FINDINGS_SCHEMA,
+                        "paths": extra.confirmed_paths,
+                    });
+                    let mut evidence = put_evidence(
+                        &f.repo.0,
+                        ID,
+                        EvidenceKind::TestOutput,
+                        record.to_string().as_bytes(),
+                    )
+                    .unwrap();
+                    evidence.name = adlc_evidence::CONFIRMED_FINDINGS_EVIDENCE.into();
+                    st.predicate.evidence.push(evidence);
+                }
             }
         })
     });
@@ -8458,7 +8568,31 @@ fn feedback_round_vectors_pass() {
             };
             let rounds = case.get("rounds").as_u64().unwrap();
             let items = ["review-comment-61"];
-            reopen_report_until("person", None, rounds, &items, |_, _| None, &RepoHost, trim)
+            let extra = RoundExtra {
+                confirmed_paths: case
+                    .value
+                    .get("confirmedPaths")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|path| path.as_str().map(str::to_owned))
+                    .collect(),
+                round_scoped: case
+                    .value
+                    .get("roundScoped")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+            };
+            reopen_report_until_extra(
+                "person",
+                None,
+                rounds,
+                &items,
+                |_, _| None,
+                &RepoHost,
+                trim,
+                &extra,
+            )
         },
     );
 }

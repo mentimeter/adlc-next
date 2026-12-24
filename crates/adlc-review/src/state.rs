@@ -138,6 +138,23 @@ pub struct State {
     /// needed none. The statement names the missing capability.
     #[serde(default, skip_serializing_if = "is_false")]
     pub round_scoped: bool,
+    /// The items that the owner picked for this feedback round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub round_items: Vec<RoundItem>,
+    /// The feedback round number that `round_items` came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_items_round: Option<u32>,
+    /// The finding ids of this round that go against an item in `round_items`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
+}
+/// An item that the owner picked for a feedback round: a comment or a change from the
+/// owner's feedback. A design-change witness can quote its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundItem {
+    pub id: String,
+    pub text: String,
 }
 /// The work of one feedback round: its reviewers, and whether the second opinion only
 /// records that the round needed none.
@@ -226,6 +243,10 @@ pub struct Unfixed {
     /// The verifier gave the finding `design-change`, with an accepted witness or not.
     #[serde(default, skip_serializing_if = "is_false")]
     pub design_change: bool,
+    /// The feedback round whose change the owner kept, for a finding that goes against an
+    /// item in `round_items` and that the owner accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_in_round: Option<u32>,
     /// The reviewed tree of a later fix that changed the follow-up's cited line. The run then
     /// counts the follow-up as fixed. A later round that raises the same claim again, or a
     /// revert of that fix, clears it.
@@ -261,6 +282,7 @@ impl State {
             tree: Some(self.to.clone()),
             decision: None,
             design_change: false,
+            kept_in_round: None,
             fixed_in: None,
         });
     }

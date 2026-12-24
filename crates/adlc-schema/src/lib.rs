@@ -2304,6 +2304,8 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req("rounds", Ty::Count),
             req("lastRound", Ty::OneOf(&["certified", "checked", "signed"])),
+            opt("confirmedPaths", Ty::StrList),
+            opt("roundScoped", Ty::Bool),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -2690,11 +2692,21 @@ pub const SPECS: &[Spec] = &[
             req("spec", Ty::NonEmptyStr),
             req("decisions", Ty::Obj),
             req("verdicts", Ty::List),
+            opt("roundItems", Ty::List),
             opt("plan", Ty::Bool),
             opt("planError", Ty::Bool),
             req("expect", Ty::Obj),
         ],
         check: |v| {
+            if let Some(items) = v.get("roundItems").and_then(|items| items.as_array()) {
+                for item in items {
+                    check_fields(
+                        item,
+                        &[req("id", Ty::NonEmptyStr), req("text", Ty::NonEmptyStr)],
+                        "roundItems[]",
+                    )?;
+                }
+            }
             for verdict in v["verdicts"].as_array().unwrap() {
                 check_fields(
                     verdict,
@@ -2716,6 +2728,7 @@ pub const SPECS: &[Spec] = &[
                     opt("needsPerson", Ty::Count),
                     opt("notFixed", Ty::StrList),
                     opt("ownerDecisions", Ty::Count),
+                    opt("owner", Ty::Bool),
                     opt("error", Ty::NonEmptyStr),
                 ],
                 "expect",

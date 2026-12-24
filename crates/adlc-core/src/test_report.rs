@@ -241,6 +241,7 @@ pub(crate) fn decorate_build_handover(
         .join(", ");
 
     let red_suite = facts.cause.as_deref() == Some("test-failed");
+    let plan_revision = facts.cause.as_deref() == Some(crate::round_scope::PLAN_CAUSE);
     let mut out = body;
     if include_base_evidence && !out.contains(&base.text) {
         out.push_str("\n\n");
@@ -248,15 +249,16 @@ pub(crate) fn decorate_build_handover(
     }
     let mut options = Vec::new();
     let mut bullets = Vec::new();
-    if offer_fix {
+    if offer_fix && !plan_revision {
         options.push("fix".to_string());
         bullets.push(format!(
             "- `fix`: let the agent investigate and fix {} inside this run. Replying `fix` approves that explicit scope; every build and merge check still runs, and editing an existing test outside the plan still needs approval.",
             scope_phrase(&scope)
         ));
     }
-    // The core never offers to carry a red test suite through the later phases.
-    if can_continue && !red_suite {
+    // The core never offers to carry a red test suite or a round that needs a plan change
+    // through the later phases.
+    if can_continue && !red_suite && !plan_revision {
         options.push("continue".to_string());
         bullets.push(format!(
             "- `continue`: record `build` as failed (never passed) and carry the failure through the remaining safe phases ({later_names}). Any phase that cannot run on the failed tree is reported as incomplete, the pull request stays a draft, and the gate stays red."
@@ -271,9 +273,10 @@ pub(crate) fn decorate_build_handover(
     }
     options.push("retry".to_string());
     bullets.push(format!("- `retry`: {retry_line}"));
-    // Only the proof files do not match the approved records: the owner may change the plan
-    // (contract §11.2, "Proof files and the inventory").
-    if crate::file_reconcile::offers_revise_plan(Some(facts)) {
+    // Only the proof files do not match the approved records, or the feedback round needs a
+    // plan revision: the owner may change the plan (contract §11.2, "Proof files and the
+    // inventory"; contract §6, "Plan revision in a feedback round").
+    if crate::round_scope::offers_revise_plan(Some(facts)) {
         options.push(crate::file_reconcile::REVISE_PLAN.to_string());
         bullets.push(crate::file_reconcile::REVISE_PLAN_LINE.to_string());
     }
@@ -285,7 +288,11 @@ pub(crate) fn decorate_build_handover(
     out.push_str(CHOICES_HEADER);
     out.push_str(&bullets.join("\n"));
 
-    let recommended = recommendation_for(&base, can_continue && !red_suite, move_possible);
+    let recommended = if plan_revision {
+        None
+    } else {
+        recommendation_for(&base, can_continue && !red_suite, move_possible)
+    };
     ReportQuestion {
         text: out,
         options,
@@ -395,7 +402,7 @@ pub(crate) fn report_text(
     repo: &Repo,
     st: &RunState,
     report: &str,
-    signal_driven: bool,
+    _signal_driven: bool,
 ) -> Result<ReportQuestion, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let Some(failure) = failure_at_head(repo, &dir) else {
@@ -440,14 +447,8 @@ pub(crate) fn report_text(
         crate::base_tests::handover_evidence(&dir, &failure.untouched, &failure.tests.untouched);
     let git_context = crate::repeat_failure::context(repo, &dir, st, "build");
     let move_possible = crate::base_move::prepare(repo, &dir, st, false).is_ok();
-    let can_continue = can_continue_build(repo, st, signal_driven);
     let scope = fix_scope_for_build(repo, st, None);
-    let later_names = later_steps(repo, st)
-        .iter()
-        .map(|id| format!("`{id}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let recommended = recommendation_for(&base, can_continue, move_possible);
+    let recommended = recommendation_for(&base, false, move_possible);
     let base_text = base.text;
 
     let mut options = vec!["fix".to_string()];
@@ -455,12 +456,6 @@ pub(crate) fn report_text(
         "- `fix`: let the agent investigate and fix {} inside this run. Replying `fix` approves that explicit scope; every build and merge check still runs, and editing an existing test outside the plan still needs approval.",
         scope_phrase(&scope)
     )];
-    if can_continue {
-        options.push("continue".to_string());
-        choices.push(format!(
-            "- `continue`: record `build` as failed (never passed) and carry the failure through the remaining safe phases ({later_names}). Any phase that cannot run on the failed tree is reported as incomplete, the pull request stays a draft, and the gate stays red."
-        ));
-    }
     options.push("retry".to_string());
     choices.push(
         "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run, such as a fixed machine."
