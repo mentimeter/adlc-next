@@ -70,15 +70,14 @@ fn turn_ended_uses_the_minimal_run_step_and_its_nudge_counter() {
         let reply = ask(&mut serve, "turn-ended", json!({}));
         assert!(reply["nudge"].as_str().unwrap().contains("`minimal`"));
     }
-    let handover = ask(&mut serve, "turn-ended", json!({}));
+    let round = ask(&mut serve, "turn-ended", json!({}));
     assert!(
-        handover["nudge"]
+        round["nudge"]
             .as_str()
             .unwrap()
-            .contains("`handover-minimal`"),
-        "{handover}"
+            .contains("ADLC gave the agent 3 more reminders"),
+        "{round}"
     );
-    assert!(ask(&mut serve, "turn-ended", json!({}))["nudge"].is_null());
     let state: Value = serde_json::from_slice(
         &std::fs::read(repo.join(format!(
             ".git/adlc-next/runs/{}/state.json",
@@ -87,8 +86,12 @@ fn turn_ended_uses_the_minimal_run_step_and_its_nudge_counter() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(state["nudges"]["minimal"], 3);
+    assert!(state["nudges"].get("minimal").is_none());
     assert!(state["nudges"].get("plan").is_none());
+    assert!(
+        state["questions"].as_array().is_none_or(Vec::is_empty),
+        "{state}"
+    );
     assert!(stub.requests().is_empty());
 }
 
