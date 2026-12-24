@@ -2524,7 +2524,13 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         .filter(|event| event["event"] == "start")
         .filter(|event| !event["sid"].as_str().unwrap_or_default().contains('/'))
         .count();
-    assert!(own <= 24, "build: one done starts git {own} times");
+    // Windows has no config stamp, so the config scan and remote list are read again at each
+    // check boundary instead of outliving it.
+    let max_own = if cfg!(windows) { 28 } else { 24 };
+    assert!(
+        own <= max_own,
+        "build: one done starts git {own} times (limit {max_own})"
+    );
     assert_eq!(
         starts(&events, |args| args.iter().any(|arg| arg
             .as_str()
