@@ -45,6 +45,8 @@ pub struct Trace {
     pub every_package: Vec<&'static str>,
     /// Why a selected test command was not narrowed to its changed test files.
     pub narrow_fallbacks: Vec<&'static str>,
+    /// The mode and timing of a check that resolved `test.selection: "auto"`.
+    pub test_selection: Option<TestSelectionTrace>,
     /// The test commands of this request that did not pass. Only the owner's handover text
     /// reads them; the run log never records command text.
     pub failed: Vec<FailedRun>,
@@ -53,6 +55,14 @@ pub struct Trace {
     /// For each recorded command: true when it ran off the builder tree ([`without_tree`])
     /// and so carries no tree label.
     pub untreed: Vec<bool>,
+}
+
+/// The mode, reason and duration of a check that resolved `test.selection: "auto"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestSelectionTrace {
+    pub mode: &'static str,
+    pub reason: Option<&'static str>,
+    pub ms: u64,
 }
 
 /// A test command of this request that did not pass: its text, its log and how long it ran.
@@ -226,6 +236,16 @@ pub fn narrow_fallback(reason: &'static str) {
             && !trace.narrow_fallbacks.contains(&reason)
         {
             trace.narrow_fallbacks.push(reason);
+        }
+    });
+}
+
+/// Notes the mode, reason and duration of a check that resolved `test.selection: "auto"`.
+/// The last check that resolved it wins.
+pub fn test_selection(mode: &'static str, reason: Option<&'static str>, ms: u64) {
+    ACTIVE.with(|active| {
+        if let Some(trace) = active.borrow_mut().as_mut() {
+            trace.test_selection = Some(TestSelectionTrace { mode, reason, ms });
         }
     });
 }

@@ -388,7 +388,7 @@ pub(crate) fn advance(
     }
     };
     let check_tests = |round: u8, paths: &[String]| -> Result<(), String> {
-        // With `test.selection: "related"`, a rerun after build runs build's selection and
+        // With `"related"` or `"auto"`, a rerun after build runs build's kept selection and
         // never a scope or whole command (contract §11.1, "One selection per tree"). Without a
         // kept selection, the rerun keeps its own rules and the log says why.
         let mut unavailable = None;

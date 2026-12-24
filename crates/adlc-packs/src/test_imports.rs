@@ -258,6 +258,9 @@ const MARKER: &str = "#[cfg(test)]";
 /// that mark test-only code, replaced by spaces at the same positions. Text that still reaches
 /// a changed file reaches it from code outside tests.
 pub(crate) fn without_test_code(path: &str, bytes: &[u8]) -> String {
+    if !has_cfg_test(bytes) {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
     let text = String::from_utf8_lossy(bytes);
     let mut out = bytes.to_vec();
     let mut blank = |range: Range<usize>| {
@@ -281,6 +284,27 @@ pub(crate) fn without_test_code(path: &str, bytes: &[u8]) -> String {
         offset += len + 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether `bytes` can hold the marker `#[cfg(test)]`, with or without spaces between its
+/// characters. Without it, no test module span and no test-only line exists.
+fn has_cfg_test(bytes: &[u8]) -> bool {
+    const MARKER: &[u8] = b"#[cfg(test)]";
+    let mut at = 0;
+    for &byte in bytes {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == MARKER[at] {
+            at += 1;
+            if at == MARKER.len() {
+                return true;
+            }
+        } else {
+            at = usize::from(byte == MARKER[0]);
+        }
+    }
+    false
 }
 
 /// The attributes at the start of the Rust text `text`, each without whitespace, and the text

@@ -99,6 +99,11 @@ pub use retroactive::{retroactive_bytes, retroactive_digest};
 pub const BROAD_TESTS_EVIDENCE: &str = "broad-tests";
 /// The schema of the `broad-tests` evidence.
 pub const BROAD_TESTS_SCHEMA: &str = "adlc.broad-tests/1";
+/// The evidence name of the resolved `test.selection: "auto"` of a check (contract §9, "Test
+/// selection evidence").
+pub const TEST_SELECTION_EVIDENCE: &str = "test-selection";
+/// The schema of the `test-selection` evidence.
+pub const TEST_SELECTION_SCHEMA: &str = "adlc.test-selection/1";
 pub use adlc_base::program::{KEEP_IGNORE_FILES, untracked_paths};
 pub use adlc_base::{lower_hex, sha256, shard};
 pub use flagged::crlf_checkout;

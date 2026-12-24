@@ -119,7 +119,7 @@ fn a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try() {
             &format!("mutation-runaway-handover-{choice}-{invalid_notes}"),
             &[(
                 ".adlc/config.json",
-                r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"on","runawayMinutes":0}}"#,
+                r#"{"test":{"command":"cargo test --offline","selection":"configured"},"mutation":{"mode":"on","runawayMinutes":0}}"#,
             )],
         );
         if invalid_notes {
@@ -640,35 +640,35 @@ fn mutation_off_writes_the_preview_in_place_of_mutants() {
     for (name, config, source, runs, older) in [
         (
             "default",
-            r#"{"test":{"command":"cargo test --offline"}}"#,
+            r#"{"test":{"command":"cargo test --offline","selection":"configured"}}"#,
             "default",
             false,
             false,
         ),
         (
             "repository off",
-            r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"off"}}"#,
+            r#"{"test":{"command":"cargo test --offline","selection":"configured"},"mutation":{"mode":"off"}}"#,
             "repository",
             false,
             false,
         ),
         (
             "repository on",
-            r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"on"}}"#,
+            r#"{"test":{"command":"cargo test --offline","selection":"configured"},"mutation":{"mode":"on"}}"#,
             "repository",
             true,
             false,
         ),
         (
             "older core, default",
-            r#"{"test":{"command":"cargo test --offline"}}"#,
+            r#"{"test":{"command":"cargo test --offline","selection":"configured"}}"#,
             "default",
             false,
             true,
         ),
         (
             "older core, repository on",
-            r#"{"test":{"command":"cargo test --offline"},"mutation":{"mode":"on"}}"#,
+            r#"{"test":{"command":"cargo test --offline","selection":"configured"},"mutation":{"mode":"on"}}"#,
             "repository",
             true,
             true,

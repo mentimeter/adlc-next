@@ -79,11 +79,18 @@ impl Scenario {
     /// A scenario whose run base also holds `base_files`, each a path and its text.
     fn with_base_files(
         mixed: bool,
-        config: Value,
+        mut config: Value,
         helper: Option<&str>,
         lib_change: Option<(&str, &str)>,
         base_files: &[(&str, &str)],
     ) -> Self {
+        // These mutation fixtures pin configured behaviour. A row that tests `"auto"` or
+        // `"related"` names its setting in the configuration it passes.
+        if let Some(test) = config.get_mut("test").and_then(Value::as_object_mut)
+            && !test.contains_key("selection")
+        {
+            test.insert("selection".into(), json!("configured"));
+        }
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let scratch = Scratch::new(&root.join("target/tmp"), "pack-step-unmatched").unwrap();
         let top = &scratch.path;
@@ -1902,42 +1909,60 @@ fn main() {
     }
 }
 
-/// With `test.selection: "related"`, mutation runs build's kept selection: it reuses build's
-/// run of the same commands on the same tree, records which, and never starts the configured
-/// command or a broader one (contract §11.1, "One selection per tree").
+/// With a kept related selection (from `test.selection: "related"` or `"auto"`), mutation
+/// runs build's selection: it reuses build's run of the same commands on the same tree,
+/// records which, and never starts the configured command or a broader one (contract §11.1,
+/// "One selection per tree").
 #[test]
 fn mutation_runs_the_kept_related_selection_and_never_a_broader_command() {
     type Change = fn(&Path, &Path);
-    // Each row: the case, the selected commands, the change after build, whether mutation
-    // passes, whether its baseline is build's run, and the `selection` that it records.
-    type Case<'a> = (&'a str, &'a [&'a str], Change, bool, bool, Option<&'a str>);
-    let cases: [Case; 6] = [
+    // Each row: the case, the setting, the selected commands, the change after build, whether
+    // mutation passes, whether its baseline is build's run, the `selection` that it records,
+    // and the reason when it has no selection.
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        &'a [&'a str],
+        Change,
+        bool,
+        bool,
+        Option<&'a str>,
+        Option<&'a str>,
+    );
+    let cases: [Case; 8] = [
         (
             "one command on the same tree",
+            "related",
             &["one"],
             |_, _| {},
             true,
             true,
             Some("same tree"),
+            None,
         ),
         (
             "two commands on the same tree",
+            "related",
             &["one", "two"],
             |_, _| {},
             true,
             true,
             Some("same tree"),
+            None,
         ),
         (
             "a kept selection without build's run",
+            "related",
             &["one"],
             |_, state| fs::remove_file(state.join("build-baseline.json")).unwrap(),
             true,
             false,
             Some("same tree"),
+            None,
         ),
         (
             "a failed selected baseline",
+            "related",
             &["one", "two"],
             |top, state| {
                 fs::remove_file(state.join("build-baseline.json")).unwrap();
@@ -1946,9 +1971,11 @@ fn mutation_runs_the_kept_related_selection_and_never_a_broader_command() {
             false,
             false,
             Some("same tree"),
+            None,
         ),
         (
             "a core update after build",
+            "related",
             &["one", "two"],
             |_, state| {
                 let path = state.join(crate::related_selection::FILE);
@@ -1961,17 +1988,42 @@ fn mutation_runs_the_kept_related_selection_and_never_a_broader_command() {
             true,
             false,
             Some("same tree"),
+            None,
         ),
         (
             "an added test that the pack cannot narrow a command to",
+            "related",
             &["one"],
             |top, _| fs::write(top.join("tests/more.rs"), "// More tests.\n").unwrap(),
             true,
             false,
             None,
+            Some(
+                "the pack cannot narrow a test command to the test files that changed after the selection",
+            ),
+        ),
+        (
+            "auto keeps build's kept selection",
+            "auto",
+            &["one"],
+            |_, _| {},
+            true,
+            true,
+            Some("same tree"),
+            None,
+        ),
+        (
+            "auto without a kept selection",
+            "auto",
+            &["one"],
+            |_, state| fs::remove_file(state.join(crate::related_selection::FILE)).unwrap(),
+            true,
+            false,
+            None,
+            Some("build ran the configured tests"),
         ),
     ];
-    for (case, selected, change, passes, from_build, selection) in cases {
+    for (case, setting, selected, change, passes, from_build, selection, unavailable) in cases {
         let command = format!("./.git/helper{}", std::env::consts::EXE_SUFFIX);
         // Every run logs its words. A run on the unmutated source logs a baseline. With
         // `.git/red`, each run fails in a named test.
@@ -2002,7 +2054,7 @@ fn main() {
         // The run base now selects related tests.
         fs::write(
             top.join(".adlc/config.json"),
-            json!({"test":{"command":command,"selection":"related"}}).to_string(),
+            json!({"test":{"command":command,"selection":setting}}).to_string(),
         )
         .unwrap();
         for args in [
@@ -2168,10 +2220,9 @@ fn main() {
                 );
                 assert_eq!(record["broadTests"], "ci", "{case}");
             }
-            None => assert!(
-                report["selectionUnavailable"]
-                    .as_str()
-                    .is_some_and(|why| why.contains("cannot narrow")),
+            None => assert_eq!(
+                report["selectionUnavailable"].as_str(),
+                unavailable,
                 "{case}: {report}"
             ),
         }
@@ -3400,7 +3451,7 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
     for (row, extra, changed, expected, expected_scopes, expected_fallback, fail_scope) in rows {
         let scratch = Scratch::new(&root.join("target/tmp"), "ci-baseline-scopes").unwrap();
         let top = &scratch.path;
-        let mut test = json!({"command":FULL});
+        let mut test = json!({"command":FULL,"selection":"configured"});
         test.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());

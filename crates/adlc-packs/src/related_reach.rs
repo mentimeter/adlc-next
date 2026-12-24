@@ -88,6 +88,8 @@ pub struct Found {
     pub unread: Vec<String>,
     /// Git could not search the repository, so the scan may miss a test.
     pub scan_error: bool,
+    /// The selection time budget of `"auto"` ran out during the scan.
+    pub timed_out: bool,
 }
 
 /// The `runTimePathGaps` value of a related-tests record: what a selection may miss.
@@ -164,6 +166,10 @@ pub fn scan(top: &Path, packs: &[Pack], changed: &[String]) -> Found {
         return found;
     };
     for (test, text) in &files {
+        if crate::auto_selection::budget_expired() {
+            found.timed_out = true;
+            return found;
+        }
         let test = test.as_str();
         let is_test = packs.iter().any(|pack| pack.is_test(test));
         let has_modules = || {
@@ -180,10 +186,15 @@ pub fn scan(top: &Path, packs: &[Pack], changed: &[String]) -> Found {
         if !is_test && !has_modules() {
             continue;
         }
+        let prepared = prepare(text);
         if let Some(path) = changed_paths(changed)
             .into_iter()
-            .find(|path| reaches(test, text, path, compiled(path)))
+            .find(|path| reaches_prepared(test, &prepared, path, compiled(path)))
         {
+            if crate::auto_selection::budget_expired() {
+                found.timed_out = true;
+                return found;
+            }
             found.reaches.push(Reach {
                 test: test.to_string(),
                 changed: path.to_string(),
@@ -212,9 +223,11 @@ pub fn readers(top: &Path, source: &dyn Fn(&str) -> bool, changed: &[String]) ->
     let Some(files) = files else {
         return found;
     };
+    let changed = changed_paths(changed);
     for (file, text) in &files {
-        for path in changed_paths(changed) {
-            if reaches(file, text, path, false) {
+        let prepared = prepare(text);
+        for path in &changed {
+            if reaches_prepared(file, &prepared, path, false) {
                 found.reaches.push(Reach {
                     test: file.to_string(),
                     changed: path.to_string(),
@@ -312,6 +325,10 @@ fn search_with(
     }
     let mut files = Vec::new();
     for path in candidates {
+        if crate::auto_selection::budget_expired() {
+            found.timed_out = true;
+            return None;
+        }
         match read_bounded(&top.join(path), bytes) {
             Some(text) => files.push((path.to_string(), text)),
             None => found.unread.push(path.to_string()),
@@ -403,26 +420,49 @@ fn stem_of(file: &str) -> Option<&str> {
 ///     folder above it, up to the repository root;
 ///   - a relative path from the folder of the test resolves to a folder that holds it.
 pub fn reaches(test: &str, text: &str, changed: &str, compiled: bool) -> bool {
+    reaches_prepared(test, &prepare(text), changed, compiled)
+}
+
+/// The quoted texts and path-building flag of one source text, computed once for every
+/// changed file that the rules test against it.
+pub(crate) struct Prepared<'a> {
+    quoted: Vec<&'a str>,
+    builds: bool,
+}
+
+/// Compute the [`Prepared`] value of the source text `text`.
+pub(crate) fn prepare(text: &str) -> Prepared<'_> {
+    Prepared {
+        quoted: quoted(text),
+        builds: builds_paths(text),
+    }
+}
+
+/// [`reaches`] with the [`Prepared`] value of `text` already computed.
+pub(crate) fn reaches_prepared(
+    test: &str,
+    prepared: &Prepared,
+    changed: &str,
+    compiled: bool,
+) -> bool {
     if test == changed {
         return false;
     }
     let file = changed.rsplit('/').next().unwrap_or(changed);
-    let quoted = quoted(text);
     let test_dir = test.rsplit_once('/').map_or("", |(dir, _)| dir);
     let changed_dir = changed.rsplit_once('/').map_or("", |(dir, _)| dir);
     // A relative path names the file only where it resolves to it.
     let relative_names = |text: &str| -> Option<bool> {
-        let text = text.replace('\\', "/");
+        let text = slashes(text);
         is_relative(&text).then(|| resolves_to(test_dir, &text, changed))
     };
     if compiled {
-        return quoted.iter().any(|text| {
+        return prepared.quoted.iter().any(|text| {
             relative_names(text).unwrap_or_else(|| text.split(['/', '\\']).any(|part| part == file))
         });
     }
     let stem = stem_of(file);
-    let builds = builds_paths(text);
-    let names_file = quoted.iter().any(|text| {
+    let names_file = prepared.quoted.iter().any(|text| {
         if let Some(names) = relative_names(text) {
             return names;
         }
@@ -438,7 +478,7 @@ pub fn reaches(test: &str, text: &str, changed: &str, compiled: bool) -> bool {
     if names_file {
         return true;
     }
-    if !builds {
+    if !prepared.builds {
         return false;
     }
     if holds(test_dir, changed_dir) {
@@ -448,8 +488,8 @@ pub fn reaches(test: &str, text: &str, changed: &str, compiled: bool) -> bool {
         .split('/')
         .filter(|part| !part.is_empty())
         .collect();
-    quoted.iter().any(|text| {
-        let text = text.replace('\\', "/");
+    prepared.quoted.iter().any(|text| {
+        let text = slashes(text);
         if is_relative(&text) {
             return resolve(test_dir, &text).is_some_and(|named| holds(&named, changed_dir));
         }
@@ -462,12 +502,7 @@ pub fn reaches(test: &str, text: &str, changed: &str, compiled: bool) -> bool {
         // the test or above it.
         let mut dir = test_dir;
         loop {
-            let named = if dir.is_empty() {
-                text.clone()
-            } else {
-                format!("{dir}/{text}")
-            };
-            if holds(&named, changed_dir) {
+            if holds_child(dir, &text, changed_dir) {
                 return true;
             }
             if dir.is_empty() {
@@ -476,6 +511,26 @@ pub fn reaches(test: &str, text: &str, changed: &str, compiled: bool) -> bool {
             dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
         }
     })
+}
+
+/// `text` with `\` changed to `/`, without a copy when it holds none.
+fn slashes(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\\') {
+        std::borrow::Cow::Owned(text.replace('\\', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// Whether `dir/name` (or `name` when `dir` is empty) is `inner` or holds it.
+fn holds_child(dir: &str, name: &str, inner: &str) -> bool {
+    if dir.is_empty() {
+        return holds(name, inner);
+    }
+    inner
+        .strip_prefix(dir)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|rest| holds(name, rest))
 }
 
 /// Whether the quoted path `text`, with `/`, is relative: `.`, `..`, or a path that starts with

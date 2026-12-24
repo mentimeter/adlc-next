@@ -226,7 +226,11 @@ impl TypeScriptScenario {
         std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
         std::fs::write(
             top.join(".adlc/config.json"),
-            serde_json::json!({"test":{"command":command},"staticChecks":overrides}).to_string(),
+            serde_json::json!({
+                "test":{"command":command,"selection":"configured"},
+                "staticChecks":overrides
+            })
+            .to_string(),
         )
         .unwrap();
         commit_config(&top);

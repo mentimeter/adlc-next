@@ -243,10 +243,12 @@ fn main() {
     );
     std::fs::write(
         top.join(".adlc/config.json"),
-        serde_json::json!({"test":{"command":format!("./{executable}")}}).to_string(),
+        serde_json::json!({"test":{"command":format!("./{executable}"),"selection":"configured"}})
+            .to_string(),
     )
     .unwrap();
     support::commit_config(&top);
+    changes::record_base(&top, &state).unwrap();
     std::fs::write(top.join("tests/new.rs"), "// Synthetic red-test marker.\n").unwrap();
     let ctx = step_ctx(&top, &state);
     test_record::accept_planner_ticket(&top, ctx.run, &state).unwrap();

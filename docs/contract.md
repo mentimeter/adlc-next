@@ -4258,9 +4258,9 @@ the change").
   given paths instead, by the same scope rules (§11, "Scoped test commands"). `--scope` can repeat. When the rules
   select several commands, they run in config order, and the first that does not pass ends the run. The record then
   names them joined with ` && `. When the rules select `test.command`, the run is a whole run.
-- `test.selection` does not change these commands. With `"related"`, the base test run still runs the configured
-  commands, and its record only helps to diagnose a failure. It selects no related test (§11.1, "Related test
-  selection").
+- `test.selection` does not change these commands. With `"related"` or `"auto"`, the base test run still runs the
+  configured commands, and its record only helps to diagnose a failure. It selects no related test (§11.1, "Related
+  test selection").
 - When `HEAD` moves while the command runs, doctor saves no record and says so.
 - The core saves the result in `<git dir>/adlc-next/base-tests.json`, schema `adlc.base-tests/1`. It holds the
   commit and tree, the command, the outcome (`passed`, `failed` or `stopped`), the exit code, the duration in seconds
@@ -4629,8 +4629,8 @@ The pinning tests are `repository_checks_run_for_matching_paths_and_base_failure
 `build` runs its commands in this order:
 
 1. The done-when checks of the Appendix, in their number order.
-2. The selected test commands, in config order ("Scoped test commands"). With `test.selection: "related"`, the
-   commands of the related-test plan, in plan order (§11.1, "Related test selection").
+2. The selected test commands, in config order ("Scoped test commands"). With a related build, the commands of the
+   related-test plan, in plan order (§11.1, "Related test selection").
 
 The same order holds for the build checks that `static-checks` runs on a moved tree. The static commands that overlap
 with `build` run beside this list and are not part of it.
@@ -4643,8 +4643,9 @@ visual snapshot, counts as named. The refusal names the files, and its next acti
 `git rm -- <paths>`. A review fix runs `build` again, so the rule holds for every later commit too. A retroactive run
 checks commits that it did not write, so the rule does not apply to it.
 
-With `"related"`, the core selects the tests before step 1. When it needs an agent's plan, no done-when check and no
-test command runs until the plan is accepted. The done-when checks are the same with either selection.
+With a related build, the core selects the tests before step 1. With `"related"`, when it needs an agent's plan, no
+done-when check and no test command runs until the plan is accepted. The done-when checks are the same for every
+selection.
 
 - Every limit stays the same. A check keeps its own cap. A test command gets the rest of the step limit (§7, "Time
   limits for `start` and `done`").
@@ -5395,7 +5396,7 @@ the step does not run the selected test command again on the same tree.
 - The kept time sets the per-mutant limit, as a classic baseline that ran in the step would. `result.json` saves
   it as `baselineMs` under the key with `"baselineFromBuild": true`, so later calls of the key reuse it.
 - A record that cannot be read, is not a regular file or has another `schema` gives nothing.
-- With `test.selection: "related"`, the selected test command is the kept related selection ("One selection per
+- With a kept related selection, the selected test command is the kept related selection ("One selection per
   tree"). A chain of several commands is kept when each of its commands is, and its time is their sum. Its passed
   tests are those of all its commands, when each command kept its own.
 
@@ -9257,6 +9258,7 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 | Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
 | Review: one line with the totals, such as `7 raised · 5 confirmed · 2 follow-ups`, a folded table of the findings by step and reviewer, and the planned scope | The `stats` section of the run record |
 | Added after approval: one line for each signal that the run raised after the plan approval, with its id and short reason. A named file that the certified commit holds links to its page there | `addedAfterApproval` in the `stats` section of the run record (§5, "Signals after approval"). The page shows it even when the section has no step |
+| Test selection: one line for the last `build` or `static-checks` check that resolved `"auto"` | The `test-selection` evidence of the certificate chain. A run without the entry has no line; an entry that the core cannot read shows "unavailable" |
 | The version line of the ADLC block, at the end of the page | The `stats` section of the run record |
 
 The text of a finding, a question and an answer reads as Markdown: code spans, bold, italics, bullet lists and
@@ -24941,6 +24943,36 @@ has one `broad-tests` evidence entry.
 The check is `build_records_that_ci_runs_the_broad_tests` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs).
 
+#### Test selection evidence
+
+A `build` or `static-checks` statement of a check that resolved `test.selection: "auto"` has one `test-selection`
+evidence entry, schema `adlc.test-selection/1` (`record_test_selection` in
+[`statements.rs`](../crates/adlc-core/src/statements.rs)).
+
+- The core takes the value from the check in the same process. It never reads it from the run folder, which a test
+  command can write.
+- Its digest pins scrubbed raw JSON with these fields:
+
+| Field | Value |
+|---|---|
+| `schema` | `adlc.test-selection/1` |
+| `step` | The step whose check resolved the setting |
+| `tree` | The checked tree. It must be the statement's tree, in any letter case |
+| `setting` | `auto` |
+| `mode` | `related` or `configured` |
+| `reason` | For `configured`, `broad-tests-ci`, `affected-runner`, `core-cannot-select`, `leaves-out-nothing`, `too-many-commands` or `selection-budget` ("Automatic test selection"). For `related`, `null` |
+
+- It refuses `evidence`, with the next action `Restore the test selection evidence inputs, then call done again.`,
+  when the value has another `schema`, another step or tree, another `setting`, an unknown `mode`, a `reason` for
+  `related`, a reason that `configured` does not accept, or another key.
+- The core gives one notice. For `related`: ``Step `<step>` ran the related tests that the core picked (`test.selection` is `auto`).``
+  For `configured`: ``Step `<step>` ran the configured test commands (`test.selection` is `auto`): <sentence>.``
+- A run with `"configured"` or `"related"` has no entry. A statement without the entry stays valid. The gate does not
+  read it.
+
+The rows of `test_selection_evidence_rows` in
+[`statements.rs`](../crates/adlc-core/src/statements.rs) pin the entry and the refusals.
+
 #### Replaced check evidence
 
 A `static-checks` statement has one evidence entry named `replaced:<pack>/<check-id>` for each check that ran with a
@@ -28221,8 +28253,7 @@ suite. When an uncovered code file exists, `test.command` stays the selected com
 uncovered files run it. A derived related-test command (rule 7) also gives `test.command`, so that mutation can apply
 its own related tests per file.
 The selected command is part of the key, and its baseline runs as described in "Mutation: the per-mutant limit and
-the cache". With `test.selection: "related"`, mutation selects build's related
-selection instead ("One selection per tree").
+the cache". With a related build, mutation selects build's related selection instead ("One selection per tree").
 
 **Mutation: scope commands.** When rules 6 and 7 select several commands, each file runs the mutants of its own
 scope. When rule 8 runs `test.command`, the entries that cover the other files act as the selected commands here when
@@ -28304,14 +28335,16 @@ The scope evidence of the statement stays the same.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
 
-With `test.selection: "related"`, `build` and the build checks of `static-checks` do not run these commands. They run
-the related tests instead. See "Related test selection".
+With a related build, `build` and the build checks of `static-checks` do not run these commands. They run the related
+tests instead. See "Related test selection".
 
 #### Related test selection
 
-Repository `test.selection` sets how `build` picks its test commands. The value is `"configured"`, the default, or
-`"related"`.
+Repository `test.selection` sets how `build` picks its test commands. The value is `"auto"`, the default,
+`"configured"` or `"related"`.
 
+- `"auto"`: `build` runs the related tests only when the core picks them itself and they can save time. Otherwise
+  it runs the commands of `"configured"`. It never asks an agent. See "Automatic test selection".
 - `"configured"`: `build` runs the selected test commands of "Scoped test commands".
 - `"related"`: `build` runs only the tests that relate to the change. It never falls back to a broad command, except
   that a Left-out packages plan runs the whole configured command when every package can reach a change or the core
@@ -28321,13 +28354,18 @@ Repository `test.selection` sets how `build` picks its test commands. The value 
   packages"). When every package can reach it, or the core cannot read the packages, those are all the tests of the
   command.
 
-The run reads the key from `.adlc/config.json` at the run base only. A `test.command` that the owner adds later at
-`test-first` does not change it ([`related_selection`](../crates/adlc-packs/src/config.rs)). Another value refuses
-with the key and the action to fix it.
+A **related build** is a `build` check that runs a related-test plan: with `"related"`, or with `"auto"` when the
+check resolves to `related`. The rules of this section and of "One selection per tree" apply to each related
+build.
+
+The run reads the key from `.adlc/config.json` at the run's config commit only. A `test.command` that the owner adds
+later at `test-first` does not change it ([`test_selection`](../crates/adlc-packs/src/config.rs)). Another value
+refuses with the key and the action to fix it.
 
 The selection applies to each `build` check: the first one, the build after review and the build checks that
-`static-checks` runs on a moved tree. `static-checks` on an unchanged tree runs no test command and needs no
-selection. Mutation and the quick test rerun after a review fix reuse the selection of the last passing `build` check
+`static-checks` runs on a moved tree. With `"auto"`, each check also resolves its mode again ("Automatic test
+selection"). `static-checks` on an unchanged tree runs no test command and needs no selection. Mutation and the quick
+test rerun after a review fix reuse the selection of the last passing `build` check
 ("One selection per tree"). `test-first`, `base-proof` and the base test run of doctor keep their own rules.
 
 **Changes to tests only.** The core selects the commands itself when all of these hold:
@@ -28797,9 +28835,137 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 by `related_build_narrows_a_pytest_command_to_the_changed_tests` in
 [`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs).
 
+#### Automatic test selection
+
+With `"auto"`, `build` resolves each `build` check to one **mode**: `related` or `configured` with a reason. The first
+row that applies wins:
+
+| Row | Condition | Reason id |
+|---|---|---|
+| 1 | `test.broadTests` is `"ci"` | `broad-tests-ci` |
+| 2 | A command that `"configured"` would run (`selected_for_build`) resolves to an affected-style runner | `affected-runner` |
+| 3 | The core plan cannot be made: the `related-tests-needed` kind, where `"related"` asks an agent | `core-cannot-select` |
+| 4 | The core plan leaves out no test of the configured set | `leaves-out-nothing` |
+| 5 | The configured commands number more than 4, or the core plan has more than 4 commands. The core checks the plan before the scan of "Paths built at run time", and again after the scan | `too-many-commands` |
+| 6 | The selection work reaches the time limit of 1 s | `selection-budget` |
+| 3′ | The core plan fails the checks of a fresh reply, where `"related"` maps the error to `related-tests-needed` | `core-cannot-select` |
+| — | None of the above | none; the mode is `related` |
+
+The core checks rows 1 and 2 before it makes a plan. They read only the run's config, the changed files and the
+package scripts at the run base, so these fallbacks cost no selection time. Row 3 also applies before the plan when
+the change touches only run data, only docs (`.md`, `.mdx`, `.rst`, `.txt` or `.adoc` files), or a build file. A build
+file is a file that matches a `buildFiles` glob of a built-in pack, such as `Cargo.toml`, `Cargo.lock` or
+`.cargo/**`, or a file under `.adlc/` or `.config/`. It checks rows 3 to 5 as soon as the plan exists, before the
+scan of "Paths built at run time" and before any command runs. It checks row 5 again after the scan, because the
+scan can add commands. Row 3′ follows the scan.
+
+**The time limit of 1 s.** `"auto"` spends at most 1 s selecting tests. During the plan and the scans the core
+checks the time at each file and package loop. When 1 s is spent, it stops selection and runs the configured
+commands with the reason `selection-budget`. It keeps no selection for that fallback. When mutation is on, mutation
+computes the related plan for its own mutants after `build`.
+
+`"auto"` never refuses with `judge-dispatch` and never writes `related-tests-pending.json`. With `broadTests: "ci"`,
+the configured commands keep the limit of "Broad tests in CI".
+
+**The limit of 4 commands.** A related plan of `"auto"` has at most 4 commands.
+
+- Each command starts its runner once. A start costs about 0.5 s to 3 s: Cargo checks the whole build graph and
+  starts each test binary; Vitest and Jest load their config and transform files.
+- Most repositories configure one to four test commands for a change. A related plan with more than 4 commands pays
+  more starts than it saves on a typical change.
+- In this repository, the plans that grow past 4 commands are the plans where the run-time path scan adds narrowed
+  commands. Those are the slow plans that the guard is for.
+
+**Affected-style runners.** An **affected-style runner** is a command form that runs only the packages or tests
+that a change affects. The core finds it with
+[`affected_runner`](../crates/adlc-packs/src/auto_selection.rs). It decides from the command that runs, not from the
+name of a script.
+
+The core resolves a command to its **resolved form**:
+
+1. Split the words with `crate::command::words`. Drop any leading `NAME=value` assignment, upper case or lower
+   case, such as `TURBO_SCM_BASE=...` or `ci=1`.
+2. Drop wrappers, repeatedly and in any order: `env` (with leading `NAME=value` assignments), `cross-env` and
+   `dotenv --`, and a package-manager wrapper: `npx` (and its options `--no-install`, `--yes`, `-y`, `--no`), `pnpm exec`,
+   `pnpm dlx`, `yarn exec`, `bunx`, `bun x`, or `npm exec` (with `--no` and `--`). The program is the file name of
+   the next word. `program_name` strips `.cmd` and `.exe`, so `./turbo` counts as `turbo`, as `turbo_run` does.
+3. When the command runs a `package.json` script (`crate::test_proof::script_of`), read that `package.json` at the
+   run base (`team_rules::base_text`, the same file rule as "Package scripts"). Take the script text and resolve it
+   again from step 1. Words passed through after a script name (for npm, after `--`) are kept with the script text
+   before it is classified. A script text with `&&`, `||` or `;` resolves each part; empty parts are ignored and any
+   affected part makes the command affected. Follow at most 3 scripts deep. A bare name (`pnpm turbo …`,
+   `yarn nx …`) with no script of that name resolves as the program of that name. A nested `pnpm --dir <folder>`
+   inside a script is read from the root `package.json` of the run base, not from `<folder>`.
+4. An unreadable `package.json`, a missing script, a text that does not split, or a deeper chain gives no runner.
+
+The runner id comes from the resolved form:
+
+| Resolved form | Runner id |
+|---|---|
+| program `turbo` (any task, with or without `--affected`, `run` or shorthand) | `turbo` |
+| program `nx` (any command: `affected`, `run-many`, `run`, `<target> <project>`) | `nx` |
+| program `lerna` with `run` | `lerna` |
+| program `pnpm` with a `--filter`/`-F`/`--filter=`/`-F=` value that holds `[...]` (Git ref selector); `yarn workspaces foreach` with `--since` | `changed-packages` |
+| program `vitest` with `--changed` or `--changed=<ref>` | `vitest-changed` |
+| program `jest` with `-o`, `--onlyChanged`, `--changedSince`, `--changedSince=<ref>` or `--lastCommit` | `jest-changed` |
+| anything else, including `vitest related …` and `jest --findRelatedTests …` (the core's own derived forms, rule 7), Cargo, pytest | none |
+
+- Derived scopes count by their resolved form too: a rule-8 derived `pnpm run test:affected` whose script is
+  `turbo run test --affected` is `turbo`; a script named `test:affected` whose text is `vitest run` is none.
+- Runners that the table does not name, such as moon, rush, Bazel and Pants, have no related form. Row 3 catches them.
+
+**A plan that leaves out no test.** The **configured set** is the test commands that `"configured"` would run at
+the check: the selected commands of "Scoped test commands", without the limit of "Broad tests in CI".
+
+A configured command is **run whole** by the plan when either holds:
+
+- a command of the plan has the same words as the configured command, as `keeps_failed` in
+  [`related_plan.rs`](../crates/adlc-packs/src/related_plan.rs) compares them. A Left-out packages command that
+  runs the whole configured command counts;
+- the plan's "Rust changes" package command that the core made from the configured command runs every tested
+  package of that command.
+
+The plan **leaves out no test** when the configured set is not empty and the plan runs every command of it whole.
+Any other plan leaves out tests. This includes a narrowed command of "Changes to tests only", a command of
+"Runner-related changes", a Left-out packages command that leaves out a package, a configured command that the plan
+has no command for, and a configured command that the selection of the plan does not include. When the core cannot
+tell, it counts the plan as leaving out tests. For a Rust change, when the changed source files already select every
+tested package of the command, the core skips the scan for readers of the other changed files, because that scan
+cannot add a package. This keeps the `leaves-out-nothing` fallback inside the time limit of 1 s.
+
+**The kept selection after row 4.** When row 4 applies, `build` runs the configured commands. When it passes and
+leaves the tree unchanged, it keeps the core plan in `related-selection.json` with the source `deterministic`. The
+kept plan is the plan before the scan of "Paths built at run time". Mutation and the review reruns reuse it as after
+a related build ("One selection per tree"). Mutation runs its baseline, because build ran other commands, so
+`baselineFromBuild` is `false`. No other row keeps a selection.
+
+**A mode that changes between checks.** Each `build` check resolves `"auto"` again, for its own tree. Nothing
+carries over between checks. Later steps follow the last passing `build` check.
+
+- Every `build` check removes `related-selection.json` first ("One selection per tree"). It keeps a selection only
+  when it ran a related plan, or when row 4 applied.
+- Mutation and the review quick reruns reuse that kept selection by the table of "One selection per tree". Without
+  a kept selection, they keep their own rules, and `selectionUnavailable` says `build ran the configured tests`.
+- For example, the first `build` check resolves to `related`. A review fix edits `Cargo.toml`. The review rerun runs
+  the kept selection as `carried`, or as `carried` after `selected again` fails, as with `"related"`. The next
+  `build` check resolves by row 3 to `configured`, and it removes the record. Mutation then has no kept selection and
+  uses the configured rules.
+
+**The record.** A check that resolves `"auto"` records its mode and reason in its statement as `test-selection`
+evidence (§9, "Test selection evidence"), and the run report shows the last one (§6, "`pull-request`: artifacts").
+The `done` line of the run log has `testSelection` (§13, "Timing in the log"). A run with `"configured"` or
+`"related"` records no such evidence.
+
+The pinning tests are `auto_selection_rows` in
+[`auto_selection.rs`](../crates/adlc-packs/src/auto_selection.rs), the
+[auto selection vectors](../conformance/vectors/packs/auto-selection.jsonl), `auto_selection_cases` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs), and the auto rows of
+`mutation_runs_the_kept_related_selection_and_never_a_broader_command` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
+
 #### One selection per tree
 
-With `test.selection: "related"`, the whole run uses one related-test selection for each tree. When a kept selection
+In a run with `"related"` or `"auto"`, the whole run uses one related-test selection for each tree. When a kept selection
 applies, mutation and the review reruns run the tests that `build` selected, and never a package-wide or scope-wide
 test command. Broad suites are then left to CI. When no kept selection applies, the step logs the reason and keeps its
 own rules.
@@ -28811,7 +28977,10 @@ own rules.
   snapshot that the commands passed on, and each command with its reason and listed tests.
 - The core keeps it only when the commands left the tree as they found it, as for `build-baseline.json` ("Mutation:
   the build's test run as the classic baseline"). Every `build` check removes the record first.
+- A `build` check of `"auto"` that resolves by row 4 keeps the core plan in the same way ("Automatic test
+  selection").
 - A record that cannot be read, is not a regular file, or has another schema or run base gives no selection.
+- With `"auto"`, a missing record gives the reason `build ran the configured tests`.
 - A record of another binary, such as after a core update, still gives the selection. A selection does not depend
   on the binary, because the step checks each command again with the rules of a fresh reply (see below). Mutation
   saves the change in `selection.binaryChanged` of `result.json`: the binary that kept the record (`kept`) and the
@@ -28878,8 +29047,8 @@ own rules.
   `related selection unavailable: <reason>`. Mutation then keeps the rules of "Scoped test commands" and "Mutation:
   related tests".
 
-**Review reruns.** With `test.selection: "related"`, the quick test rerun after a review fix runs the kept selection
-by the table above, and never a scope or whole command. The `review-test-scope` log entry names the `selection`, the
+**Review reruns.** With `"related"` or `"auto"`, the quick test rerun after a review fix runs the kept selection by
+the table above, and never a scope or whole command. The `review-test-scope` log entry names the `selection`, the
 commands and `"broadTests": "ci"`. Without a kept selection, the rerun keeps the rules of "Scoped test commands", and
 the log entry names the reason in `selectionUnavailable`.
 
@@ -28924,7 +29093,8 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   and the change has no uncovered code file ("Scoped test commands"). So its classic baseline runs the same package
   commands as the mutants, and a file whose scope baseline fails runs the selected command. When an uncovered code
   file exists, `test.command` stays the selected command and only its mutants fall back to it.
-- With `test.selection: "related"`, the related-test plan replaces this limit ("Related test selection").
+- With `"related"`, the related-test plan replaces this limit. With `"auto"`, `ci` makes `build` run the configured
+  commands with this limit ("Automatic test selection", row 1).
 
 `ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is
 nonempty, has at most 255 bytes and has no control characters. `test.ciChecks` without `ci` refuses. So does a
@@ -31644,8 +31814,9 @@ backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 `test.broadTests` and `test.ciChecks` are the sixth and seventh keys of `test`. They let CI run the broad tests. See
 "Broad tests in CI" in §11.1.
 
-`test.selection` is the eighth key of `test`. It is `"configured"`, the default, or `"related"`. Any other value,
-`null` included, refuses. The run reads it from the run base only. See "Related test selection" in §11.1.
+`test.selection` is the eighth key of `test`. It is `"auto"`, the default, `"configured"` or `"related"`. Any other
+value, `null` included, refuses. The run reads it from the run's config commit only. See "Related test selection" and
+"Automatic test selection" in §11.1.
 
 Test-first validates these settings before it passes, even when test-first is skipped. Invalid settings
 refuse with `.adlc/config.json`, the key and the action to fix it.
@@ -33678,6 +33849,9 @@ A `done` line has these fields:
   changed test files. An entry is `runner-form`, `file-category`, `not-one-package`, `package-not-selected` or
   `unquotable`, as in "Supported narrowing" (§11.1, "Related test selection"). The field is absent when every
   selected command narrowed, and on lines other than `done`.
+- `testSelection`: `{mode, reason, ms}` of a check that resolved `"auto"` (§11.1, "Automatic test selection").
+  `mode` is `related` or `configured`; `reason` is the reason id of a `configured` mode, or `null`. `ms` is the time
+  from the start of the resolution to the decision. The field is absent otherwise and on lines other than `done`.
 
 A refused line has `cause`, a stable short id. It has `causes` when there are several. The reply does not carry them.
 

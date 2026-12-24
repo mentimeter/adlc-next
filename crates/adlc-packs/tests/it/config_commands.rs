@@ -1,4 +1,6 @@
-use adlc_packs::config::{check_test_settings, static_checks_from, test_commands_from};
+use adlc_packs::config::{
+    TestSelection, check_test_settings, static_checks_from, test_commands_from,
+};
 use serde_json::{Value, json};
 
 fn refuses(row: &str, test: Value, field: &str, reason: &str) {
@@ -78,9 +80,18 @@ fn check_accepts_literal_quoted_characters() {
     let root = adlc_conformance::fixture::Scratch::temp("selection-config");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     for (label, setting, expected) in [
-        ("default", None, Some(false)),
-        ("configured", Some(json!("configured")), Some(false)),
-        ("related", Some(json!("related")), Some(true)),
+        ("default", None, Some(TestSelection::Auto)),
+        ("auto", Some(json!("auto")), Some(TestSelection::Auto)),
+        (
+            "configured",
+            Some(json!("configured")),
+            Some(TestSelection::Configured),
+        ),
+        (
+            "related",
+            Some(json!("related")),
+            Some(TestSelection::Related),
+        ),
         ("unknown", Some(json!("other")), None),
         ("null", Some(Value::Null), None),
         ("boolean", Some(json!(true)), None),
@@ -91,7 +102,7 @@ fn check_accepts_literal_quoted_characters() {
         }
         let text = json!({"test":test}).to_string();
         std::fs::write(root.join(".adlc/config.json"), &text).unwrap();
-        let result = adlc_packs::config::related_selection(&root, adlc_packs::config::At::Worktree);
+        let result = adlc_packs::config::test_selection(&root, adlc_packs::config::At::Worktree);
         match expected {
             Some(expected) => {
                 assert_eq!(result.unwrap(), expected, "{label}");
@@ -101,7 +112,9 @@ fn check_accepts_literal_quoted_characters() {
                 let error = result.unwrap_err();
                 assert!(error.message.contains("test.selection"), "{label}: {error}");
                 assert!(
-                    error.next.contains("configured") && error.next.contains("related"),
+                    error.next.contains("auto")
+                        && error.next.contains("configured")
+                        && error.next.contains("related"),
                     "{label}: {error}"
                 );
                 assert!(check_test_settings(&text).is_err(), "{label}");

@@ -103,6 +103,16 @@ pub(crate) fn log_fields(request: &Value, reply: &Value) -> Map<String, Value> {
             if !trace.narrow_fallbacks.is_empty() {
                 fields.insert("testNarrowFallback".into(), json!(trace.narrow_fallbacks));
             }
+            if let Some(selection) = trace.test_selection {
+                fields.insert(
+                    "testSelection".into(),
+                    json!({
+                        "mode": selection.mode,
+                        "reason": selection.reason,
+                        "ms": selection.ms,
+                    }),
+                );
+            }
         }
     });
     if let Some(code) = reply["refusal"]["code"].as_str() {
@@ -785,6 +795,31 @@ mod tests {
         scope(|| {
             let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
             assert!(fields.get("testNarrowFallback").is_none());
+        });
+        scope(|| {
+            trace::test_selection("configured", Some("broad-tests-ci"), 12);
+            let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
+            assert_eq!(
+                fields["testSelection"],
+                json!({"mode":"configured","reason":"broad-tests-ci","ms":12})
+            );
+        });
+        scope(|| {
+            trace::test_selection("related", None, 3);
+            let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
+            assert_eq!(
+                fields["testSelection"],
+                json!({"mode":"related","reason":null,"ms":3})
+            );
+        });
+        scope(|| {
+            trace::test_selection("related", None, 3);
+            let fields = log_fields(&json!({"op":"status"}), &json!({"ok":true}));
+            assert!(fields.get("testSelection").is_none());
+        });
+        scope(|| {
+            let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
+            assert!(fields.get("testSelection").is_none());
         });
     }
 }

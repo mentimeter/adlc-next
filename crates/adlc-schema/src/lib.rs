@@ -5586,6 +5586,34 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "packs/auto-selection.jsonl",
+        id_prefix: "auto-selection.",
+        fields: &[
+            // The text of each file of the repository's run base, by path.
+            req("files", Ty::Obj),
+            req("command", Ty::NonEmptyStr),
+            req("runner", Ty::NonEmptyStrOrNull),
+        ],
+        check: |v| {
+            if let Some(runner) = v["runner"].as_str()
+                && ![
+                    "turbo",
+                    "nx",
+                    "lerna",
+                    "changed-packages",
+                    "vitest-changed",
+                    "jest-changed",
+                ]
+                .contains(&runner)
+            {
+                return Err(format!(
+                    "auto-selection runner {runner:?} is not an affected-style runner"
+                ));
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "mutator/kill-evidence.jsonl",
         id_prefix: "kill-evidence.",
         fields: &[

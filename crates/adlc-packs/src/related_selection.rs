@@ -7,6 +7,7 @@
 //! command for those files. The core checks every command again with the rules of a fresh
 //! agent reply before it runs it, so the file authorizes nothing that a reply could not.
 use crate::PackError;
+use crate::config::TestSelection;
 use crate::related_plan::{PlannedCommand, PlannedTest};
 use crate::steps::Ctx;
 use serde_json::{Value, json};
@@ -16,10 +17,22 @@ use std::path::Path;
 pub const FILE: &str = "related-selection.json";
 /// The schema of that file. A file with another schema is never read.
 const SCHEMA: &str = "adlc.related-selection/1";
+/// Why there is no kept selection.
+pub(crate) const NO_RECORD: &str = "no passing related build kept a selection";
 
 /// Forgets the selection of the last build. Every build check starts here.
 pub(crate) fn clear(run_dir: &Path) {
     let _ = std::fs::remove_file(run_dir.join(FILE));
+}
+
+/// The reason that a step ran no kept related selection, for the run record and the log.
+/// With `"auto"`, a missing record means that `build` ran the configured tests.
+pub(crate) fn unavailable(setting: TestSelection, why: String) -> String {
+    if setting == TestSelection::Auto && why == NO_RECORD {
+        "build ran the configured tests".into()
+    } else {
+        why
+    }
 }
 
 /// Keeps the plan of a passing build. `snapshot` is the change snapshot that the plan's
@@ -130,7 +143,7 @@ impl Reuse {
 fn read(run_dir: &Path) -> Result<Value, &'static str> {
     let path = run_dir.join(FILE);
     if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file()) {
-        return Err("no passing related build kept a selection");
+        return Err(NO_RECORD);
     }
     let bytes = std::fs::read(&path).map_err(|_| "the kept selection cannot be read")?;
     let record: Value =

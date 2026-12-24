@@ -46,6 +46,11 @@ fn command_words(command: &str) -> Vec<String> {
     )
 }
 
+/// Whether two commands have the same words, as [`keeps_failed`] compares them.
+pub(crate) fn same_words(left: &str, right: &str) -> bool {
+    command_words(left) == command_words(right)
+}
+
 /// Checks that `plan` keeps each command of `failed`: the test commands that failed in the last
 /// check on the plan's tree (contract §11.1, "Related test selection"). The tree did not change,
 /// so a plan that drops one would let the check pass without the failed tests.

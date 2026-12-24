@@ -183,7 +183,7 @@ impl Scenario {
         std::fs::create_dir_all(top.join(".adlc")).unwrap();
         std::fs::write(
             top.join(".adlc/config.json"),
-            json!({"test":{"command":command}}).to_string(),
+            json!({"test":{"command":command,"selection":"configured"}}).to_string(),
         )
         .unwrap();
         support::commit_config(&top);
@@ -342,6 +342,7 @@ fn scoped_scenario() -> Scenario {
     );
     std::fs::write(s.top.join(".adlc/config.json"), json!({"test":{
         "command":support::file_check("missing-full-command"),
+        "selection":"configured",
         "scopes":[{"paths":["src/**","tests/**"],"command":support::file_check("src/scoped.rs")}]
     }}).to_string()).unwrap();
     support::commit(&s.top);
@@ -546,7 +547,7 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
             true,
             "./cargo test",
         );
-        let mut test = json!({"command":"./cargo test"});
+        let mut test = json!({"command":"./cargo test","selection":"configured"});
         for (key, value) in extra.as_object().unwrap() {
             test[key] = value.clone();
         }
@@ -573,6 +574,7 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
     selected_result_certainty_cases();
     selected_runner_wrapper_cases();
     related_opt_in_cases();
+    auto_selection_cases();
     related_typescript_cases();
     run_time_path_cases();
     turbo_affected_cases();
@@ -584,29 +586,47 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
 /// Each row: a name, another changed test file, and the arguments that turbo gets at build.
 #[cfg(unix)]
 fn turbo_affected_cases() {
-    let rows: [(&str, Option<&str>, &str); 2] = [
+    // Each row: a name, another changed test file, whether CI runs the broad tests, the
+    // arguments that turbo gets at build, and the fallback reason that `"auto"` records.
+    let rows: [(&str, Option<&str>, bool, &str, &str); 3] = [
         (
             "one package",
             None,
+            true,
             "run test --filter=@repo/web -- src/page.test.ts",
+            "broad-tests-ci",
         ),
         (
             "a test in the root package",
             Some("tests/root.test.ts"),
+            true,
             "run test --affected",
+            "broad-tests-ci",
+        ),
+        (
+            "auto with a local turbo task",
+            None,
+            false,
+            "run test --affected",
+            "affected-runner",
         ),
     ];
-    for (name, other, expected) in rows {
+    for (name, other, ci, expected, reason) in rows {
         let command = "./turbo run test --affected";
         let s = Scenario::new(
             &format!("turbo-affected-{}", name.replace(' ', "-")),
             true,
             command,
         );
+        let mut test = json!({"command": command});
+        if ci {
+            test["broadTests"] = json!("ci");
+            test["ciChecks"] = json!(["tests"]);
+        }
         std::fs::write(
             s.top.join(".adlc/config.json"),
             json!({
-                "test": {"command": command, "broadTests": "ci", "ciChecks": ["tests"]},
+                "test": test,
                 "staticChecks": {"rust/check": "true"}
             })
             .to_string(),
@@ -655,6 +675,17 @@ fn turbo_affected_cases() {
         assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
         let runs = std::fs::read_to_string(s.top.join(".git/runs")).unwrap();
         assert_eq!(runs.lines().collect::<Vec<_>>(), [expected], "{name}");
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let selection = steps::statement_test_selection(&s.state, "build", &tree)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{name}: no test-selection record"));
+        assert_eq!(selection["mode"], "configured", "{name}");
+        assert_eq!(selection["reason"], reason, "{name}");
+        assert!(
+            !s.state.join(adlc_packs::related_selection::FILE).exists(),
+            "{name}: no selection is kept"
+        );
+        assert!(!s.top.join(".git/tree-calls").exists(), "{name}");
     }
 }
 
@@ -1164,19 +1195,17 @@ fn related_opt_in_cases() {
     let configured =
         json!({"test":{"command":"./cargo test","selection":"configured"}}).to_string();
     std::fs::write(s.top.join(".adlc/config.json"), &configured).unwrap();
-    assert!(
-        adlc_packs::config::related_selection(&s.top, adlc_packs::config::At::Run(&s.state))
-            .unwrap()
+    assert_eq!(
+        adlc_packs::config::test_selection(&s.top, adlc_packs::config::At::Run(&s.state)).unwrap(),
+        adlc_packs::config::TestSelection::Related
     );
     std::fs::write(s.top.join(".adlc/config.json"), &settings).unwrap();
     let other = Scenario::new("configured-base", true, "./cargo test");
     std::fs::write(other.top.join(".adlc/config.json"), &settings).unwrap();
-    assert!(
-        !adlc_packs::config::related_selection(
-            &other.top,
-            adlc_packs::config::At::Run(&other.state)
-        )
-        .unwrap()
+    assert_eq!(
+        adlc_packs::config::test_selection(&other.top, adlc_packs::config::At::Run(&other.state))
+            .unwrap(),
+        adlc_packs::config::TestSelection::Auto
     );
 
     std::fs::write(
@@ -1353,6 +1382,464 @@ fn related_opt_in_cases() {
         .unwrap();
     assert_eq!(record["source"], "deterministic");
     assert_eq!(record["commands"][0]["tests"][0]["path"], "src/lib.rs");
+}
+
+/// `test.selection: "auto"` resolves each build check to the related tests or to the configured
+/// tests, and records the mode and the fallback reason (contract §11.1, "Automatic test
+/// selection"). Each row checks the runs, the test-selection record, the kept selection, the
+/// listing calls, and that no agent handoff happened.
+#[cfg(unix)]
+fn auto_selection_cases() {
+    let cargo = r#"#!/bin/sh
+if [ "$1" = tree ]; then
+  printf '%s\n' "$*" >> .git/tree-calls
+  mode=$(cat .git/tree-mode 2>/dev/null) || exit 1
+  case "$mode" in same) echo 'shipping v0.0.0' ;; esac
+  exit 0
+fi
+printf '%s\n' "$*" >> .git/related-runs
+if [ -f .git/related-fail ]; then exit 1; fi
+printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'
+"#;
+    // A fixture whose run base holds `test` and a red test of test-first, ready for a build.
+    let fixture = |label: &str, test: Value| -> Scenario {
+        let s = Scenario::new(&format!("auto-{label}"), true, "./cargo test");
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test": test, "staticChecks": {"rust/check": "true"}}).to_string(),
+        )
+        .unwrap();
+        evidence_repo::write_executable(&s.top.join("cargo"), cargo, 0o755);
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join(".git/related-fail"), "1").unwrap();
+        s.red();
+        support::commit(&s.top);
+        std::fs::remove_file(s.top.join(".git/related-fail")).unwrap();
+        let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
+        let _ = std::fs::remove_file(s.top.join(".git/tree-calls"));
+        s
+    };
+    fn ctx_at_head(s: &Scenario) -> Ctx<'_> {
+        let mut ctx = s.ctx();
+        ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+        ctx
+    }
+    let check_row = |s: &Scenario,
+                     tree: &str,
+                     name: &str,
+                     runs: &[&str],
+                     mode: Option<(&str, Option<&str>)>,
+                     kept: Option<&str>,
+                     listed: bool| {
+        let logged = std::fs::read_to_string(s.top.join(".git/related-runs")).unwrap_or_default();
+        assert_eq!(logged.lines().collect::<Vec<_>>(), runs, "{name}: runs");
+        let selection = steps::statement_test_selection(&s.state, "build", tree).unwrap();
+        match mode {
+            Some((expected_mode, expected_reason)) => {
+                let selection = selection.unwrap_or_else(|| panic!("{name}: no test-selection"));
+                assert_eq!(selection["mode"], expected_mode, "{name}");
+                assert_eq!(
+                    selection["reason"].as_str(),
+                    expected_reason,
+                    "{name}: reason"
+                );
+            }
+            None => assert!(selection.is_none(), "{name}: no test-selection record"),
+        }
+        let related = steps::statement_related_tests(&s.state, "build", tree).unwrap();
+        assert_eq!(
+            related.is_some(),
+            matches!(mode, Some(("related", None))),
+            "{name}: related-tests record"
+        );
+        let path = s.state.join(adlc_packs::related_selection::FILE);
+        match kept {
+            Some(command) => {
+                let record: Value = serde_json::from_slice(
+                    &std::fs::read(&path)
+                        .unwrap_or_else(|error| panic!("{name}: no kept selection: {error}")),
+                )
+                .unwrap();
+                assert_eq!(record["source"], "deterministic", "{name}");
+                assert_eq!(record["commands"][0]["command"], command, "{name}");
+            }
+            None => assert!(!path.exists(), "{name}: no kept selection"),
+        }
+        assert_eq!(
+            s.top.join(".git/tree-calls").exists(),
+            listed,
+            "{name}: listing calls"
+        );
+        assert!(
+            !s.state.join("related-tests-pending.json").exists(),
+            "{name}: no agent handoff"
+        );
+    };
+
+    for (label, test) in [
+        ("the-default-is-auto", json!({"command":"./cargo test"})),
+        (
+            "tests-only",
+            json!({"command":"./cargo test","selection":"auto"}),
+        ),
+    ] {
+        let name = label.replace('-', " ");
+        let s = fixture(label, test);
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        check_row(
+            &s,
+            &tree,
+            &name,
+            &["test --test new"],
+            Some(("related", None)),
+            Some("./cargo test --test new"),
+            false,
+        );
+    }
+
+    {
+        let name = "one package is every package";
+        let s = fixture(
+            "one-package-is-every-package",
+            json!({"command":"./cargo test"}),
+        );
+        std::fs::write(s.top.join(".git/tree-mode"), "same").unwrap();
+        let mut library = std::fs::read_to_string(s.top.join("src/lib.rs")).unwrap();
+        library.push_str("\npub fn implementation() -> i32 {\n    1\n}\n");
+        std::fs::write(s.top.join("src/lib.rs"), library).unwrap();
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        check_row(
+            &s,
+            &tree,
+            name,
+            &["test"],
+            Some(("configured", Some("leaves-out-nothing"))),
+            Some("./cargo test -p shipping"),
+            true,
+        );
+        // The kept plan is what a later step, mutation included, reuses on this tree.
+        let reused = match steps::review_selection(&ctx).unwrap() {
+            Some(Ok(reused)) => reused,
+            other => panic!("{name}: no reusable selection: {other:?}"),
+        };
+        assert_eq!(reused.commands[0].command, "./cargo test -p shipping");
+        assert_eq!(reused.source, "deterministic");
+        assert_eq!(reused.how(), "same tree");
+        // Mutation reuses the kept plan that build kept on row 4 and runs its own baseline.
+        let verdict = steps::mutation(&ctx);
+        let report: Value = serde_json::from_slice(
+            &std::fs::read(s.state.join("mutation/result.json")).unwrap_or_else(|error| {
+                panic!("{name}: no mutation result: {error} ({verdict:?})")
+            }),
+        )
+        .unwrap();
+        assert_eq!(report["selection"]["selection"], "same tree", "{name}");
+        assert_eq!(report["selection"]["source"], "deterministic", "{name}");
+        assert_eq!(
+            report["selection"]["commands"][0]["command"], "./cargo test -p shipping",
+            "{name}"
+        );
+        assert_eq!(report["baselineFromBuild"], false, "{name}");
+    }
+
+    {
+        let name = "a listing that fails";
+        let s = fixture("a-listing-that-fails", json!({"command":"./cargo test"}));
+        std::fs::write(
+            s.top.join("src/implementation.rs"),
+            "// Synthetic change.\n",
+        )
+        .unwrap();
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        check_row(
+            &s,
+            &tree,
+            name,
+            &["test"],
+            Some(("configured", Some("core-cannot-select"))),
+            None,
+            true,
+        );
+    }
+
+    {
+        let name = "a changed toolchain file";
+        let s = fixture(
+            "a-changed-toolchain-file",
+            json!({"command":"./cargo test"}),
+        );
+        std::fs::write(s.top.join("rust-toolchain.toml"), "Synthetic toolchain.\n").unwrap();
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        check_row(
+            &s,
+            &tree,
+            name,
+            &["test"],
+            Some(("configured", Some("core-cannot-select"))),
+            None,
+            false,
+        );
+    }
+
+    {
+        let name = "broad tests in CI";
+        let s = fixture(
+            "broad-tests-in-ci",
+            json!({
+                "command":"./cargo test",
+                "broadTests":"ci",
+                "ciChecks":["tests"]
+            }),
+        );
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        check_row(
+            &s,
+            &tree,
+            name,
+            &["test --test new"],
+            Some(("configured", Some("broad-tests-ci"))),
+            None,
+            false,
+        );
+    }
+
+    {
+        let name = "more than 4 commands";
+        let s = Scenario::new("auto-too-many-commands", true, "./cargo test");
+        let packages = ["a", "b", "c", "d", "e"];
+        let scopes: Vec<Value> = packages
+            .iter()
+            .map(|package| {
+                json!({
+                    "paths":[format!("crates/{package}/tests/**")],
+                    "command":format!("./cargo test -p {package}")
+                })
+            })
+            .collect();
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test":{"command":"./cargo test","scopes":scopes},
+                "staticChecks":{"rust/check":"true"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let members: Vec<String> = packages
+            .iter()
+            .map(|package| format!("\"crates/{package}\""))
+            .collect();
+        std::fs::write(
+            s.top.join("Cargo.toml"),
+            format!(
+                "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
+                members.join(", ")
+            ),
+        )
+        .unwrap();
+        for package in packages {
+            let folder = s.top.join("crates").join(package);
+            std::fs::create_dir_all(folder.join("src")).unwrap();
+            std::fs::write(
+                folder.join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{package}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(folder.join("src/lib.rs"), "pub fn value() -> u32 { 1 }\n").unwrap();
+        }
+        evidence_repo::write_executable(&s.top.join("cargo"), cargo, 0o755);
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join(".git/related-fail"), "1").unwrap();
+        for package in packages {
+            let tests = s.top.join("crates").join(package).join("tests");
+            std::fs::create_dir_all(&tests).unwrap();
+            std::fs::write(
+                tests.join("new.rs"),
+                "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+            )
+            .unwrap();
+        }
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{name}");
+        support::commit(&s.top);
+        std::fs::remove_file(s.top.join(".git/related-fail")).unwrap();
+        let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
+        let _ = std::fs::remove_file(s.top.join(".git/tree-calls"));
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        check_row(
+            &s,
+            &tree,
+            name,
+            &[
+                "test -p a",
+                "test -p b",
+                "test -p c",
+                "test -p d",
+                "test -p e",
+            ],
+            Some(("configured", Some("too-many-commands"))),
+            None,
+            false,
+        );
+    }
+
+    {
+        let name = "explicit configured";
+        let s = fixture(
+            "explicit-configured",
+            json!({"command":"./cargo test","selection":"configured"}),
+        );
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        check_row(&s, &tree, name, &["test"], None, None, false);
+    }
+
+    {
+        let name = "explicit related";
+        let s = fixture(
+            "explicit-related",
+            json!({"command":"./cargo test","selection":"related"}),
+        );
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        assert!(
+            steps::statement_test_selection(&s.state, "build", &tree)
+                .unwrap()
+                .is_none(),
+            "{name}: related records no test-selection"
+        );
+    }
+
+    {
+        let name = "docs only";
+        let s = Scenario::new("auto-docs-only", true, "./cargo test");
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test":{"command":"./cargo test"},
+                "staticChecks":{"rust/check":"true"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        evidence_repo::write_executable(&s.top.join("cargo"), cargo, 0o755);
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::create_dir_all(s.top.join("docs")).unwrap();
+        std::fs::write(s.top.join("docs/note.md"), "Synthetic docs.\n").unwrap();
+        support::commit(&s.top);
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        check_row(
+            &s,
+            &tree,
+            name,
+            &["test"],
+            Some(("configured", Some("core-cannot-select"))),
+            None,
+            false,
+        );
+    }
+
+    {
+        let name = "selection budget";
+        let s = fixture("selection-budget", json!({"command":"./cargo test"}));
+        std::fs::write(
+            s.top.join("src/implementation.rs"),
+            "// Synthetic change.\n",
+        )
+        .unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            "#!/bin/sh\nif [ \"$1\" = tree ]; then sleep 2; echo 'shipping v0.0.0'; exit 0; fi\nprintf '%s\\n' \"$*\" >> .git/related-runs\nprintf '%s\\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\n",
+            0o755,
+        );
+        let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
+        let _ = std::fs::remove_file(s.top.join(".git/tree-calls"));
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
+        check_row(
+            &s,
+            &tree,
+            name,
+            &["test"],
+            Some(("configured", Some("selection-budget"))),
+            None,
+            false,
+        );
+    }
+
+    {
+        let name = "a mode that changes";
+        let s = fixture("a-mode-that-changes", json!({"command":"./cargo test"}));
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let ctx = ctx_at_head(&s);
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name} build 1");
+        check_row(
+            &s,
+            &tree,
+            &format!("{name} build 1"),
+            &["test --test new"],
+            Some(("related", None)),
+            Some("./cargo test --test new"),
+            false,
+        );
+
+        std::fs::write(s.top.join("rust-toolchain.toml"), "Synthetic toolchain.\n").unwrap();
+        let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
+        let _ = std::fs::remove_file(s.top.join(".git/tree-calls"));
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name} build 2");
+        check_row(
+            &s,
+            &tree,
+            &format!("{name} build 2"),
+            &["test"],
+            Some(("configured", Some("core-cannot-select"))),
+            None,
+            false,
+        );
+        match steps::review_selection(&ctx).unwrap() {
+            Some(Err(why)) => assert_eq!(why, "build ran the configured tests", "{name}"),
+            other => panic!("{name} build 2: expected no reusable selection, got {other:?}"),
+        }
+
+        std::fs::remove_file(s.top.join("rust-toolchain.toml")).unwrap();
+        let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
+        let _ = std::fs::remove_file(s.top.join(".git/tree-calls"));
+        assert_eq!(steps::build(&ctx), Verdict::Pass, "{name} build 3");
+        check_row(
+            &s,
+            &tree,
+            &format!("{name} build 3"),
+            &["test --test new"],
+            Some(("related", None)),
+            Some("./cargo test --test new"),
+            false,
+        );
+        match steps::review_selection(&ctx).unwrap() {
+            Some(Ok(reused)) => assert_eq!(reused.commands[0].command, "./cargo test --test new"),
+            other => panic!("{name} build 3: expected a reusable selection, got {other:?}"),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1941,6 +2428,7 @@ fn two_scope_scenario(label: &str, src: &str, tests: &str) -> Scenario {
         s.top.join(".adlc/config.json"),
         json!({"test":{
             "command":support::file_check("missing-full-command"),
+            "selection":"configured",
             "scopes":[
                 {"paths":["src/**"],"command":src},
                 {"paths":["tests/**"],"command":tests}
@@ -4367,6 +4855,7 @@ fn a_test_command_stopped_at_its_time_limit_goes_to_the_owner() {
             s.top.join(".adlc/config.json"),
             json!({"test":{
                 "command":"./cargo test --workspace",
+                "selection":"configured",
                 "scopes":[{"paths":["src/**","tests/**"],"command":"./cargo test -p scoped"}]
             }})
             .to_string(),
@@ -5053,7 +5542,7 @@ fn standalone_module_failure_cases() {
         );
         std::fs::write(
             s.top.join(".adlc/config.json"),
-            json!({"test": {"command": command}, "staticChecks": {"rust/check": "true"}})
+            json!({"test": {"command": command, "selection": "configured"}, "staticChecks": {"rust/check": "true"}})
                 .to_string(),
         )
         .unwrap();
@@ -5288,6 +5777,7 @@ fn module_failure_in_multiple_commands() {
         json!({
             "test": {
                 "command": "./cargo test --workspace",
+                "selection": "configured",
                 "scopes": [
                     {"paths": ["src/**"], "command": "./cargo test -p one"},
                     {"paths": ["tests/**"], "command": "./cargo test -p two"}
@@ -6421,7 +6911,8 @@ fn repository_test_globs_make_a_new_file_a_test() {
     for files in [Some(json!(["**/*_test.ts"])), None] {
         let label = format!("repository-test-files-{}", files.is_some());
         let s = Scenario::new(&label, true, &support::file_check("missing-test"));
-        let mut test = json!({"command":support::file_check("missing-test")});
+        let mut test =
+            json!({"command":support::file_check("missing-test"),"selection":"configured"});
         if let Some(files) = &files {
             test["files"] = files.clone();
         }
