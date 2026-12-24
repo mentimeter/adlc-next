@@ -98,6 +98,24 @@ filter = "binary_id(adlc-next::it) & test(/^run_passes_gate::(chat_reopen_by_the
 test-group = "review-fixed-template"
 priority = 50
 
+[test-groups.build-open-template]
+max-threads = 1
+
+[[profile.ci.overrides]]
+filter = "binary_id(adlc-next::it) & test(/^run_passes_gate::(a_late_signal_keeps_the_plan_approval_and_run_passes_verify|certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs|checked_done_reads_once_and_runs_the_check_without_live_batches|evidence_failures_keep_the_step_open_until_a_retry_records_it_once|real_run_passes_verify_in_enforce_mode|retry_after_base_changes_appends_new_full_digest|sparse_checkout_run_finishes_with_an_absent_index_entry|uncommitted_changes_refuse_done_and_write_no_statement|unresolved_base_refuses_done_with_its_recovery)$/)"
+platform = "cfg(unix)"
+test-group = "build-open-template"
+priority = 50
+
+[test-groups.move-template]
+max-threads = 1
+
+[[profile.ci.overrides]]
+filter = "binary_id(adlc-next::it) & test(/^run_passes_gate::(a_move_from_the_core_page_moves_the_run_once|a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing|a_moved_run_proves_again_on_the_newer_base_and_passes_gate|a_run_follows_the_newer_config_of_the_default_branch)$/)"
+platform = "cfg(unix)"
+test-group = "move-template"
+priority = 50
+
 # The coverage map run (.github/workflows/coverage-map.yml): every test once, with coverage counters, which make each
 # test slower. A failed test still gives the files that it ran, so the run reports every failure and retries nothing.
 [profile.coverage]

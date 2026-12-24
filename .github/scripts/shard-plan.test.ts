@@ -65,15 +65,34 @@ test("the tests of a set that shares a template land in one shard, weighed as on
   // The default sets hold the tests that copy the shared run states of run_passes_gate.
   const reopen = ["chat_reopen_by_the_owners_relayed_words", "chat_reopen_needs_the_requesting_chats_page_and_binds_the_round",
     "feedback_round_reopens_a_certified_run_and_passes_gate", "reopen_recover_vectors_pass",
+    "mutation_added_test_does_not_reopen_build_after_second_opinion",
+    "report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure",
     "review_without_a_fix_reruns_only_the_checks_it_needs", "signal_driven_mutation_runaway_continues_without_owner_question"]
     .map((name) => `adlc-next::it run_passes_gate::${name}`);
   const pushed = ["a_feedback_round_adopts_only_a_mechanical_conflict_resolution",
     "an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate"]
     .map((name) => `adlc-next::it run_passes_gate::${name}`);
+  const build = ["a_late_signal_keeps_the_plan_approval_and_run_passes_verify",
+    "certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs",
+    "checked_done_reads_once_and_runs_the_check_without_live_batches",
+    "evidence_failures_keep_the_step_open_until_a_retry_records_it_once",
+    "real_run_passes_verify_in_enforce_mode",
+    "retry_after_base_changes_appends_new_full_digest",
+    "sparse_checkout_run_finishes_with_an_absent_index_entry",
+    "uncommitted_changes_refuse_done_and_write_no_statement",
+    "unresolved_base_refuses_done_with_its_recovery"]
+    .map((name) => `adlc-next::it run_passes_gate::${name}`);
+  const move = ["a_move_from_the_core_page_moves_the_run_once",
+    "a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing",
+    "a_moved_run_proves_again_on_the_newer_base_and_passes_gate",
+    "a_run_follows_the_newer_config_of_the_default_branch"]
+    .map((name) => `adlc-next::it run_passes_gate::${name}`);
   const own = "adlc-next::it run_passes_gate::remote_reopen_binds_to_the_certificate_and_items_and_acts_once";
-  const shards = plan([...reopen, ...pushed, own], new Map(), 9, TOGETHER);
+  const shards = plan([...reopen, ...pushed, ...build, ...move, own], new Map(), 9, TOGETHER);
   assert.deepEqual(shards.find((tests) => tests.includes(reopen[0]))!.sort(), reopen.sort());
   assert.deepEqual(shards.find((tests) => tests.includes(pushed[0]))!.sort(), pushed);
+  assert.deepEqual(shards.find((tests) => tests.includes(build[0]))!.sort(), build.sort());
+  assert.deepEqual(shards.find((tests) => tests.includes(move[0]))!.sort(), move.sort());
 });
 
 test("a filterset groups a shard's tests by binary", () => {
