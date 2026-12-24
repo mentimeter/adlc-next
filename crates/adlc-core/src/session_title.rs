@@ -389,7 +389,14 @@ fn fitted(width: usize, prefix: &str, label: &str, suffix: &str) -> String {
 /// A step or role without a label keeps `<step> · <role>`.
 pub(crate) fn dispatch_title(step: &str, role: &str, marks: Marks) -> String {
     let (phase, action) = match role.strip_prefix("reviewer.") {
-        Some(reviewer) => (Some(REVIEW_PHASE.to_owned()), Some(sentence(reviewer))),
+        Some(reviewer) => (
+            Some(REVIEW_PHASE.to_owned()),
+            Some(if reviewer == adlc_review::fix_review::ROLE {
+                "Check fix".to_owned()
+            } else {
+                sentence(reviewer)
+            }),
+        ),
         None => (
             phase(step),
             ACTIONS
@@ -941,6 +948,7 @@ mod tests {
                 none,
                 "P5 Review · Dismissal",
             ),
+            ("review", "reviewer.fix", none, "P5 Review · Check fix"),
             (
                 "review",
                 "reviewer.a-very-long-reviewer-identifier",

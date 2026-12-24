@@ -1760,6 +1760,7 @@ struct OldCoreTools {
     gh: std::path::PathBuf,
     wrapper: std::path::PathBuf,
     releases: std::path::PathBuf,
+    compare: std::path::PathBuf,
     log: std::path::PathBuf,
     state: std::path::PathBuf,
     repos: std::path::PathBuf,
@@ -1772,15 +1773,21 @@ impl OldCoreTools {
         let gh = tools.path.join("gh");
         let wrapper = tools.path.join("serve-core");
         let releases = tools.path.join("releases.json");
+        let compare = tools.path.join("compare.json");
         let log = tools.path.join("gh.log");
         let version = env!("CARGO_PKG_VERSION");
         let list = format!(
             r#"[{{"tag_name":"v0.2.0","draft":false,"prerelease":true,"published_at":"2026-12-21T00:00:00Z","assets":[]}},{{"tag_name":"v{version}","draft":false,"prerelease":true,"published_at":"2026-12-18T00:00:00Z","assets":[]}}]"#
         );
         std::fs::write(&releases, format!("{list}\n")).unwrap();
+        std::fs::write(
+            &compare,
+            "{\"behind\":3,\"total\":3,\"files\":[\"crates/adlc-core/src/steps.rs\"]}\n",
+        )
+        .unwrap();
         support::write_executable(
             &gh,
-            "#!/bin/sh\nif [ \"$1\" != api ]; then exit 1; fi\nprintf '%s\\n' \"$2\" >> \"$FAKE_GH_LOG\"\ncase \"$2\" in\n  repos/mentimeter/adlc-next/releases*)\n    IFS= read -r body < \"$FAKE_GH_RELEASES\"\n    printf '%s\\n' \"$body\" ;;\n  *) exit 1 ;;\nesac\n",
+            "#!/bin/sh\nif [ \"$1\" != api ]; then exit 1; fi\nprintf '%s\\n' \"$2\" >> \"$FAKE_GH_LOG\"\ncase \"$2\" in\n  repos/mentimeter/adlc-next/releases*)\n    IFS= read -r body < \"$FAKE_GH_RELEASES\"\n    printf '%s\\n' \"$body\" ;;\n  repos/mentimeter/adlc-next/compare/*)\n    IFS= read -r body < \"$FAKE_GH_COMPARE\"\n    printf '%s\\n' \"$body\" ;;\n  *) exit 1 ;;\nesac\n",
             0o755,
         );
         support::write_executable(
@@ -1798,6 +1805,7 @@ impl OldCoreTools {
             gh,
             wrapper,
             releases,
+            compare,
             log,
         }
     }
@@ -1818,6 +1826,10 @@ impl OldCoreTools {
             (
                 "FAKE_GH_RELEASES",
                 self.releases.to_string_lossy().into_owned(),
+            ),
+            (
+                "FAKE_GH_COMPARE",
+                self.compare.to_string_lossy().into_owned(),
             ),
             ("FAKE_GH_LOG", self.log.to_string_lossy().into_owned()),
             (
@@ -1857,15 +1869,58 @@ fn start_shows_when_the_core_is_behind_main() {
     let notice = reply["notice"].as_str().unwrap_or_default();
     assert!(
         notice.contains(
-            "This core is from Dec 18; v0.2.0 is from Dec 21. Run adlc-next update v0.2.0 --yes in the shell."
+            "This core is from Dec 18; v0.2.0 is from Dec 21 and has 3 more commits. Run adlc-next update v0.2.0 --yes in the shell."
         ),
         "{reply}"
     );
     let calls = std::fs::read_to_string(&tools.log).unwrap();
-    assert_eq!(calls.lines().count(), 1, "{calls}");
+    assert_eq!(calls.lines().count(), 2, "{calls}");
     assert!(
         calls.contains("repos/mentimeter/adlc-next/releases?per_page=20"),
         "{calls}"
+    );
+    assert!(
+        calls.contains("repos/mentimeter/adlc-next/compare/v"),
+        "{calls}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn blocker_handover_shows_when_the_core_is_behind_main() {
+    let tools = OldCoreTools::new("old-core-blocker");
+    let repo = run_documents_fixture::Repo::new("old-core-blocker-repo");
+    let mut serve = tools.serve(&repo);
+    let reply = old_core_start(&mut serve);
+    assert_eq!(reply["ok"], true, "{reply}");
+    for n in 0..5 {
+        let done = serve
+            .ask(
+                &json!({"id":format!("done-{n}"),"session":"old-core","op":"done"}).to_string(),
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap();
+        assert_eq!(done["refusal"]["code"], "not-ready", "{done}");
+    }
+    let blocker = serve
+        .ask(
+            &json!({"id":"blocker","session":"old-core","op":"done","reason":DESIGN_DECISION})
+                .to_string(),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+    let text = blocker["questions"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("This core is from Dec 18; v0.2.0 is from Dec 21 and has 3 more commits."),
+        "{blocker}"
+    );
+    // Step `stub-one` is not in the step map, so no changed-module line appears.
+    assert!(!text.contains("A newer commit changes"), "{blocker}");
+    let calls = std::fs::read_to_string(&tools.log).unwrap();
+    assert_eq!(
+        calls.lines().count(),
+        2,
+        "the blocker handover read GitHub again: {calls}"
     );
 }
 
@@ -1890,7 +1945,7 @@ fn a_fresh_update_check_makes_no_network_read() {
     let second = old_core_start(&mut serve);
     let notice = second["notice"].as_str().unwrap_or_default();
     assert!(
-        notice.contains("This core is from Dec 18; v0.2.0 is from Dec 21."),
+        notice.contains("This core is from Dec 18; v0.2.0 is from Dec 21 and has 3 more commits."),
         "{second}"
     );
     assert!(

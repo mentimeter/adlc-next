@@ -6029,7 +6029,16 @@ fn fix_review(run: &mut Run) -> String {
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "build", "{packet}");
     assert!(!run.repo.0.join(".git/full-test-heads").exists());
-    assert_eq!(record_parent(run), final_head);
+    let checked = record_parent(run);
+    // The fix review answer is run data on top of the fixed tree.
+    assert_eq!(
+        git(&run.repo.0, &["log", "-1", "--format=%s", &checked]),
+        "Synthetic review answers"
+    );
+    assert_eq!(
+        git(&run.repo.0, &["rev-parse", &format!("{checked}^")]),
+        final_head
+    );
     run.repo.head()
 }
 
@@ -6038,7 +6047,7 @@ fn fix_review(run: &mut Run) -> String {
 #[cfg(unix)]
 fn fix_review_replies() -> Vec<Response> {
     let mut replies = vec![review_finding(), review_finding()];
-    replies.extend((0..4).map(|_| review_reply(json!([]))));
+    replies.extend((0..5).map(|_| review_reply(json!([]))));
     replies
 }
 
@@ -6192,8 +6201,8 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
     fix_review(&mut run);
     let fixed = Snapshot::take(&run);
 
-    // The next review covers only the diff since its pass. Review passed on the fix, below the
-    // record commit that folds the review files.
+    // The next review covers only the diff since its pass. Review passed on the fix, where
+    // reviewer.fix read only the fix diff, below the record commit that folds the review files.
     let reviewed = git(&run.repo.0, &["rev-parse", "HEAD~1^{tree}"]);
     let final_head = run.repo.commit(
         "src/lib.rs",
@@ -6209,8 +6218,8 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
     assert!(packet["step"].is_null(), "{packet}");
     let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
     assert_eq!(state.round, 2);
-    // The fix itself had no reviewer round, so the statement keeps the mark.
-    assert!(state.unreviewed_fix);
+    // The fix review read the fix diff, so the statement has no fix-review mark.
+    assert!(!state.unreviewed_fix);
     assert_eq!(state.from, reviewed);
     // The finish commits the run record on top of the reviewed head.
     let checked = record_parent(&run);
@@ -6319,7 +6328,16 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         "the review rerun runs the full command once"
     );
     // Build checks the record commit that folds the accepted review files on top of the fix.
-    assert_eq!(record_parent(&run), rerun_head);
+    // The fix review answer is run data on top of the fixed tree.
+    let checked = record_parent(&run);
+    assert_eq!(
+        git(&run.repo.0, &["log", "-1", "--format=%s", &checked]),
+        "Synthetic review answers"
+    );
+    assert_eq!(
+        git(&run.repo.0, &["rev-parse", &format!("{checked}^")]),
+        rerun_head
+    );
     let build_head = run.repo.head();
     let full_rerun = Snapshot::take(&run);
 

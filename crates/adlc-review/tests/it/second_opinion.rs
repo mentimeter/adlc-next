@@ -19,6 +19,8 @@ fn advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> Action {
             changed_checks: vec![],
             plan_warnings: vec![],
             deferred_checks: vec![],
+            fix_size: None,
+            eval: false,
             signals: vec!["sensitive-code".into()],
             config: &ModelsConfig::builtin(),
             provider: Some(provider),
@@ -54,7 +56,7 @@ fn confirm(repo: &Repo, verdict: &str) {
 }
 
 #[test]
-fn confirmed_second_opinion_fixes_once_and_passes_with_the_fix_review_mark() {
+fn confirmed_second_opinion_fixes_once_and_a_reviewer_reads_the_fix() {
     for (path, tag, recorded) in [
         ("src/a.rs", None, None),
         ("src/a.rs", Some("sensitive"), Some("sensitive")),
@@ -108,10 +110,16 @@ fn confirmed_second_opinion_fixes_once_and_passes_with_the_fix_review_mark() {
             "fixer"
         );
         repo.write(path, "fixed change\n");
-        // The fix passes with no second reviewer round and no owner question.
+        // A non-minimal fix passes after reviewer.fix reads only the fix diff, with no owner
+        // question.
         let clean = StandIn::default();
         assert_eq!(advance(&repo, &clean), Action::Pass);
-        assert!(clean.requests.lock().unwrap().is_empty());
+        assert_eq!(clean.requests.lock().unwrap().len(), 1);
+        assert!(
+            clean.requests.lock().unwrap()[0]
+                .system
+                .contains("reviewer.fix")
+        );
         let state = adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
             .unwrap()
             .unwrap();
@@ -138,11 +146,12 @@ fn confirmed_second_opinion_fixes_once_and_passes_with_the_fix_review_mark() {
             None => assert!(evidence.is_none(), "{path}: {tag:?}"),
         }
         assert!(
-            terminal
+            !terminal
                 .missing_capabilities
                 .iter()
                 .any(|value| value == step::FIX_REVIEW)
         );
+        assert!(terminal.reviewers.iter().any(|r| r.id == "fix"));
     }
 }
 
@@ -194,6 +203,8 @@ fn round_one_includes_reviews_confirmed_findings_and_fallback_is_reported() {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec![],
         config: &config,
         provider: Some(&finding),
@@ -272,6 +283,8 @@ fn second_opinion_names_the_step_after_pass_and_during_review() {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec![],
         config: &config,
         provider: Some(&provider),
@@ -310,6 +323,8 @@ fn single_family_is_not_run_with_saved_reason_and_no_provider_call() {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec![],
         config: &config,
         provider: Some(&provider),
@@ -350,6 +365,8 @@ fn second_opinion_on_a_third_virtual_alias_records_assumed_family() {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec!["sensitive-code".into()],
         config: &config,
         provider: Some(&provider),
@@ -417,6 +434,8 @@ fn without_a_provider_second_opinion_is_a_harness_reviewer_from_a_third_family()
             changed_checks: vec![],
             plan_warnings: vec![],
             deferred_checks: vec![],
+            fix_size: None,
+            eval: false,
             signals: vec!["sensitive-code".into()],
             config: &config,
             provider: None,

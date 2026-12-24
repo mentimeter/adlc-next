@@ -190,9 +190,11 @@ pub fn revert(
         // records the revert.
         state.fixed_paths = before.fixed_paths;
         state.unreviewed_fix = before.unreviewed_fix;
-        state
-            .evidence
-            .retain(|e| e.name != adlc_evidence::FIX_REVIEW_EVIDENCE);
+        state.fixes = before.fixes;
+        state.evidence.retain(|e| {
+            e.name != adlc_evidence::FIX_PATHS_EVIDENCE
+                && e.name != adlc_evidence::FIX_REVIEW_EVIDENCE
+        });
         state.evidence.extend(before.fix_evidence);
         state.restate = true;
         // The follow-ups that the fix changed are open again.
@@ -203,6 +205,8 @@ pub fn revert(
         }
     }
     state.pending_fix = None;
+    state.fix_check = None;
+    state.final_fix = false;
     state.phase = Phase::Passed;
     state.reverted.push(RevertedFix {
         check: check.id().into(),

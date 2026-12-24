@@ -134,6 +134,11 @@ impl Fixture {
                     round_items: vec![],
                     round_items_round: None,
                     conflicts: vec![],
+                    fix_check: None,
+                    fix_passes: 0,
+                    final_fix: false,
+                    fixes: vec![],
+                    fix_review_from: None,
                 },
                 Kind::for_step(step),
             )

@@ -79,10 +79,18 @@ pub fn listed(file: &str) -> bool {
     };
     // State::round in adlc-review is u8. Owner grants can reach its full range,
     // beyond the configured limit. Canonical decimal keeps this an exact finite set.
+    let fix_pass = id
+        .strip_prefix("review-fix")
+        .or_else(|| id.strip_prefix("second-opinion-fix"))
+        .is_some_and(|pass| {
+            pass.parse::<u8>()
+                .is_ok_and(|n| n >= 1 && n.to_string() == pass)
+        });
     digits
         .parse::<u8>()
         .is_ok_and(|round| round >= 1 && round.to_string() == digits)
         && (practice_reviewer(id)
+            || fix_pass
             || [
                 "accessibility",
                 "contract",

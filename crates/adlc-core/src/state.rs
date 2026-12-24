@@ -360,6 +360,9 @@ pub struct CountedRefusal {
     pub step: String,
     pub message: String,
     pub next: String,
+    /// The refusal code, for the blocker handover's newer-commit line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     /// The checkout at the last turn end that observed it (contract §7.2, "Rules for `done`:
     /// turn end with a saved refusal").
     #[serde(default, skip_serializing_if = "Option::is_none")]

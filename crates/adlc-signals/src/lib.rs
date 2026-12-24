@@ -28,7 +28,7 @@ pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 pub use diff::{UNREADABLE_PREFIX_BYTES, mostly_unreadable};
 pub use diff::{
     WorkingFileError, diff_between, diff_between_matching, diff_between_renames,
-    generated_or_vendored, generated_paths, manifests, mark_generated,
+    diff_between_trees_renames, generated_or_vendored, generated_paths, manifests, mark_generated,
 };
 pub use rules::class_only::class_only;
 pub use rules::non_production::{non_production, test_support};

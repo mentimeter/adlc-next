@@ -1335,6 +1335,7 @@ impl Engine {
                     step: step.into(),
                     message: message.clone(),
                     next: next.clone(),
+                    code: Some(code.into()),
                     fingerprint: facts.tree.clone(),
                     facts: Some(facts.clone()),
                 });
@@ -1382,6 +1383,7 @@ impl Engine {
             step: step.into(),
             message: message.clone(),
             next: next.clone(),
+            code: Some(code.into()),
             fingerprint: None,
             facts: Some(handover::facts_now(
                 &repo.top,
@@ -1493,6 +1495,7 @@ impl Engine {
                             step: step.into(),
                             message: message.clone(),
                             next: next.clone(),
+                            code: Some(code.into()),
                             fingerprint: facts.tree.clone(),
                             facts: Some(facts.clone()),
                         });
@@ -5214,6 +5217,7 @@ mod tests {
                 step: "custom".into(),
                 message: "Synthetic check failed.".into(),
                 next: "Fix the synthetic check, then call done.".into(),
+                code: None,
                 fingerprint: None,
                 facts: Some(state::RefusalFacts {
                     owner_fix: owner_fix.then(|| "Push the evidence again.".to_string()),
@@ -5762,6 +5766,7 @@ mod tests {
             step: "later".into(),
             message: "Synthetic later refusal.".into(),
             next: "Fix the later step.".into(),
+            code: None,
             fingerprint: None,
             facts: None,
         };

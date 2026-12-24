@@ -1025,8 +1025,16 @@ impl Engine {
                     } else {
                         (String::new(), vec!["retry".into(), "stop".into()])
                     };
+                    let refusal_code = last_refusal
+                        .as_ref()
+                        .filter(|saved| saved.step == open.id)
+                        .and_then(|saved| saved.code.as_deref());
+                    let core_notice =
+                        crate::stale_core::old_core_blocker_notice(repo, st, open.id, refusal_code)
+                            .map(|notice| format!("\n\n{notice}"))
+                            .unwrap_or_default();
                     let text = format!(
-                        "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: end the run.",
+                        "The agent cannot finish step `{}` without a decision or action. Its report is below.\n\n{report}{core_notice}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: end the run.",
                         open.id
                     );
                     let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
@@ -1810,7 +1818,13 @@ impl Engine {
                     )
                     .ok()
                     .flatten()
-                    .is_some_and(|review| review.phase == adlc_review::state::Phase::Answering);
+                    .is_some_and(|review| {
+                        matches!(
+                            review.phase,
+                            adlc_review::state::Phase::Answering
+                                | adlc_review::state::Phase::FixReviewing
+                        )
+                    });
                 let next = if st.builder.as_deref() == Some(st.session.as_str())
                     || Self::is_planner_session(st)
                 {

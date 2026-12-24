@@ -10,6 +10,7 @@ pub mod external;
 pub mod finding_rules;
 pub mod findings;
 pub mod fix;
+pub mod fix_review;
 pub mod large_files;
 pub mod packet;
 pub mod pre_review;

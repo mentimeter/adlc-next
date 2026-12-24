@@ -30,7 +30,10 @@ pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
             "Reviewers raised findings. Run the verifier dispatch exactly as given in a fresh-context subagent. It changes no code and writes one verdict for each finding."
         }
         Phase::Fixing => {
-            "The verifier confirmed findings. Run the fixer dispatch exactly as given in a fresh-context subagent. Review then checks only the fix."
+            "The verifier confirmed findings. Run the fixer dispatch exactly as given in a fresh-context subagent. The core then sizes the fix and may dispatch reviewer.fix for it."
+        }
+        Phase::FixReviewing => {
+            "A fix changed code. Run the reviewer.fix dispatch exactly as given in a fresh-context subagent. It reads only the diff of the fix and writes one answer."
         }
         Phase::Owner => {
             return Some(
@@ -75,7 +78,7 @@ pub fn step() -> Step {
     Step {
         id: "review",
         instruction: concat!(
-            "Call done to start the review. When done returns a dispatch, run it exactly as given in a fresh-context subagent: a reviewer, the verifier or the fixer. ",
+            "Call done to start the review. When done returns a dispatch, run it exactly as given in a fresh-context subagent: a reviewer, the verifier, the fix reviewer or the fixer. ",
             review_loop!()
         ),
         may_write: &[],
@@ -171,6 +174,9 @@ fn with_context<T>(
     // A tag raises the level only on production code. When the rules cannot be read, every
     // path counts, so the run keeps the raise.
     let production = crate::signals::production_check(ctx.top, ctx.state_dir, &base).ok();
+    let fix_size = |from: &str, to: &str| {
+        crate::fix_delta::size(ctx.top, ctx.state_dir, &base, ctx.folder, from, to)
+    };
     f(
         &Context {
             top: ctx.top,
@@ -192,6 +198,8 @@ fn with_context<T>(
             production: production
                 .as_ref()
                 .map(|check| check as &dyn Fn(&str) -> bool),
+            fix_size: Some(&fix_size),
+            eval: ctx.eval.is_some(),
         },
         signals.as_ref(),
         plan.as_ref(),

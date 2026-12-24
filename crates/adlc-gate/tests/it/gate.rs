@@ -1625,19 +1625,51 @@ fn a_missing_review_or_a_wrong_subject_fails_enforce_and_warns_in_warn() {
 }
 #[test]
 fn a_test_edit_after_test_first_passes_and_the_comment_names_it() {
-    // A test that a review fix changed is named once, by the `fix-review` mark.
-    // (name, paths in the review's fix-review evidence, the test-first line shows)
-    for (name, fixed, named) in [
-        ("a test edit without a review fix", None, true),
+    // A test that a review fix changed is named once. The non-caveat `fix-paths` entry
+    // silences the test-first line without a capability line; the legacy `fix-review` entry
+    // works only with its mark.
+    // (name, paths, evidence name and schema, has the legacy mark, the test-first line shows,
+    // the capability line shows)
+    for (name, fixed, evidence_name, mark, named, capability) in [
         (
-            "a review fix of the test",
-            Some(vec!["tests/behavior.rs"]),
+            "a test edit without a review fix",
+            None,
+            adlc_evidence::FIX_PATHS_EVIDENCE,
+            false,
+            true,
             false,
         ),
         (
-            "a review fix of another file",
+            "a fix-paths entry of the test without a mark",
+            Some(vec!["tests/behavior.rs"]),
+            adlc_evidence::FIX_PATHS_EVIDENCE,
+            false,
+            false,
+            false,
+        ),
+        (
+            "a fix-paths entry of another file",
             Some(vec!["src/lib.rs"]),
+            adlc_evidence::FIX_PATHS_EVIDENCE,
+            false,
             true,
+            false,
+        ),
+        (
+            "a legacy fix-review entry of the test with its mark",
+            Some(vec!["tests/behavior.rs"]),
+            adlc_evidence::FIX_REVIEW_EVIDENCE,
+            true,
+            false,
+            true,
+        ),
+        (
+            "a legacy fix-review entry without its mark",
+            Some(vec!["tests/behavior.rs"]),
+            adlc_evidence::FIX_REVIEW_EVIDENCE,
+            false,
+            true,
+            false,
         ),
     ] {
         let mut f = Fixture::standard();
@@ -1645,23 +1677,30 @@ fn a_test_edit_after_test_first_passes_and_the_comment_names_it() {
             .repo
             .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
         let evidence = fixed.as_ref().map(|paths| {
+            let schema = if evidence_name == adlc_evidence::FIX_PATHS_EVIDENCE {
+                adlc_evidence::FIX_PATHS_SCHEMA
+            } else {
+                adlc_evidence::FIX_REVIEW_SCHEMA
+            };
             let mut evidence = put_evidence(
                 &f.repo.0,
                 ID,
                 EvidenceKind::TestOutput,
-                json!({"schema":adlc_evidence::FIX_REVIEW_SCHEMA,"paths":paths})
+                json!({"schema":schema,"paths":paths})
                     .to_string()
                     .as_bytes(),
             )
             .unwrap();
-            evidence.name = adlc_evidence::FIX_REVIEW_EVIDENCE.into();
+            evidence.name = evidence_name.into();
             evidence
         });
         f.chain_steps(STEPS, true, |_, st| {
             if st.predicate.step == "review"
                 && let Some(evidence) = &evidence
             {
-                st.predicate.missing_capabilities = vec!["fix-review".into()];
+                if mark {
+                    st.predicate.missing_capabilities = vec!["fix-review".into()];
+                }
                 st.predicate.evidence.push(evidence.clone());
             }
         });
@@ -1676,7 +1715,7 @@ fn a_test_edit_after_test_first_passes_and_the_comment_names_it() {
         );
         assert_eq!(
             r.text.contains(CAPABILITY_LINES[5]),
-            fixed.is_some(),
+            capability,
             "{name}: {}",
             r.text
         );

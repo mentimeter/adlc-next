@@ -28,6 +28,8 @@ fn context<'a>(
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec!["behavior-change".into()],
         config,
         provider,
@@ -573,8 +575,16 @@ fn a_dismissal_never_waits_for_the_owner_and_stays_disputed_with_its_id() {
         assert_eq!(findings[0]["line"], 1, "{name}");
         assert_eq!(groups(), want, "{name}");
 
-        // The fix passes on the core's checks. The disputed finding keeps its id.
+        // The fix review reads only the fix diff and answers clean. The disputed finding
+        // keeps its id.
         repo.write("src/a.rs", "fixed change\nsecond change\n");
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue, "{name}");
+        assert_eq!(
+            step::dispatch(&repo.dir).unwrap().unwrap().role,
+            "reviewer.fix",
+            "{name}"
+        );
+        support::answer_fix(&repo, 1, 1, json!([]));
         assert_eq!(step::advance(&ctx).unwrap(), Action::Pass, "{name}");
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
         assert_eq!((state.round, state.phase), (1, Phase::Passed), "{name}");

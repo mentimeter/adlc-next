@@ -199,6 +199,17 @@ impl Run {
     }
     fn assert_statement_rich(&self, statement: &Statement, result: StepResult) {
         assert_eq!(statement.predicate.result, result);
+        let state = adlc_review::state::load(&self.dir()).unwrap().unwrap();
+        let mut expected_reviewers = vec!["correctness", "security", "spec-diff", "tests"];
+        if state
+            .history
+            .iter()
+            .chain(&state.results)
+            .any(|r| r.id == adlc_review::fix_review::ROLE)
+        {
+            expected_reviewers.push("fix");
+            expected_reviewers.sort_unstable();
+        }
         assert_eq!(
             statement
                 .predicate
@@ -206,11 +217,10 @@ impl Run {
                 .iter()
                 .map(|reviewer| reviewer.id.as_str())
                 .collect::<Vec<_>>(),
-            ["correctness", "security", "spec-diff", "tests"]
+            expected_reviewers
         );
         assert!(!statement.predicate.evidence.is_empty());
         // A statement with a harness-route answer also lacks proof of the model.
-        let state = adlc_review::state::load(&self.dir()).unwrap().unwrap();
         let harness = state
             .history
             .iter()
@@ -959,7 +969,7 @@ fn a_dismissal_writes_one_rich_pass_statement_with_no_owner_handoff() {
 }
 
 #[test]
-fn a_fixed_round_statement_keeps_its_counts_and_the_fix_review_mark() {
+fn a_fixed_round_statement_keeps_its_counts_and_lists_the_fix_reviewer() {
     let run = Run::new(finding, false);
     run.repo.write("src/a.rs", "changed\n");
     run.commit();
@@ -974,13 +984,14 @@ fn a_fixed_round_statement_keeps_its_counts_and_the_fix_review_mark() {
     assert!(reply["step"].is_null(), "{reply}");
     assert!(reply["questions"].is_null(), "{reply}");
     let statement = run.assert_rich(StepResult::Pass);
-    assert_eq!(
-        statement
+    assert!(
+        !statement
             .predicate
             .missing_capabilities
-            .last()
-            .map(String::as_str),
-        Some("fix-review")
+            .iter()
+            .any(|value| value == "fix-review"),
+        "{:?}",
+        statement.predicate.missing_capabilities
     );
     let correctness = statement
         .predicate
@@ -991,6 +1002,15 @@ fn a_fixed_round_statement_keeps_its_counts_and_the_fix_review_mark() {
     assert_eq!(correctness.confirmed, 1);
     assert_eq!(correctness.dismissed, 0);
     assert_eq!(correctness.needs_person, 0);
+    assert!(
+        statement
+            .predicate
+            .reviewers
+            .iter()
+            .any(|r| r.id == adlc_review::fix_review::ROLE),
+        "{:?}",
+        statement.predicate.reviewers
+    );
 }
 
 #[test]

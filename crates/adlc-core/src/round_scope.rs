@@ -593,7 +593,7 @@ pub(crate) fn plan_needs_at_reopen(
 }
 
 /// The files that a diff changes, including the source path of a rename.
-fn changed_paths(diff: &adlc_signals::Diff) -> Vec<String> {
+pub(crate) fn changed_paths(diff: &adlc_signals::Diff) -> Vec<String> {
     let mut paths: Vec<String> = diff
         .files
         .iter()
@@ -608,7 +608,7 @@ fn changed_paths(diff: &adlc_signals::Diff) -> Vec<String> {
 }
 
 /// Whether a path is a manifest or lock file whose change the core cannot bound.
-fn manifest_or_config(path: &str) -> bool {
+pub(crate) fn manifest_or_config(path: &str) -> bool {
     path == ".adlc/config.json"
         || path.ends_with("/.adlc/config.json")
         || matches!(
@@ -675,7 +675,13 @@ fn carried_from_review(
                 if !kinds.contains(&"confirmed-finding".to_string()) {
                     kinds.push("confirmed-finding".into());
                 }
-                if !reviewers.contains(&result.id) {
+                if result.id == adlc_review::fix_review::ROLE {
+                    for id in &review.reviewers {
+                        if !reviewers.contains(id) {
+                            reviewers.push(id.clone());
+                        }
+                    }
+                } else if !reviewers.contains(&result.id) {
                     reviewers.push(result.id.clone());
                 }
             }
@@ -686,7 +692,9 @@ fn carried_from_review(
             if !kinds.contains(&"confirmed-finding".to_string()) {
                 kinds.push("confirmed-finding".into());
             }
-            if !reviewers.contains(&entry.finding.reviewer) {
+            if entry.finding.reviewer != adlc_review::fix_review::ROLE
+                && !reviewers.contains(&entry.finding.reviewer)
+            {
                 reviewers.push(entry.finding.reviewer.clone());
             }
         }
@@ -1023,7 +1031,7 @@ fn compute(
     }
 }
 
-fn available() -> Vec<&'static str> {
+pub(crate) fn available() -> Vec<&'static str> {
     let mut available: Vec<&'static str> = adlc_signals::steps::ORDER.to_vec();
     available.extend(adlc_signals::steps::TAIL.iter().copied());
     available

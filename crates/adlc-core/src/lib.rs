@@ -43,6 +43,7 @@ pub mod engine;
 pub mod feedback;
 mod file_lock;
 mod file_reconcile;
+mod fix_delta;
 pub mod format_probe;
 pub mod formatter_ignore;
 mod forward;
