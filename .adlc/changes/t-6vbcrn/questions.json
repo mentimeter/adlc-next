@@ -1,0 +1,57 @@
+[
+  {
+    "id": "D1",
+    "text": "Item 4 asks for a Status line below Request in an expanded run (crates/adlc-core/src/dashboard/render.rs, expanded_lines) and leaves the emoji open. Which form should it take?",
+    "options": [
+      {
+        "label": "State emoji and state word",
+        "effect": "The line starts with the run's own state emoji and names the state, such as `🧊 Status: stalled in P4 Build (2h 5m), in step for 41m`. It tells you at a glance why a run went quiet."
+      },
+      {
+        "label": "Your wording, one fixed emoji",
+        "effect": "The line reads `📊 Status: P4 Build (2h 5m), in step for 41m` for every run. The emoji does not change and the line does not name the state."
+      }
+    ],
+    "recommended": "State emoji and state word",
+    "reason": "Your fifth item is about stalled, failed and stopped runs, and the state word and emoji show which one a run is."
+  },
+  {
+    "id": "D2",
+    "text": "Item 5 asks that In step stop counting when a run goes quiet, and asks whether idle counts too (crates/adlc-core/src/dashboard/render.rs, clock_cell). A run is idle after 5 minutes without activity and stalled after 30. Should idle runs stop counting?",
+    "options": [
+      {
+        "label": "Idle stops counting too",
+        "effect": "In step of an idle run freezes at its last activity, as the progress estimate of the same run already does. It carries on from the right total if the run works again."
+      },
+      {
+        "label": "Only stalled, failed, stopped",
+        "effect": "An idle run keeps counting for up to 30 minutes, until it turns stalled. Then its count freezes at its last activity."
+      }
+    ],
+    "recommended": "Idle stops counting too",
+    "reason": "The dashboard's progress estimate already stops an idle run at its last activity, so both numbers then agree."
+  },
+  {
+    "id": "D3",
+    "text": "Today In step of a run that waits for you counts up to now, and counts earlier waits on you (crates/adlc-core/src/dashboard/render.rs, clock_cell). Should it stop where the wait began and leave earlier waits out?",
+    "options": [
+      {
+        "label": "Stop at the wait, skip waits",
+        "effect": "A run waiting for you shows the time it worked before it asked. Time you took to answer earlier is not counted. This is how the progress estimate counts."
+      },
+      {
+        "label": "Keep counting while waiting",
+        "effect": "A run waiting for you keeps growing in In step, so a run that waited 13 hours still shows 13 hours or more."
+      }
+    ],
+    "recommended": "Stop at the wait, skip waits",
+    "reason": "Your complaint is that In step grows for time when you and not the run were the cause."
+  },
+  {
+    "id": "D4",
+    "text": "Item 6 asks how checkpoints fit the keys. This repository has no checkpoint feature at this commit. The nearest are the stop record that resume checks (`stoppedHead` in docs/contract.md) and the `r` key (crates/adlc-core/src/dashboard/view.rs), which runs `adlc-next resume` for one stopped run. Which feature do you mean?",
+    "options": [],
+    "recommended": "I mean stop and resume: keep the keys as they are, and answer how `r` and the stop record work together.",
+    "reason": "Without a checkpoint feature in the code, the stop record and `r` are the only match, and no key change is needed."
+  }
+]

@@ -1,0 +1,61 @@
+{
+  "decisions": [],
+  "id": "T-01MAKR8871XG342NG11F6VBCRN",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(dashboard): align keys, add a status line and stop the in-step clock of quiet runs",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "in the dashboard, \n\n1 i'd like the bottom keyboard shortcuts to vertically align, eg v red divider with m message, etc.\n2 when the view is expanded, there should be a vertical space between runs, eg `✅ 11  mm-js`\n3 remove \"· 96 older hidden, A shows them\"\n4 when expanded, below Request we add: <emoji you ask me now> Status: <phase> (<run time>), in step for <in step>. <-- my idea, feel free to challenge or propose better\n5 the runtime calc is bad — its adding up time since the last request blindly, saying here 13h, 21h, when i havent interacted with these in that long almost. if a run is stalled/failed/stopped, it should stop counting \"in step\" the moment it when mute. i think this applies to idle but you tell me\n6 we recently implemented a checkpoint type of system. how does this play into the keyboard shortcuts. is that what resume does, or something else?"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/src/dashboard/render.rs",
+    "crates/adlc-core/src/dashboard/view.rs",
+    "crates/adlc-next/tests/it/dashboard_live.rs",
+    "crates/adlc-next/tests/it/dashboard_render.rs",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes dashboard behavior: it fixes the in-step runtime calculation so it stops counting when a run stalls, fails or stops. It also adds a Status line and changes the layout and spacing o"
+    },
+    {
+      "from": "request",
+      "id": "removal",
+      "reason": "harness judge: Item 3 removes the \"96 older hidden, A shows them\" hint text from the dashboard, so tests that check that text no longer apply."
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "harness judge: Item 4 is an open idea that the author invites the agent to challenge or improve, and the emoji is not decided. Item 5 is unsure about idle (\"you tell me\"). Item 6 is a question about checkpoints and "
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "removal-check",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Tidy the live dashboard and stop the In step clock of quiet runs"
+}
