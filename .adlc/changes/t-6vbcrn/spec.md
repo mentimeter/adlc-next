@@ -79,7 +79,7 @@ Test: `crates/adlc-next/tests/it/dashboard_render.rs`
   - `crates/adlc-next/tests/it/dashboard_render.rs`
 
 Test: `crates/adlc-core/src/dashboard/tests.rs`
-- Unchanged: `step_elapsed` is read and not changed, and its own cases still hold.
+- Unchanged: the clock function that the plan reads is not changed, and its own cases still hold.
   - `crates/adlc-core/src/dashboard/tests.rs`
 
 Test: `crates/adlc-next/tests/it/dashboard.rs`
