@@ -2,29 +2,29 @@
 
 ## Intent
 
-The live dashboard has layout faults and a misleading In step time. Key lines do not line up, expanded runs touch each other, and a hint adds noise. In step keeps counting after a run goes quiet, showing 13h or 21h for runs that stopped long ago. This change fixes these and adds a Status line.
+The live dashboard has layout faults and a misleading In step time. Key lines do not line up, expanded runs touch each other, and a hint adds noise. In step keeps counting after a run goes quiet, and shows 13h or 21h. This change fixes these and adds a Status line.
 
 ## Done when
 
 1. The second key line puts each key in the column of the key above it, such as `m message` under `v read`.
 2. An expanded run is followed by a blank line before the next run of its group.
 3. The count line no longer says how many older runs are hidden.
-4. An expanded run shows a Status line below Request: state emoji, phase, run time and time in step.
+4. An expanded run shows a Status line below Request: state emoji and state word, phase, run time and time in step.
 5. In step stops at a run's last activity when the run is idle, stalled, failed, stopped or abandoned. A run that waits for you stops where the wait began.
-6. The In step colour follows this time, so a quiet run no longer turns red from old wall time. (added by the planning agent)
+6. The In step colour follows this time, so a quiet run no longer turns red. (added by the planning agent)
 
 ## Behavior choices
 
 - A done run keeps its In step time. Its Status line shows no time in step.
 - A run with no phase, and a request not yet saved, show no Status line.
-- Earlier waits on you are also left out of In step.
+- Idle stops counting too, as the progress estimate already does.
+- Stop at the wait, skip waits: a run that waits for you shows the time before it asked, without earlier waits.
 - Only the older-hidden hint goes. `A hides older runs` stays.
-- A collapsed run and the last run of a group get no blank line.
-
 ## Out of scope
 
 - The Run time column and the JSON times.
-- A new key. Item 6 asks a question: this repository has no checkpoint feature, and `r` resumes one stopped run.
+- Item 6, the checkpoint question. The owner chose to ignore it for now.
+- A new key.
 
 ## Changed tests
 

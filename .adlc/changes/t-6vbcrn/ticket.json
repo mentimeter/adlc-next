@@ -1,5 +1,34 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "State emoji and state word",
+      "by": "owner",
+      "id": "D1",
+      "question": "Item 4 asks for a Status line below Request in an expanded run (crates/adlc-core/src/dashboard/render.rs, expanded_lines) and leaves the emoji open. Which form should it take?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Idle stops counting too",
+      "by": "owner",
+      "id": "D2",
+      "question": "Item 5 asks that In step stop counting when a run goes quiet, and asks whether idle counts too (crates/adlc-core/src/dashboard/render.rs, clock_cell). A run is idle after 5 minutes without activity and stalled after 30. Should idle runs stop counting?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Stop at the wait, skip waits",
+      "by": "owner",
+      "id": "D3",
+      "question": "Today In step of a run that waits for you counts up to now, and counts earlier waits on you (crates/adlc-core/src/dashboard/render.rs, clock_cell). Should it stop where the wait began and leave earlier waits out?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "ignore for now",
+      "by": "owner",
+      "id": "D4",
+      "question": "Item 6 asks how checkpoints fit the keys. This repository has no checkpoint feature at this commit. The nearest are the stop record that resume checks (`stoppedHead` in docs/contract.md) and the `r` key (crates/adlc-core/src/dashboard/view.rs), which runs `adlc-next resume` for one stopped run. Which feature do you mean?",
+      "specSection": "Out of scope"
+    }
+  ],
   "id": "T-01MAKR8871XG342NG11F6VBCRN",
   "links": {
     "issue": null,
