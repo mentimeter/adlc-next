@@ -1345,6 +1345,7 @@ impl Engine {
                     can_continue,
                     before_change,
                     !before_change,
+                    false,
                 );
                 Self::open_handover_recommended(
                     st,
@@ -1510,6 +1511,7 @@ impl Engine {
                             can_continue_build,
                             true,
                             true,
+                            false,
                         );
                         let (id, text) = Self::open_handover_recommended(
                             st,
@@ -2031,6 +2033,7 @@ impl Engine {
                 can_continue,
                 true,
                 true,
+                true,
             );
             Self::open_handover_recommended(
                 st,
@@ -2069,13 +2072,6 @@ impl Engine {
         }
         let run_dir = state::run_dir(&repo.common_dir, &st.run);
         let facts = failure.facts.as_ref()?;
-        if facts
-            .cause
-            .as_deref()
-            .is_some_and(|cause| handover::reruns_on_repeat(step, cause))
-        {
-            return None;
-        }
         let retried = st.retried.as_ref()?;
         if !crate::repeat_failure::repeats(retried, &run_dir, step, facts) {
             return None;
@@ -2104,6 +2100,7 @@ impl Engine {
                 text,
                 facts,
                 can_continue,
+                true,
                 true,
                 true,
             );
@@ -3012,6 +3009,25 @@ impl Engine {
                 st.build_fix_scope = None;
                 st.retried = None;
             }
+        }
+        // The owner chose one more check run on the unchanged tree at build, for a suite that
+        // looks flaky. The next `done` runs the checks again and spends a try.
+        if id == "handover-build" && choice == "rerun" {
+            if !matches!(by, AnswerBy::Owner | AnswerBy::Eval | AnswerBy::Leader) {
+                return Err(Refusal::new(
+                    "person-answer-required",
+                    "Only the owner can choose `rerun` at build.",
+                    "Relay the open question to the owner and send their own answer.",
+                ));
+            }
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            state::append_log(
+                &dir,
+                &json!({"ts":now_millis(),"event":"build-rerun","by":by.as_str()}),
+            )
+            .map_err(|e| state_io(&dir, &e))?;
+            st.retried = None;
+            st.flail.remove("build");
         }
         if id == crate::test_command::QUESTION {
             crate::test_command::answer(repo, st, text)?;

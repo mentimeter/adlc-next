@@ -907,6 +907,7 @@ mod tests {
             ("handover-build", "continue", Some("build"), true),
             ("handover-build", "fix", Some("build"), true),
             ("handover-build", "revise plan", Some("build"), false),
+            ("handover-build", "rerun", Some("build"), true),
             ("handover-mutation", "retry", Some("mutation"), true),
             ("handover-mutation", "continue", Some("mutation"), true),
             ("not-run-review", "stop", Some("review"), true),

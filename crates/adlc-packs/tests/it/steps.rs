@@ -3680,6 +3680,13 @@ fn js_flaky_scenario(label: &str, command: &str) -> Scenario {
     Scenario::prepared(&name, label, || {
         let s = Scenario::new(label, true, command);
         evidence_repo::write_executable(&s.top.join(program), "#!/bin/sh\nexit 1\n", 0o755);
+        std::fs::write(
+            s.top.join("src/other.test.ts"),
+            "// Synthetic test changed.\n",
+        )
+        .unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
         s.red();
         std::fs::write(s.top.join("src/flaky.rs"), "// Synthetic change.\n").unwrap();
         s
@@ -3696,7 +3703,7 @@ fn a_javascript_test_failure_outside_the_change_reruns_once() {
     let workers = adlc_packs::test_targets::fewer_test_threads();
     let vitest_fail = "' FAIL  src/other.test.ts > math > adds' ' Tests  1 failed | 3 passed (4)'";
     let turbo_fail = "'web:test:  FAIL  [unit]  src/other.test.ts > math > adds' 'web:test:  Tests  1 failed | 3 passed (4)'";
-    let vitest_rerun = format!("./vitest run --maxWorkers={workers}");
+    let vitest_rerun = format!("./vitest run --maxWorkers={workers} src/other.test.ts");
     type Row<'a> = (&'a str, &'a str, &'a str, bool, bool, Option<&'a str>);
     let rows: [Row; 6] = [
         (
@@ -3789,6 +3796,45 @@ fn a_javascript_test_failure_outside_the_change_reruns_once() {
             }
         }
     }
+    // A failed test file that imports a file of the change gets no rerun.
+    let s = Scenario::prepared("steps-js-flaky-import-v2", "js-imports-changed", || {
+        let s = Scenario::new("js-imports-changed", true, "./vitest run");
+        evidence_repo::write_executable(
+            &s.top.join("vitest"),
+            &format!(
+                "#!/bin/sh\nn=$(cat .git/js-runs 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > .git/js-runs\nif [ $n -ge 2 ]; then echo ' Tests  4 passed (4)'; exit 0; fi\nprintf '%s\\n' {vitest_fail}\nexit 1\n"
+            ),
+            0o755,
+        );
+        std::fs::write(
+            s.top.join("src/other.test.ts"),
+            "import \"./lib\";\n// Synthetic test.\n",
+        )
+        .unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        s.red();
+        let lib = std::fs::read_to_string(s.top.join("src/lib.rs")).unwrap_or_default();
+        std::fs::write(
+            s.top.join("src/lib.rs"),
+            format!("{lib}\n// Synthetic change.\n"),
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(s.top.join(".git/js-runs"));
+        s
+    });
+    let verdict = steps::build(&s.ctx());
+    assert!(
+        matches!(verdict, Verdict::NotReady { .. }),
+        "imports-changed: {verdict:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/js-runs"))
+            .unwrap_or_default()
+            .trim(),
+        "1"
+    );
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
 }
 
 #[cfg(unix)]

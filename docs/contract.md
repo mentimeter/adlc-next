@@ -4676,11 +4676,15 @@ A test command that is not a Cargo command, such as a Vitest, Jest or turbo comm
 hold:
 
 - It exited with a nonzero exit code, and no output came after the command ended.
-- The core names each failed test from the Vitest failure headers ("The failed tests of a step"). The Vitest summary
-  lines `Tests  <n> failed` count exactly as many failed tests. A Jest command names no test this way, so it gets no
-  rerun.
+- The core names each failed test. It reads the failed test files from the results file when a runner form wrote
+  `jest-json` there, and otherwise from the Vitest failure headers ("The failed tests of a step"). The Vitest summary
+  lines `Tests  <n> failed` count exactly as many failed tests. A Jest command that writes no results file names no
+  test this way, so it gets no rerun. A failed file that names no failed test, such as a file that did not load, gets
+  no rerun.
 - No failed test is in a test file of the run: a file of the tests of test-first or a test file that the change adds or
   edits.
+- No failed test file imports a file that the change touches, directly in a quoted import path of the file. When the
+  core cannot read the failed test file, it gets no rerun. A file that a test reads at run time is a known gap.
 
 The rerun command depends on the command:
 
@@ -15632,14 +15636,16 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   - `steps` lists the round's steps of P1 to P5, from the log lines after the round's line up to the next round's line.
     Each step has the fields of a step of `steps`, with `usage` read as below;
   - `costUsd` is the sum of the costs of the round's usage entries, in the form of a usage entry's `costUsd`. It is
-    `{value, complete: false}` when an entry's cost is partial, when the harness usage is not recorded, and when the
-    usage files cannot be read;
+    `{value, complete: false}` when an entry's cost is partial, including a dispatch with no reported usage yet, when
+    the harness usage is not recorded, and when the usage files cannot be read;
   - `scope`, when the round logged a `round-scope` event: the round's scope `size`, `reviewers`, `secondOpinion`,
     `carried`, `signals` and, for a round at pull-request scope, `full` with its reason;
   - `extraSteps`, when the round ran steps with a reason other than `round-scope`: the count of steps for each reason;
   - `unexplainedSteps`, when the round ran a step with no recorded reason: the count of `unexplained-step` events.
-- The core takes a round's usage once, in the `done` that finishes the round. A round that holds its `costUsd` in the
-  record keeps it at each later finish.
+- The core takes a round's usage in the `done` that finishes the round. Before it takes the section, the core applies
+  the usage reports that the inbox holds. A round with a complete `costUsd` in the record keeps it at each later
+  finish. A round with a partial `costUsd` takes its usage again at the next finish, because a harness report can
+  arrive after an earlier finish.
   - A harness message counts for a round's step when it falls in a round of that step after the round's
     `feedback-round` line. Messages of the first section and of earlier rounds do not count.
   - Spend lines have no time. So a core call counts for a round's step by its step, role and model: the round takes
@@ -15656,7 +15662,7 @@ How the core takes the section:
   `feedbackRounds` and `cores` change: each finish reads them again from the log, and keeps each round that has its
   usage. When
   the core takes a record commit back (see "When the core writes the record"), the next finish takes the section
-  again.
+  again, including a section that held a partial round cost.
 - A stop does not take `stats`. A stopped run that finished earlier keeps its section.
 - An eval run writes no record, so it has no section. A run with no step of P1 to P5 in its log has no section.
 - The section is part of the record's bytes, so `runRecord.sha256` covers it, and so does the certificate's
@@ -17988,6 +17994,10 @@ the Git-visible working tree and the [local ignored files](#local-ignored-files)
   fail on the run base too, so only the rerun rules of §6, "`build`: a failed test command", can tell. A failure after
   that counts a try, and the stop decision of "the automatic retry" applies. The same holds for "a repeat after a
   retry" below.
+- On an unchanged repeat, and on a repeat after a retry, a `handover-build` for a failed test suite never offers
+  `continue` and offers `rerun` once: the next `done` runs the build checks again on the same tree. The core logs a
+  `build-rerun` event and gives the step its tries again. The core does not recommend `fix` when the failed tests are
+  untouched by the run.
 - An owner's answer clears the saved refusal, so `done` after `retry` runs the checks as usual.
 - `mutation` keeps its progress between calls, so this rule does not apply there.
 - A review fix keeps all its tries, because its last try reverts the fix (§6, "Review: a fix that fails its checks").

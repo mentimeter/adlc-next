@@ -204,6 +204,7 @@ pub(crate) fn build_base_evidence(
 /// `include_base_evidence` is true), explicit-scope `fix` (when `offer_fix` is true), and
 /// `continue` through remaining safe phases (when `can_continue` is true), plus an
 /// evidence-fitted recommendation.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decorate_build_handover(
     repo: &Repo,
     st: &RunState,
@@ -212,6 +213,7 @@ pub(crate) fn decorate_build_handover(
     can_continue: bool,
     offer_fix: bool,
     include_base_evidence: bool,
+    offer_rerun: bool,
 ) -> ReportQuestion {
     const CHOICES_HEADER: &str = "\nReply with one choice:\n\n";
     let (body, retry_line) = match text.split_once(CHOICES_HEADER) {
@@ -238,6 +240,7 @@ pub(crate) fn decorate_build_handover(
         .collect::<Vec<_>>()
         .join(", ");
 
+    let red_suite = facts.cause.as_deref() == Some("test-failed");
     let mut out = body;
     if include_base_evidence && !out.contains(&base.text) {
         out.push_str("\n\n");
@@ -252,11 +255,19 @@ pub(crate) fn decorate_build_handover(
             scope_phrase(&scope)
         ));
     }
-    if can_continue {
+    // The core never offers to carry a red test suite through the later phases.
+    if can_continue && !red_suite {
         options.push("continue".to_string());
         bullets.push(format!(
             "- `continue`: record `build` as failed (never passed) and carry the failure through the remaining safe phases ({later_names}). Any phase that cannot run on the failed tree is reported as incomplete, the pull request stays a draft, and the gate stays red."
         ));
+    }
+    if offer_rerun && red_suite {
+        options.push("rerun".to_string());
+        bullets.push(
+            "- `rerun`: run the build checks once more on this unchanged tree. Choose it when the failed tests look flaky."
+                .to_string(),
+        );
     }
     options.push("retry".to_string());
     bullets.push(format!("- `retry`: {retry_line}"));
@@ -274,7 +285,7 @@ pub(crate) fn decorate_build_handover(
     out.push_str(CHOICES_HEADER);
     out.push_str(&bullets.join("\n"));
 
-    let recommended = recommendation_for(&base, can_continue, move_possible);
+    let recommended = recommendation_for(&base, can_continue && !red_suite, move_possible);
     ReportQuestion {
         text: out,
         options,
