@@ -139,6 +139,8 @@ pub struct View {
     stamp: Option<String>,
     /// The text lines that the read view shows on one screen.
     read_page: usize,
+    /// The frame of the spinner of working rows.
+    spinner: usize,
     /// Requests sent from the view that ADLC has not saved yet.
     pending: Vec<Pending>,
     next_pending: u64,
@@ -201,6 +203,7 @@ impl View {
             home: export::home(),
             stamp: None,
             read_page: 10,
+            spinner: 0,
             pending: Vec::new(),
             next_pending: 1,
             mode: Mode::Normal,
@@ -209,6 +212,13 @@ impl View {
     }
 
     /// Use `home` for `~` in export paths, and `stamp` in export names. For tests.
+    /// Show frame `frame` of the spinner of working rows. Returns whether a visible row
+    /// spins, so the caller knows whether to redraw.
+    pub fn set_spinner(&mut self, frame: usize) -> bool {
+        self.spinner = frame;
+        self.visible().iter().any(|row| row.state == State::Working)
+    }
+
     pub fn set_export_base(&mut self, home: Option<PathBuf>, stamp: Option<String>) {
         self.home = home;
         self.stamp = stamp;
@@ -1331,6 +1341,7 @@ impl View {
             chat_open: &self.chat_open,
             chat_rows: &chat_rows,
             now: self.dashboard.now,
+            spinner: self.spinner,
         };
         let old_rows = std::mem::replace(&mut self.dashboard.runs, rows);
         let old_groups = std::mem::replace(&mut self.dashboard.groups, groups);
@@ -1563,6 +1574,7 @@ impl View {
                 chat_open: &self.chat_open,
                 chat_rows: &chat_rows,
                 now: self.dashboard.now,
+                spinner: self.spinner,
             };
             let adjusted = render::table_selected(
                 &self.dashboard,
@@ -1608,7 +1620,11 @@ impl View {
         }
         if controls > key_lines {
             let line = width::cut_end_with(&width::clean(&prompt), cols, ellipsis);
-            lines.push(self.dim_command(line, style));
+            lines.push(place_warning_mark(
+                self.dim_command(line, style),
+                cols,
+                style,
+            ));
         }
         if spaced {
             lines.push(String::new());
@@ -1727,6 +1743,16 @@ fn key_item(emoji: &'static str, key: &'static str, name: &str, on: bool) -> Key
     }
 }
 
+/// The mark of a warning line followed by an absolute move to the text, on a capable terminal.
+/// Terminals differ in how wide they draw `⚠️`, so a space alone can leave the text against it.
+fn place_warning_mark(line: String, cols: usize, style: render::Style) -> String {
+    const MARK: &str = "⚠️ ";
+    match line.strip_prefix(MARK) {
+        Some(rest) if style.cursor_moves && cols > 3 => format!("⚠️\x1b[4G{rest}"),
+        _ => line,
+    }
+}
+
 /// One key line: an optional label, then the keys, separated by ` | `. A key that does not
 /// apply is dimmed and keeps its place, or is left out where the terminal shows no dim text.
 /// A line too wide for `cols` drops the key names, then is cut at the end.
@@ -1778,10 +1804,21 @@ pub fn key_row(
             )
         })
         .unwrap_or_default();
+    // Terminals differ in how wide they draw some emoji, such as `☑️`. So on a capable terminal
+    // an absolute move places the text after each emoji. `at` is the column of the next key.
+    let mut at = width::display_width(&label_text) + 1;
     let keys = shown
         .iter()
         .map(|item| {
-            let text = width::clean(&text(item, names));
+            let plain = width::clean(&text(item, names));
+            let width = width::display_width(&plain);
+            let text = match plain.strip_prefix(&format!("{} ", item.emoji)) {
+                Some(rest) if style.emoji && style.cursor_moves && at + 3 <= cols => {
+                    format!("{}\x1b[{}G{rest}", item.emoji, at + 3)
+                }
+                _ => plain,
+            };
+            at += width + " | ".len();
             if item.on {
                 text
             } else {

@@ -396,7 +396,7 @@ fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen()
         .lines()
         .find(|line| line.starts_with("\x1b[7m"))
         .unwrap();
-    assert!(selected.starts_with("\x1b[7m>\x1b[27m *"), "{screen:?}");
+    assert!(selected.starts_with("\x1b[7m>\x1b[27m |"), "{screen:?}");
     let footer: Vec<_> = screen.rsplit("\r\n").take(2).collect();
     assert!(footer[0].starts_with("9 runs"), "{screen:?}");
     assert_eq!(footer[1], "", "{screen:?}");
@@ -653,6 +653,22 @@ fn footer_ends_with_prompt_and_keys_without_a_timestamp() {
             "ADLC  x stop | n new",
         ],
         "{screen:?}"
+    );
+    // With emoji on a capable terminal, an absolute move places each key after its emoji:
+    // terminals differ in how wide they draw some of them, such as ☑️.
+    let style = Style {
+        emoji: true,
+        cursor_moves: true,
+        ..plain_style()
+    };
+    let lines: Vec<_> = view
+        .draw(200, 30, style)
+        .split("\r\n")
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        lines[lines.len() - 2],
+        "View  📂\x1b[10Go open | 📤\x1b[22Gs export | 🔎\x1b[36G/ find | ☑️\x1b[48Gspace select | 📖\x1b[66Ga expand | 👋\x1b[80Gq quit"
     );
     assert!(!screen.contains("Last updated"), "{screen:?}");
     assert!(!screen.contains("up/down"), "{screen:?}");
@@ -1475,7 +1491,7 @@ fn expand_keys_decode_right_and_left_arrows() {
 fn row_marks_show_whether_a_row_is_expanded() {
     let mut view = View::new(snapshot(vec![row(1, State::Working)]), false);
     let screen = view.draw(120, 20, plain_style());
-    assert!(screen.contains("\x1b[7m>\x1b[27m *"), "{screen:?}");
+    assert!(screen.contains("\x1b[7m>\x1b[27m |"), "{screen:?}");
     let header = screen.lines().find(|l| l.contains("Session")).unwrap();
     assert!(
         !header.contains("Request") && !header.contains("Branch"),
@@ -1483,17 +1499,17 @@ fn row_marks_show_whether_a_row_is_expanded() {
     );
     view.handle(Key::Right);
     let screen = view.draw(120, 20, plain_style());
-    assert!(screen.contains("\x1b[7mv\x1b[27m *"), "{screen:?}");
+    assert!(screen.contains("\x1b[7mv\x1b[27m |"), "{screen:?}");
 
     let emoji = Style {
         emoji: true,
         ..plain_style()
     };
     let screen = view.draw(120, 20, emoji);
-    assert!(screen.contains("\x1b[7m▾\x1b[27m ⚙️"), "{screen:?}");
+    assert!(screen.contains("\x1b[7m▾\x1b[27m ⠋"), "{screen:?}");
     view.handle(Key::Left);
     let screen = view.draw(120, 20, emoji);
-    assert!(screen.contains("\x1b[7m▸\x1b[27m ⚙️"), "{screen:?}");
+    assert!(screen.contains("\x1b[7m▸\x1b[27m ⠋"), "{screen:?}");
 }
 
 #[test]
@@ -1740,20 +1756,45 @@ fn expanded_content_shows_labelled_sections_and_linked_places() {
         "{screen:?}"
     );
     // With emoji, each section label has its emoji. Only the first location row has the pin.
-    let emoji = Style {
-        emoji: true,
-        ..style
-    };
-    let screen = view.draw(80, 30, emoji);
-    for expected in [
-        "\n      🏷️ Title    Fix the thing, the full name\r\n",
-        "\n      📝 Request  Fix the thing in /tmp/a b/file.md",
-        "\n      ❓ Asks     Retry or stop?\r\n",
-        "\n      💬 Chat     loading…\r\n",
-        "\n      📍 Session  session-1\r\n",
-        &format!("\n         Folder   \x1b]8;;{url}"),
-    ] {
-        assert!(screen.contains(expected), "{expected:?}: {screen:?}");
+    // Terminals draw some emoji, such as 🏷️, one cell wide. So on a capable terminal absolute
+    // moves place the label at column 10 and the content at column 19. Without moves, spaces
+    // place them.
+    for moves in [true, false] {
+        let emoji = Style {
+            emoji: true,
+            cursor_moves: moves,
+            ..style
+        };
+        let screen = view.draw(80, 30, emoji);
+        let line = |lead: &str, label: &str, value: &str| {
+            if moves {
+                format!("\n      {lead}\x1b[10G{label:<7}\x1b[19G{value}\r\n")
+            } else {
+                format!("\n      {lead} {label:<7}  {value}\r\n")
+            }
+        };
+        let folder_value = if moves {
+            format!("\x1b]8;;{url}\x1b\\{folder}\x1b]8;;\x1b\\")
+        } else {
+            folder.clone()
+        };
+        for expected in [
+            line("🏷️", "Title", "Fix the thing, the full name"),
+            line("❓", "Asks", "Retry or stop?"),
+            line("💬", "Chat", "loading…"),
+            line("📍", "Session", "session-1"),
+            line("  ", "Folder", &folder_value),
+        ] {
+            assert!(
+                screen.contains(&expected),
+                "{moves}: {expected:?}: {screen:?}"
+            );
+        }
+        let request = line("📝", "Request", "Fix the thing in /tmp/a b/file.md");
+        assert!(
+            screen.contains(request.trim_end_matches("\r\n")),
+            "{moves}: {screen:?}"
+        );
     }
     // Without a GitHub origin, the section has no branch link.
     let mut view = View::new(
@@ -1898,21 +1939,20 @@ fn heavy_load_footer_reads_as_a_cpu_percentage() {
         emoji: true,
         ..plain_style()
     };
+    let moves = Style {
+        cursor_moves: true,
+        ..emoji
+    };
+    let text = "Your machine is under heavy load (CPU at 160%). ADLC may be slower than usual.";
+    // (style, the line as drawn). Terminals differ in how wide they draw ⚠️, so a capable
+    // terminal moves to the text.
     for (style, line) in [
-        (
-            emoji,
-            "⚠️ Your machine is under heavy load (CPU at 160%). ADLC may be slower than usual.",
-        ),
-        (
-            plain_style(),
-            "Warning: Your machine is under heavy load (CPU at 160%). ADLC may be slower than usual.",
-        ),
+        (emoji, format!("⚠️ {text}")),
+        (moves, format!("⚠️\x1b[4G{text}")),
+        (plain_style(), format!("Warning: {text}")),
     ] {
         let screen = view.draw(120, 30, style);
-        assert!(
-            screen.lines().any(|l| visible(l).0.trim_end() == line),
-            "{screen}"
-        );
+        assert!(screen.split("\r\n").any(|l| l == line), "{screen:?}");
     }
 }
 
@@ -2310,7 +2350,7 @@ fn n_starts_a_request_in_the_current_repository_and_shows_it_until_the_run_appea
     assert!(
         visible(row_line(&screen, 1).unwrap())
             .0
-            .contains("* 1   example"),
+            .contains("| 1   example"),
         "{screen:?}"
     );
     view.request_sent(key, Ok(("s9".into(), PathBuf::from("/example"))));
@@ -2340,4 +2380,47 @@ fn n_starts_a_request_in_the_current_repository_and_shows_it_until_the_run_appea
         "{screen:?}"
     );
     assert!(!screen.contains("second"), "{screen:?}");
+}
+
+#[test]
+fn working_rows_spin_in_the_live_view_and_other_rows_stay_still() {
+    let rows = vec![row(1, State::Waiting), row(2, State::Working)];
+    let ascii = plain_style();
+    let emoji = Style {
+        emoji: true,
+        ..plain_style()
+    };
+    let mut view = View::new(snapshot(rows.clone()), false);
+    // (frame, the working row's symbol with emoji, in ASCII mode). The frames repeat.
+    for (frame, braille, plain) in [
+        (0, "⠋", "|"),
+        (1, "⠙", "/"),
+        (2, "⠹", "-"),
+        (3, "⠸", "\\"),
+        (4, "⠼", "|"),
+        (9, "⠏", "/"),
+        (10, "⠋", "-"),
+    ] {
+        // A visible working row asks for a redraw on each frame.
+        assert!(view.set_spinner(frame), "{frame}");
+        for (style, symbol, waiting) in [(emoji, braille, "🙋"), (ascii, plain, "?")] {
+            let screen = view.draw(120, 30, style);
+            // The symbol is the second word, after the expand mark.
+            let word = |n| {
+                let line = visible(row_line(&screen, n).unwrap()).0;
+                line.split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            assert_eq!(word(2), symbol, "{frame}: {screen:?}");
+            assert_eq!(word(1), waiting, "{frame}: {screen:?}");
+        }
+    }
+    // With no working row in view, the spinner needs no redraw.
+    let mut view = View::new(snapshot(vec![row(1, State::Waiting)]), false);
+    assert!(!view.set_spinner(1));
+    // Table output keeps the fixed working symbol.
+    let text = adlc_core::dashboard::plain(&snapshot(rows));
+    assert!(text.contains("⚙️"), "{text}");
 }

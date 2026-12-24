@@ -274,21 +274,34 @@ const AGENT_COLOUR: &str = "35";
 
 /// The left column of an expanded row: the section's emoji and its dimmed label, or blanks
 /// under the first line. Returns the text and its width.
-fn label_cell(emoji: &str, label: &str, first: bool, style: Style) -> (String, usize) {
+///
+/// Terminals differ in how wide they draw some emoji, such as `🏷️`. So on a capable terminal
+/// absolute cursor moves place the label and the content, as they place the table's columns.
+fn label_cell(emoji: &str, label: &str, first: bool, cols: usize, style: Style) -> (String, usize) {
     let emoji_cells = if style.emoji { 3 } else { 0 };
     let cells = SECTION_INDENT + emoji_cells + LABEL_WIDTH + 2;
     if !first {
         return (" ".repeat(cells), cells);
     }
+    // No move goes beyond the terminal edge.
+    let moves = style.cursor_moves && cells < cols;
     let mut text = " ".repeat(SECTION_INDENT);
     if style.emoji {
-        // Each section emoji takes two cells.
+        // Each section emoji takes two cells and a space.
         text.push_str(emoji);
-        text.push(' ');
+        if moves {
+            text.push_str(&format!("\x1b[{}G", SECTION_INDENT + emoji_cells + 1));
+        } else {
+            text.push(' ');
+        }
     }
     let padded = format!("{label:<LABEL_WIDTH$}");
     text.push_str(&style.paint(&padded, "2", style.bold || style.color));
-    text.push_str("  ");
+    if moves && style.emoji {
+        text.push_str(&format!("\x1b[{}G", cells + 1));
+    } else {
+        text.push_str("  ");
+    }
     (text, cells)
 }
 
@@ -302,13 +315,13 @@ fn section(
     cols: usize,
     style: Style,
 ) -> Vec<String> {
-    let (_, cells) = label_cell(emoji, label, false, style);
+    let (_, cells) = label_cell(emoji, label, false, cols, style);
     let room = cols.saturating_sub(cells).max(1);
     width::wrap(value, room, usize::MAX, style.ellipsis())
         .into_iter()
         .enumerate()
         .map(|(i, part)| {
-            let (left, _) = label_cell(emoji, label, i == 0, style);
+            let (left, _) = label_cell(emoji, label, i == 0, cols, style);
             format!("{left}{}", osc8(&part, target))
         })
         .collect()
@@ -321,7 +334,7 @@ fn chat_lines(row: &Row, extra: &Extra<'_>, open: bool, cols: usize, style: Styl
     let id = (row.common_dir.clone(), row.run.clone());
     let dim = |text: &str| style.paint(text, "2", style.bold || style.color);
     let Some(found) = extra.chats.get(&id) else {
-        let (left, _) = label_cell("💬", "Chat", true, style);
+        let (left, _) = label_cell("💬", "Chat", true, cols, style);
         let note = if extra.chat_rows.contains(&id) {
             format!("loading{}", style.ellipsis())
         } else {
@@ -330,7 +343,7 @@ fn chat_lines(row: &Row, extra: &Extra<'_>, open: bool, cols: usize, style: Styl
         return vec![format!("{left}{}", dim(&note))];
     };
     if found.messages.is_empty() {
-        let (left, _) = label_cell("💬", "Chat", true, style);
+        let (left, _) = label_cell("💬", "Chat", true, cols, style);
         return vec![format!("{left}{}", dim("no messages yet"))];
     }
     let (count, most) = if open {
@@ -365,7 +378,7 @@ fn chat_lines(row: &Row, extra: &Extra<'_>, open: bool, cols: usize, style: Styl
     };
     let mut lines = Vec::new();
     for (i, (message, age)) in messages.iter().zip(&ages).enumerate() {
-        let (left, cells) = label_cell("💬", &label, i == 0, style);
+        let (left, cells) = label_cell("💬", &label, i == 0, cols, style);
         let (name, colour) = match message.speaker {
             Speaker::You => ("You", YOU_COLOUR),
             Speaker::Agent => ("Agent", AGENT_COLOUR),
@@ -435,10 +448,10 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Ve
     }
     let mut questions = Vec::new();
     if row.status == crate::state::RunStatus::Open {
-        let (_, cells) = label_cell("", "", false, style);
+        let (_, cells) = label_cell("", "", false, cols, style);
         let room = cols.saturating_sub(cells).max(1);
         for (i, question) in row.questions.iter().enumerate() {
-            let (left, _) = label_cell("❓", "Asks", i == 0, style);
+            let (left, _) = label_cell("❓", "Asks", i == 0, cols, style);
             let text = super::chat::clean(&question.text);
             questions.push(format!(
                 "{left}{}",
@@ -530,7 +543,7 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Ve
         super::chat::SHOWN,
         style.ellipsis(),
     );
-    let (_, cells) = label_cell("", "", false, style);
+    let (_, cells) = label_cell("", "", false, cols, style);
     let request = width::wrap_pieces(
         &request,
         cols.saturating_sub(cells).max(1),
@@ -539,7 +552,7 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Ve
     );
     let mut lines = title;
     for (i, pieces) in request.iter().enumerate() {
-        let (left, _) = label_cell("📝", "Request", i == 0, style);
+        let (left, _) = label_cell("📝", "Request", i == 0, cols, style);
         lines.push(format!("{left}{}", request_text(pieces, style)));
     }
     for (content, _) in sections {
@@ -577,6 +590,21 @@ pub fn tab_title(runs: &[Row], style: Style) -> String {
         }
         None if style.emoji => "🧭 adlc".into(),
         None => "adlc".into(),
+    }
+}
+
+/// The live view's frames for a working run, in order. Braille dots are one cell wide on every
+/// terminal, so the columns do not move.
+pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// The frames in ASCII mode.
+pub const ASCII_SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
+
+/// Frame `frame` of the spinner, counted from zero and repeated.
+pub fn spinner_frame(frame: usize, emoji: bool) -> &'static str {
+    if emoji {
+        SPINNER[frame % SPINNER.len()]
+    } else {
+        ASCII_SPINNER[frame % ASCII_SPINNER.len()]
     }
 }
 
@@ -845,6 +873,8 @@ pub(crate) struct Extra<'a> {
     pub chat_rows: &'a BTreeSet<(PathBuf, String)>,
     /// Unix milliseconds, for the age of a message.
     pub now: u64,
+    /// The frame of the spinner that working rows show in place of their state symbol.
+    pub spinner: usize,
 }
 
 struct LiveOptions<'a> {
@@ -1105,7 +1135,12 @@ fn table_inner(
                     ..style
                 },
             );
-            let symbol = state_symbol(row.state, style.emoji);
+            let symbol = match extra {
+                Some(extra) if row.state == State::Working => {
+                    spinner_frame(extra.spinner, style.emoji)
+                }
+                _ => state_symbol(row.state, style.emoji),
+            };
             let values = vec![
                 if live {
                     let mark = match (expanded, style.emoji) {

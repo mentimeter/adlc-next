@@ -12811,6 +12811,9 @@ the shortening mark. The width rules for Request apply to Session.
 - On a capable Unix terminal, columns use absolute horizontal cursor moves. So the terminal's emoji widths cannot shift
   them.
 - A wrapping Request line moves to the Request column when that column fits.
+- Terminals differ in how wide they draw some emoji, such as `🏷️`, `☑️` and `⚠️`. So in the live view, an absolute
+  move also places the text after each emoji of an expanded row's left column, of the key lines and of the heavy-load
+  line.
 - No move goes beyond the terminal edge. After a skipped move, the rest of the row advances naturally.
 - Piped output uses computed cell widths.
 
@@ -12905,6 +12908,9 @@ that page, so the terminal does not guess a link from the branch name. JSON does
 - The ASCII symbols apply with `--ascii`, `TERM=dumb`, or a non-UTF-8 locale. In state order they are
   `? ~ ! > * - = + z`. The shortening mark then becomes `~`.
 - Locale precedence is a nonempty `LC_ALL`, then `LC_CTYPE`, then `LANG`.
+- In the live view, a working row shows a spinner in place of its symbol: `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏`, or `| / - \` in
+  ASCII mode. The next frame shows every 200 ms. Braille dots are one cell wide on every terminal, so the columns do
+  not move. Table output keeps the symbols in the table above.
 
 **Colour.**
 
