@@ -17,8 +17,8 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 |---|---|
 | [`hook.mjs`](hook.mjs) | `~/.claude/adlc-next/hook.mjs` |
 | `binary.json`, the absolute path of the core that runs `setup` | `~/.claude/adlc-next/binary.json` |
-| [`commands/adlc-next.md`](commands/adlc-next.md) | `~/.claude/commands/adlc-next.md` |
 | [`commands/adlc-next-update.md`](commands/adlc-next-update.md) | `~/.claude/commands/adlc-next-update.md` |
+| The [`adlc-next`](../opencode/skills/adlc-next/SKILL.md) skill, to start or resume a run | `~/.claude/skills/adlc-next/SKILL.md` |
 | The [`adlc-next-report-issue`](../opencode/skills/adlc-next-report-issue/SKILL.md) skill, to report a problem | `~/.claude/skills/adlc-next-report-issue/SKILL.md` |
 | The `adlc-next-user-config` skill, to change your [personal settings](../../docs/configuration.md) | `~/.claude/skills/adlc-next-user-config/SKILL.md` |
 | The [`adlc-pr-artifact`](../opencode/skills/adlc-pr-artifact/SKILL.md) skill and its starter page, to publish a pull request artifact | `~/.claude/skills/adlc-pr-artifact/` |
@@ -32,6 +32,8 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
   these files current with the core. Its `claude-code-adapter:` line says when it rewrote one.
 - `adlc-next disable claude-code` and `adlc-next uninstall` remove only these files, hook entries and the server entry. Your own
   hooks, servers and skills stay. A server named `adlc-next` that you changed stays too.
+- Setup and doctor remove the old `commands/adlc-next.md` file from earlier versions. This cleanup stays at least
+  through 2027-06-30.
 - Before a change to a settings file, the old file goes to `<file>.adlc-next.bak`.
 - With `CLAUDE_CONFIG_DIR`, that folder replaces `~/.claude`, and `.claude.json` in it replaces `~/.claude.json`.
 

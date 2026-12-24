@@ -16,11 +16,13 @@ after `adlc-next disable`. See
 | File | Installed at |
 |---|---|
 | [`index.ts`](index.ts), [`undo.mjs`](undo.mjs), [`package.json`](package.json), `binary.json` | `<config>/plugins/adlc-next/` |
+| [Main skill](skills/adlc-next/SKILL.md) | `~/.agents/skills/adlc-next/SKILL.md` |
 | [Report skill](skills/adlc-next-report-issue/SKILL.md) | `<config>/skills/adlc-next-report-issue/` |
 | Personal settings skill | `<config>/skills/adlc-next-user-config/` |
 | [Pull request artifact skill](skills/adlc-pr-artifact/SKILL.md) and its [starter page](skills/adlc-pr-artifact/assets/starter.html) | `<config>/skills/adlc-pr-artifact/` |
 
-`<config>` is `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`.
+`<config>` is `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`. The main skill is in the shared agent skills
+folder, so harnesses that read that folder see it too.
 OpenCode loads plugins from that folder automatically. The repository needs no OpenCode config.
 
 Doctor warns when OpenCode reads a different config folder, for example because `OPENCODE_CONFIG_DIR` is set.
@@ -31,6 +33,7 @@ Doctor warns when OpenCode reads a different config folder, for example because 
 |---|---|
 | `/adlc-next <request>` | Starts a run for the request. |
 | `/adlc-next` | Continues the run on this branch. On a branch with unchecked commits, it starts a run that checks them. |
+| `@adlc-next <request>` | Loads the main skill from any point in a message. The model can also load it on its own. |
 | `/adlc-next bug-report` | Loads the report skill, without starting a run. |
 | `/adlc-next-update [<target>]` | Asks you, in the chat's question form, to install a new core. The target is `release [vX.Y.Z]`, `main`, `branch <name>`, `pr <number>` or `local <path>`. Without a target, it installs the newest release. |
 

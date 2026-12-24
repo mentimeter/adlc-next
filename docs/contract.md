@@ -10586,6 +10586,12 @@ It prints a `skill:` line. When OpenCode is off, doctor respects that state and 
 prints one `pr-artifact-skill:` line for each file. The skill builds an HTML page for the Artifacts tab of a GitHub
 pull request, and runs only when someone asks for an artifact on a pull request.
 
+**Main skill.** While OpenCode is set up, doctor also installs the `adlc-next` skill at
+`~/.agents/skills/adlc-next/SKILL.md`. It prints an `adlc-next-skill:` line. OpenCode reads that shared skills
+folder, and other harnesses that read it see the skill too. The skill carries the `/adlc-next` rules and can be
+invoked from any point in a message. `setup opencode` installs it before the plugin, and `disable opencode` and
+`uninstall` remove it.
+
 **Shell completion.** Doctor installs the completion script (see Shell completion below) for the shell that `SHELL`
 names. It prints one `completion:` line before the signing-key limit note. The line does not fail doctor.
 
@@ -10716,18 +10722,22 @@ it asks whether to remove the binary: `y` or `yes` opts in, and the default is n
 binary. For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
 
 **OpenCode.** `setup opencode` installs the `adlc-next-report-issue`, `adlc-next-user-config` and
-`adlc-pr-artifact` skills, then the plugin, so that OpenCode never loads a plugin whose skills are missing. When
-the plugin install fails, the record keeps its old entry. `disable opencode` and `uninstall` remove the plugin files
-and the skills.
+`adlc-pr-artifact` skills in the OpenCode config folder and the `adlc-next` skill at
+`~/.agents/skills/adlc-next/SKILL.md`, then the plugin, so that OpenCode never loads a plugin whose skills are
+missing. When the plugin install fails, the record keeps its old entry. `disable opencode` and `uninstall` remove the
+plugin files and the skills.
 
 **Claude Code.** The Claude Code folder is `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are
-`adlc-next/hook.mjs`, `adlc-next/binary.json`, `commands/adlc-next.md`, `commands/adlc-next-update.md`,
-`skills/adlc-next-report-issue/SKILL.md`, `skills/adlc-next-user-config/SKILL.md`,
-`skills/adlc-pr-artifact/SKILL.md` and `skills/adlc-pr-artifact/assets/starter.html` in that folder.
+`adlc-next/hook.mjs`, `adlc-next/binary.json`, `commands/adlc-next-update.md`,
+`skills/adlc-next/SKILL.md`, `skills/adlc-next-report-issue/SKILL.md`,
+`skills/adlc-next-user-config/SKILL.md`, `skills/adlc-pr-artifact/SKILL.md` and
+`skills/adlc-pr-artifact/assets/starter.html` in that folder. Earlier versions installed the `/adlc-next` rules as
+`commands/adlc-next.md`. Setup and doctor remove that old file when it exists; keep this cleanup at least through
+2027-06-30.
 `binary.json` holds the absolute path of the core that the OpenCode pin names (§7.1, "Plugin binary"). The skills are
-the OpenCode skills of the same names: the report skill reads the pin at `../../adlc-next/binary.json` relative to its
-folder, the settings skill runs the pinned core by its absolute path, and the pull request artifact skill is the same
-text. Removal removes a skill folder only when it
+the OpenCode skills of the same names: the `adlc-next` skill is the same text, the report skill reads the pin at
+`../../adlc-next/binary.json` relative to its folder, the settings skill runs the pinned core by its absolute path,
+and the pull request artifact skill is the same text. Removal removes a skill folder only when it
 is then empty. Doctor prints `claude-code-adapter: up to date (<folder>)`, or `claude-code-adapter: updated; start a
 new Claude Code session to load it (<folder>)` when it rewrote a file.
 
@@ -12040,7 +12050,8 @@ it. A part that no section holds has `runs: 0`.
 #### The chat command
 
 One command, `/adlc-next`, drives the core from the chat. Not built yet: after the final switch, the command is
-`/adlc`. A second command, `/adlc-next-update`, installs a new core.
+`/adlc`. A second command, `/adlc-next-update`, installs a new core. The installed `adlc-next` skill carries the same
+rules, so it can be invoked from any point in a message in harnesses that load skills.
 
 | What the owner types | Effect |
 |---|---|

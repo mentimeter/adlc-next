@@ -4,6 +4,11 @@ pub const OPENCODE_UNDO: &str = include_str!("../../../adapters/opencode/undo.mj
 pub const OPENCODE_LIFECYCLE: &str = include_str!("../../../adapters/opencode/lifecycle.mjs");
 pub const REPORT_SKILL: &str =
     include_str!("../../../adapters/opencode/skills/adlc-next-report-issue/SKILL.md");
+/// The skill that carries the `/adlc-next` rules. OpenCode reads it from the shared agent
+/// skills folder, and Claude Code reads it from its own skills folder.
+pub const NEXT_SKILL: &str = include_str!("../../../adapters/opencode/skills/adlc-next/SKILL.md");
+/// The skill file relative to the shared agent skills folder or the Claude Code folder.
+pub const NEXT_SKILL_FILE: &str = "skills/adlc-next/SKILL.md";
 /// The files of the pull request artifact skill, relative to a harness config folder.
 pub const PR_ARTIFACT_SKILL: [(&str, &str); 2] = [
     (
@@ -1735,6 +1740,20 @@ fn install_integration(config: &Path, pin: &Path, out: &mut impl Write) -> io::R
             file.display()
         )?;
     }
+    let file = agents_skill_file()?;
+    let state = install_skill_file(&file, NEXT_SKILL).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot install the adlc-next skill at {}: {e}. Check that its folder is writable",
+            file.display()
+        ))
+    })?;
+    current &= state == PluginState::UpToDate;
+    writeln!(
+        out,
+        "adlc-next-skill: {} ({})",
+        state.label(),
+        file.display()
+    )?;
     Ok(current)
 }
 
@@ -1794,6 +1813,74 @@ pub(crate) fn check_integration_paths(config: &Path) -> io::Result<()> {
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
+        }
+    }
+    check_agents_skill_path()
+}
+
+fn agents_skill_file() -> io::Result<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
+        .ok_or_else(|| {
+            io::Error::other(
+                "Cannot find the home folder for the adlc-next skill: set HOME (or USERPROFILE on Windows), then retry",
+            )
+        })?;
+    let path = PathBuf::from(home).join(".agents").join(NEXT_SKILL_FILE);
+    if !safe_config(&path) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
+    }
+    Ok(path)
+}
+
+/// The `adlc-next` skill folder and file follow the same rules as the other managed files.
+/// Its parent folders may be symlinks, for example when the person shares `skills` between
+/// harnesses.
+fn check_agents_skill_path() -> io::Result<()> {
+    let file = agents_skill_file()?;
+    let folder = file.parent().expect("skill folder");
+    match std::fs::symlink_metadata(folder) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(io::Error::other(format!(
+                "{} is not a directory or is a symlink. Move it, then retry",
+                folder.display()
+            )));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    match std::fs::symlink_metadata(&file) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => {
+            return Err(io::Error::other(format!(
+                "{} is not a regular file. Move it, then retry",
+                file.display()
+            )));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+fn remove_skill_file(path: &Path) -> io::Result<()> {
+    remove_if_present(path)?;
+    if let Some(folder) = path.parent() {
+        match std::fs::remove_dir(folder) {
+            Ok(()) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                ) => {}
+            Err(e) => {
+                return Err(io::Error::other(format!(
+                    "Cannot remove {}: {e}. Check its permissions, then retry",
+                    folder.display()
+                )));
+            }
         }
     }
     Ok(())
@@ -1889,6 +1976,7 @@ pub(crate) fn setup_opencode(config: &Path, pin: &Path, out: &mut impl Write) ->
     remove_if_present(&config.join("adlc-next.disabled"))?;
     install_report_skill(&config.join("skills/adlc-next-report-issue/SKILL.md"))?;
     install_settings_skill(&config.join("skills/adlc-next-user-config/SKILL.md"), pin)?;
+    install_skill_file(&agents_skill_file()?, NEXT_SKILL)?;
     for (name, content) in PR_ARTIFACT_SKILL {
         install_skill_file(&config.join(name), content)?;
     }
@@ -1906,10 +1994,13 @@ pub(crate) fn setup_opencode(config: &Path, pin: &Path, out: &mut impl Write) ->
 /// `disable` and `uninstall` for OpenCode: removes the plugin and the skills.
 pub(crate) fn remove_opencode(config: &Path) -> io::Result<bool> {
     check_integration_paths(config)?;
+    let agents = agents_skill_file()?;
     let present = INTEGRATION_FILES
         .iter()
-        .any(|name| config.join(name).exists());
+        .any(|name| config.join(name).exists())
+        || agents.exists();
     remove_integration(config)?;
+    remove_skill_file(&agents)?;
     remove_if_present(&config.join("adlc-next.disabled"))?;
     Ok(present)
 }

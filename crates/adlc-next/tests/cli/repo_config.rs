@@ -320,14 +320,14 @@ fn repository_config_is_accepted_by_every_reader() {
         ),
         (
             "claude code adapter file alone",
-            vec!["adapters/claude-code/commands/adlc-next.md"],
+            vec!["adapters/claude-code/hook.mjs"],
             vec![CORE_AND_CONFORMANCE_COMMAND],
         ),
         (
             "opencode file and a claude code file",
             vec![
                 "adapters/opencode/undo.mjs",
-                "adapters/claude-code/commands/adlc-next.md",
+                "adapters/claude-code/hook.mjs",
             ],
             vec![CORE_AND_CONFORMANCE_COMMAND, OPENCODE_COMMAND],
         ),
@@ -450,9 +450,9 @@ fn repository_core_or_conformance_alone_runs_both_crates_tests() {
         &["crates/adlc-next/src/main.rs"][..],
         &["crates/adlc-conformance/src/vectors.rs"],
         &["docs/contract.md"],
-        &["adapters/claude-code/commands/adlc-next.md"],
+        &["adapters/claude-code/hook.mjs"],
         &[
-            "adapters/claude-code/commands/adlc-next.md",
+            "adapters/claude-code/hook.mjs",
             "crates/adlc-core/src/worktree.rs",
         ],
     ] {

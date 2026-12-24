@@ -234,11 +234,12 @@ adlc-next setup claude-code opencode  # sets up the named harnesses, without ask
 adlc-next setup --detect              # prints what setup finds, and changes nothing
 ```
 
-- **OpenCode.** Setup installs the plugin and its skills. Restart OpenCode once.
-- **Claude Code.** Setup installs the hooks, the `/adlc-next` command, the `adlc_next` MCP tool, and the
-  `adlc-next-report-issue`, `adlc-next-user-config` and `adlc-pr-artifact` skills. Claude Code loads hooks only
-  when a session starts, so run setup in a terminal before you start the session. For a cloud session, which you
-  cannot restart, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions).
+- **OpenCode.** Setup installs the plugin and its skills, including the `adlc-next` skill in the shared agent skills
+  folder `~/.agents/skills/adlc-next/`. Restart OpenCode once.
+- **Claude Code.** Setup installs the hooks, the `/adlc-next-update` command, the `adlc_next` MCP tool, and the
+  `adlc-next`, `adlc-next-report-issue`, `adlc-next-user-config` and `adlc-pr-artifact` skills. Claude Code loads
+  hooks only when a session starts, so run setup in a terminal before you start the session. For a cloud session,
+  which you cannot restart, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions).
 - **`PATH`.** When no shell finds `adlc-next` by name, setup adds its folder to your shell startup file, for
   example `~/.zshenv` for zsh. Setup names the file. Open a new terminal to use it. With zsh or fish, the agent's
   shell finds `adlc-next` too. With bash or sh it may not, but the adapters still find the binary.

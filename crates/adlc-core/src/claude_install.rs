@@ -1,10 +1,10 @@
 //! Installs and removes the Claude Code adapter for `setup`, `disable` and `uninstall`.
 //!
-//! The adapter is `hook.mjs`, the `/adlc-next` and `/adlc-next-update` commands, the
-//! `adlc-next-report-issue`, `adlc-next-user-config` and `adlc-pr-artifact` skills, the hooks of the adapter's
-//! `settings.json` and the MCP server of its `mcp.json`. A Claude Code settings file belongs
-//! to the user. So only the adapter's exact hook entries and server entry are added or
-//! removed. Every other key and entry stays.
+//! The adapter is `hook.mjs`, the `/adlc-next-update` command, the `adlc-next`,
+//! `adlc-next-report-issue`, `adlc-next-user-config` and `adlc-pr-artifact` skills, the hooks of
+//! the adapter's `settings.json` and the MCP server of its `mcp.json`. A Claude Code settings
+//! file belongs to the user. So only the adapter's exact hook entries and server entry are
+//! added or removed. Every other key and entry stays.
 
 use serde_json::{Map, Value};
 use std::io::{self, Write};
@@ -12,23 +12,27 @@ use std::path::{Path, PathBuf};
 
 const ADAPTER_SETTINGS: &str = include_str!("../../../adapters/claude-code/settings.json");
 const HOOK_FILE: &str = include_str!("../../../adapters/claude-code/hook.mjs");
-const COMMAND_FILE: &str = include_str!("../../../adapters/claude-code/commands/adlc-next.md");
 const UPDATE_COMMAND_FILE: &str =
     include_str!("../../../adapters/claude-code/commands/adlc-next-update.md");
 const ADAPTER_MCP: &str = include_str!("../../../adapters/claude-code/mcp.json");
 /// The Claude Code folder as the adapter's hook commands write it.
 const ADAPTER_DIR: &str = "$HOME/.claude";
 /// The files that the adapter owns, relative to the Claude Code folder.
-const OWNED_FILES: [(&str, &str); 3] = [
+const OWNED_FILES: [(&str, &str); 2] = [
     ("adlc-next/hook.mjs", HOOK_FILE),
-    ("commands/adlc-next.md", COMMAND_FILE),
     ("commands/adlc-next-update.md", UPDATE_COMMAND_FILE),
 ];
+/// Claude Code used to get the `/adlc-next` rules as a command at this path. Setup and doctor
+/// now install the `adlc-next` skill instead. Keep removing the old file until at least
+/// 2027-06-30, then remove this migration.
+const LEGACY_COMMAND_FILE: &str = "commands/adlc-next.md";
 /// The skills that the adapter owns, relative to the Claude Code folder. Their text depends
 /// on the running core, so `setup` builds it.
 const REPORT_SKILL_FILE: &str = "skills/adlc-next-report-issue/SKILL.md";
 const SETTINGS_SKILL_FILE: &str = "skills/adlc-next-user-config/SKILL.md";
-const SKILL_FILES: [&str; 4] = [
+const NEXT_SKILL_FILE: &str = crate::doctor::NEXT_SKILL_FILE;
+const SKILL_FILES: [&str; 5] = [
+    NEXT_SKILL_FILE,
     REPORT_SKILL_FILE,
     SETTINGS_SKILL_FILE,
     crate::doctor::PR_ARTIFACT_SKILL[0].0,
@@ -36,9 +40,10 @@ const SKILL_FILES: [&str; 4] = [
 ];
 /// `skills` itself is not checked: a user can keep it as a link to their own folder.
 /// A folder comes before its parent, so that removal empties the parent first.
-const OWNED_DIRS: [&str; 6] = [
+const OWNED_DIRS: [&str; 7] = [
     "adlc-next",
     "commands",
+    "skills/adlc-next",
     "skills/adlc-next-report-issue",
     "skills/adlc-next-user-config",
     "skills/adlc-pr-artifact/assets",
@@ -461,7 +466,7 @@ fn check_owned_paths(dir: &Path) -> io::Result<()> {
     for name in OWNED_FILES
         .map(|(name, _)| name)
         .into_iter()
-        .chain([PIN_FILE])
+        .chain([PIN_FILE, LEGACY_COMMAND_FILE])
         .chain(SKILL_FILES)
     {
         let path = dir.join(name);
@@ -533,6 +538,7 @@ pub fn enable(
     }
     check_owned_paths(&target.dir)?;
     let mut skills = vec![
+        (NEXT_SKILL_FILE, crate::doctor::NEXT_SKILL.to_string()),
         (REPORT_SKILL_FILE, report_skill()),
         (SETTINGS_SKILL_FILE, crate::doctor::settings_skill(pin)),
     ];
@@ -553,6 +559,7 @@ pub fn enable(
     for (name, content) in files {
         changed |= write_owned(&target.dir.join(name), content)?;
     }
+    changed |= remove_legacy_command(&target.dir.join(LEGACY_COMMAND_FILE))?;
     changed |= write_pin(&target.dir.join(PIN_FILE), &pin)?;
     writeln!(
         out,
@@ -584,6 +591,19 @@ pub fn enable(
         report(out, "claude-code-mcp", &path, &change)?;
     }
     Ok(changed)
+}
+
+/// Removes the old `/adlc-next` command file when an earlier version left it. Returns whether
+/// it removed one.
+fn remove_legacy_command(path: &Path) -> io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io::Error::other(format!(
+            "Cannot remove {}: {e}. Check its permissions, then retry",
+            path.display()
+        ))),
+    }
 }
 
 /// Writes `content` to the adapter file at `path` unless it already holds it. Returns whether
@@ -688,7 +708,7 @@ pub fn remove_all(
     for name in OWNED_FILES
         .map(|(name, _)| name)
         .into_iter()
-        .chain([PIN_FILE])
+        .chain([PIN_FILE, LEGACY_COMMAND_FILE])
         .chain(SKILL_FILES)
     {
         let path = target.dir.join(name);
@@ -707,6 +727,7 @@ pub fn remove_all(
     // other skills in `skills`. A skill folder that holds other files stays.
     for name in [
         "adlc-next",
+        "skills/adlc-next",
         "skills/adlc-next-report-issue",
         "skills/adlc-next-user-config",
         "skills/adlc-pr-artifact/assets",
