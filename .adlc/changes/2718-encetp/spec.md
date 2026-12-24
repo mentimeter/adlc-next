@@ -6,16 +6,18 @@
 
 ## Done when
 
-1. In a new repository, `init` writes no model settings, and roles use the built-in defaults. An existing `models` section stays unchanged.
-2. `init` asks the agent for model families only when `models.families` is not set.
-3. A valid agent answer gives one `models.families` proposal; applying it writes nothing else. A family with no reachable model is refused with a fix. A one-family proposal says that reviews share that family and a person decides approvals.
-4. With one allowed family, every role resolves within it.
-5. With two families, reviewers still move to the family that did not write the change.
-6. A role pinned outside the allowed families is a config error that names the fix.
-7. Each built-in strength resolves for each supported family.
-8. `doctor` shows the allowed families and, with one family, the same effect on reviews and approvals.
-9. `doctor` notes a section that equals an earlier built-in set, and does not note a changed section.
-10. Help and shell completion show `--agent-models`.
+1. In a new repository, `init` writes no model settings, and roles use the built-in defaults.
+2. `init` with a `models` section prints `models: kept` and changes nothing.
+3. `init` asks the agent for model families without `models.families`, and not with it.
+4. A valid agent answer gives one `models.families` proposal; applying it writes no other model setting.
+5. A family with no model in the agent's list is refused with a fix.
+6. With one allowed family, no role resolves to another family.
+7. With two families, reviewers still move to the family that did not write the change.
+8. A role pinned outside the allowed families is a config error that names the fix.
+9. Each built-in strength resolves for each supported family.
+10. A one-family proposal and `doctor` both say that reviews share that family and a person decides approvals. `doctor` shows the allowed families.
+11. `doctor` notes a section that equals an earlier built-in set, and does not note a changed section.
+12. Help and shell completion show `--agent-models`.
 
 ## Behavior choices
 
@@ -73,14 +75,14 @@
 
 ### Changes
 
-- `crates/adlc-models/src/defaults.rs`: each strength lists one model per family that the defaults use (D2), after the current entries, so the first model of each strength stays the same. Add `EARLIER_DEFAULT_MODELS`, the earlier sets (D3). Check 7.
-- `crates/adlc-models/src/config.rs`: accept `models.families`. After loading, drop built-in role pins outside it, filter strength lists and pinned fallbacks to it, and refuse a repository pin outside it. A section with `families` and no roles, strengths or effort keeps the built-in roles (D1). Add a reader for the allowed families. Checks 1, 4, 6.
-- `crates/adlc-models/src/resolve.rs`: no change expected; the filtered lists keep the family rules. Checks 4, 5.
-- `crates/adlc-core/src/init.rs`: stop adding `models`; print a line that the built-in models apply. Add `agent_models` to `Proposing`. Print one `agent: models` line when `models.families` is absent. Checks 1, 2.
-- `crates/adlc-core/src/model_proposals.rs` (new): parse and check the `--agent-models` file, build the proposal line and the one-family effects text. Check 3.
-- `crates/adlc-core/src/init/proposals.rs`: hold the families proposal; `apply` sets only `models.families`; refuse a conflict with a pinned role. Check 3.
-- `crates/adlc-core/src/doctor.rs`: print the families line, the one-family line and the earlier-set note. Checks 8, 9.
-- `crates/adlc-next/src/cli.rs`, `crates/adlc-next/src/verbs.rs`: the `--agent-models <file>` flag, its usage text and help. Check 10.
+- `crates/adlc-models/src/defaults.rs`: each strength lists one model per family that the defaults use (D2), after the current entries, so the first model of each strength stays the same. Add `EARLIER_DEFAULT_MODELS`, the earlier sets (D3). Checks 9, 11.
+- `crates/adlc-models/src/config.rs`: accept `models.families`. After loading, drop built-in role pins outside it, filter strength lists and pinned fallbacks to it, and refuse a repository pin outside it. A section with `families` and no roles, strengths or effort keeps the built-in roles (D1). Add a reader for the allowed families. Checks 1, 6, 8.
+- `crates/adlc-models/src/resolve.rs`: no change expected; the filtered lists keep the family rules. Checks 6, 7.
+- `crates/adlc-core/src/init.rs`: stop adding `models`; print a line that the built-in models apply, and keep `models: kept`. Add `agent_models` to `Proposing`. Print one `agent: models` line when `models.families` is absent. Checks 1, 2, 3.
+- `crates/adlc-core/src/model_proposals.rs` (new): parse and check the `--agent-models` file, build the proposal line and the one-family effects text. Checks 4, 5, 10.
+- `crates/adlc-core/src/init/proposals.rs`: hold the families proposal; `apply` sets only `models.families`; refuse a conflict with a pinned role. Check 4.
+- `crates/adlc-core/src/doctor.rs`: print the families line, the one-family line and the earlier-set note. Checks 10, 11.
+- `crates/adlc-next/src/cli.rs`, `crates/adlc-next/src/verbs.rs`: the `--agent-models <file>` flag, its usage text and help. Check 12.
 - `docs/contract.md`: §7.1 and §12 "`init`" stop listing `models`; §11.1 gains the models agent proposal; §12 "Models" drops "equal the settings that `init` writes" and describes `families`. No check: docs.
 - `docs/configuration.md`: same rules for readers (added by the planning agent). No check: docs.
 
@@ -98,10 +100,16 @@
 
 ### Test plan
 
-- Test: `crates/adlc-next/tests/cli/init.rs`: `initialized_models_equal_builtin_role_choices` gets rows for a new repository and an existing section. New table tests `init_asks_the_agent_for_model_families` (with and without `families`) and `agent_model_proposals_are_checked_and_applied` (valid one and two families, a family with no model, a bad file, an empty `available`, a conflict with a pin).
+- Test: `crates/adlc-next/tests/cli/init.rs`:
+  - `initialized_models_equal_builtin_role_choices` expects no written section;
+  - `present_owned_values_and_this_repository_are_unchanged` gains a row for a section with `families`;
+  - new table test `init_asks_the_agent_for_model_families`, with and without `families`;
+  - new table test `agent_model_proposals_are_checked_and_applied`: one and two families, a bad file, a conflict with a pin;
+  - new table test `agent_model_proposals_refuse_unreachable_families`: a family with no model, an empty `available`, a strength with no reachable model;
+  - new table test `one_family_effect_is_named_by_init_and_doctor`: the proposal line and the `doctor` lines for unset, one and two families.
 - Test: `crates/adlc-models/tests/it/family.rs`: new table test `families_limit_role_models`: `["anthropic"]` and `["openai"]` with every role, `premortem` included. New table test `families_keep_the_reviewer_family_rule`: two families, with reviewers moved away from the family that wrote the change.
 - Test: `crates/adlc-models/tests/it/config.rs`: rows in `invalid_models_name_the_file_and_fix` for a pinned role, a pinned fallback and an empty strength outside `families`; new test `each_builtin_strength_covers_each_supported_family`.
-- Test: `crates/adlc-next/tests/cli/doctor.rs`: new tests `doctor_names_model_families` (unset, one, two families) and `doctor_notes_an_old_copy_of_the_model_defaults` (each earlier set; one changed value).
+- Test: `crates/adlc-next/tests/cli/doctor.rs`: new table test `doctor_notes_an_old_copy_of_the_model_defaults`: each earlier set, and one set with a changed value.
 - Unchanged: these read `DEFAULT_MODELS` or write their own `models` sections, and the first model of each strength stays the same.
   - `crates/adlc-next/tests/it/full_lifecycle.rs`
   - `crates/adlc-models/tests/it/role.rs`
@@ -116,12 +124,14 @@
 ### Checks
 
 Check 1: `cargo nextest run -p adlc-next initialized_models_equal_builtin_role_choices`
-Check 2: `cargo nextest run -p adlc-next init_asks_the_agent_for_model_families`
-Check 3: `cargo nextest run -p adlc-next agent_model_proposals_are_checked_and_applied`
-Check 4: `cargo nextest run -p adlc-models families_limit_role_models`
-Check 5: `cargo nextest run -p adlc-models families_keep_the_reviewer_family_rule`
-Check 6: `cargo nextest run -p adlc-models invalid_models_name_the_file_and_fix`
-Check 7: `cargo nextest run -p adlc-models each_builtin_strength_covers_each_supported_family`
-Check 8: `cargo nextest run -p adlc-next doctor_names_model_families`
-Check 9: `cargo nextest run -p adlc-next doctor_notes_an_old_copy_of_the_model_defaults`
-Check 10: `cargo nextest run -p adlc-next --bin adlc-next every_parser_flag_is_in_the_table_and_back`
+Check 2: `cargo nextest run -p adlc-next present_owned_values_and_this_repository_are_unchanged`
+Check 3: `cargo nextest run -p adlc-next init_asks_the_agent_for_model_families`
+Check 4: `cargo nextest run -p adlc-next agent_model_proposals_are_checked_and_applied`
+Check 5: `cargo nextest run -p adlc-next agent_model_proposals_refuse_unreachable_families`
+Check 6: `cargo nextest run -p adlc-models families_limit_role_models`
+Check 7: `cargo nextest run -p adlc-models families_keep_the_reviewer_family_rule`
+Check 8: `cargo nextest run -p adlc-models invalid_models_name_the_file_and_fix`
+Check 9: `cargo nextest run -p adlc-models each_builtin_strength_covers_each_supported_family`
+Check 10: `cargo nextest run -p adlc-next one_family_effect_is_named_by_init_and_doctor`
+Check 11: `cargo nextest run -p adlc-next doctor_notes_an_old_copy_of_the_model_defaults`
+Check 12: `cargo nextest run -p adlc-next --bin adlc-next every_parser_flag_is_in_the_table_and_back`
