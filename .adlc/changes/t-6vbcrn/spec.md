@@ -2,37 +2,41 @@
 
 ## Intent
 
-The live dashboard has layout faults and shows a wrong In step time for quiet runs. This change fixes both, adds a Status line, drops the Tokens row and narrows `a`.
+The live dashboard has layout faults and a wrong In step time for quiet runs. This change fixes both and adds a Status line. It also drops the Tokens row, narrows `a` and aligns expanded details.
 
 ## Done when
 
-1. The second key line puts each key under the key above it, such as `m message` under `v read`.
-2. An expanded run is followed by a blank line before the next run of its group.
+1. The second key line puts each key under the key above it.
+2. A blank line follows an expanded run before the next run of its group.
 3. The count line no longer says how many older runs are hidden.
-4. An expanded run shows a Status line below Request: state emoji and word, phase, run time and time in step.
+4. An expanded run shows a Status line below its request line: state emoji and word, phase, run time, time in step.
 5. In step stops at the last activity of an idle, stalled, failed, stopped or abandoned run, and at the start of a wait.
 6. The In step colour follows this time. (added by the planning agent)
 7. An expanded run has no Tokens row.
 8. `a` expands Working and idle runs, and Stalled and failed or Stopped runs only when the cursor is in that section.
+9. Details of an expanded run start in the Session column and line up. The label `Request` reads `Session`.
+10. The line of an expanded run shows no session value.
 
 ## Behavior choices
 
-- A done run keeps its In step time and shows none in Status.
-- Idle stops counting too, as the progress estimate does.
-- Stop at the wait, skip waits: a waiting run shows the time before it asked, without earlier waits.
+- A done run shows no In step in Status.
+- Idle stops counting too.
+- Stop at the wait, skip waits: a waiting run shows the time before it asked.
 - Only the older-hidden hint goes. `A hides older runs` stays.
-- Your list, by section: `a` leaves Waiting for you, Done and Abandoned runs closed. Right, `e` and Enter still open them. `a` also collapses every visible run when all it would expand are open.
+- Your list, by section: Right, `e` and Enter still open the runs that `a` leaves closed. `a` collapses all visible runs when all it would expand are open.
+- Rename and call the id row Session id.
+- Blank the row's Session cell.
 
 ## Out of scope
 
-- The Run time column, and the JSON times and tokens.
+- The Run time column and the JSON.
 - Item 6, the checkpoint question. The owner chose to ignore it for now.
 - A new key.
 
 ## Changed tests
 
 - `crates/adlc-next/tests/it/dashboard_render.rs`: the fixture sets each row's last activity to now, so each state still shows `1m`.
-- `crates/adlc-next/tests/it/dashboard_live.rs`: footer expectations gain padding, expanded-row line counts gain the blank line, and tests of `a` and expanded lines follow.
+- `crates/adlc-next/tests/it/dashboard_live.rs`: footer padding, the blank line, the details indent and labels, rows found by number, and `a`.
 
 ---
 
@@ -41,7 +45,8 @@ The live dashboard has layout faults and shows a wrong In step time for quiet ru
 ### Links
 
 - [`crates/adlc-core/src/dashboard/render.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-core/src/dashboard/render.rs#L652-L666): changed. `clock_cell` counts from the step start to now for every open state.
-- [`crates/adlc-core/src/dashboard/render.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-core/src/dashboard/render.rs#L1086-L1190): changed. The row loop takes the In step time and colour, and adds the blank line after an expanded run.
+- [`crates/adlc-core/src/dashboard/render.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-core/src/dashboard/render.rs#L1086-L1233): changed. The row loop takes the In step time and colour, empties the Session cell of an expanded run, passes the Session column start to `expanded_lines`, and adds the blank line after an expanded run.
+- [`crates/adlc-core/src/dashboard/render.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-core/src/dashboard/render.rs#L266-L306): changed. The fixed indent and label width of `label_cell` follow the Session column and the label `Session id`.
 - [`crates/adlc-core/src/dashboard/render.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-core/src/dashboard/render.rs#L421-L562): changed. `expanded_lines` gains the Status section and loses the Tokens row.
 - [`crates/adlc-core/src/dashboard/render.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-core/src/dashboard/render.rs#L564-L575): removed. `tokens_text` has no other caller.
 - [`crates/adlc-core/src/dashboard/mod.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-core/src/dashboard/mod.rs#L540-L555): kept. `step_elapsed` already gives the active time of the open step.
@@ -51,12 +56,14 @@ The live dashboard has layout faults and shows a wrong In step time for quiet ru
 - [`crates/adlc-core/src/dashboard/view.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-core/src/dashboard/view.rs#L1846-L1869): changed. The `a expand` and `a collapse` label uses the same runs.
 - [`crates/adlc-core/src/dashboard/view.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-core/src/dashboard/view.rs#L1916-L1937): changed. `count_text` drops the older-hidden hint.
 - [`docs/contract.md`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/docs/contract.md?plain=1#L12574-L12590): changed. The count line and the key lines.
-- [`docs/contract.md`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/docs/contract.md?plain=1#L12597-L12626): changed. The Expanded rows table, its rules and the blank line.
+- [`docs/contract.md`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/docs/contract.md?plain=1#L12597-L12626): changed. The Expanded rows table, the details column, its labels, its rules and the blank line.
 - [`docs/contract.md`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/docs/contract.md?plain=1#L12671): changed. The `a` row of the Keys table.
 - [`docs/contract.md`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/docs/contract.md?plain=1#L12923-L12930): changed. The In step column rules.
 - [`crates/adlc-next/tests/it/dashboard_live.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-next/tests/it/dashboard_live.rs#L632-L676): changed. The footer test.
 - [`crates/adlc-next/tests/it/dashboard_live.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-next/tests/it/dashboard_live.rs#L294-L372): changed. The test that presses `a` on the sample rows.
 - [`crates/adlc-next/tests/it/dashboard_live.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-next/tests/it/dashboard_live.rs#L1563-L1610): changed. The expand keys test.
+- [`crates/adlc-next/tests/it/dashboard_live.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-next/tests/it/dashboard_live.rs#L1516-L1560): changed. The selection test finds an expanded row by its request text.
+- [`crates/adlc-next/tests/it/dashboard_live.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-next/tests/it/dashboard_live.rs#L2022-L2058): changed. The Chat test expects the old indent.
 - [`crates/adlc-next/tests/it/dashboard_live.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-next/tests/it/dashboard_live.rs#L1674-L1856): changed. The expanded sections test gains the Status line.
 - [`crates/adlc-next/tests/it/dashboard_render.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-next/tests/it/dashboard_render.rs#L27-L125): changed. The shared fixture.
 
@@ -64,6 +71,7 @@ The live dashboard has layout faults and shows a wrong In step time for quiet ru
 
 - `crates/adlc-core/src/dashboard/render.rs`: `clock_cell` uses `step_elapsed` for every state except Done, so the cell and its colour age stop at the last activity, or at the start of a wait. Check 5, Check 6.
 - `crates/adlc-core/src/dashboard/render.rs`: `expanded_lines` adds a Status section after Request. The row loop pushes a blank line after an expanded run that is not last in its group, and counts it in the row's lines, so scrolling still fits. The Tokens row and `tokens_text` go. Check 2, Check 4, Check 7.
+- `crates/adlc-core/src/dashboard/render.rs`: `label_cell` and the sections take their indent from the start of the Session column in place of 6 cells. The label `Request` becomes `Session`, and the id row becomes `Session id`. The row loop leaves the Session cell of an expanded run empty. Check 9, Check 10.
 - `crates/adlc-core/src/dashboard/view.rs`: the two key lines are built together. Each column takes the wider width of its two keys, and the names drop for both lines at once. `count_text` drops the older-hidden hint. Check 1, Check 3.
 - `crates/adlc-core/src/dashboard/view.rs`: the `a` key expands the Working and idle runs, and the runs of the cursor's section when it is Stalled and failed or Stopped. The key label uses the same runs. Check 8.
 - `docs/contract.md`: the count line, key lines, Expanded rows, the `a` key and In step rules match the code. No check: docs.
@@ -76,7 +84,9 @@ The live dashboard has layout faults and shows a wrong In step time for quiet ru
 - The Status line is the last section to give way when the screen is short.
 - Both key lines drop the key names together on a narrow screen.
 - `a` acts on the Working and idle section, plus the cursor's own section when it is Stalled and failed or Stopped. A Starting run counts as Working. With no such run, `a` shows a message that names `e` and Right.
-- The Session, Branch and Folder rows keep their order. The pin stays on the first one shown. The `tokens` value stays in the dashboard JSON.
+- The Session id, Branch and Folder rows keep their order. The pin stays on the first one shown. The `tokens` value stays in the dashboard JSON.
+- The details start at the first cell of the Session column. When the table hides that column, or fewer than 24 cells would remain for the content, they keep the indent of 6 cells.
+- The `stopped` text that stands in for the phase stays in the row line. The Session line below shows the request, and Title shows the full name.
 
 ### Test plan
 
@@ -86,7 +96,9 @@ Test: `crates/adlc-next/tests/it/dashboard_live.rs`
 - New `the_count_line_shows_counts_and_no_older_hidden_hint`: a snapshot with 96 hidden runs, with a filter and with selected runs. The count, `selected` and `Esc clears` stay, and `A hides older runs` stays while all runs show.
 - New `an_expanded_run_shows_its_status_below_the_request`: a table over working, idle, stalled, failed, stopped, waiting and done rows, with and without emoji.
 - New `a_expands_active_runs_and_only_the_cursor_section_of_failed_and_stopped`: a table over rows in every state, with the cursor in each section. It lists the open rows, then a second press that closes every row, the `a` label, and a case with no run to expand.
-- New `an_expanded_run_leaves_out_the_tokens_row_and_keeps_its_places`: a table over a run with and without a token total, with and without emoji. Session, Branch and Folder stay, and neither the label nor the total shows.
+- New `an_expanded_run_leaves_out_the_tokens_row_and_keeps_its_places`: a table over a run with and without a token total, with and without emoji. Session id, Branch and Folder stay, and neither the label nor the total shows.
+- New `an_expanded_run_starts_its_details_in_the_session_column`: a table over a wide, a medium and a narrow screen, with and without emoji and cursor moves. Each detail starts in the column of the Session header and no line reads `Request`. A table without that column keeps the old indent.
+- New `an_expanded_run_leaves_its_session_cell_empty`: a table over expanded and collapsed runs, with and without a session name, and a stopped run. Only the expanded run has an empty cell, and its number, repository and phase stay.
 
 Test: `crates/adlc-next/tests/it/dashboard_render.rs`
 - New `in_step_stops_at_the_last_activity_of_a_quiet_run`: a table of state, last activity, wait start and earlier waits against the expected cell. It covers each state of Done when 5.
@@ -120,3 +132,5 @@ Check 5: `cargo test --offline -p adlc-next --test it dashboard_render::in_step_
 Check 6: `cargo test --offline -p adlc-next --test it dashboard_render::in_step_colour_follows_the_active_time_of_a_quiet_run`
 Check 7: `cargo test --offline -p adlc-next --test it dashboard_live::an_expanded_run_leaves_out_the_tokens_row_and_keeps_its_places`
 Check 8: `cargo test --offline -p adlc-next --test it dashboard_live::a_expands_active_runs_and_only_the_cursor_section_of_failed_and_stopped`
+Check 9: `cargo test --offline -p adlc-next --test it dashboard_live::an_expanded_run_starts_its_details_in_the_session_column`
+Check 10: `cargo test --offline -p adlc-next --test it dashboard_live::an_expanded_run_leaves_its_session_cell_empty`

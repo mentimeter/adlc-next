@@ -73,5 +73,41 @@
     ],
     "recommended": "Your list, by section",
     "reason": "It follows your wording: running and idle runs, and failed or stopped runs from their own section."
+  },
+  {
+    "id": "D6",
+    "text": "Your change renames the label Request to Session in an expanded run (crates/adlc-core/src/dashboard/render.rs, expanded_lines). The location row that shows the session id is already labelled Session. Two rows would then share a label. What should the id row read?",
+    "options": [
+      {
+        "label": "Rename and call the id row Session id",
+        "effect": "The first detail line reads `Session` and shows the request. The row with the session id reads `Session id`. Labels get 3 cells wider, so every content shifts right by 3."
+      },
+      {
+        "label": "Rename and keep two Session rows",
+        "effect": "The request line and the id row both read `Session`. You tell them apart by their content only."
+      },
+      {
+        "label": "Keep the Request label",
+        "effect": "Details still read `Request` and `Session`. Only the column where the details start changes."
+      }
+    ],
+    "recommended": "Rename and call the id row Session id",
+    "reason": "It follows your rename and keeps every label unique."
+  },
+  {
+    "id": "D7",
+    "text": "Your change says the expanded row hides its own session value (crates/adlc-core/src/dashboard/render.rs, the row loop). Today the line of an expanded run still shows the session name or request in the Session column. What should that line show?",
+    "options": [
+      {
+        "label": "Blank the row's Session cell",
+        "effect": "While a run is expanded, its own line has an empty Session cell. The Session line below shows the request and Title shows the full name. Number, repository and phase stay. Left or `e` collapses the run and brings the name back."
+      },
+      {
+        "label": "Keep the cell shown",
+        "effect": "The row line keeps the session name, and the Session line below repeats the request. Only the layout of the details changes."
+      }
+    ],
+    "recommended": "Blank the row's Session cell",
+    "reason": "It follows your wording, and the details below hold the same text in the same column."
   }
 ]
