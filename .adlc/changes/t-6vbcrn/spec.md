@@ -27,7 +27,6 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 - Your list, by section: Right, `e` and Enter still open the runs that `a` leaves closed. `a` collapses all visible runs when all it would expand are open.
 - Rename and call the id row Session id.
 - Blank the row's Session cell.
-- Only the name is coloured: magenta for `Claude`, cyan for `OpenCode`. A run with no known harness shows the id alone.
 
 ## Out of scope
 
@@ -90,7 +89,7 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 - The Session id, Branch and Folder rows keep their order. The pin stays on the first one shown. The `tokens` value stays in the dashboard JSON.
 - The details start at the first cell of the Session column. When the table hides that column, or fewer than 24 cells would remain for the content, they keep the indent of 6 cells.
 - The harness name follows the full id: `Claude` for `claude-code`, `OpenCode` for `opencode`. The id wraps as before, and the name goes after its last piece, on its own line when it does not fit.
-- Colours are basic 16-colour codes. Yellow and red stay free, as they mean quiet in In step. The label stays `Session id`, as the owner chose.
+- Only the name is coloured: magenta for `Claude`, cyan for `OpenCode`, in basic 16-colour codes. The id stays plain. A run with no known harness shows the id alone. Yellow and red stay free, as they mean quiet in In step. The label stays `Session id`, as the owner chose.
 - The `stopped` text that stands in for the phase stays in the row line. The Session line below shows the request, and Title shows the full name.
 
 ### Test plan
