@@ -35,6 +35,10 @@ impl Engine {
         let session = req["session"]
             .as_str()
             .filter(|session| state::valid_session_id(session))?;
+        // Without a folder of kept builds beside this binary, no copy can pass the use checks.
+        // This file system check comes before the first git start of the request.
+        let folder = crate::kept_build::running_folder()?;
+        std::fs::symlink_metadata(&folder).ok()?;
         let repo = git::discover(self.cwd()).ok()?;
         let open = state::open_runs(&repo.common_dir);
         let dir = |run: &str| state::run_dir(&repo.common_dir, run);
@@ -77,7 +81,6 @@ impl Engine {
         {
             return None;
         }
-        let folder = crate::kept_build::running_folder()?;
         let own = crate::kept_build::running_sha256()?;
         let mut chosen: Option<Forward> = None;
         for run in concerned {
