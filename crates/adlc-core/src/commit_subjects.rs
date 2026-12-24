@@ -1,6 +1,7 @@
 //! The commit subject rules of a run (contract §6, "`pull-request`: the title and commit
 //! subjects"): the owner's `commit.subjectRule`, which the agent applies, and the repository's
-//! `commit.subjectPattern`, which the core checks before a commit leaves the machine.
+//! `commit.subjectPattern`, which the core checks before a commit leaves the machine. The
+//! commits that the core wrote itself do not count, one by one.
 use crate::{refusal::Refusal, settings::Settings, state::RunState};
 use std::path::Path;
 
@@ -94,7 +95,8 @@ fn settled(top: &Path, dir: &Path, st: &RunState) -> Vec<String> {
 }
 
 /// The commits from the run base to `HEAD` that are not settled and whose subject does not
-/// match `pattern`, as short id and subject. Merge commits are left out.
+/// match `pattern`, as short id and subject. Merge commits are left out, and so is each commit
+/// that the core wrote itself ([`core_wrote`]). A commit under such a commit still counts.
 pub(crate) fn violations(
     top: &Path,
     dir: &Path,
@@ -108,7 +110,7 @@ pub(crate) fn violations(
     let mut args = vec![
         "log",
         "--no-merges",
-        "--format=%h%x00%s",
+        "--format=%H%x00%h%x00%s",
         "HEAD",
         "--not",
         "--remotes=origin",
@@ -118,10 +120,75 @@ pub(crate) fn violations(
     git(top, &args)
         .unwrap_or_default()
         .lines()
-        .filter_map(|line| line.split_once('\0'))
-        .filter(|(_, subject)| !pattern.is_match(subject))
-        .map(|(id, subject)| (id.to_owned(), subject.to_owned()))
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\0');
+            Some((parts.next()?, parts.next()?, parts.next()?))
+        })
+        .filter(|(_, _, subject)| !pattern.is_match(subject))
+        .filter(|(full, _, subject)| !core_wrote(top, st.folder(), full, subject))
+        .map(|(_, id, subject)| (id.to_owned(), subject.to_owned()))
         .collect()
+}
+
+/// Whether the core wrote `commit` itself: it has the exact subject and the exact shape of a
+/// commit that the core makes. A commit with such a subject and any other change is the
+/// agent's, and so is any other commit.
+///
+/// - The record commit and the restore commit of the run record (contract §7.2), by
+///   [`adlc_packs::changes::is_record_commit`].
+/// - The commit of the run fields: one parent, and it changes only the run's `ticket.json`.
+fn core_wrote(top: &Path, folder: &str, commit: &str, subject: &str) -> bool {
+    if subject == crate::run_record::COMMIT_MESSAGE || subject == crate::run_record::RESTORE_MESSAGE
+    {
+        return adlc_packs::changes::is_record_commit(top, folder, commit);
+    }
+    subject == crate::planning::RUN_FIELDS_SUBJECT && is_run_fields_commit(top, folder, commit)
+}
+
+/// Whether `commit` has one parent and changes only the run's `ticket.json`, as a regular file.
+fn is_run_fields_commit(top: &Path, folder: &str, commit: &str) -> bool {
+    let Some(parents) = git(
+        top,
+        &[
+            "rev-list",
+            "--parents",
+            "--max-count=1",
+            "--end-of-options",
+            commit,
+        ],
+    ) else {
+        return false;
+    };
+    let [id, parent] = parents.trim().split(' ').collect::<Vec<_>>()[..] else {
+        return false;
+    };
+    let Some(raw) = git(
+        top,
+        &[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--end-of-options",
+            parent,
+            id,
+        ],
+    ) else {
+        return false;
+    };
+    let fields: Vec<&str> = raw.split('\0').filter(|field| !field.is_empty()).collect();
+    let ticket = format!(".adlc/changes/{folder}/ticket.json");
+    let [header, path] = fields[..] else {
+        return false;
+    };
+    let header: Vec<&str> = header.trim_start_matches(':').split(' ').collect();
+    path == ticket
+        && header.len() == 5
+        && header[0] == "100644"
+        && header[1] == "100644"
+        && header[4] == "M"
 }
 
 /// Refuses a `done` while a commit of the run that has not left the machine breaks the
@@ -165,7 +232,20 @@ mod tests {
         crate::testutil::git(dir, args).unwrap().trim().to_owned()
     }
 
-    fn commit(dir: &Path, subject: &str) -> String {
+    /// Writes `files` (a `None` text deletes the file), then commits all changes. A commit
+    /// without files is empty. `{folder}` in a path is the run's folder.
+    fn commit(dir: &Path, subject: &str, files: &[(&str, Option<&str>)]) -> String {
+        for (path, text) in files {
+            let target = dir.join(path.replace("{folder}", "T-1"));
+            match text {
+                Some(text) => {
+                    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                    std::fs::write(target, text).unwrap();
+                }
+                None => std::fs::remove_file(target).unwrap(),
+            }
+        }
+        git(dir, &["add", "--all"]);
         git(
             dir,
             &[
@@ -186,7 +266,7 @@ mod tests {
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(repo.join(".adlc/config.json"), config).unwrap();
         git(&repo, &["add", "--", ".adlc/config.json"]);
-        commit(&repo, "base");
+        commit(&repo, "base", &[]);
         let dir = repo.join(".git/run");
         std::fs::create_dir_all(&dir).unwrap();
         adlc_packs::changes::record_base(&repo, &dir).unwrap();
@@ -203,53 +283,164 @@ mod tests {
     #[test]
     fn done_refuses_only_unpushed_run_commits_that_break_the_pattern() {
         let pattern = r#"{"commit":{"subjectPattern":"^(feat|fix)(\\(.+\\))?: "}}"#;
-        // A row: the subjects after the base, whether the last commit was pushed, and the
-        // subjects that the refusal names.
-        type Row<'a> = (&'a str, &'a str, &'a [&'a str], bool, &'a [&'a str]);
-        let rows: &[Row] = &[
-            (
-                "all match",
-                pattern,
-                &["feat: one", "fix(core): two"],
-                false,
-                &[],
-            ),
-            (
-                "one breaks",
-                pattern,
-                &["feat: one", "Update things"],
-                false,
-                &["Update things"],
-            ),
-            (
-                "pushed commits are settled",
-                pattern,
-                &["Update things"],
-                true,
-                &[],
-            ),
-            ("no pattern", "{}", &["Update things"], false, &[]),
+        let record = crate::run_record::COMMIT_MESSAGE;
+        let restore = crate::run_record::RESTORE_MESSAGE;
+        let fields = crate::planning::RUN_FIELDS_SUBJECT;
+        let run_record = ".adlc/changes/{folder}/run-record.json";
+        let (premortem, ticket, spec) = (
+            ".adlc/changes/{folder}/premortem.json",
+            ".adlc/changes/{folder}/ticket.json",
+            ".adlc/changes/{folder}/spec.md",
+        );
+        type Files<'a> = &'a [(&'a str, Option<&'a str>)];
+        // A row: the repository config, the commits after the base as subject and files,
+        // whether the last commit was pushed, and the subjects that the refusal names. Every
+        // other subject must stay out of the refusal.
+        struct Row<'a> {
+            name: &'a str,
+            config: &'a str,
+            commits: &'a [(&'a str, Files<'a>)],
+            pushed: bool,
+            refused: &'a [&'a str],
+        }
+        let rows = [
+            Row {
+                name: "all match",
+                config: pattern,
+                commits: &[("feat: one", &[]), ("fix(core): two", &[])],
+                pushed: false,
+                refused: &[],
+            },
+            Row {
+                name: "one breaks",
+                config: pattern,
+                commits: &[("feat: one", &[]), ("Update things", &[])],
+                pushed: false,
+                refused: &["Update things"],
+            },
+            Row {
+                name: "pushed commits are settled",
+                config: pattern,
+                commits: &[("Update things", &[])],
+                pushed: true,
+                refused: &[],
+            },
+            Row {
+                name: "no pattern",
+                config: "{}",
+                commits: &[("Update things", &[])],
+                pushed: false,
+                refused: &[],
+            },
+            Row {
+                name: "ADLC's record commit",
+                config: pattern,
+                commits: &[(record, &[(run_record, Some("{}"))])],
+                pushed: false,
+                refused: &[],
+            },
+            Row {
+                name: "ADLC's record commit folds a run file",
+                config: pattern,
+                commits: &[
+                    ("feat: risk", &[(premortem, Some("{}"))]),
+                    (record, &[(run_record, Some("{}")), (premortem, None)]),
+                ],
+                pushed: false,
+                refused: &[],
+            },
+            Row {
+                name: "ADLC's restore commit",
+                config: pattern,
+                commits: &[
+                    ("feat: record", &[(run_record, Some("{}"))]),
+                    (restore, &[(run_record, Some("{\"a\":1}"))]),
+                ],
+                pushed: false,
+                refused: &[],
+            },
+            Row {
+                name: "ADLC's run fields commit",
+                config: pattern,
+                commits: &[
+                    ("feat: plan", &[(ticket, Some("{}"))]),
+                    (fields, &[(ticket, Some("{\"a\":1}"))]),
+                ],
+                pushed: false,
+                refused: &[],
+            },
+            Row {
+                name: "ADLC's subject on a code change",
+                config: pattern,
+                commits: &[(
+                    record,
+                    &[
+                        (run_record, Some("{}")),
+                        ("src/lib.rs", Some("fn main() {}")),
+                    ],
+                )],
+                pushed: false,
+                refused: &[record],
+            },
+            Row {
+                name: "ADLC's subject on an empty commit",
+                config: pattern,
+                commits: &[(record, &[])],
+                pushed: false,
+                refused: &[record],
+            },
+            Row {
+                name: "ADLC's subject in another run folder",
+                config: pattern,
+                commits: &[(
+                    record,
+                    &[(".adlc/changes/other/run-record.json", Some("{}"))],
+                )],
+                pushed: false,
+                refused: &[record],
+            },
+            Row {
+                name: "the run fields subject on another file",
+                config: pattern,
+                commits: &[
+                    ("feat: plan", &[(spec, Some("# Spec"))]),
+                    (fields, &[(spec, Some("# Spec two"))]),
+                ],
+                pushed: false,
+                refused: &[fields],
+            },
+            Row {
+                name: "an agent commit under ADLC's commit still counts",
+                config: pattern,
+                commits: &[
+                    ("Update things", &[("src/lib.rs", Some("fn main() {}"))]),
+                    (record, &[(run_record, Some("{}"))]),
+                ],
+                pushed: false,
+                refused: &["Update things"],
+            },
         ];
-        for (name, config, subjects, pushed, refused) in rows {
-            let (repo, dir, mut st) = run(config);
-            for subject in *subjects {
-                commit(&repo, subject);
+        for row in rows {
+            let name = row.name;
+            let (repo, dir, mut st) = run(row.config);
+            for (subject, files) in row.commits {
+                commit(&repo, subject, files);
             }
-            if *pushed {
+            if row.pushed {
                 st.branch_pushed = Some(git(&repo, &["rev-parse", "HEAD"]));
             }
             match check(&repo, &dir, &st) {
-                Ok(()) => assert!(refused.is_empty(), "{name}: expected a refusal"),
+                Ok(()) => assert!(row.refused.is_empty(), "{name}: expected a refusal"),
                 Err(refusal) => {
                     assert_eq!(refusal.code, REFUSAL, "{name}");
-                    for subject in *refused {
-                        assert!(
-                            refusal.message.contains(subject),
-                            "{name}: {}",
+                    for (subject, _) in row.commits {
+                        assert_eq!(
+                            refusal.message.contains(&format!("\"{subject}\"")),
+                            row.refused.contains(subject),
+                            "{name}: {subject}: {}",
                             refusal.message
                         );
                     }
-                    assert!(!refusal.message.contains("feat: one"), "{name}");
                 }
             }
         }
@@ -259,9 +450,9 @@ mod tests {
     fn merge_commits_need_no_matching_subject() {
         let (repo, dir, st) = run(r#"{"commit":{"subjectPattern":"^feat: "}}"#);
         git(&repo, &["switch", "--quiet", "-c", "side"]);
-        commit(&repo, "feat: side");
+        commit(&repo, "feat: side", &[]);
         git(&repo, &["switch", "--quiet", "-"]);
-        commit(&repo, "feat: main");
+        commit(&repo, "feat: main", &[]);
         git(
             &repo,
             &[

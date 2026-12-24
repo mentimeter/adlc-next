@@ -109,6 +109,7 @@ mod start_context;
 mod start_request_relation;
 mod step_table_upgrade;
 mod step_table_vectors;
+mod step_walk;
 mod stop;
 mod team_rules;
 mod test_command;

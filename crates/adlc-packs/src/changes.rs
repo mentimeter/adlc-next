@@ -217,15 +217,17 @@ pub(crate) fn load_built_in(top: &Path, run_dir: &Path) -> Result<Value, PackErr
 /// makes one at each passing `done`, and none at a refused one.
 const RECORD_COMMITS_READ: usize = 32;
 
-/// Applies the core's record commits at the top of `HEAD` to the snapshot `built`, and gives
-/// the paths that it applied (contract §7.2, "Folded run files").
+/// Applies the core's record commits between the run base and `HEAD` to the snapshot `built`,
+/// and gives the paths that it applied (contract §7.2, "Folded run files").
 ///
 /// After a step passes, the core commits the run record of `folder` and deletes the run files
-/// that it folds. Those paths are the core's own, not a change of the step. Each commit from
-/// `HEAD` back to the first commit of another shape counts: one parent, the run record added
-/// or changed as a regular file, and each other path a deleted run file that a record folds.
-/// A path takes its state at `HEAD` only when `built` holds its state before one of those
-/// commits. Any other path stays as `built` holds it, so a later check still counts it.
+/// that it folds. Those paths are the core's own, not a change of the step. A record commit has
+/// one parent, the run record added or changed as a regular file, and each other path a
+/// deleted run file that a record folds. The commits count also under later commits of another
+/// shape, such as an agent's test commit. A path takes its state at `HEAD` only when `built`
+/// holds its state before one of those commits, and no later commit changed the path after the
+/// newest record commit that changed it. Any other path stays as `built` holds it, so a later
+/// check still counts it.
 pub(crate) fn reconcile_record_commits(
     top: &Path,
     folder: &str,
@@ -233,10 +235,10 @@ pub(crate) fn reconcile_record_commits(
     built: &mut Value,
 ) -> Result<BTreeSet<String>, PackError> {
     let mut applied = BTreeSet::new();
-    let commits = record_commits(top, folder)?;
+    let commits = record_commits(top, folder, base)?;
     let paths: BTreeSet<&str> = commits
         .iter()
-        .flat_map(|(_, paths)| paths.iter().map(String::as_str))
+        .flat_map(|commit| commit.paths.iter().map(String::as_str))
         .collect();
     if paths.is_empty() {
         return Ok(applied);
@@ -254,13 +256,26 @@ pub(crate) fn reconcile_record_commits(
     };
     let head = BaseFiles::read(top, "HEAD", &names)?;
     let mut before = Vec::new();
-    for (parent, _) in &commits {
-        before.push(BaseFiles::read(top, parent, &names)?);
+    let mut after = Vec::new();
+    for commit in &commits {
+        before.push(BaseFiles::read(top, &commit.parent, &names)?);
+        after.push(BaseFiles::read(top, &commit.id, &names)?);
     }
     let Some(files) = built["files"].as_array_mut() else {
         return Ok(applied);
     };
     for path in paths {
+        // A later commit that changed the path, such as a run file that the agent adds again
+        // after the record commit folded it, is the agent's change and counts.
+        let Some(newest) = commits
+            .iter()
+            .position(|commit| commit.paths.iter().any(|p| p == path))
+        else {
+            continue;
+        };
+        if entry(&after[newest], path)? != entry(&head, path)? {
+            continue;
+        }
         let held = files
             .iter()
             .find(|file| file["path"] == path)
@@ -281,51 +296,101 @@ pub(crate) fn reconcile_record_commits(
     Ok(applied)
 }
 
-/// The parent and the paths of each record commit of `folder` at the top of `HEAD`, newest
-/// first, up to [`RECORD_COMMITS_READ`] commits.
-fn record_commits(top: &Path, folder: &str) -> Result<Vec<(String, Vec<String>)>, PackError> {
-    let prefix = format!(".adlc/changes/{folder}/");
-    let mut commit = String::from("HEAD");
+/// A record commit of the run folder: its id, its one parent and the paths that it changes.
+struct RecordCommit {
+    id: String,
+    parent: String,
+    paths: Vec<String>,
+}
+
+/// The most commits that [`record_commits`] looks at from `HEAD` back to the run base. A
+/// longer run counts the older record commits as changes. That refuses, it never hides.
+const COMMITS_SCANNED: usize = 256;
+
+/// The record commits of `folder` on the first-parent line from `HEAD` back to `base`, newest
+/// first, up to [`RECORD_COMMITS_READ`] commits. A commit of another shape is skipped, not a
+/// stop. A git failure, such as a `base` that git does not know, gives none.
+fn record_commits(top: &Path, folder: &str, base: &str) -> Result<Vec<RecordCommit>, PackError> {
+    let max = format!("--max-count={COMMITS_SCANNED}");
+    let not_base = format!("^{base}");
+    let Ok(list) = success(git(
+        top,
+        &[
+            "rev-list",
+            "--first-parent",
+            "--parents",
+            &max,
+            "--end-of-options",
+            "HEAD",
+            &not_base,
+        ],
+    )?) else {
+        return Ok(Vec::new());
+    };
     let mut found = Vec::new();
-    while found.len() < RECORD_COMMITS_READ {
-        let out = git(
-            top,
-            &[
-                "rev-list",
-                "--parents",
-                "--max-count=1",
-                "--end-of-options",
-                &commit,
-            ],
-        )?;
-        let Ok(line) = success(out) else {
+    for line in String::from_utf8_lossy(&list).lines() {
+        if found.len() >= RECORD_COMMITS_READ {
             break;
-        };
-        let line = String::from_utf8_lossy(&line).trim().to_owned();
-        let [id, parent] = line.split(' ').collect::<Vec<_>>()[..] else {
-            break;
-        };
-        let raw = success(git(
-            top,
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--end-of-options",
-                parent,
-                id,
-            ],
-        )?)?;
-        let Some(paths) = record_paths(&raw, &prefix) else {
-            break;
-        };
-        found.push((parent.to_owned(), paths));
-        commit = parent.to_owned();
+        }
+        if let Some(commit) = record_commit(top, folder, line)? {
+            found.push(commit);
+        }
     }
     Ok(found)
+}
+
+/// The record commit that a `rev-list --parents` line names, or `None` when the commit has
+/// not exactly one parent or not the shape of a record commit of `folder`.
+fn record_commit(top: &Path, folder: &str, line: &str) -> Result<Option<RecordCommit>, PackError> {
+    let prefix = format!(".adlc/changes/{folder}/");
+    let [id, parent] = line.trim().split(' ').collect::<Vec<_>>()[..] else {
+        return Ok(None);
+    };
+    let raw = success(git(
+        top,
+        &[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--end-of-options",
+            parent,
+            id,
+        ],
+    )?)?;
+    Ok(record_paths(&raw, &prefix).map(|paths| RecordCommit {
+        id: id.to_owned(),
+        parent: parent.to_owned(),
+        paths,
+    }))
+}
+
+/// Whether `commit` has the shape of a record commit of `folder` (contract §7.2, "How the core
+/// commits the record"): one parent, the run record added or changed as a regular file, and
+/// besides it only deleted run files that a record folds. A git failure gives `false`, so the
+/// caller still checks the commit.
+pub fn is_record_commit(top: &Path, folder: &str, commit: &str) -> bool {
+    let Ok(out) = git(
+        top,
+        &[
+            "rev-list",
+            "--parents",
+            "--max-count=1",
+            "--end-of-options",
+            commit,
+        ],
+    ) else {
+        return false;
+    };
+    let Ok(line) = success(out) else {
+        return false;
+    };
+    matches!(
+        record_commit(top, folder, &String::from_utf8_lossy(&line)),
+        Ok(Some(_))
+    )
 }
 
 /// The paths of a raw `diff-tree -z` output when it has the shape of a record commit under
