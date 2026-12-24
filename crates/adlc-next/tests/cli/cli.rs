@@ -191,11 +191,20 @@ fn the_new_build_names_what_it_does_with_each_open_run() {
         assert!(out.status.success(), "{out:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
+    let recorded = adlc_core::kept_build::sha256_reader(std::fs::File::open(BIN).unwrap()).unwrap();
+    // The run records the build that started it: the hash is the one of the binary under test.
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("binary.json")).unwrap()).unwrap();
+    assert_eq!(record["sha256"], recorded.as_str(), "{record}");
+    let build = record["build"].clone();
     assert_eq!(
         open_runs("stubs"),
-        json!([{"run": id, "result": "same", "step": null}])
+        json!([{"run": id, "result": "same", "step": null, "sha256": recorded, "build": build}])
     );
-    assert_eq!(open_runs("builtin")[0]["result"], "refuse");
+    // A refused run names the build that started it: update tells whether that build is kept.
+    let refused = open_runs("builtin");
+    assert_eq!(refused[0]["result"], "refuse");
+    assert_eq!(refused[0]["sha256"], recorded.as_str());
     // A newer build changed what a passed step binds: the run goes back to it.
     let path = dir.join("state.json");
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -209,14 +218,249 @@ fn the_new_build_names_what_it_does_with_each_open_run() {
     let answer = open_runs("stubs");
     assert_eq!(
         answer,
-        json!([{"run": id, "result": "back", "step": "stub-one"}])
+        json!([{"run": id, "result": "back", "step": "stub-one", "sha256": recorded, "build": build}])
     );
     assert_eq!(std::fs::read(&table).unwrap(), before);
-    let lines = adlc_core::update_preview::warning_lines(&answer);
+    let none = adlc_core::update_preview::OldBuilds {
+        running: &|| None,
+        kept: &|_| false,
+    };
+    let lines = adlc_core::update_preview::warning_lines(&answer, &none);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
         lines[0].contains(id) && lines[0].contains("`stub-one`"),
         "{lines:?}"
+    );
+}
+
+/// An update during a run (contract §13, "The kept build"). The old build starts a run. Update
+/// keeps the old build, warns about the run, and puts a new build on the installed path. The new
+/// build cannot read the run, so each request of it goes to the kept copy, through each way that a
+/// request reaches ADLC. A copy that does not have the run's recorded hash runs nothing.
+#[cfg(unix)]
+#[test]
+fn a_run_goes_on_with_the_kept_build_after_an_update() {
+    use adlc_core::kept_build;
+    use std::os::unix::fs::PermissionsExt;
+    let repo = scratch_repo("cli-kept-forward");
+    let tools = support::tool_dir("cli-kept-forward");
+    let installed = tools.path.join("adlc-next");
+    std::fs::copy(BIN, &installed).unwrap();
+    // The new build is the old one with one more byte, so its hash differs. The folder of the
+    // binary is the folder of kept builds, so it belongs to this test.
+    let new_build = tools.path.join("adlc-next.new");
+    let mut bytes = std::fs::read(BIN).unwrap();
+    bytes.push(0);
+    std::fs::write(&new_build, bytes).unwrap();
+    std::fs::set_permissions(&new_build, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let command = |program: &Path| {
+        let mut command = adlc_conformance::core::isolated_command(program);
+        command.env("ADLC_NEXT_SETTINGS", support::held_settings());
+        command.current_dir(&repo);
+        command
+    };
+    let out = command(&installed)
+        .args(["start", "Export rows"])
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .output()
+        .unwrap();
+    let started: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(started["step"], "stub-one", "{started}");
+    let id = started["run"].as_str().unwrap().to_owned();
+    let folder_name = started["folder"].as_str().unwrap().to_owned();
+    let dir = repo.join(".git/adlc-next/runs").join(&id);
+    let old_hash = kept_build::sha256_reader(std::fs::File::open(&installed).unwrap()).unwrap();
+    let kept_folder = kept_build::folder_beside(&installed);
+    let copy = kept_folder.join(&old_hash);
+
+    // Before the update, the old build asks the new build what it does with the run.
+    let lines = adlc_core::update_preview::warning_for(
+        &new_build,
+        Some(&repo),
+        &|| Some(old_hash.clone()),
+        Some(&kept_folder),
+    );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains(&id) && lines[0].contains("will use the old build"),
+        "{lines:?}"
+    );
+    // A run that another build started, and that no copy keeps, is refused.
+    let lines = adlc_core::update_preview::warning_for(
+        &new_build,
+        Some(&repo),
+        &|| Some("0".repeat(64)),
+        Some(&kept_folder),
+    );
+    assert!(
+        lines[0].contains("cannot go on with the new build"),
+        "{lines:?}"
+    );
+
+    // The update keeps the old build, then puts the new build on the installed path.
+    let notes = kept_build::keep_replaced(&installed, Some(&repo), adlc_core::worktree::now_secs());
+    assert!(notes.is_empty(), "{notes:?}");
+    std::fs::rename(&new_build, &installed).unwrap();
+    assert!(
+        copy.is_file(),
+        "the old build is kept at {}",
+        copy.display()
+    );
+    // With the run's own hash, the copy is usable; the run's record is unchanged.
+    assert!(kept_build::usable(&kept_folder, &dir).is_ok());
+
+    // Each way that a request reaches ADLC: the new build sends it to the kept copy.
+    let note = repo.join(format!(".adlc/changes/{folder_name}/stub-one.md"));
+    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+    std::fs::write(&note, "Synthetic note\n").unwrap();
+    let hook_input = json!({
+        "session_id": "cli", "hook_event_name": "PreToolUse", "tool_name": "Write",
+        "tool_input": {"file_path": note.to_str().unwrap(), "content": "Synthetic note\n"},
+        "cwd": repo.to_str().unwrap(),
+    })
+    .to_string();
+    for entry in ["cli", "serve", "hook"] {
+        match entry {
+            "cli" => {
+                let out = command(&installed).arg("next").output().unwrap();
+                let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(out.status.code(), Some(0), "{entry}: {reply}");
+                assert_eq!(reply["run"], id.as_str(), "{entry}: {reply}");
+                assert_eq!(reply["step"], "stub-one", "{entry}: {reply}");
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    stderr.contains(&copy.display().to_string()),
+                    "{entry}: {stderr}"
+                );
+            }
+            "serve" => {
+                let settings = support::held_settings().to_str().unwrap().to_owned();
+                let mut serve = adlc_conformance::core::Serve::start_with_env(
+                    &installed,
+                    &repo,
+                    &[("ADLC_NEXT_SETTINGS", settings.as_str())],
+                )
+                .unwrap();
+                let reply = serve
+                    .ask(
+                        &json!({"id": "1", "session": "cli", "op": "next"}).to_string(),
+                        std::time::Duration::from_secs(60),
+                    )
+                    .unwrap();
+                assert_eq!(reply["ok"], true, "{entry}: {reply}");
+                assert_eq!(reply["id"], "1", "{entry}: {reply}");
+                assert_eq!(reply["step"], "stub-one", "{entry}: {reply}");
+                assert_eq!(
+                    reply["keptBuild"]["path"],
+                    copy.display().to_string().as_str(),
+                    "{entry}: {reply}"
+                );
+            }
+            _ => {
+                let mut child = command(&installed)
+                    .args(["hook", "pre-tool-use"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                std::io::Write::write_all(&mut child.stdin.take().unwrap(), hook_input.as_bytes())
+                    .unwrap();
+                let out = child.wait_with_output().unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                // The write is the open step's own file: the copy's guard lets it pass. This build
+                // would deny it, because the run's step table is not its own.
+                assert_eq!(out.status.code(), Some(0), "{entry}: {stdout}");
+                assert!(!stdout.contains("deny"), "{entry}: {stdout}");
+            }
+        }
+    }
+    // The run goes on: `done` takes the step and opens the next one, with the copy's rules.
+    let out = command(&installed).arg("done").output().unwrap();
+    let done: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["step"], "stub-two", "{done}");
+    // The new build wrote nothing of its own into the run: its record and table are the old build's.
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("binary.json")).unwrap()).unwrap();
+    assert_eq!(record["sha256"], old_hash.as_str(), "{record}");
+    let table: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("step-table.json")).unwrap()).unwrap();
+    assert_eq!(table["name"], "stubs", "{table}");
+
+    // A copy whose bytes are not the run's recorded build runs nothing.
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut changed = std::fs::read(&copy).unwrap();
+    changed.push(0);
+    std::fs::write(&copy, changed).unwrap();
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let out = command(&installed).arg("next").output().unwrap();
+    let refused: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(refused["refusal"]["code"], "table-mismatch", "{refused}");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("does not match the run's record"), "{next}");
+
+    // The MCP server passes a call on the same way. Here the copy has its own bytes again, and the
+    // run has no step table at all: this build refuses `table-unknown`, and so does the copy,
+    // which is the answer that shows who answered. Claude Code's session-start hook comes first.
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&copy, std::fs::read(BIN).unwrap()).unwrap();
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o500)).unwrap();
+    std::fs::remove_file(dir.join("step-table.json")).unwrap();
+    let claude = |mut command: std::process::Command| {
+        command
+            .env("CLAUDE_PROJECT_DIR", &repo)
+            .env("ADLC_NEXT_HARNESS", "claude-code")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command
+    };
+    let send = |mut command: std::process::Command, input: String| {
+        let mut child = command.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, input.as_bytes());
+        });
+        let output = child.wait_with_output().unwrap();
+        writer.join().unwrap();
+        output
+    };
+    let mut start = claude(command(&installed));
+    start.args(["hook", "session-start"]);
+    let started = send(
+        start,
+        json!({"session_id": "cli", "hook_event_name": "SessionStart", "source": "startup",
+            "cwd": repo.to_str().unwrap()})
+        .to_string(),
+    );
+    assert_eq!(started.status.code(), Some(0), "{started:?}");
+    let messages = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"synthetic-client","version":"0"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"adlc_next","arguments":{"session":"cli","action":"status"}}}),
+    ];
+    let mut server = claude(command(&installed));
+    server.arg("mcp");
+    let served = send(server, messages.iter().map(|m| format!("{m}\n")).collect());
+    let stdout = String::from_utf8_lossy(&served.stdout);
+    let call = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|reply| reply["id"] == 2)
+        .unwrap_or_else(|| {
+            panic!(
+                "no reply: {stdout} {}",
+                String::from_utf8_lossy(&served.stderr)
+            )
+        });
+    let text = call["result"]["content"][0]["text"].as_str().unwrap();
+    let reply: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(reply["refusal"]["code"], "table-unknown", "{reply}");
+    assert_eq!(
+        reply["keptBuild"]["path"],
+        copy.display().to_string().as_str(),
+        "{reply}"
     );
 }
 

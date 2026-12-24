@@ -61,6 +61,7 @@ mod ignore_baseline;
 pub mod init;
 pub mod issue_done_when;
 pub mod kept_build;
+pub mod kept_forward;
 pub mod launch_env;
 mod leader_answer;
 pub mod learn;

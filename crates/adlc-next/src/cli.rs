@@ -116,6 +116,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         println!("{}", adlc_core::update_preview::open_runs(&cwd, &table));
         return Ok(0);
     }
+    // A build that passes a request of the MCP server to a kept copy of an older build runs this
+    // verb on the copy (contract §13, "The kept build"). It is not a command for a person.
+    if verb == "__forward" {
+        return Ok(forward_stdio(&rest));
+    }
     if rest.as_slice() == ["--help"] {
         if verb == "confirm" {
             println!("confirm is an adlc_next tool action, not a command-line verb.\n");
@@ -1501,6 +1506,18 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         .with_eval(eval)
         .with_grant(grant)
         .with_cloud_session(cloud_session());
+    // A run that this build cannot read goes on with the kept copy of the build that started it
+    // (contract §13, "The kept build"). The check reads only. The process becomes the copy, so the
+    // exit code and the terminal are the copy's own.
+    if let Some(forward) = engine.kept_build_for(&request) {
+        eprintln!("{}", forward.notice());
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let error = forward.exec(&args);
+        eprintln!(
+            "adlc-next: cannot start the kept build {}: {error}. This build answers instead.",
+            forward.path.display()
+        );
+    }
     let mut reply: Value = engine.handle(&request);
     if claude.is_none()
         && matches!(verb.as_str(), "start" | "next")
@@ -2264,10 +2281,24 @@ fn hook_stdio(
     };
     // The leader chat that started this Claude Code session, if any.
     let leader = std::env::var(adlc_core::claude_code::LEADER_ENV).ok();
+    // The output of a kept copy that answered this hook, instead of this build.
+    let forwarded: std::cell::RefCell<Option<adlc_core::kept_forward::HookOutput>> =
+        std::cell::RefCell::new(None);
     let mut handle = |request: &Value| match &engine {
         Ok(engine) => {
             let mut request = request.clone();
             adlc_core::claude_code::leader_link(&mut request, leader.as_deref());
+            if forwarded.borrow().is_some() {
+                return json!({"ok": false});
+            }
+            // A run that this build cannot read goes on with the kept copy of the build that
+            // started it (contract §13, "The kept build"). The copy runs the whole hook.
+            if let Some(forward) = engine.kept_build_for(&request)
+                && let Ok(output) = forward.hook(event, &input)
+            {
+                *forwarded.borrow_mut() = Some(output);
+                return json!({"ok": false});
+            }
             engine.handle(&request)
         }
         Err(error) => error.to_json(),
@@ -2323,6 +2354,11 @@ fn hook_stdio(
         &mut mcp,
         project.as_deref(),
     );
+    if let Some(copy) = forwarded.take() {
+        let _ = io::stdout().write_all(&copy.stdout);
+        let _ = io::stderr().write_all(&copy.stderr);
+        return copy.code;
+    }
     if let Some(text) = output.stdout {
         println!("{text}");
     }
@@ -2461,55 +2497,7 @@ fn mcp_stdio() -> i32 {
         eprintln!("adlc-next: {} {}", refusal.message, refusal.next);
         return 2;
     }
-    let call = move |request: &Value| -> Value {
-        let session = request["session"].as_str().unwrap_or_default();
-        let common_dir = adlc_core::git::discover(&cwd)
-            .ok()
-            .map(|repo| repo.common_dir);
-        // Each call needs the session-start record of its session, then the launch check.
-        let checked = adlc_core::launch_env::require_record(common_dir.as_deref(), session)
-            .and_then(|recorded| {
-                adlc_core::launch_env::check(
-                    common_dir.as_deref(),
-                    &recorded,
-                    std::env::var_os(adlc_core::grant::VARIABLE).as_deref(),
-                    adlc_core::eval::process_env().as_deref(),
-                )
-                .and_then(|()| {
-                    adlc_core::launch_env::check_routes(
-                        common_dir.as_deref(),
-                        &recorded,
-                        &adlc_core::routes::from_env(),
-                    )
-                })
-            });
-        let engine = checked
-            .and_then(|()| adlc_core::eval::EvalMode::from_env(&cwd))
-            .and_then(|eval| {
-                let grant = adlc_core::grant::LaunchGrant::from_env()?;
-                engine_at(cwd.clone())
-                    .map(|engine| {
-                        engine
-                            .with_eval(eval)
-                            .with_grant(grant)
-                            .with_cloud_session(cloud_session())
-                            .with_claude_mcp()
-                    })
-                    .map_err(|Usage(message)| {
-                        adlc_core::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
-                    })
-            });
-        match engine {
-            Ok(engine) => {
-                // The server does not see the hook's model. The session's transcript names it,
-                // and the chat size at start.
-                let mut request = request.clone();
-                adlc_core::claude_code::add_transcript_facts(&mut request, common_dir.as_deref());
-                engine.handle(&request)
-            }
-            Err(refusal) => refusal.to_json(),
-        }
-    };
+    let call = move |request: &Value| -> Value { mcp_call(&cwd, request) };
     let stdin = io::stdin();
     let stdout = io::stdout();
     // Each tool call runs in its own thread, so the server shares the call.
@@ -2526,6 +2514,108 @@ fn mcp_stdio() -> i32 {
             1
         }
     }
+}
+
+/// One tool call of the MCP server: the launch checks, then the engine. A run that this build
+/// cannot read goes on with the kept copy of the build that started it (contract §13, "The kept
+/// build"): the copy answers through `adlc-next __forward mcp`, and the reply says so.
+fn mcp_call(cwd: &std::path::Path, request: &Value) -> Value {
+    let session = request["session"].as_str().unwrap_or_default();
+    let common_dir = adlc_core::git::discover(cwd)
+        .ok()
+        .map(|repo| repo.common_dir);
+    // Each call needs the session-start record of its session, then the launch check.
+    let checked = adlc_core::launch_env::require_record(common_dir.as_deref(), session).and_then(
+        |recorded| {
+            adlc_core::launch_env::check(
+                common_dir.as_deref(),
+                &recorded,
+                std::env::var_os(adlc_core::grant::VARIABLE).as_deref(),
+                adlc_core::eval::process_env().as_deref(),
+            )
+            .and_then(|()| {
+                adlc_core::launch_env::check_routes(
+                    common_dir.as_deref(),
+                    &recorded,
+                    &adlc_core::routes::from_env(),
+                )
+            })
+        },
+    );
+    let engine = checked
+        .and_then(|()| adlc_core::eval::EvalMode::from_env(cwd))
+        .and_then(|eval| {
+            let grant = adlc_core::grant::LaunchGrant::from_env()?;
+            engine_at(cwd.to_path_buf())
+                .map(|engine| {
+                    engine
+                        .with_eval(eval)
+                        .with_grant(grant)
+                        .with_cloud_session(cloud_session())
+                        .with_claude_mcp()
+                })
+                .map_err(|Usage(message)| {
+                    adlc_core::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
+                })
+        });
+    match engine {
+        Ok(engine) => {
+            // The server does not see the hook's model. The session's transcript names it,
+            // and the chat size at start.
+            let mut request = request.clone();
+            adlc_core::claude_code::add_transcript_facts(&mut request, common_dir.as_deref());
+            if let Some(forward) = engine.kept_build_for(&request) {
+                match forward.mcp(&request) {
+                    Ok(mut reply) => {
+                        reply["keptBuild"] = forward.reply_field();
+                        return reply;
+                    }
+                    Err(adlc_core::kept_forward::Failed::NoReply(why)) => {
+                        return forward.no_reply_refusal(&why);
+                    }
+                    // The copy did not start, or does not take forwarded calls: nothing was
+                    // done, so this build answers as without a copy.
+                    Err(adlc_core::kept_forward::Failed::NotStarted(_)) => {}
+                }
+            }
+            engine.handle(&request)
+        }
+        Err(refusal) => refusal.to_json(),
+    }
+}
+
+/// `adlc-next __forward mcp`: one tool call of the MCP server, passed by a newer build to this
+/// kept build (contract §13, "The kept build"). It reads `{"schema":"adlc.forward/1",
+/// "request":{…}}` from stdin, runs the call as the MCP server does, and prints the reply. It
+/// runs only for a process that a forward started.
+fn forward_stdio(rest: &[String]) -> i32 {
+    if rest != ["mcp"] || std::env::var_os(adlc_core::kept_forward::FORWARDED_ENV).is_none() {
+        eprintln!(
+            "adlc-next: __forward is for a newer adlc-next that passes a request to this build. It is not a command."
+        );
+        return 2;
+    }
+    let cwd = std::env::var_os("CLAUDE_PROJECT_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .or_else(|| std::env::current_dir().ok());
+    let Some(cwd) = cwd else {
+        eprintln!("adlc-next: the forwarded call runs in a folder that does not exist.");
+        return 2;
+    };
+    let harness = std::env::var(adlc_core::claude_code::HARNESS_ENV).ok();
+    if let Err(refusal) = adlc_core::claude_mcp::check_harness(harness.as_deref()) {
+        eprintln!("adlc-next: {} {}", refusal.message, refusal.next);
+        return 2;
+    }
+    let Some(request) = adlc_core::kept_forward::read_mcp_input(io::stdin().lock()) else {
+        eprintln!(
+            "adlc-next: __forward mcp reads one JSON object with the schema adlc.forward/1 and a request."
+        );
+        return 2;
+    };
+    println!("{}", mcp_call(&cwd, &request));
+    0
 }
 
 /// Whether this process runs in a Claude Code cloud session. Only the Claude Code paths, the

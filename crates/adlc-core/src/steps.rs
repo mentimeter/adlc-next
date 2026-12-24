@@ -920,6 +920,29 @@ pub(crate) fn recorded_sha256(run_dir: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The build identity that the run's `binary.json` records for the build that bound its step
+/// table, when it is plain text.
+pub(crate) fn recorded_build(run_dir: &Path) -> Option<String> {
+    read_record(run_dir)?
+        .get("build")?
+        .as_str()
+        .filter(|build| plain_build(build))
+        .map(str::to_owned)
+}
+
+/// The name of the fixture step table that the run's `step-table.json` names. It is `None` for
+/// `builtin`, for a name that is not a known fixture table and for a file that cannot be read.
+/// Only test builds run a fixture table; a forward to a kept build sets it for the copy.
+pub(crate) fn saved_fixture_table(run_dir: &Path) -> Option<String> {
+    let bytes = std::fs::read(run_dir.join("step-table.json")).ok()?;
+    let saved: Value = serde_json::from_slice(&bytes).ok()?;
+    saved
+        .get("name")?
+        .as_str()
+        .filter(|name| is_fixture_table(name))
+        .map(str::to_owned)
+}
+
 /// Names the binary that bound the run's step table and this binary, so the reader knows
 /// which binary has the run's original steps. The record is saved run data: a field that is
 /// not a plain absolute path or build identity counts as not recorded.

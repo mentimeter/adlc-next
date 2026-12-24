@@ -250,7 +250,50 @@ pub fn serve_watched(
             return Ok(());
         }
         let busy = watch.map(|watch| watch.busy.lock().unwrap_or_else(|e| e.into_inner()));
-        let reply = match serde_json::from_str::<Value>(&text) {
+        let parsed = serde_json::from_str::<Value>(&text);
+        // A run that this build cannot read, and whose build is kept, goes on with that build.
+        // The check reads only; this serve then writes nothing for the request.
+        if let Ok(request) = &parsed
+            && let Some(forward) = engine.kept_build_for(request)
+        {
+            let id = request.get("id").cloned().unwrap_or(Value::Null);
+            let mut gave_reply = false;
+            let result = forward.serve(&text, |line| {
+                // The reply is the line that is no budget frame. It says which build answered.
+                let mut value = serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
+                if value.is_object() && value.get("replyTimeoutMs").is_none() {
+                    value["keptBuild"] = forward.reply_field();
+                    gave_reply = true;
+                    writeln!(out, "{value}")?;
+                } else {
+                    writeln!(out, "{line}")?;
+                }
+                out.flush()
+            });
+            match result {
+                Ok(()) => {
+                    drop(busy);
+                    if watch.is_some_and(|watch| watch.gone.load(Ordering::SeqCst)) {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                Err(crate::kept_forward::Failed::NoReply(why)) => {
+                    if !gave_reply {
+                        writeln!(out, "{}", with_id(forward.no_reply_refusal(&why), id))?;
+                        out.flush()?;
+                    }
+                    drop(busy);
+                    if watch.is_some_and(|watch| watch.gone.load(Ordering::SeqCst)) {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                // The copy did not start: nothing was done, so this build answers as without a copy.
+                Err(crate::kept_forward::Failed::NotStarted(_)) => {}
+            }
+        }
+        let reply = match parsed {
             Ok(request) => {
                 let id = request.get("id").cloned().unwrap_or(Value::Null);
                 let mut written = Ok(());
