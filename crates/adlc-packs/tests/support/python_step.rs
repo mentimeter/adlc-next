@@ -247,9 +247,31 @@ fn without_tool_tables(text: &str) -> String {
 /// A source file of the billing member that Ruff and mypy accept.
 const CLEAN: &str = "def refund(amount: int) -> int:\n    return amount\n";
 
+#[derive(Clone, Copy)]
+enum Step {
+    TestFirst,
+    StaticChecks,
+}
+
+#[derive(Clone, Copy)]
+struct Row {
+    label: &'static str,
+    step: Step,
+    base: Base,
+    /// Whether the run config declares the Ruff format and lint repository checks.
+    ruff: bool,
+    override_: Option<(&'static str, &'static str)>,
+    change: &'static [(&'static str, &'static str)],
+    runs: &'static [&'static str],
+    refused: Option<&'static str>,
+}
+
 #[test]
 fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
     let test = "python_step::python_static_checks_run_only_when_the_run_base_configures_their_tool";
+    if skip_without_pytest(test) {
+        return;
+    }
     if adlc_conformance::test_env::skip_without_program(
         test,
         "mypy",
@@ -258,75 +280,183 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
     ) {
         return;
     }
+    if adlc_conformance::test_env::skip_without_program(
+        test,
+        "ruff",
+        &["--version"],
+        "Install Ruff, for example with `bash scripts/python-tools.sh <folder>`, and put its bin folder first on PATH.",
+    ) {
+        return;
+    }
     const SOURCE: &str = "packages/billing/src/billing/refund.py";
-    // The label, the run base, a `staticChecks` override, the files of the change, the Python
-    // checks that run, and the check that the refusal names, or `None` for a pass.
-    type Row = (
-        &'static str,
-        Base,
-        Option<(&'static str, &'static str)>,
-        &'static [(&'static str, &'static str)],
-        &'static [&'static str],
-        Option<&'static str>,
-    );
-    let rows: [Row; 5] = [
-        (
-            "py-static-clean",
-            Base::Configured,
-            None,
-            &[(SOURCE, CLEAN)],
-            &["python-mypy"],
-            None,
-        ),
-        (
-            "py-static-type",
-            Base::Configured,
-            None,
-            &[(
+    const MYPY_TEXT: &str = "def test_refund() -> None:\n    total: int = \"100\"\n    assert total\n    assert False\n";
+    const RUFF_LINT: &str = "import os\n\n\ndef test_refund() -> None:\n    from billing.refund import refund\n\n    assert refund(100) == 100\n";
+    const RUFF_FORMAT: &str =
+        "def test_refund() -> None:\n    assert refund_amount( 100 ) == 100\n";
+    const MISSING_NAMES: &str = "def test_refund() -> None:\n    from billing.invoice import refund, total\n\n    assert refund(total([100], 0, 1)) == 100\n";
+    let rows: [Row; 12] = [
+        Row {
+            label: "py-static-clean",
+            step: Step::StaticChecks,
+            base: Base::Configured,
+            ruff: false,
+            override_: None,
+            change: &[(SOURCE, CLEAN)],
+            runs: &["python-mypy"],
+            refused: None,
+        },
+        Row {
+            label: "py-static-type",
+            step: Step::StaticChecks,
+            base: Base::Configured,
+            ruff: false,
+            override_: None,
+            change: &[(
                 SOURCE,
                 "def refund(amount: int) -> int:\n    return str(amount)\n",
             )],
-            &["python-mypy"],
-            Some("python/mypy"),
-        ),
-        (
-            "py-static-unconfigured",
-            Base::Unconfigured,
-            None,
-            &[(
+            runs: &["python-mypy"],
+            refused: Some("python/mypy"),
+        },
+        Row {
+            label: "py-static-unconfigured",
+            step: Step::StaticChecks,
+            base: Base::Unconfigured,
+            ruff: false,
+            override_: None,
+            change: &[(
                 SOURCE,
                 "def refund(amount: int) -> int:\n    return str(amount)\n",
             )],
-            &[],
-            None,
-        ),
-        (
-            "py-static-config-in-change",
-            Base::Unconfigured,
-            None,
-            &[
+            runs: &[],
+            refused: None,
+        },
+        Row {
+            label: "py-static-config-in-change",
+            step: Step::StaticChecks,
+            base: Base::Unconfigured,
+            ruff: false,
+            override_: None,
+            change: &[
                 (
                     SOURCE,
                     "def refund(amount: int) -> int:\n    return str(amount)\n",
                 ),
                 ("mypy.ini", "[mypy]\nfiles = src\n"),
             ],
-            &[],
-            None,
-        ),
-        (
-            "py-static-override",
-            Base::Unconfigured,
-            Some((
+            runs: &[],
+            refused: None,
+        },
+        Row {
+            label: "py-static-override",
+            step: Step::StaticChecks,
+            base: Base::Unconfigured,
+            ruff: false,
+            override_: Some((
                 "python/mypy",
                 "python3 -c \"raise SystemExit('override ran')\"",
             )),
-            &[(SOURCE, CLEAN)],
-            &["python-mypy"],
-            Some("python/mypy"),
-        ),
+            change: &[(SOURCE, CLEAN)],
+            runs: &["python-mypy"],
+            refused: Some("python/mypy"),
+        },
+        Row {
+            label: "py-test-first-clean",
+            step: Step::TestFirst,
+            base: Base::Configured,
+            ruff: true,
+            override_: None,
+            change: &[(TEST, FAILS_IN_ITS_BODY)],
+            runs: &[
+                "repository-ruff-format",
+                "python-mypy",
+                "repository-ruff-check",
+            ],
+            refused: None,
+        },
+        Row {
+            label: "py-test-first-ruff-lint",
+            step: Step::TestFirst,
+            base: Base::Configured,
+            ruff: true,
+            override_: None,
+            change: &[(TEST, RUFF_LINT)],
+            runs: &[
+                "repository-ruff-format",
+                "python-mypy",
+                "repository-ruff-check",
+            ],
+            refused: Some("repository/ruff-check"),
+        },
+        Row {
+            label: "py-test-first-ruff-format",
+            step: Step::TestFirst,
+            base: Base::Configured,
+            ruff: true,
+            override_: None,
+            change: &[(TEST, RUFF_FORMAT)],
+            runs: &["repository-ruff-format"],
+            refused: Some("repository/ruff-format"),
+        },
+        Row {
+            label: "py-test-first-mypy",
+            step: Step::TestFirst,
+            base: Base::Configured,
+            ruff: true,
+            override_: None,
+            change: &[(TEST, MYPY_TEXT)],
+            runs: &["repository-ruff-format", "python-mypy"],
+            refused: Some("python/mypy"),
+        },
+        Row {
+            label: "py-test-first-missing-names",
+            step: Step::TestFirst,
+            base: Base::Configured,
+            ruff: true,
+            override_: None,
+            change: &[(TEST, MISSING_NAMES)],
+            runs: &[
+                "repository-ruff-format",
+                "python-mypy",
+                "repository-ruff-check",
+            ],
+            refused: None,
+        },
+        Row {
+            label: "py-test-first-unconfigured",
+            step: Step::TestFirst,
+            base: Base::Unconfigured,
+            ruff: false,
+            override_: None,
+            change: &[(TEST, MYPY_TEXT)],
+            runs: &[],
+            refused: None,
+        },
+        Row {
+            label: "py-test-first-config-in-change",
+            step: Step::TestFirst,
+            base: Base::Unconfigured,
+            ruff: false,
+            override_: None,
+            change: &[
+                (TEST, MYPY_TEXT),
+                ("mypy.ini", "[mypy]\nfiles = packages\n"),
+            ],
+            runs: &[],
+            refused: None,
+        },
     ];
-    for (label, base, override_, change, runs, refused) in rows {
+    for Row {
+        label,
+        step,
+        base,
+        ruff,
+        override_,
+        change,
+        runs,
+        refused,
+    } in rows
+    {
         let s = Scenario::new(label, true, "python3 -m pytest");
         copy_tree(&workspace(), &s.top);
         std::fs::write(s.top.join(".gitignore"), "/target\n__pycache__/\n.venv/\n").unwrap();
@@ -335,43 +465,64 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
             let text = std::fs::read_to_string(&path).unwrap();
             std::fs::write(&path, without_tool_tables(&text)).unwrap();
         }
+        let mut config = serde_json::json!({"test": {"command": "python3 -m pytest"}});
         if let Some((key, command)) = override_ {
-            let config = serde_json::json!({
-                "test": {"command": "python3 -m pytest"},
-                "staticChecks": {key: command},
-            });
-            std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
-            support::commit_config(&s.top);
+            config["staticChecks"] = serde_json::json!({key: command});
         }
+        if ruff {
+            config["repositoryChecks"] = serde_json::json!([
+                {
+                    "name": "ruff-format",
+                    "kind": "format",
+                    "command": "ruff format --check {files}",
+                    "paths": ["**/*.py"],
+                },
+                {
+                    "name": "ruff-check",
+                    "kind": "lint",
+                    "command": "ruff check {files}",
+                    "paths": ["**/*.py"],
+                },
+            ]);
+        }
+        std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
+        support::commit_config(&s.top);
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
         for (path, text) in change {
             std::fs::write(s.top.join(path), text).unwrap();
         }
-        assert_eq!(steps::record_minimal(&s.ctx()), Verdict::Pass, "{label}");
-        let instruction = steps::static_check_instruction(&s.top, &s.state)
-            .unwrap()
-            .unwrap_or_default();
-        let mut ctx = s.ctx();
-        ctx.built_tree = Some(support::git(&s.top, &["rev-parse", "HEAD^{tree}"]));
-        let (verdict, trace) = adlc_packs::trace::recording(|| steps::static_checks(&ctx));
+        let (verdict, trace) = match step {
+            Step::TestFirst => adlc_packs::trace::recording(|| steps::test_first(&s.ctx())),
+            Step::StaticChecks => {
+                assert_eq!(steps::record_minimal(&s.ctx()), Verdict::Pass, "{label}");
+                let instruction = steps::static_check_instruction(&s.top, &s.state)
+                    .unwrap()
+                    .unwrap_or_default();
+                // A check that does not run says so, with the files that turn it on.
+                let silent = "python/mypy does not run (the run base has no ";
+                assert_eq!(
+                    instruction.contains(silent),
+                    base == Base::Unconfigured && override_.is_none(),
+                    "{label}: {instruction}"
+                );
+                let mut ctx = s.ctx();
+                ctx.built_tree = Some(support::git(&s.top, &["rev-parse", "HEAD^{tree}"]));
+                adlc_packs::trace::recording(|| steps::static_checks(&ctx))
+            }
+        };
         let ran: Vec<String> = trace
             .commands
             .iter()
             .filter_map(|command| command["id"].as_str())
             // A failed check runs again on the run base as `<id>-base`.
-            .filter(|id| id.starts_with("python-") && !id.ends_with("-base"))
+            .filter(|id| {
+                (id.starts_with("python-") || id.starts_with("repository-"))
+                    && !id.ends_with("-base")
+            })
             .map(str::to_owned)
             .collect();
         assert_eq!(ran, runs, "{label}: {:?}", trace.commands);
-        // A check that does not run says so, with the files that turn it on.
-        let check = "mypy";
-        let silent = format!("python/{check} does not run (the run base has no ");
-        assert_eq!(
-            instruction.contains(&silent),
-            !runs.contains(&"python-mypy"),
-            "{label}: {instruction}"
-        );
         match (refused, verdict) {
             (None, Verdict::Pass) => {}
             (Some(check), Verdict::NotReady { message, .. }) => {
@@ -450,13 +601,19 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
     }
     // The test fails until a file outside the change exists, so the change holds only the test.
     let test = "from pathlib import Path\n\n\ndef test_refund_is_ready() -> None:\n    assert Path(\".git/refund-ready\").exists()\n";
-    // Each row: the test command, whether build also adds a source file of billing, and the
-    // command that build selects with its reason, or `None` when an agent picks the tests.
-    type Row<'a> = (&'a str, bool, Option<(&'a str, &'a str)>);
-    let rows: [Row; 5] = [
+    #[derive(Clone, Copy, Debug)]
+    enum Source {
+        None,
+        Billing,
+        Both,
+    }
+    // Each row: the test command, the source change beside the test, and the command that
+    // build selects with its reason, or `None` when an agent picks the tests.
+    type Row<'a> = (&'a str, Source, Option<(&'a str, &'a str)>);
+    let rows: [Row; 6] = [
         (
             "python3 -m pytest",
-            false,
+            Source::None,
             Some((
                 "python3 -m pytest ./packages/billing/tests/test_refund.py",
                 "changed tests only",
@@ -464,7 +621,7 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
         ),
         (
             "python3 -m pytest -q --strict-markers",
-            false,
+            Source::None,
             Some((
                 "python3 -m pytest -q --strict-markers ./packages/billing/tests/test_refund.py",
                 "changed tests only",
@@ -474,19 +631,28 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
         // "Left-out packages").
         (
             "python3 -m pytest",
-            true,
+            Source::Billing,
             Some((
                 "python3 -m pytest --ignore=packages/shipping",
                 "changed files and the workspace packages that can reach them",
             )),
         ),
+        // When every member can reach a changed file, the whole configured command runs.
+        (
+            "python3 -m pytest",
+            Source::Both,
+            Some((
+                "python3 -m pytest",
+                "every workspace package can reach a changed file, so the whole command runs",
+            )),
+        ),
         // A path or an option that the pack does not list gives no narrowed form, so an
         // agent picks the tests.
-        ("python3 -m pytest packages", false, None),
-        ("python3 -m pytest --maxfail=2", false, None),
+        ("python3 -m pytest packages", Source::None, None),
+        ("python3 -m pytest --maxfail=2", Source::None, None),
     ];
     for (command, source, expected) in rows {
-        let label = format!("pytest-related-{}-{source}", command.len());
+        let label = format!("pytest-related-{}-{source:?}", command.len());
         let s = Scenario::new(&label, true, command);
         copy_tree(&workspace(), &s.top);
         std::fs::write(s.top.join(".gitignore"), "/target\n__pycache__/\n.venv/\n").unwrap();
@@ -504,12 +670,23 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
         let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
         ctx.frozen_at = Some(frozen_at);
         std::fs::write(s.top.join(".git/refund-ready"), "").unwrap();
-        if source {
+        if matches!(source, Source::Billing | Source::Both) {
             std::fs::write(
                 s.top.join("packages/billing/src/billing/refund.py"),
                 "def refund(amount: int) -> int:\n    return amount\n",
             )
             .unwrap();
+        }
+        if matches!(source, Source::Both) {
+            let rates = s.top.join("packages/shipping/src/shipping/zones/rates.py");
+            let text = std::fs::read_to_string(&rates).unwrap();
+            std::fs::write(
+                &rates,
+                format!("{text}\n\ndef free_shipping() -> bool:\n    return True\n"),
+            )
+            .unwrap();
+        }
+        if !matches!(source, Source::None) {
             support::commit(&s.top);
         }
         let verdict = steps::build(&ctx);
@@ -521,6 +698,12 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
             continue;
         };
         assert_eq!(verdict, Verdict::Pass, "{label}");
+        // pytest wrote JUnit results for the selected command, so the tests of test-first are
+        // proven, also for the left-out command and the whole fallback.
+        assert!(
+            !s.state.join(steps::UNPROVEN_FILE).exists(),
+            "{label}: the tests of test-first stayed unproven"
+        );
         let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
         let record = steps::statement_related_tests(&s.state, "build", &tree)
             .unwrap()
@@ -529,6 +712,10 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
         assert_eq!(record["commands"][0]["command"], narrowed, "{record}");
         assert_eq!(record["commands"][0]["reason"], reason, "{record}");
         // Only a narrowed command of the changed tests proves its tests by its form.
-        assert_eq!(record["commands"][0]["verified"], !source, "{record}");
+        assert_eq!(
+            record["commands"][0]["verified"],
+            matches!(source, Source::None),
+            "{record}"
+        );
     }
 }

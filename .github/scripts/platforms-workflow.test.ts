@@ -24,20 +24,23 @@ type Event = {
 
 // Evaluates a GitHub expression with the operators these workflows use. String
 // comparison in GitHub ignores case; the label names here are lower case.
-function evaluate(expression: string, event: Event): unknown {
+function evaluate(
+  expression: string, event: Event, needs: Record<string, { outputs: Record<string, string> }> = {},
+): unknown {
   const github = {
     event_name: event.event_name, run_id: 99,
     event: { action: event.action, label: { name: event.label }, pull_request: { number: 7 } },
   };
   const js = expression.replaceAll("github.event.pull_request.labels.*.name", "labels");
-  return new Function("github", "inputs", "labels", "contains", "always", `return (${js});`)(
+  return new Function("github", "inputs", "labels", "contains", "always", "needs", `return (${js});`)(
     github, { platforms: event.platforms }, event.labels ?? [],
-    (list: string[], value: string) => list.includes(value), () => true,
+    (list: string[] | string, value: string) => typeof list === "string" ? list.includes(value) : list.includes(value),
+    () => true, needs,
   );
 }
 
-function condition(name: string): string {
-  const text = job(platforms, name);
+function condition(workflow: string, name: string): string {
+  const text = job(workflow, name);
   const lines = text.split("\n");
   const start = lines.indexOf("    if: >-");
   assert.notEqual(start, -1, `${name} has no folded if`);
@@ -57,7 +60,7 @@ function group(name: string): string {
 }
 
 const windows = ["windows-lint", "windows-tests", "windows-conformance", "windows"];
-const macosJobs = ["macos", "python-macos"];
+const macosJobs = ["macos"];
 const cases: { event: Event; macos: boolean; windows: boolean }[] = [
   { event: { event_name: "pull_request", action: "labeled", label: "ci:mac", labels: ["ci:mac"] }, macos: true, windows: false },
   { event: { event_name: "pull_request", action: "labeled", label: "ci:windows", labels: ["ci:windows"] }, macos: false, windows: true },
@@ -76,13 +79,13 @@ const cases: { event: Event; macos: boolean; windows: boolean }[] = [
 test("labels and manual runs pick the suites", () => {
   for (const { event, macos, windows: wantWindows } of cases) {
     for (const name of macosJobs) {
-      assert.equal(Boolean(evaluate(condition(name), event)), macos, `${name} ${JSON.stringify(event)}`);
+      assert.equal(Boolean(evaluate(condition(platforms, name), event)), macos, `${name} ${JSON.stringify(event)}`);
     }
-    for (const name of [...windows, "python-windows"]) {
-      assert.equal(Boolean(evaluate(condition(name), event)), wantWindows, `${name} ${JSON.stringify(event)}`);
+    for (const name of windows) {
+      assert.equal(Boolean(evaluate(condition(platforms, name), event)), wantWindows, `${name} ${JSON.stringify(event)}`);
     }
   }
-  assert.match(condition("windows"), /^always\(\) && /);
+  assert.match(condition(platforms, "windows"), /^always\(\) && /);
 });
 
 test("only pull request runs that want a job share its concurrency group", () => {
@@ -91,7 +94,7 @@ test("only pull request runs that want a job share its concurrency group", () =>
     for (const name of macosJobs) {
       assert.equal(evaluate(group(name), event), shared(macos), `${name} ${JSON.stringify(event)}`);
     }
-    for (const name of [...windows.slice(0, 3), "python-windows"]) {
+    for (const name of windows.slice(0, 3)) {
       assert.equal(evaluate(group(name), event), shared(wantWindows), `${name} ${JSON.stringify(event)}`);
     }
   }
@@ -102,7 +105,7 @@ test("the platform workflow runs pull request code with a read-only token", () =
   assert.match(platforms, /^on:\n {2}pull_request:\n {4}types: \[labeled, synchronize, reopened\]\n {2}workflow_dispatch:\n/m);
   assert.doesNotMatch(platforms, /pull_request_target|workflow_run|secrets\.|write/);
   assert.match(platforms, /^permissions:\n {2}contents: read\n\n/m);
-  for (const name of ["macos", "python-macos", "python-windows", "windows-lint", "windows-tests", "windows-conformance"]) {
+  for (const name of ["macos", "windows-lint", "windows-tests", "windows-conformance"]) {
     assert.match(job(platforms, name), /persist-credentials: false/);
   }
 });
@@ -262,13 +265,13 @@ test("the Windows test and conformance jobs have time to compile and run", () =>
 // passed, so an on-request job must never share a name with a CI check.
 test("no on-request check can stand in for a CI check", () => {
   const names = [...platforms.matchAll(/^ {4}name: (.+)$/gm)].map((match) => match[1]);
-  assert.equal(names.length, 7);
+  assert.equal(names.length, 5);
   for (const name of names) assert.ok(name.startsWith("on request / "), name);
   const ciNames = [...ci.matchAll(/^ {4}name: (.+)$/gm)].map((match) => match[1]);
   for (const name of names) assert.ok(!ciNames.includes(name), name);
 });
 
-test("CI requires every Linux Rust job and runs no macOS or Windows job", () => {
+test("CI requires every Linux Rust job, runs the Python tests on macOS and runs no Windows job", () => {
   const result = job(ci, "rust");
   assert.match(result, /^ {4}name: rust \(ubuntu-latest\)$/m);
   assert.match(result, /^ {4}needs: \[changes, rust-lint, rust-conformance, rust-tests\]$/m);
@@ -282,7 +285,8 @@ test("CI requires every Linux Rust job and runs no macOS or Windows job", () => 
   for (const name of ["changes", "rust", "rust-lint", "rust-conformance", "rust-build", "rust-tests", "scripts", "secret-scan"]) {
     assert.match(job(ci, name), /runs-on: ubuntu-latest/);
   }
-  assert.doesNotMatch(ci, /macos|windows/);
+  assert.doesNotMatch(ci, /windows/);
+  assert.doesNotMatch(ci.replace(job(ci, "python-macos"), ""), /macos/);
   assert.match(ci, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n {2}merge_group:\n {2}workflow_dispatch:\n/m);
 });
 
@@ -415,8 +419,7 @@ test("CI plants a hostile personal settings file before every Rust test and conf
     [ci, "rust-tests", "cargo nextest"],
     [platforms, "macos", "cargo nextest"],
     [platforms, "windows-tests", "cargo nextest"],
-    [platforms, "python-macos", "cargo nextest"],
-    [platforms, "python-windows", "cargo nextest"],
+    [ci, "python-macos", "cargo nextest"],
     [platforms, "windows-conformance", "conformance (ADLC_NEXT_BIN)"],
   ] as const) {
     const text = job(workflow, name);
@@ -491,14 +494,35 @@ test("the Rust cache key follows the root manifest but not the workspace version
   }
 });
 
-// The Python jobs run only the Python tests, on each system, with the pinned tools of the setup.
-test("the Python jobs run the Python tests with the pinned tools", () => {
-  for (const [name, runner] of [["python-macos", "macos-latest"], ["python-windows", "windows-latest"]] as const) {
-    const text = job(platforms, name);
-    assert.match(text, new RegExp(`^ {4}name: on request \\/ python \\(${runner}\\)$`, "m"));
-    assert.match(text, new RegExp(`^ {4}runs-on: ${runner}$`, "m"));
-    assert.match(text, /^ {6}- uses: \.\/\.github\/actions\/rust-setup$/m);
-    assert.match(text, /^ {8}run: cargo nextest run --locked --workspace --profile ci -E 'test\(\/python\/\)'$/m);
+// The Python tests run on macOS in CI with the pinned tools of the setup, when the plan tests
+// adlc-packs or the whole workspace.
+test("CI runs the Python tests on macOS with the pinned tools", () => {
+  const text = job(ci, "python-macos");
+  assert.match(text, /^ {4}name: python \(macos-latest\)$/m);
+  assert.match(text, /^ {4}needs: changes$/m);
+  assert.match(text, /^ {4}runs-on: macos-latest$/m);
+  const limit = text.match(/^ {4}timeout-minutes: (\d+)$/m);
+  assert.ok(limit && Number(limit[1]) >= 45, "the python-macos job needs at least 45 minutes");
+  assert.match(text, /^ {6}- uses: \.\/\.github\/actions\/rust-setup$/m);
+  assert.match(text, /^ {10}cache-key: python$/m);
+  assert.match(text, /^ {6}PACKAGES: \$\{\{ needs\.changes\.outputs\.packages \}\}$/m);
+  assert.match(text, /^ {6}SELECT_FILTER: \$\{\{ needs\.changes\.outputs\.filter \}\}$/m);
+  assert.match(text, /^ {8}run: \|$/m);
+  assert.match(text, /^ {10}cargo nextest run --locked \$PACKAGES --profile ci --no-tests=pass -E "test\(\/python\/\) & \(\$SELECT_FILTER\)"$/m);
+  assert.doesNotMatch(job(ci, "rust"), /python-macos/);
+  const plans = [
+    ["the whole workspace", { rust: "true", packages: "--workspace" }, true],
+    ["a plan with adlc-packs", { rust: "true", packages: "-p adlc-core -p adlc-packs" }, true],
+    ["a plan without adlc-packs", { rust: "true", packages: "-p adlc-gate" }, false],
+    ["no Rust work", { rust: "false", packages: "" }, false],
+  ] as const;
+  for (const [name, outputs, expected] of plans) {
+    const needs = { changes: { outputs: { ...outputs, filter: "all()" } } };
+    assert.equal(
+      Boolean(evaluate(condition(ci, "python-macos"), { event_name: "pull_request" }, needs)),
+      expected,
+      name,
+    );
   }
   const action = readFileSync(new URL("../actions/rust-setup/action.yml", import.meta.url), "utf8");
   const start = action.indexOf("    - name: Install Python fixture tools\n");
