@@ -1,13 +1,13 @@
-# Show P4 Build in the main session title while one builder writes tests and code
+# Show P4 Build in the main session title while one agent writes tests and code
 
 ## Intent
 
-When one builder writes the tests and then the code in one session, its own title reads `P3–P4 · Tests + code`. The main session title still reads `P3 Test` for that whole time. The owner wants the main title to read `P4 Build` in that case, so it matches the work that the session does.
+When one agent writes the tests and then the code in one session, its own title reads `P3–P4 · Tests + code`. The main session title still reads `P3 Test` for that whole time. The owner wants the main title to read `P4 Build` in that case, so it matches the work that the session does.
 
 ## Done when
 
-1. In a run where one builder writes the tests and the code, the main session title names `P4 Build` while the tests are written.
-2. In a run where two builders split the tests and the code, the main session title still names `P3 Test` while the tests are written.
+1. In a run where one agent writes the tests and the code, the main session title names `P4 Build` while the tests are written.
+2. In a run where two agents split the tests and the code, the main session title still names `P3 Test` while the tests are written.
 
 ## Behavior choices
 
@@ -16,17 +16,17 @@ When one builder writes the tests and then the code in one session, its own titl
 
 ## Out of scope
 
-- The title of the builder's own session, which stays `P3–P4 · Tests + code`.
+- The title of that agent's own session, which stays `P3–P4 · Tests + code`.
 - The step-to-phase table and the phase introduction line.
 
 ## Changed tests
 
-- `crates/adlc-next/tests/support/builder_session.rs`: the joined and the split builder tests gain an assertion on the main session title at the test-writing step.
+- `crates/adlc-next/tests/support/builder_session.rs`: the one-agent and the two-agent tests gain an assertion on the main session title at the test-writing step.
 
 ## Outside states
 
-- OpenCode or OpenChamber — sets the main session title from the reply: it shows `P4 Build` during the joined test-writing step. Test: `crates/adlc-next/tests/support/builder_session.rs`
-- A harness without session titles — ignores the title in the reply: nothing changes. Cannot happen: the core only changes the title text, and adapters that show it stay as they are.
+- OpenCode — a reply carries a new main session title: the session shows P4 Build while the tests are written. Test: `crates/adlc-next/tests/support/builder_session.rs`
+- OpenCode — a reply carries no main session title: the session keeps its last title. Cannot happen: every main session reply at this step carries a title, as before.
 
 ---
 
