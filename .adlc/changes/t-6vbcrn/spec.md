@@ -2,7 +2,7 @@
 
 ## Intent
 
-The live dashboard has layout faults and a wrong In step time for quiet runs. This change fixes both and adds a Status line. It also drops the Tokens row, narrows `a` and aligns expanded details.
+The live dashboard has layout faults and a wrong In step time for quiet runs. This change fixes both and adds a Status line. It also drops the Tokens row, narrows `a`, aligns details and names the harness on the Session id row.
 
 ## Done when
 
@@ -16,6 +16,7 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 8. `a` expands Working and idle runs, and Stalled and failed or Stopped runs only when the cursor is in that section.
 9. Details of an expanded run start in the Session column and line up. The label `Request` reads `Session`.
 10. The line of an expanded run shows no session value.
+11. The Session id row shows the coloured harness name after the id, such as `8dcd… (Claude)`.
 
 ## Behavior choices
 
@@ -26,6 +27,7 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 - Your list, by section: Right, `e` and Enter still open the runs that `a` leaves closed. `a` collapses all visible runs when all it would expand are open.
 - Rename and call the id row Session id.
 - Blank the row's Session cell.
+- Only the name is coloured: magenta for `Claude`, cyan for `OpenCode`. A run with no known harness shows the id alone.
 
 ## Out of scope
 
@@ -72,9 +74,10 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 - `crates/adlc-core/src/dashboard/render.rs`: `clock_cell` uses `step_elapsed` for every state except Done, so the cell and its colour age stop at the last activity, or at the start of a wait. Check 5, Check 6.
 - `crates/adlc-core/src/dashboard/render.rs`: `expanded_lines` adds a Status section after Request. The row loop pushes a blank line after an expanded run that is not last in its group, and counts it in the row's lines, so scrolling still fits. The Tokens row and `tokens_text` go. Check 2, Check 4, Check 7.
 - `crates/adlc-core/src/dashboard/render.rs`: `label_cell` and the sections take their indent from the start of the Session column in place of 6 cells. The label `Request` becomes `Session`, and the id row becomes `Session id`. The row loop leaves the Session cell of an expanded run empty. Check 9, Check 10.
+- `crates/adlc-core/src/dashboard/render.rs`: the `Session id` row adds ` (` and the harness name after the id, from the row's harness. The name uses the existing colour helper, so `NO_COLOR` and plain terminals show no colour. Check 11.
 - `crates/adlc-core/src/dashboard/view.rs`: the two key lines are built together. Each column takes the wider width of its two keys, and the names drop for both lines at once. `count_text` drops the older-hidden hint. Check 1, Check 3.
 - `crates/adlc-core/src/dashboard/view.rs`: the `a` key expands the Working and idle runs, and the runs of the cursor's section when it is Stalled and failed or Stopped. The key label uses the same runs. Check 8.
-- `docs/contract.md`: the count line, key lines, Expanded rows, the `a` key and In step rules match the code. No check: docs.
+- `docs/contract.md`: the count line, key lines, Expanded rows, the harness name, the `a` key and In step rules match the code. No check: docs.
 
 ### Implementation choices
 
@@ -86,6 +89,8 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 - `a` acts on the Working and idle section, plus the cursor's own section when it is Stalled and failed or Stopped. A Starting run counts as Working. With no such run, `a` shows a message that names `e` and Right.
 - The Session id, Branch and Folder rows keep their order. The pin stays on the first one shown. The `tokens` value stays in the dashboard JSON.
 - The details start at the first cell of the Session column. When the table hides that column, or fewer than 24 cells would remain for the content, they keep the indent of 6 cells.
+- The harness name follows the full id: `Claude` for `claude-code`, `OpenCode` for `opencode`. The id wraps as before, and the name goes after its last piece, on its own line when it does not fit.
+- Colours are basic 16-colour codes. Yellow and red stay free, as they mean quiet in In step. The label stays `Session id`, as the owner chose.
 - The `stopped` text that stands in for the phase stays in the row line. The Session line below shows the request, and Title shows the full name.
 
 ### Test plan
@@ -99,6 +104,7 @@ Test: `crates/adlc-next/tests/it/dashboard_live.rs`
 - New `an_expanded_run_leaves_out_the_tokens_row_and_keeps_its_places`: a table over a run with and without a token total, with and without emoji. Session id, Branch and Folder stay, and neither the label nor the total shows.
 - New `an_expanded_run_starts_its_details_in_the_session_column`: a table over a wide, a medium and a narrow screen, with and without emoji and cursor moves. Each detail starts in the column of the Session header and no line reads `Request`. A table without that column keeps the old indent.
 - New `an_expanded_run_leaves_its_session_cell_empty`: a table over expanded and collapsed runs, with and without a session name, and a stopped run. Only the expanded run has an empty cell, and its number, repository and phase stay.
+- New `the_session_id_row_names_the_harness_and_colours_only_its_name`: a table over Claude, OpenCode and no harness, with colour, `NO_COLOR` and no cursor moves. The id is never coloured, and no harness shows no brackets.
 
 Test: `crates/adlc-next/tests/it/dashboard_render.rs`
 - New `in_step_stops_at_the_last_activity_of_a_quiet_run`: a table of state, last activity, wait start and earlier waits against the expected cell. It covers each state of Done when 5.
@@ -134,3 +140,4 @@ Check 7: `cargo test --offline -p adlc-next --test it dashboard_live::an_expande
 Check 8: `cargo test --offline -p adlc-next --test it dashboard_live::a_expands_active_runs_and_only_the_cursor_section_of_failed_and_stopped`
 Check 9: `cargo test --offline -p adlc-next --test it dashboard_live::an_expanded_run_starts_its_details_in_the_session_column`
 Check 10: `cargo test --offline -p adlc-next --test it dashboard_live::an_expanded_run_leaves_its_session_cell_empty`
+Check 11: `cargo test --offline -p adlc-next --test it dashboard_live::the_session_id_row_names_the_harness_and_colours_only_its_name`
