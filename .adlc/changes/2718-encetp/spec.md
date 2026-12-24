@@ -31,6 +31,7 @@
 - Model ids without a version.
 - A models list from the Claude Code adapter.
 - Comparing the defaults with provider catalogs.
+- A test of the contract text: docs are not tested; the contract changes with the tests above.
 
 ## Changed tests
 
