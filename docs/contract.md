@@ -5418,8 +5418,11 @@ The first `done` call of a new cache key can skip the baseline `syntaxCheck` of 
   check removes the record first.
 - The record holds the binary, the run base, and a digest of the changed files with their bytes and modes. For each
   pack, it holds the `syntaxCheck` and the `coveredBy` command. Mutation skips the baseline `syntaxCheck` of a pack
-  only when the binary, base, tree and `syntaxCheck` are the same now and `coveredBy` is a nonempty command. Anything
-  else, such as an added test, runs it as before.
+  only when the binary, base, tree and `syntaxCheck` are the same now and `coveredBy` equals the command that covers
+  the pack's `syntaxCheck` now, from the run's config at its config commit. That command is the shipped command of the
+  pack's `coversSyntaxCheck` check, or the command of a repository check whose `covers` names that check, directly or
+  through other checks. A replaced pack command does not count, and neither does a coverer that is no longer in the
+  config. Anything else, such as an added test, runs it as before.
 - `result.json` saves `"syntaxFromStaticChecks": true` when a covered pack skipped its check, and `"syntaxPassed":
   true` as when the check passed. So later calls of the key skip it too.
 - The per-mutant `syntaxCheck` still runs for each mutant that it classifies.
@@ -33594,8 +33597,8 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
   files and cwd (§11.1, "Static checks on the same tree"). Each step clears `static-checks-reused.json` at its start;
   that file records which passes the step reused for its statement evidence.
 - `syntax-covered.json` is a cache of the same kind. A covered pack can skip the baseline `syntaxCheck` only for the
-  same binary, run base, tree, `syntaxCheck` and a nonempty `coveredBy` command ("Mutation: the static checks as the
-  baseline syntax check").
+  same binary, run base, tree, `syntaxCheck` and the covering command that the run's config gives now ("Mutation: the
+  static checks as the baseline syntax check").
 - `build-baseline.json` is a cache of the same kind. A kept test run can stand in for the classic mutation baseline
   only for the same binary, run base, tree and command ("Mutation: the build's test run as the classic baseline").
 
