@@ -1756,7 +1756,8 @@ pub const SPECS: &[Spec] = &[
             // The run's signal-derived steps.
             opt("runSteps", Ty::StrList),
             // The exact bytes of the run's binary.json, the binary that bound the step table.
-            // `<sha256>` stands for the SHA-256 of the build that started the run.
+            // `<sha256>` stands for the SHA-256 of the build that started the run, and `<build>`
+            // for the build identity of the binary that reads the run.
             opt("binary", Ty::Str),
             // A kept copy of that build in the folder of kept builds. `other-bytes`: its name is the
             // recorded hash, and its bytes are another program's.

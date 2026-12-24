@@ -32991,7 +32991,8 @@ without a copy.
 
 - The core reads the folder only. It never deletes, repairs or writes a copy when it uses one.
 - Without a usable copy, `table-mismatch` is refused. Its next action then names why: the copy is gone, it does not
-  match the record, or the folder is not private. With a usable copy, the next action names its path.
+  match the record, or the folder is not private. With a usable copy, the next action names its path. A run that the
+  running build bound has no other build to fall back to, so its next action names no kept copy.
 - A kept copy is a build that has the guard and checks of its time. A fix in a newer build does not reach a run that
   goes on with a copy.
 - Only an install through `adlc-next update` keeps a copy. `cargo install`, npm and a copy by hand keep none.

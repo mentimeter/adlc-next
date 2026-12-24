@@ -58,7 +58,9 @@ fn step_table_vectors_pass() {
         let started = b"the build that started the run";
         let started_hash = adlc_evidence::lower_hex(&sha2::Sha256::digest(started));
         if let Some(binary) = case.value.get("binary").and_then(Value::as_str) {
-            let binary = binary.replace("<sha256>", &started_hash);
+            let binary = binary
+                .replace("<sha256>", &started_hash)
+                .replace("<build>", adlc_packs::binary_version());
             std::fs::write(dir.join("binary.json"), binary).unwrap();
         }
         let kept = case.value.get("kept").map(|_| {

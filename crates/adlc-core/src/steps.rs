@@ -923,8 +923,8 @@ pub(crate) fn recorded_sha256(run_dir: &Path) -> Option<String> {
 /// Names the binary that bound the run's step table and this binary, so the reader knows
 /// which binary has the run's original steps. The record is saved run data: a field that is
 /// not a plain absolute path or build identity counts as not recorded.
-/// A kept copy of the run's build is named too, when ADLC knows one. `kept` is the folder of kept
-/// copies, or `None` when no folder is known.
+/// A kept copy of the run's build is named too, when ADLC knows one and the run was bound by another
+/// build than this one. `kept` is the folder of kept copies, or `None` when no folder is known.
 fn binaries_text_in(run_dir: &Path, kept: Option<&Path>) -> String {
     let this = describe(Some(adlc_packs::binary_version().to_owned()), this_binary());
     let record = read_record(run_dir);
@@ -937,6 +937,10 @@ fn binaries_text_in(run_dir: &Path, kept: Option<&Path>) -> String {
     };
     let build = field("build").filter(|build| plain_build(build));
     let path = field("path").filter(|path| plain_path(path));
+    // A run that this binary bound has no other build to fall back to, so the text names no kept copy.
+    let same_build = build.as_deref() == Some(adlc_packs::binary_version())
+        || recorded_sha256(run_dir)
+            .is_some_and(|sha256| Some(sha256.as_str()) == crate::kept_build::running_sha256());
     let run = if build.is_none() && path.is_none() {
         "This run does not record the binary that bound its step table.".to_owned()
     } else {
@@ -945,7 +949,12 @@ fn binaries_text_in(run_dir: &Path, kept: Option<&Path>) -> String {
             describe(build, path)
         )
     };
-    format!("{run} This binary is {this}.{}", kept_text(run_dir, kept))
+    let kept = if same_build {
+        String::new()
+    } else {
+        kept_text(run_dir, kept)
+    };
+    format!("{run} This binary is {this}.{kept}")
 }
 
 /// What ADLC knows about a kept copy of the run's build, for the next action of `table-mismatch`.
