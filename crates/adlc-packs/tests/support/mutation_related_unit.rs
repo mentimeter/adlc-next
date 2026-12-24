@@ -1783,12 +1783,15 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
         let top = &scratch.path;
         setup(top);
         let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+        let mut masked = crate::related_data::Masked::default();
         let got = crate::mutation::related::package_command(
             top,
             manifest::builtin().unwrap(),
             "./cargo test --workspace --offline",
             &files,
             Instant::now() + Duration::from_secs(15),
+            &mut masked,
+            false,
         );
         match (expected, &got) {
             (Ok(command), Ok(got)) => {
@@ -1847,12 +1850,15 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
             .map(|path| path.as_str().unwrap().to_owned())
             .collect();
         let selected = "cargo test --workspace --offline";
+        let mut masked = crate::related_data::Masked::default();
         let got = crate::mutation::related::package_command(
             top,
             manifest::builtin().unwrap(),
             selected,
             &changed,
             Instant::now() + Duration::from_secs(60),
+            &mut masked,
+            false,
         );
         match case.value["command"].as_str() {
             Some(expected) => {

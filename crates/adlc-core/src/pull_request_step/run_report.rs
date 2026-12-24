@@ -87,6 +87,11 @@ pub(crate) struct Report {
     /// The flaky passes and the failures that fail the same way on the run base, one line each
     /// (contract §7.2, "Tests outside the change").
     pub tests_outside_change: Vec<String>,
+    /// The last `build` or `static-checks` check that resolved `test.selection: "auto"`, from
+    /// its `test-selection` evidence (contract §6, "`pull-request`: artifacts"). `None` without
+    /// the entry; `Some(None)` when the entry cannot be read; `Some(Some((mode, reason)))`
+    /// otherwise.
+    pub test_selection: Option<Option<(String, Option<String>)>>,
 }
 
 /// How a question got its answer.
@@ -456,6 +461,22 @@ impl Report {
                     })
                     .filter(|record| record.shape_problem().is_none());
             }
+            if index >= boundary
+                && matches!(statement.predicate.step.as_str(), "build" | "static-checks")
+                && let Some(entry) = statement
+                    .predicate
+                    .evidence
+                    .iter()
+                    .find(|entry| entry.name == adlc_evidence::TEST_SELECTION_EVIDENCE)
+            {
+                let parsed = adlc_evidence::read_evidence(top, run, entry)
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|value| adlc_packs::auto_selection::read(&value))
+                    .map(|(mode, _, _)| (mode.id().to_owned(), mode.reason().map(str::to_owned)));
+                report.test_selection = Some(parsed);
+            }
             // A `test-first` that passed without a failing test says so (contract §6,
             // "`test-first` after `build`").
             let no_proof = statement
@@ -759,6 +780,35 @@ impl Report {
             out.push_str("</ul></section>");
         }
         out.push_str(&self.stats);
+        if let Some(line) = self.test_selection_line() {
+            let _ = write!(out, "<p class=\"muted\">{}</p>", e(&line));
+        }
+    }
+
+    /// One line for the last `build` or `static-checks` check that resolved `"auto"`
+    /// (contract §6, "`pull-request`: artifacts"), or nothing without its evidence.
+    fn test_selection_line(&self) -> Option<String> {
+        let text = match &self.test_selection {
+            None => return None,
+            Some(None) => "Test selection: unavailable.".to_owned(),
+            Some(Some((mode, _))) if mode == "related" => {
+                "Test selection: auto ran the related tests that the core picked.".to_owned()
+            }
+            Some(Some((mode, reason))) if mode == "configured" => {
+                let sentence = reason
+                    .as_deref()
+                    .and_then(adlc_packs::auto_selection::Fallback::parse)
+                    .map(adlc_packs::auto_selection::Fallback::sentence);
+                match sentence {
+                    Some(sentence) => format!(
+                        "Test selection: auto ran the configured test commands: {sentence}."
+                    ),
+                    None => "Test selection: unavailable.".to_owned(),
+                }
+            }
+            _ => "Test selection: unavailable.".to_owned(),
+        };
+        Some(text)
     }
 
     /// The note after the size that names the repository floor that set it, or nothing.
@@ -1685,6 +1735,185 @@ mod tests {
         command(&["commit", "-m", "bad lockfile"]);
         let broken = command(&["rev-parse", "HEAD"]).trim().to_owned();
         assert!(added_packages(&repo, &base, &broken, &files).is_none());
+        test_selection_rows();
+    }
+
+    /// The summary line of the last check that resolved `test.selection: "auto"` (contract §6,
+    /// "`pull-request`: artifacts").
+    fn test_selection_rows() {
+        let page = |selection| {
+            Report {
+                test_selection: selection,
+                ..Report::default()
+            }
+            .render()
+        };
+        let absent = page(None);
+        assert!(!absent.contains("Test selection:"), "{absent}");
+        let related = page(Some(Some(("related".into(), None))));
+        assert!(
+            related.contains("Test selection: auto ran the related tests that the core picked."),
+            "{related}"
+        );
+        let configured = page(Some(Some((
+            "configured".into(),
+            Some("broad-tests-ci".into()),
+        ))));
+        assert!(
+            configured.contains(
+                "Test selection: auto ran the configured test commands: test.broadTests is &quot;ci&quot;."
+            ),
+            "{configured}"
+        );
+        let unreadable = page(Some(None));
+        assert!(
+            unreadable.contains("Test selection: unavailable."),
+            "{unreadable}"
+        );
+        let invalid = page(Some(Some((
+            "configured".into(),
+            Some("<script>alert(1)</script>".into()),
+        ))));
+        assert!(
+            invalid.contains("Test selection: unavailable."),
+            "{invalid}"
+        );
+        assert!(!invalid.contains("<script"), "{invalid}");
+        let report = Report {
+            test_selection: Some(Some(("related".into(), None))),
+            ..Report::default()
+        };
+        assert!(report.exceptions().is_empty());
+        test_selection_read_rows();
+    }
+
+    /// The report reads the last post-base-move `test-selection` entry of a `build` or
+    /// `static-checks` statement and skips statements from before a base move.
+    fn test_selection_read_rows() {
+        use adlc_evidence::{
+            EvidenceKind, Predicate, Signer, Statement, StepResult, Subject, Tool,
+        };
+        use adlc_packs::auto_selection::{Fallback, Mode};
+        let repo = crate::testutil::temp_repo("report-test-selection");
+        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+        let git = |args: &[&str]| crate::testutil::git(&repo, args);
+        git(&["add", "."]).unwrap();
+        git(&["commit", "--quiet", "--no-gpg-sign", "-m", "base"]).unwrap();
+        let digest = adlc_evidence::subject(&repo, "HEAD", None).unwrap();
+        let run = "T-0000000000000000000000000C";
+        let dir = repo.join(".git/adlc-next/runs").join(run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let statement = |step: &str, evidence: Vec<adlc_evidence::EvidenceRef>| Statement {
+            _type: adlc_evidence::STATEMENT_TYPE.into(),
+            subject: vec![Subject {
+                name: "change".into(),
+                digest: digest.clone(),
+            }],
+            predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+            predicate: Predicate {
+                ticket: run.into(),
+                step: step.into(),
+                eval: false,
+                result: StepResult::Pass,
+                signals: vec![],
+                reviewers: vec![],
+                missing_capabilities: vec![],
+                evidence,
+                tool: Tool {
+                    version: "0.0.0".into(),
+                    policy: None,
+                },
+                previous: None,
+                time: "2026-01-01T00:00:00Z".into(),
+            },
+        };
+        let entry = |step: &str, mode: Mode| {
+            let value = adlc_packs::auto_selection::record(step, &digest.git_tree, mode);
+            let mut entry = adlc_evidence::put_evidence(
+                &repo,
+                run,
+                EvidenceKind::TestOutput,
+                value.to_string().as_bytes(),
+            )
+            .unwrap();
+            entry.name = adlc_evidence::TEST_SELECTION_EVIDENCE.into();
+            entry
+        };
+        adlc_evidence::append_local(
+            &repo,
+            run,
+            statement("build", vec![entry("build", Mode::Related)]),
+            &Signer::Unsigned,
+        )
+        .unwrap();
+        let report = Report::read(&repo, &dir, run, "HEAD");
+        assert_eq!(
+            report.test_selection,
+            Some(Some(("related".into(), None))),
+            "build"
+        );
+        adlc_evidence::append_local(
+            &repo,
+            run,
+            statement(
+                "static-checks",
+                vec![entry(
+                    "static-checks",
+                    Mode::Configured(Fallback::parse("broad-tests-ci").unwrap()),
+                )],
+            ),
+            &Signer::Unsigned,
+        )
+        .unwrap();
+        let report = Report::read(&repo, &dir, run, "HEAD");
+        assert_eq!(
+            report.test_selection,
+            Some(Some(("configured".into(), Some("broad-tests-ci".into())))),
+            "last statement wins and static-checks is included"
+        );
+        adlc_evidence::append_person_local(
+            &repo,
+            run,
+            statement("plan-approval", vec![]),
+            &Signer::Unsigned,
+            adlc_evidence::ApprovalSource::Terminal,
+        )
+        .unwrap();
+        let move_evidence = crate::statements::structured_evidence(
+            &repo,
+            run,
+            adlc_evidence::BASE_MOVE_EVIDENCE,
+            b"{}",
+        )
+        .unwrap();
+        adlc_evidence::append_base_move(
+            &repo,
+            run,
+            statement(adlc_evidence::BASE_MOVE_STEP, vec![move_evidence]),
+            &Signer::Unsigned,
+        )
+        .unwrap();
+        let report = Report::read(&repo, &dir, run, "HEAD");
+        assert_eq!(report.test_selection, None, "pre-base-move skipped");
+        adlc_evidence::append_local(
+            &repo,
+            run,
+            statement(
+                "build",
+                vec![entry("build", Mode::Configured(Fallback::LeavesOutNothing))],
+            ),
+            &Signer::Unsigned,
+        )
+        .unwrap();
+        let report = Report::read(&repo, &dir, run, "HEAD");
+        assert_eq!(
+            report.test_selection,
+            Some(Some((
+                "configured".into(),
+                Some("leaves-out-nothing".into())
+            ))),
+            "post-base-move statement"
+        );
     }
 
     #[test]

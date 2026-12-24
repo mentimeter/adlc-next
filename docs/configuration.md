@@ -85,29 +85,39 @@ Commit the file before you start a run.
   `adlc-next doctor` suggests them later, and reports a check name that no workflow job produces.
   [The contract](contract.md#broad-tests-in-ci) and [the gate rule](contract.md#broad-tests-in-ci-at-the-gate) have
   the exact rules.
-- `test.selection` is optional. The default, `"configured"`, runs the test commands above at `build`. With
-  `"selection": "related"`, `build` runs only the tests that relate to the change:
-  - When the change touches only tests, the core limits the configured commands to those test files itself.
-  - When the change touches only Rust files, the core runs the changed packages and the tested packages that depend
-    on them. These are the tests of the configured commands that link the change, run a program built from it, or name a
-    changed file by its path.
-  - When the change touches TypeScript files, the core runs the tests that Vitest or Jest relates to them.
-  - When the change touches Python files of a `uv` workspace, the core runs pytest without the members that the
-    change cannot reach. When the change reaches every member, the whole command runs.
-  - Otherwise an agent reads the change and returns a plan of test commands, each with a reason. This asks you
-    nothing and spends no try.
-  - `build` never falls back to the whole test suite, except that pytest runs the whole configured command when every
-    workspace member can reach the change or the core cannot read the members. A failed selected test is a real
-    failure, with no rerun.
-  - The statement and the run record keep each selected command with its reason. The run report says how many
-    commands the core could not verify and how many ran zero tests.
-  - The run reads the setting from the base branch only. `test-first`, mutation and the review reruns keep their own
-    commands.
-  `"configured"` is the default because related selection can still ask an agent about some changes, such as a build
-  file, a scope command with test filters, a Node script command or a Turbo test task. In a repository with a scope for
-  each package, it runs the same tests at `build` and adds selection time. Set `"selection": "related"` when the gain
-  is in mutation or in a monorepo `build`.
-  [The contract](contract.md#related-test-selection) has the exact rule.
+- `test.selection` is optional. It sets how `build` picks its test commands.
+  - `"auto"`, the default: `build` runs the related tests (see `"related"`) only when the core picks them itself and
+    they can save time. It never asks an agent. It runs the configured commands instead when:
+    - `test.broadTests` is `"ci"`;
+    - a configured command is an affected-style runner, such as a Turbo task, an Nx task or `vitest --changed`. The
+      core reads the command that a package script runs, not the name of the script;
+    - the core cannot pick the related tests itself, for example after a change to `Cargo.toml` or a docs-only
+      change;
+    - the related tests are all the tests of the configured commands. Mutation still uses the related tests;
+    - the related tests need more than 4 commands;
+    - selecting the related tests takes longer than 1 s.
+    The core checks the config and command reasons before it does any selection work, and stops selection at 1 s.
+    The statement and the run report name the result and the reason.
+  - `"configured"`: `build` runs the test commands above.
+  - `"related"`: `build` runs only the tests that relate to the change:
+    - When the change touches only tests, the core limits the configured commands to those test files itself.
+    - When the change touches only Rust files, the core runs the changed packages and the tested packages that depend
+      on them. These are the tests of the configured commands that link the change, run a program built from it, or name a
+      changed file by its path.
+    - When the change touches TypeScript files, the core runs the tests that Vitest or Jest relates to them.
+    - When the change touches Python files of a `uv` workspace, the core runs pytest without the members that the
+      change cannot reach. When the change reaches every member, the whole command runs.
+    - Otherwise an agent reads the change and returns a plan of test commands, each with a reason. This asks you
+      nothing and spends no try.
+    - `build` never falls back to the whole test suite, except that pytest runs the whole configured command when every
+      workspace member can reach the change or the core cannot read the members. A failed selected test is a real
+      failure, with no rerun.
+    - The statement and the run record keep each selected command with its reason. The run report says how many
+      commands the core could not verify and how many ran zero tests.
+  - Each `build` check decides again for its own change. Mutation and the quick test reruns after a review fix use the
+    related tests of the last passing `build` check, when it kept them.
+  - The run reads the setting from the base branch only.
+  [The contract](contract.md#automatic-test-selection) has the exact rule.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 

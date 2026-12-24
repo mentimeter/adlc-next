@@ -681,6 +681,7 @@ fn only_the_scope_command_that_covers_the_test_of_test_first_is_asked() {
         s.top.join(".adlc/config.json"),
         serde_json::json!({"test":{
             "command": support::file_check("missing-full"),
+            "selection": "configured",
             "scopes":[
                 {"paths":["src/**"],"command":"./src/vitest run"},
                 {"paths":["docs/**"],"command":"./docs/jest"}

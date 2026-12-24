@@ -3515,7 +3515,7 @@ fn grown_base_test(
 pub(crate) struct Chosen {
     pub(crate) choice: scope_fallback::Choice,
     pub(crate) selection: Option<crate::related_selection::Reuse>,
-    /// Why no kept selection applies, with `test.selection: "related"`.
+    /// Why no kept selection applies, when the run selects related tests.
     pub(crate) selection_unavailable: Option<String>,
 }
 
@@ -3536,13 +3536,15 @@ pub(crate) fn choose_command(
         .ok_or_else(missing)?;
     // Mutation runs one command. Several selected commands or a derived related-test
     // command run test.command instead; the result and the summary name a fallback.
-    // With `test.selection: "related"`, mutation runs build's related selection of this tree,
-    // or that selection extended to the test files that changed since (contract §11.1, "One
-    // selection per tree"). It never falls back to a broader command.
-    let selection = if config::related_selection(ctx.top, config::At::Run(ctx.run_dir))? {
-        Some(crate::related_selection::reuse(ctx, before, false))
-    } else {
-        None
+    // With a kept related selection, mutation runs build's selection of this tree, or that
+    // selection extended to the test files that changed since (contract §11.1, "One selection
+    // per tree"). It never falls back to a broader command.
+    let selection = match config::test_selection(ctx.top, config::At::Run(ctx.run_dir))? {
+        config::TestSelection::Configured => None,
+        setting => Some(
+            crate::related_selection::reuse(ctx, before, false)
+                .map_err(|why| crate::related_selection::unavailable(setting, why)),
+        ),
     };
     // `test.broadTests: "ci"` lets rule 8 keep the scope commands for the covered files.
     let ci = if !selected.partial.is_empty() || selected.runs().len() > 1 {

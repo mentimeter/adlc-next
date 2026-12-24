@@ -1000,8 +1000,13 @@ fn build_with_results(label: &str, mode: &str, results: serde_json::Value, ready
         json!({}),
         &[("scripts/report.mjs", REPORT_SCRIPT)],
     );
-    let config =
-        json!({"test": {"command": format!("node scripts/report.mjs {mode}"), "results": results}});
+    let config = json!({
+        "test": {
+            "command": format!("node scripts/report.mjs {mode}"),
+            "results": results,
+            "selection": "configured"
+        }
+    });
     std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
     support::commit_config(&s.top);
     let file = s.top.join("test/failing.test.ts");

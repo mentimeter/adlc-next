@@ -1750,7 +1750,8 @@ fn several_scoped_test_commands_are_named_in_test_first_and_build_statements() {
     let run = Run::open_with(
         true,
         json!({
-            "command":"cargo test --offline --no-such-flag", "scopes":[code.clone(), tests.clone()]
+            "command":"cargo test --offline --no-such-flag", "selection":"configured",
+            "scopes":[code.clone(), tests.clone()]
         }),
         Run::default_static_checks(),
         |_| {},
@@ -1788,7 +1789,7 @@ fn several_scoped_test_commands_are_named_in_test_first_and_build_statements() {
             .find(|(_, st)| st.predicate.step == step)
             .unwrap()
             .1;
-        assert_eq!(statement.predicate.evidence.len(), 1);
+        assert_eq!(statement.predicate.evidence.len(), 1, "{step}");
         let entry = &statement.predicate.evidence[0];
         assert_eq!(entry.name, "test-scope");
         let digest = entry.digest.strip_prefix("sha256:").unwrap();
@@ -1863,6 +1864,31 @@ fn build_records_that_ci_runs_the_broad_tests() {
                 json!({"schema":"adlc.broad-tests/1","broadTests":"ci","ciChecks":["tests (ubuntu-latest)"]})
             );
         }
+        let selection = statement
+            .predicate
+            .evidence
+            .iter()
+            .find(|entry| entry.name == adlc_evidence::TEST_SELECTION_EVIDENCE);
+        assert_eq!(selection.is_some(), recorded, "{step}");
+        if let Some(entry) = selection {
+            let record: Value = serde_json::from_slice(
+                &adlc_evidence::read_evidence(&run.repo.0, &run.id, entry)
+                    .unwrap()
+                    .expect("the evidence ref holds the record"),
+            )
+            .unwrap();
+            assert_eq!(
+                record,
+                json!({
+                    "schema": adlc_evidence::TEST_SELECTION_SCHEMA,
+                    "step": "build",
+                    "tree": statement.subject[0].digest.git_tree,
+                    "setting": "auto",
+                    "mode": "configured",
+                    "reason": "broad-tests-ci",
+                })
+            );
+        }
     }
 }
 
@@ -1928,6 +1954,33 @@ fn static_checks_record_the_scope_selected_after_the_build_tree_changes() {
         .filter(|entry| entry.name == "test-scope")
         .collect();
     assert_eq!(scopes.len(), 1);
+    let selection = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == adlc_evidence::TEST_SELECTION_EVIDENCE)
+        .expect("static-checks on a moved tree records test-selection");
+    let record: Value = serde_json::from_slice(
+        &adlc_evidence::read_evidence(&run.repo.0, &run.id, selection)
+            .unwrap()
+            .expect("the evidence ref holds the record"),
+    )
+    .unwrap();
+    assert_eq!(
+        record["schema"],
+        adlc_evidence::TEST_SELECTION_SCHEMA,
+        "{record}"
+    );
+    assert_eq!(record["step"], "static-checks", "{record}");
+    assert_eq!(
+        record["tree"], statement.subject[0].digest.git_tree,
+        "{record}"
+    );
+    assert_eq!(record["setting"], "auto", "{record}");
+    assert!(
+        matches!(record["mode"].as_str(), Some("related" | "configured")),
+        "{record}"
+    );
     let digest = scopes[0].digest.strip_prefix("sha256:").unwrap();
     let raw = git(
         &run.repo.0,
@@ -2457,8 +2510,9 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         .count();
     // Windows has no config stamp, so the config scan and remote list are read again at each
     // read phase instead of outliving a check boundary. One done scans the filters in four
-    // read phases and lists the remotes in two.
-    let max_own = if cfg!(windows) { 28 } else { 24 };
+    // read phases and lists the remotes in two. With test.selection "auto", build and
+    // static-checks each add the test-selection evidence entry (+2 starts).
+    let max_own = if cfg!(windows) { 30 } else { 26 };
     assert!(
         own <= max_own,
         "build: one done starts git {own} times (limit {max_own})"
@@ -4020,6 +4074,7 @@ fn build_scoped_mutation_open(checks: Value) -> Run {
         true,
         json!({
             "command":"sh full-tests.sh",
+            "selection":"configured",
             "scopes":[{"paths":["src/**","tests/**"],"command":"cargo test --offline"}]
         }),
         checks,

@@ -550,9 +550,27 @@ pub fn test_results_from(
     Ok(formats)
 }
 
-/// Whether the run opts in to related-test selection. A run reads this setting only from
-/// its config commit, even when a later commit repairs a missing `test.command`.
-pub fn related_selection(top: &Path, at: At<'_>) -> Result<bool, PackError> {
+/// Repository `test.selection` (contract §11.1, "Related test selection").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestSelection {
+    Auto,
+    Configured,
+    Related,
+}
+
+impl TestSelection {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Configured => "configured",
+            Self::Related => "related",
+        }
+    }
+}
+
+/// Repository `test.selection`. A run reads this setting only from its config commit, even
+/// when a later commit repairs a missing `test.command`. A missing key is `"auto"`.
+pub fn test_selection(top: &Path, at: At<'_>) -> Result<TestSelection, PackError> {
     let text = match at {
         At::Run(run_dir) => {
             let base = crate::changes::config_base(run_dir)?;
@@ -568,7 +586,7 @@ pub fn related_selection(top: &Path, at: At<'_>) -> Result<bool, PackError> {
         })?,
     };
     let Some(text) = text else {
-        return Ok(false);
+        return Ok(TestSelection::Auto);
     };
     let value: Value = serde_json::from_str(&text).map_err(|error| {
         PackError::new(
@@ -583,7 +601,7 @@ pub fn related_selection(top: &Path, at: At<'_>) -> Result<bool, PackError> {
         )
     })?;
     let Some(test) = object.get("test") else {
-        return Ok(false);
+        return Ok(TestSelection::Auto);
     };
     let test = test.as_object().ok_or_else(|| {
         PackError::new(
@@ -591,17 +609,18 @@ pub fn related_selection(top: &Path, at: At<'_>) -> Result<bool, PackError> {
             "Set test to an object, then call done.",
         )
     })?;
-    related_selection_of(test)
+    test_selection_of(test)
 }
 
-fn related_selection_of(test: &serde_json::Map<String, Value>) -> Result<bool, PackError> {
+fn test_selection_of(test: &serde_json::Map<String, Value>) -> Result<TestSelection, PackError> {
     match test.get("selection") {
-        None => Ok(false),
-        Some(Value::String(value)) if value == "configured" => Ok(false),
-        Some(Value::String(value)) if value == "related" => Ok(true),
+        None => Ok(TestSelection::Auto),
+        Some(Value::String(value)) if value == "auto" => Ok(TestSelection::Auto),
+        Some(Value::String(value)) if value == "configured" => Ok(TestSelection::Configured),
+        Some(Value::String(value)) if value == "related" => Ok(TestSelection::Related),
         Some(_) => Err(PackError::new(
-            ".adlc/config.json: test.selection must be \"configured\" or \"related\".",
-            "Set test.selection to \"configured\" or \"related\", then call done.",
+            ".adlc/config.json: test.selection must be \"auto\", \"configured\" or \"related\".",
+            "Set test.selection to \"auto\", \"configured\" or \"related\", then call done.",
         )),
     }
 }
@@ -1164,7 +1183,7 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
     }
     step_budget_of(test.get("budgetSeconds"))?;
     ci_checks_of(test)?;
-    related_selection_of(test)?;
+    test_selection_of(test)?;
     let git_config = git_config_of(test)?;
     let command = match test.get("command") {
         None | Some(Value::Null) if !test.contains_key("scopes") => return Ok(None),

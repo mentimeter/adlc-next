@@ -294,10 +294,12 @@ Confining a determined agent needs an operating-system sandbox, which `adlc-next
 The core runs every check itself and reads the exit code. The agent cannot report a result.
 
 - **Tests.** The repository's test command, from `.adlc/config.json`, or the scoped commands that cover the change.
-  With `test.selection: "related"`, `build` runs only the [related tests](contract.md#related-test-selection): the
-  changed test files, the changed Rust packages and the packages that depend on them, the tests that a Vitest or Jest
-  runner relates to the changed TypeScript files, or a plan of test commands that an agent selects. These runs are the core's own. Rules about
-  what the agent runs locally do not apply to them.
+  With `test.selection` `"auto"` (the default) or `"related"`, `build` runs only the
+  [related tests](contract.md#related-test-selection): the changed test files, the changed Rust packages and the
+  packages that depend on them, the tests that a Vitest or Jest runner relates to the changed TypeScript files, or,
+  with `"related"`, a plan of test commands that an agent selects. With `"auto"`, the core never asks an agent: it
+  runs the configured tests when the related tests cannot save time. These runs are the core's own. Rules about what
+  the agent runs locally do not apply to them.
   At `build`, the core also asks a `vitest run` or `jest` command for results that name each test file. A test of `test-first`
   that did not run then refuses. See [the contract](contract.md#runner-results-at-build).
 - **Static checks.** Type checks and lint from the language pack, plus the built-in `adlc-lint` security rules.

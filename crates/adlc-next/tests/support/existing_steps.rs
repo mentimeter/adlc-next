@@ -66,11 +66,11 @@ impl Run {
             );
         }
         let test = if config_only {
-            json!({"command":"git --version", "scopes":[{"paths":[".prettierignore"],"command":"git --version"}]})
+            json!({"command":"git --version", "selection":"configured", "scopes":[{"paths":[".prettierignore"],"command":"git --version"}]})
         } else if scoped {
-            json!({"command":"cargo test --offline --invalid-flag","scopes":[{"paths":["src/**","tests/**"],"command":"cargo test --offline"}]})
+            json!({"command":"cargo test --offline --invalid-flag","selection":"configured","scopes":[{"paths":["src/**","tests/**"],"command":"cargo test --offline"}]})
         } else {
-            json!({"command":"cargo test --offline"})
+            json!({"command":"cargo test --offline", "selection":"configured"})
         };
         let base = repo.commit(
             ".adlc/config.json",

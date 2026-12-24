@@ -34,7 +34,7 @@ pub(crate) struct Selection<'a> {
     pub(crate) command: &'a str,
     /// The kept related selection, when it applies.
     pub(crate) kept: Option<&'a Reuse>,
-    /// Why no kept selection applies, with `test.selection: "related"`.
+    /// Why no kept selection applies, when the run selects related tests.
     pub(crate) unavailable: Option<&'a str>,
     /// Why `test.command` runs, or `null`.
     pub(crate) fallback: &'a Value,

@@ -1222,7 +1222,14 @@ pub(crate) fn package_command(
     selected: &str,
     files: &[String],
     deadline: Instant,
+    masked: &mut crate::related_data::Masked,
+    quick: bool,
 ) -> Result<Option<PackageSelection>, Why> {
+    if crate::auto_selection::budget_expired() {
+        return Err(crate::related_data::SELECTION_BUDGET_WHY);
+    }
+    let deadline =
+        crate::auto_selection::budget_deadline().map_or(deadline, |budget| budget.min(deadline));
     let words = words(selected).map_err(|_| UNSAFE_WORD)?;
     let program = words
         .iter()
@@ -1248,6 +1255,9 @@ pub(crate) fn package_command(
     let mut reach_folders: Vec<PathBuf> = Vec::new();
     let mut others = Vec::new();
     for file in files {
+        if crate::auto_selection::budget_expired() {
+            return Err(crate::related_data::SELECTION_BUDGET_WHY);
+        }
         if !pack.owns(file) || crate::related_data::test_package(top, file, key)?.is_some() {
             others.push(file.clone());
             continue;
@@ -1271,7 +1281,9 @@ pub(crate) fn package_command(
         packages.extend(tested);
         plans.entry(found.package.clone()).or_insert(plan);
     }
-    let reached = crate::related_data::packages(top, pack, key, build_files, &others)?;
+    if crate::auto_selection::budget_expired() {
+        return Err(crate::related_data::SELECTION_BUDGET_WHY);
+    }
     // The roots listing names no package, so the plan of any plain name renders it.
     let any = plan_subject(top, pack, Subject::Package("_"), &words, program, None)?;
     let root_found = any.dependents.as_ref().ok_or(NO_FORM)?;
@@ -1281,8 +1293,21 @@ pub(crate) fn package_command(
         .cloned()
         .flatten()
         .ok_or(NO_FORM)?;
+    if crate::auto_selection::budget_expired() {
+        return Err(crate::related_data::SELECTION_BUDGET_WHY);
+    }
+    // When the changed source files already select every tested package, reading the other
+    // files cannot add a package. `"auto"` skips that scan to stay inside its time budget.
+    let reached = if quick && packages == roots {
+        crate::related_data::Reached::empty()
+    } else {
+        crate::related_data::packages(top, pack, key, build_files, &others, masked)?
+    };
     let reader_outside = reached.every;
     for (name, folder) in reached.library {
+        if crate::auto_selection::budget_expired() {
+            return Err(crate::related_data::SELECTION_BUDGET_WHY);
+        }
         let plan = plan_subject(top, pack, Subject::Package(&name), &words, program, None)?;
         let tested = reaching_tested(top, &plan, deadline, &mut outputs)
             .ok_or("the package listings name no smaller set of tests than the selected command")?;
@@ -1340,12 +1365,18 @@ pub(crate) fn package_command(
         },
     };
     let found = first.dependents.as_ref().ok_or(NO_FORM)?;
+    if crate::auto_selection::budget_expired() {
+        return Err(crate::related_data::SELECTION_BUDGET_WHY);
+    }
     let plan = with_packages(&first, found, &packages).ok_or(UNSAFE_WORD)?;
     if !plan
         .same_build
         .iter()
         .all(|same| same_build(top, same, deadline, &mut outputs))
     {
+        if crate::auto_selection::budget_expired() {
+            return Err(crate::related_data::SELECTION_BUDGET_WHY);
+        }
         return Err("the related command builds other features than the selected command");
     }
     Ok(Some(PackageSelection {

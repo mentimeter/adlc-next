@@ -1658,6 +1658,76 @@ fn record_related_value(
     Ok(record)
 }
 
+/// Record the resolved `test.selection: "auto"` of this check, from the in-memory value that
+/// the pack kept for the checked tree (contract §9, "Test selection evidence").
+fn record_test_selection(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    tree: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(record) = adlc_packs::steps::statement_test_selection(
+        &state::run_dir(&repo.common_dir, &st.run),
+        step,
+        tree,
+    )
+    .map_err(|error| Refusal::new("evidence", error.message, error.next))?
+    else {
+        return Ok(());
+    };
+    record_test_selection_value(repo, st, step, tree, record, evidence, notices)
+}
+
+/// Validate and attach the test-selection value returned by the pack for this check.
+fn record_test_selection_value(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    tree: &str,
+    record: Value,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let fail = |message: String| {
+        Refusal::new(
+            "evidence",
+            message,
+            "Restore the test selection evidence inputs, then call done again.",
+        )
+    };
+    let Some((mode, record_step, record_tree)) = adlc_packs::auto_selection::read(&record) else {
+        return Err(fail("The test-selection evidence is invalid.".into()));
+    };
+    if record_step != step {
+        return Err(fail(
+            "The test-selection evidence names another step.".into(),
+        ));
+    }
+    if !record_tree.eq_ignore_ascii_case(tree) {
+        return Err(fail(
+            "The test-selection evidence names another tree.".into(),
+        ));
+    }
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        adlc_evidence::TEST_SELECTION_EVIDENCE,
+        record.to_string().as_bytes(),
+    )?);
+    notices.push(match mode {
+        adlc_packs::auto_selection::Mode::Related => format!(
+            "Step `{step}` ran the related tests that the core picked (`test.selection` is `auto`)."
+        ),
+        adlc_packs::auto_selection::Mode::Configured(fallback) => format!(
+            "Step `{step}` ran the configured test commands (`test.selection` is `auto`): {}.",
+            fallback.sentence()
+        ),
+    });
+    Ok(())
+}
+
 /// Record a flaky pass of this step's tests with both logs, so it is never a plain
 /// pass (contract §6). The pack saved it for the tree that the statement certifies.
 fn record_flaky(
@@ -2523,6 +2593,14 @@ fn record_inner(
             &mut evidence,
             &mut notices,
         )?;
+        record_test_selection(
+            repo,
+            st,
+            step,
+            &digest.git_tree,
+            &mut evidence,
+            &mut notices,
+        )?;
         flaky_tests = record_flaky(
             repo,
             st,
@@ -2732,6 +2810,7 @@ mod tests {
             "{notice}"
         );
         related_evidence_rows();
+        test_selection_evidence_rows();
         let config = crate::testutil::temp_dir("mutation-tool-error-git-config");
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         adlc_conformance::test_env::isolate_git_config(&mut child);
@@ -2855,6 +2934,204 @@ mod tests {
                 }
                 None => assert!(saved.is_err(), "{name}"),
             }
+        }
+    }
+
+    /// A check that resolved `test.selection: "auto"` records its mode and reason as
+    /// `test-selection` evidence and one notice; invalid values refuse with the stated next
+    /// action (contract §9, "Test selection evidence").
+    fn test_selection_evidence_rows() {
+        use adlc_packs::auto_selection::{Fallback, Mode};
+        use serde_json::{Value, json};
+        let repo = flagged_repo("test-selection-statement");
+        let run = "T-00000000000000000000000003";
+        let st: crate::state::RunState = serde_json::from_value(json!({
+            "run":run,"request":"Synthetic request","session":"holder","open":2,
+            "status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]
+        }))
+        .unwrap();
+        let tree = "a".repeat(40);
+        let configured = |fallback: Fallback, sentence: &str| -> (Mode, String) {
+            (
+                Mode::Configured(fallback),
+                format!(
+                    "Step `build` ran the configured test commands (`test.selection` is `auto`): {sentence}."
+                ),
+            )
+        };
+        let valid = [
+            (
+                "related",
+                Mode::Related,
+                tree.clone(),
+                "Step `build` ran the related tests that the core picked (`test.selection` is `auto`)."
+                    .to_owned(),
+            ),
+            (
+                "broad tests in CI",
+                configured(
+                    Fallback::parse("broad-tests-ci").unwrap(),
+                    r#"test.broadTests is "ci""#,
+                )
+                .0,
+                tree.clone(),
+                configured(
+                    Fallback::parse("broad-tests-ci").unwrap(),
+                    r#"test.broadTests is "ci""#,
+                )
+                .1,
+            ),
+            (
+                "affected runner",
+                configured(
+                    Fallback::AffectedRunner,
+                    "a configured command is an affected-style runner",
+                )
+                .0,
+                tree.clone(),
+                configured(
+                    Fallback::AffectedRunner,
+                    "a configured command is an affected-style runner",
+                )
+                .1,
+            ),
+            (
+                "core cannot select",
+                configured(
+                    Fallback::CoreCannotSelect,
+                    "the core cannot pick the related tests itself",
+                )
+                .0,
+                tree.clone(),
+                configured(
+                    Fallback::CoreCannotSelect,
+                    "the core cannot pick the related tests itself",
+                )
+                .1,
+            ),
+            (
+                "leaves out nothing",
+                configured(
+                    Fallback::LeavesOutNothing,
+                    "the related tests are all the tests of the configured commands",
+                )
+                .0,
+                tree.clone(),
+                configured(
+                    Fallback::LeavesOutNothing,
+                    "the related tests are all the tests of the configured commands",
+                )
+                .1,
+            ),
+            (
+                "too many commands",
+                configured(
+                    Fallback::TooManyCommands,
+                    "the related tests need more than 4 commands",
+                )
+                .0,
+                tree.clone(),
+                configured(
+                    Fallback::TooManyCommands,
+                    "the related tests need more than 4 commands",
+                )
+                .1,
+            ),
+            (
+                "selection budget",
+                configured(
+                    Fallback::SelectionBudget,
+                    "selecting the related tests took longer than 1 s",
+                )
+                .0,
+                tree.clone(),
+                configured(
+                    Fallback::SelectionBudget,
+                    "selecting the related tests took longer than 1 s",
+                )
+                .1,
+            ),
+            (
+                "tree in any letter case",
+                Mode::Related,
+                tree.to_uppercase(),
+                "Step `build` ran the related tests that the core picked (`test.selection` is `auto`)."
+                    .to_owned(),
+            ),
+        ];
+        for (name, mode, record_tree, expected_notice) in valid {
+            let record = adlc_packs::auto_selection::record("build", &record_tree, mode);
+            let mut evidence = Vec::new();
+            let mut notices = Vec::new();
+            super::record_test_selection_value(
+                &repo,
+                &st,
+                "build",
+                &tree,
+                record.clone(),
+                &mut evidence,
+                &mut notices,
+            )
+            .unwrap_or_else(|refusal| panic!("{name}: {}", refusal.message));
+            assert_eq!(evidence.len(), 1, "{name}");
+            assert_eq!(
+                evidence[0].name,
+                adlc_evidence::TEST_SELECTION_EVIDENCE,
+                "{name}"
+            );
+            let bytes = adlc_evidence::read_evidence(&repo.top, run, &evidence[0])
+                .unwrap()
+                .expect("the evidence ref holds the record");
+            let stored: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(stored, record, "{name}");
+            assert_eq!(notices, [expected_notice], "{name}");
+        }
+        let base = || adlc_packs::auto_selection::record("build", &tree, Mode::Related);
+        let mut related_with_reason = base();
+        related_with_reason["reason"] = json!("broad-tests-ci");
+        let mut unknown_reason = base();
+        unknown_reason["mode"] = json!("configured");
+        unknown_reason["reason"] = json!("made-up");
+        let mut configured_without_reason = base();
+        configured_without_reason["mode"] = json!("configured");
+        let mut other_tree = base();
+        other_tree["tree"] = json!("b".repeat(40));
+        let mut other_step = base();
+        other_step["step"] = json!("static-checks");
+        let mut other_setting = base();
+        other_setting["setting"] = json!("related");
+        let mut other_schema = base();
+        other_schema["schema"] = json!("adlc.test-selection/2");
+        let mut extra_key = base();
+        extra_key["extra"] = json!(true);
+        for (name, record) in [
+            ("related with a reason", related_with_reason),
+            ("unknown reason", unknown_reason),
+            ("configured without a reason", configured_without_reason),
+            ("other tree", other_tree),
+            ("other step", other_step),
+            ("other setting", other_setting),
+            ("other schema", other_schema),
+            ("extra key", extra_key),
+        ] {
+            let mut evidence = Vec::new();
+            let mut notices = Vec::new();
+            let refusal = super::record_test_selection_value(
+                &repo,
+                &st,
+                "build",
+                &tree,
+                record,
+                &mut evidence,
+                &mut notices,
+            )
+            .expect_err(name);
+            assert_eq!(refusal.code, "evidence", "{name}");
+            assert_eq!(
+                refusal.next, "Restore the test selection evidence inputs, then call done again.",
+                "{name}"
+            );
+            assert!(evidence.is_empty() && notices.is_empty(), "{name}");
         }
     }
 

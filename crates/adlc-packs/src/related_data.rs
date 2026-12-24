@@ -10,6 +10,8 @@ use std::{
     path::Path,
 };
 
+/// Why the selection stopped because its `"auto"` time budget is spent.
+pub(crate) const SELECTION_BUDGET_WHY: Why = "the selection time budget is spent";
 /// Why a changed file gives no package command because it can change how the packages build.
 const BUILD_FILE: Why = "the file can change how the packages build";
 /// Why a changed file in the folder of the core gives no package command.
@@ -34,6 +36,17 @@ pub(crate) struct Reached {
     pub tests: BTreeSet<String>,
     /// Whether a Rust file outside every package may read a changed file.
     pub every: bool,
+}
+
+impl Reached {
+    /// A result with no package reached.
+    pub(crate) fn empty() -> Self {
+        Self {
+            library: BTreeMap::new(),
+            tests: BTreeSet::new(),
+            every: false,
+        }
+    }
 }
 
 /// The canonical repository top, so that path comparisons use one spelling.
@@ -137,44 +150,41 @@ pub(crate) fn test_package(
     is_package_test(top, &folder, file, key).map(|test| test.then_some(name))
 }
 
-/// Whether the reader `reader` of `changed` is test code: it is under its package's `tests`
-/// folder, or its text reaches the changed file only inside test code. A file that cannot be
-/// read counts as library code.
-fn reader_is_test(top: &Path, folder: &str, reader: &str, changed: &str) -> Result<bool, Why> {
-    if in_tests_folder(folder, reader) {
-        return Ok(true);
+/// The Rust files that include one of `targets`, found with one Git search before the path
+/// rules read them, as each includer's path, text and the target that it includes.
+fn includers(
+    top: &Path,
+    pack: &Pack,
+    targets: &[String],
+) -> Result<Vec<(String, String, String)>, Why> {
+    let mut names: Vec<&str> = Vec::new();
+    let mut own = Vec::new();
+    for target in targets {
+        let name = Path::new(target)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or(READERS_INCOMPLETE)?;
+        names.push(name);
+        let module = Path::new(target)
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("");
+        own.push((top.join(target), module.to_owned(), target.as_str()));
     }
-    let bytes = fs::read(top.join(reader)).map_err(|_| UNCLEAR_PACKAGE)?;
-    let text = crate::test_imports::without_test_code(reader, &bytes);
-    Ok(!crate::related_reach::reaches(
-        reader, &text, changed, false,
-    ))
-}
-
-/// The Rust files that include `target`, found with Git before the path rules read them, as
-/// each includer's path and text.
-fn includers(top: &Path, pack: &Pack, target: &str) -> Result<Vec<(String, String)>, Why> {
-    let name = Path::new(target)
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .ok_or(READERS_INCOMPLETE)?;
-    let out = crate::changes::git(
-        top,
-        &["grep", "-l", "-z", "-I", "--untracked", "-F", "-e", name],
-    )
-    .map_err(|_| READERS_INCOMPLETE)?;
+    names.sort_unstable();
+    names.dedup();
+    let mut args = vec!["grep", "-l", "-z", "-I", "--untracked", "-F"];
+    for name in &names {
+        args.extend(["-e", *name]);
+    }
+    let out = crate::changes::git(top, &args).map_err(|_| READERS_INCOMPLETE)?;
     if !out.status.success() && out.status.code() != Some(1) {
         return Err(READERS_INCOMPLETE);
     }
-    let own = top.join(target);
-    let module = Path::new(target)
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or("");
     let mut candidates: Vec<&str> = std::str::from_utf8(&out.stdout)
         .unwrap_or_default()
         .split_terminator('\0')
-        .filter(|path| *path != target && pack.owns(path) && !path.starts_with(".adlc/"))
+        .filter(|path| pack.owns(path) && !path.starts_with(".adlc/"))
         .collect();
     candidates.sort_unstable();
     candidates.dedup();
@@ -182,11 +192,44 @@ fn includers(top: &Path, pack: &Pack, target: &str) -> Result<Vec<(String, Strin
     for candidate in candidates {
         let bytes = fs::read(top.join(candidate)).map_err(|_| READERS_INCOMPLETE)?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        if crate::module_paths::rust_includes_exact(&top.join(candidate), &text, &own, module) {
-            found.push((candidate.to_owned(), text));
+        for (target, module, name) in &own {
+            if candidate != *name
+                && crate::module_paths::rust_includes_exact(
+                    &top.join(candidate),
+                    &text,
+                    target,
+                    module,
+                )
+            {
+                found.push((candidate.to_owned(), text.clone(), (*name).to_owned()));
+            }
         }
     }
     Ok(found)
+}
+
+/// The source texts with their test code masked, by reader path and content hash, shared by
+/// the package selections of one plan.
+#[derive(Default)]
+pub(crate) struct Masked {
+    entries: BTreeMap<String, (u64, std::rc::Rc<String>)>,
+}
+
+impl Masked {
+    fn text(&mut self, reader: &str, bytes: &[u8]) -> std::rc::Rc<String> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let hash = hasher.finish();
+        if let Some((saved, text)) = self.entries.get(reader)
+            && *saved == hash
+        {
+            return text.clone();
+        }
+        let text = std::rc::Rc::new(crate::test_imports::without_test_code(reader, bytes));
+        self.entries.insert(reader.to_owned(), (hash, text.clone()));
+        text
+    }
 }
 
 /// The packages that hold or may read the changed files `data`, which are no source files of
@@ -200,6 +243,7 @@ pub(crate) fn packages(
     key: &manifest::PackageKey,
     build_files: &[String],
     data: &[String],
+    masked: &mut Masked,
 ) -> Result<Reached, Why> {
     let mut reached = Reached {
         library: BTreeMap::new(),
@@ -214,6 +258,9 @@ pub(crate) fn packages(
     }
     let mut follow: Vec<String> = Vec::new();
     for file in data {
+        if crate::auto_selection::budget_expired() {
+            return Err(SELECTION_BUDGET_WHY);
+        }
         if file.starts_with(".adlc/") {
             return Err(RUN_FILE);
         }
@@ -237,26 +284,63 @@ pub(crate) fn packages(
         &|path: &str| pack.owns(path) && !path.starts_with(".adlc/"),
         data,
     );
+    if found.timed_out {
+        return Err(SELECTION_BUDGET_WHY);
+    }
     if found.cap_reached || found.scan_error {
         return Err(READERS_INCOMPLETE);
     }
-    for reach in found.reaches {
-        let Some((folder, name)) = holder(top, &reach.test, key)? else {
+    let mut index = 0;
+    while index < found.reaches.len() {
+        if crate::auto_selection::budget_expired() {
+            return Err(SELECTION_BUDGET_WHY);
+        }
+        let reader = found.reaches[index].test.clone();
+        let mut end = index + 1;
+        while end < found.reaches.len() && found.reaches[end].test == reader {
+            end += 1;
+        }
+        let reaches = &found.reaches[index..end];
+        index = end;
+        let Some((folder, name)) = holder(top, &reader, key)? else {
             reached.every = true;
             continue;
         };
-        if reader_is_test(top, &folder, &reach.test, &reach.changed)? {
+        if in_tests_folder(&folder, &reader) {
             reached.tests.insert(name);
-            if reach.test.ends_with(".rs") {
-                follow.push(reach.test);
+            if reader.ends_with(".rs") {
+                follow.push(reader);
             }
-        } else {
+            continue;
+        }
+        let bytes = fs::read(top.join(&reader)).map_err(|_| UNCLEAR_PACKAGE)?;
+        let text = masked.text(&reader, &bytes);
+        let prepared = crate::related_reach::prepare(&text);
+        let mut library = false;
+        let mut test_only = false;
+        for reach in reaches {
+            if crate::related_reach::reaches_prepared(&reader, &prepared, &reach.changed, false) {
+                library = true;
+            } else {
+                test_only = true;
+            }
+        }
+        if test_only {
+            reached.tests.insert(name.clone());
+            if reader.ends_with(".rs") {
+                follow.push(reader);
+            }
+        }
+        if library {
             reached.library.insert(name, folder);
         }
     }
     // Follow compile-time includes of test-only files. A library includer is a library change.
     let mut seen = BTreeSet::new();
     for _ in 0..8 {
+        if crate::auto_selection::budget_expired() {
+            return Err(SELECTION_BUDGET_WHY);
+        }
         let current: Vec<String> = follow
             .drain(..)
             .filter(|file| seen.insert(file.clone()))
@@ -264,30 +348,24 @@ pub(crate) fn packages(
         if current.is_empty() {
             return Ok(reached);
         }
-        for target in current {
-            for (candidate, text) in includers(top, pack, &target)? {
-                let Some((folder, name)) = holder(top, &candidate, key)? else {
-                    reached.every = true;
-                    continue;
-                };
-                let is_test = if in_tests_folder(&folder, &candidate) {
-                    true
-                } else {
-                    !crate::related_reach::reaches(
-                        &candidate,
-                        &crate::test_imports::without_test_code(&candidate, text.as_bytes()),
-                        &target,
-                        false,
-                    )
-                };
-                if is_test {
-                    reached.tests.insert(name);
-                    if candidate.ends_with(".rs") {
-                        follow.push(candidate);
-                    }
-                } else {
-                    reached.library.insert(name, folder);
+        for (candidate, text, target) in includers(top, pack, &current)? {
+            let Some((folder, name)) = holder(top, &candidate, key)? else {
+                reached.every = true;
+                continue;
+            };
+            let is_test = if in_tests_folder(&folder, &candidate) {
+                true
+            } else {
+                let masked = masked.text(&candidate, text.as_bytes());
+                !crate::related_reach::reaches(&candidate, &masked, &target, false)
+            };
+            if is_test {
+                reached.tests.insert(name);
+                if candidate.ends_with(".rs") {
+                    follow.push(candidate);
                 }
+            } else {
+                reached.library.insert(name, folder);
             }
         }
     }

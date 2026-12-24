@@ -378,6 +378,9 @@ static CHECKED_SELECTED_SCOPE: std::sync::Mutex<Vec<SelectedScopeRecord>> =
     std::sync::Mutex::new(Vec::new());
 static CHECKED_RELATED_TESTS: std::sync::Mutex<Vec<RelatedTestsRecord>> =
     std::sync::Mutex::new(Vec::new());
+/// The resolved `test.selection: "auto"` of the last check of a step, by run folder.
+static CHECKED_TEST_SELECTION: std::sync::Mutex<Vec<(PathBuf, String, String, serde_json::Value)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// The test commands that a later step ran from build's related selection, by run folder
 /// and step, for the run record (contract §7.2, "The run record").
@@ -409,6 +412,10 @@ fn clear_related_tests(run_dir: &Path) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .retain(|(dir, _, _, _)| dir != run_dir);
+    CHECKED_TEST_SELECTION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(dir, _, _, _)| dir != run_dir);
 }
 
 /// The in-memory selected commands and zero-test warnings of this check. The caller must
@@ -432,6 +439,52 @@ pub fn statement_related_tests(
     if !saved_tree.eq_ignore_ascii_case(tree) {
         return Err(PackError::new(
             "The related-test record names another tree.",
+            "Run the checks again for the current tree.",
+        ));
+    }
+    Ok(Some(value.clone()))
+}
+
+fn remember_test_selection(
+    run_dir: &Path,
+    step: &str,
+    tree: &str,
+    mode: crate::auto_selection::Mode,
+) {
+    let value = crate::auto_selection::record(step, tree, mode);
+    let mut records = CHECKED_TEST_SELECTION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    records.retain(|(dir, _, _, _)| dir != run_dir);
+    records.push((
+        run_dir.to_path_buf(),
+        step.to_owned(),
+        tree.to_owned(),
+        value,
+    ));
+}
+
+/// The resolved mode and reason of this check that set `test.selection: "auto"`. The caller
+/// must attach this value to the statement; the run folder is never read as authorization.
+pub fn statement_test_selection(
+    run_dir: &Path,
+    step: &str,
+    tree: &str,
+) -> Result<Option<serde_json::Value>, PackError> {
+    let checked = CHECKED_TEST_SELECTION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some((_, saved_step, saved_tree, value)) =
+        checked.iter().find(|(dir, _, _, _)| dir == run_dir)
+    else {
+        return Ok(None);
+    };
+    if saved_step != step {
+        return Ok(None);
+    }
+    if !saved_tree.eq_ignore_ascii_case(tree) {
+        return Err(PackError::new(
+            "The test-selection record names another tree.",
             "Run the checks again for the current tree.",
         ));
     }
@@ -3896,8 +3949,15 @@ fn run_checks_with(
         if selected_tree.is_some() && matches!(check.source, CheckSource::Test { .. }) {
             validate_selected_program(ctx, command).map_err(|mut error| {
                 // The plan passed preflight. A later change after a check ran is a check
-                // failure, not a bad agent selection.
-                if ran_command && error.kind == crate::ErrorKind::Refusal("related-tests-invalid") {
+                // failure, not a bad agent selection. Under `"auto"`, the core made the
+                // plan itself, so no such failure asks an agent either.
+                let core_made = matches!(
+                    crate::config::test_selection(ctx.top, crate::config::At::Run(ctx.run_dir)),
+                    Ok(crate::config::TestSelection::Auto)
+                );
+                if (ran_command || core_made)
+                    && error.kind == crate::ErrorKind::Refusal("related-tests-invalid")
+                {
                     error.kind = crate::ErrorKind::Other;
                 }
                 error
@@ -4823,17 +4883,22 @@ fn failed_first(run_dir: &Path, step: &str, commands: &[String]) -> Vec<usize> {
     first
 }
 
-/// With `test.selection: "related"`, the selection that a review rerun runs: build's selection,
+/// With a kept related selection, the selection that a review rerun runs: build's selection,
 /// extended to the test files that changed since and carried over other changed files, or why
 /// there is none. `None` when the run's config does not select related tests.
 pub fn review_selection(
     ctx: &Ctx,
 ) -> Result<Option<Result<crate::related_selection::Reuse, String>>, PackError> {
-    if !config::related_selection(ctx.top, config::At::Run(ctx.run_dir))? {
-        return Ok(None);
+    match config::test_selection(ctx.top, config::At::Run(ctx.run_dir))? {
+        config::TestSelection::Configured => Ok(None),
+        setting => {
+            let snapshot = changes::snapshot(ctx.top, ctx.run_dir)?;
+            Ok(Some(
+                crate::related_selection::reuse(ctx, &snapshot, true)
+                    .map_err(|why| crate::related_selection::unavailable(setting, why)),
+            ))
+        }
     }
-    let snapshot = changes::snapshot(ctx.top, ctx.run_dir)?;
-    Ok(Some(crate::related_selection::reuse(ctx, &snapshot, true)))
 }
 
 /// Run the commands of a related selection after a review fix, without a broader command,
@@ -6614,12 +6679,59 @@ pub(crate) fn narrowed_for(top: &Path, base: &str, covered: &[String]) -> Option
         })
 }
 
+/// The core plan and the configured commands that it runs whole (contract §11.1, "A plan that
+/// leaves out no test").
+pub(crate) struct CorePlan {
+    pub plan: crate::related_plan::Plan,
+    pub whole: Vec<String>,
+}
+
 /// Select only changed test files when every configured scope can be narrowed safely.
+/// The cause of the error that a selection returns when its `"auto"` time budget is spent.
+const SELECTION_BUDGET_CAUSE: &str = "selection-budget";
+
+fn selection_budget_error() -> PackError {
+    PackError::new(
+        "Selecting the related tests took longer than 1 s.",
+        "Run the configured test commands, or leave mutation on to select related tests later.",
+    )
+    .with_cause(SELECTION_BUDGET_CAUSE)
+}
+
+/// Whether the changed path is a document that carries no test of a pack.
+fn is_document(path: &str) -> bool {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(extension.as_str(), "md" | "mdx" | "rst" | "txt" | "adoc")
+}
+
+/// Whether `path` is a file whose change asks for a plan, such as a manifest or a runner
+/// config, by the build-file globs of the built-in packs.
+fn is_build_file(packs: &[crate::manifest::Pack], path: &str) -> bool {
+    packs.iter().any(|pack| {
+        pack.mutation.related.iter().any(|form| {
+            form.dependents.as_ref().is_some_and(|dependents| {
+                adlc_paths::glob::any_match(&dependents.build_files, path)
+            }) || form
+                .build
+                .as_ref()
+                .is_some_and(|build| adlc_paths::glob::any_match(&build.build_files, path))
+        })
+    })
+}
+
 fn deterministic_related_plan(
     ctx: &Ctx,
     changed: &[String],
     frozen: &Record,
-) -> Result<crate::related_plan::Plan, PackError> {
+    quick: bool,
+) -> Result<CorePlan, PackError> {
+    if crate::auto_selection::budget_expired() {
+        return Err(selection_budget_error());
+    }
     let data = test_data_at_run_base(ctx)?;
     let packs = data.with_tests(manifest::builtin()?);
     let packs = packs.as_ref();
@@ -6641,8 +6753,8 @@ fn deterministic_related_plan(
     }
     // A test change that the pack cannot narrow, such as a shared support module, can still
     // run its whole Rust packages.
-    let commands = match tests_only.then(|| narrowed_test_commands(ctx, &files)) {
-        Some(Ok(commands)) => commands,
+    let (commands, whole) = match tests_only.then(|| narrowed_test_commands(ctx, &files)) {
+        Some(Ok(commands)) => (commands, Vec::new()),
         _ => {
             let required: Vec<String> = frozen
                 .files()
@@ -6650,16 +6762,19 @@ fn deterministic_related_plan(
                 .filter(|file| file.sha256 != "deleted")
                 .map(|file| file.path.clone())
                 .collect();
-            package_test_commands(ctx, packs, &data, &files, &required)?
+            package_test_commands(ctx, packs, &data, &files, &required, quick)?
         }
     };
     let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
         .map_err(|error| PackError::new(error.message, error.next))?
         .git_tree;
-    Ok(crate::related_plan::Plan {
-        tree,
-        commands,
-        uncertainty: None,
+    Ok(CorePlan {
+        plan: crate::related_plan::Plan {
+            tree,
+            commands,
+            uncertainty: None,
+        },
+        whole,
     })
 }
 
@@ -6669,8 +6784,171 @@ pub(crate) fn select_related_again(ctx: &Ctx) -> Result<crate::related_plan::Pla
     let changed =
         changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &changes::base(ctx.run_dir)?)?;
     let frozen = Record::at_with(ctx, Some(&changed.paths))?;
-    let plan = deterministic_related_plan(ctx, &changed.paths, &frozen)?;
+    let plan = deterministic_related_plan(ctx, &changed.paths, &frozen, false)?.plan;
     with_run_time_reach(ctx, &plan, &changed.paths).map(|(plan, _)| plan)
+}
+
+/// The mode that `resolve_auto` chose for a `build` check.
+enum Resolved {
+    Related {
+        plan: crate::related_plan::Plan,
+        gaps: Option<serde_json::Value>,
+        selected: config::SelectedTest,
+    },
+    Configured {
+        fallback: crate::auto_selection::Fallback,
+        keep: Option<crate::related_plan::Plan>,
+    },
+}
+
+/// Resolve `test.selection: "auto"` for a `build` check (contract §11.1, "Automatic test
+/// selection"), stopping as early as each row allows.
+fn resolve_auto(ctx: &Ctx, scope_paths: &[String], frozen: &Record) -> Result<Resolved, PackError> {
+    let started = Instant::now();
+    let resolved = resolve_auto_inner(ctx, scope_paths, frozen)?;
+    let mode = match &resolved {
+        Resolved::Related { .. } => crate::auto_selection::Mode::Related,
+        Resolved::Configured { fallback, .. } => crate::auto_selection::Mode::Configured(*fallback),
+    };
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    crate::trace::test_selection(mode.id(), mode.reason(), ms);
+    Ok(resolved)
+}
+
+fn resolve_auto_inner(
+    ctx: &Ctx,
+    scope_paths: &[String],
+    frozen: &Record,
+) -> Result<Resolved, PackError> {
+    use crate::auto_selection::{Facts, Fallback, Mode, PlanFacts, decide};
+    if config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))?.is_some() {
+        return Ok(Resolved::Configured {
+            fallback: Fallback::BroadCi,
+            keep: None,
+        });
+    }
+    let configured = selected_for_build(ctx, scope_paths, frozen)?;
+    let commands = configured.commands();
+    let run_base = changes::base(ctx.run_dir)?;
+    if commands.iter().any(|command| {
+        crate::auto_selection::affected_runner(ctx.top, &run_base, command).is_some()
+    }) {
+        return Ok(Resolved::Configured {
+            fallback: Fallback::AffectedRunner,
+            keep: None,
+        });
+    }
+    let changed: Vec<String> = scope_paths
+        .iter()
+        .filter(|path| !path.starts_with(".adlc/changes/"))
+        .cloned()
+        .collect();
+    if changed.is_empty() || changed.iter().all(|path| is_document(path)) {
+        return Ok(Resolved::Configured {
+            fallback: Fallback::CoreCannotSelect,
+            keep: None,
+        });
+    }
+    let packs = manifest::builtin()?;
+    if changed.iter().any(|path| {
+        path.starts_with(".adlc/") || path.starts_with(".config/") || is_build_file(packs, path)
+    }) {
+        return Ok(Resolved::Configured {
+            fallback: Fallback::CoreCannotSelect,
+            keep: None,
+        });
+    }
+    if commands.len() > crate::auto_selection::MAX_COMMANDS {
+        return Ok(Resolved::Configured {
+            fallback: Fallback::TooManyCommands,
+            keep: None,
+        });
+    }
+    let _budget = crate::auto_selection::BudgetGuard::start();
+    let core = match deterministic_related_plan(ctx, scope_paths, frozen, true) {
+        Ok(core) => core,
+        Err(error)
+            if error.cause == Some(SELECTION_BUDGET_CAUSE)
+                || crate::auto_selection::budget_expired() =>
+        {
+            return Ok(Resolved::Configured {
+                fallback: Fallback::SelectionBudget,
+                keep: None,
+            });
+        }
+        Err(error) if error.kind == crate::ErrorKind::Refusal("related-tests-needed") => {
+            return Ok(Resolved::Configured {
+                fallback: Fallback::CoreCannotSelect,
+                keep: None,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    if crate::auto_selection::budget_expired() {
+        return Ok(Resolved::Configured {
+            fallback: Fallback::SelectionBudget,
+            keep: None,
+        });
+    }
+    let mut facts = Facts {
+        ci: false,
+        affected: false,
+        plan: Some(PlanFacts {
+            leaves_out_nothing: crate::auto_selection::leaves_out_nothing(
+                &commands,
+                &core.plan,
+                &core.whole,
+            ),
+            commands: core.plan.commands.len(),
+            after_scan: None,
+            accepted: true,
+        }),
+    };
+    if let Mode::Configured(fallback) = decide(&facts) {
+        let keep = (fallback == Fallback::LeavesOutNothing).then_some(core.plan);
+        return Ok(Resolved::Configured { fallback, keep });
+    }
+    let (plan, gaps) = match with_run_time_reach(ctx, &core.plan, scope_paths) {
+        Ok(found) => found,
+        Err(error)
+            if error.cause == Some(SELECTION_BUDGET_CAUSE)
+                || crate::auto_selection::budget_expired() =>
+        {
+            return Ok(Resolved::Configured {
+                fallback: Fallback::SelectionBudget,
+                keep: None,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    if crate::auto_selection::budget_expired() {
+        return Ok(Resolved::Configured {
+            fallback: Fallback::SelectionBudget,
+            keep: None,
+        });
+    }
+    if plan.commands.len() > crate::auto_selection::MAX_COMMANDS {
+        return Ok(Resolved::Configured {
+            fallback: Fallback::TooManyCommands,
+            keep: None,
+        });
+    }
+    let selected = selected_from_plan(ctx, &plan, frozen, true);
+    if let Some(plan_facts) = facts.plan.as_mut() {
+        plan_facts.after_scan = Some(plan.commands.len());
+        plan_facts.accepted = selected.is_ok();
+    }
+    match decide(&facts) {
+        Mode::Configured(fallback) => Ok(Resolved::Configured {
+            fallback,
+            keep: None,
+        }),
+        Mode::Related => Ok(Resolved::Related {
+            plan,
+            gaps,
+            selected: selected.expect("an accepted plan"),
+        }),
+    }
 }
 
 /// The reason of a command that the core selects for changed Rust source files.
@@ -6688,7 +6966,8 @@ fn package_test_commands(
     data: &crate::test_data::TestData,
     files: &[String],
     required: &[String],
-) -> Result<Vec<crate::related_plan::PlannedCommand>, PackError> {
+    quick: bool,
+) -> Result<(Vec<crate::related_plan::PlannedCommand>, Vec<String>), PackError> {
     let selected = selected_test(ctx.top, ctx.run_dir, files)?;
     let derived: Vec<&str> = selected
         .derived
@@ -6703,7 +6982,12 @@ fn package_test_commands(
         )
         .collect();
     let mut commands: Vec<crate::related_plan::PlannedCommand> = Vec::new();
+    let mut whole: Vec<String> = Vec::new();
+    let mut masked = crate::related_data::Masked::default();
     for (base, scope) in selected.runs() {
+        if crate::auto_selection::budget_expired() {
+            return Err(selection_budget_error());
+        }
         let covered: Vec<String> = files
             .iter()
             .filter(|path| {
@@ -6726,12 +7010,23 @@ fn package_test_commands(
             base,
             &covered,
             ctx.deadline,
+            &mut masked,
+            quick,
         ) {
             Ok(selection) => {
                 if let Some(every) = selection.as_ref().and_then(|found| found.every) {
                     crate::trace::every_package(every.id());
+                    whole.push(base.to_owned());
                 }
                 (selection.map(|found| found.command), PACKAGE_REASON)
+            }
+            Err(crate::related_data::SELECTION_BUDGET_WHY)
+                if crate::auto_selection::budget_expired() =>
+            {
+                return Err(selection_budget_error());
+            }
+            Err(_) if crate::auto_selection::budget_expired() => {
+                return Err(selection_budget_error());
             }
             Err(_) => {
                 let run_base = changes::base(ctx.run_dir)?;
@@ -6750,6 +7045,9 @@ fn package_test_commands(
                     }
                     Err(_) => return Err(related_tests_needed()),
                 };
+                if crate::related_plan::same_words(&command, base) {
+                    whole.push(base.to_owned());
+                }
                 (Some(command), reason)
             }
         };
@@ -6788,7 +7086,7 @@ fn package_test_commands(
     if commands.is_empty() {
         return Err(related_tests_needed());
     }
-    Ok(commands)
+    Ok((commands, whole))
 }
 
 /// The pack's narrowed form of each selected configured command for the test files `files`,
@@ -6884,12 +7182,21 @@ fn with_run_time_reach(
         })
         .cloned()
         .collect();
+    if crate::auto_selection::budget_expired() {
+        return Err(selection_budget_error());
+    }
     let found = crate::related_reach::scan(ctx.top, packs, &changed);
+    if found.timed_out || crate::auto_selection::budget_expired() {
+        return Err(selection_budget_error());
+    }
     let mut plan = plan.clone();
     let base = changes::base(ctx.run_dir)?;
     let mut missed = Vec::new();
     let mut added = 0;
     for reach in found.reaches {
+        if crate::auto_selection::budget_expired() {
+            return Err(selection_budget_error());
+        }
         if crate::related_reach::selects(ctx.top, &plan, &reach.test) {
             continue;
         }
@@ -6984,25 +7291,72 @@ fn build_checked<'a>(
         None => changed.paths.clone(),
     };
     let frozen = Record::at_with(ctx, Some(&changed.paths))?;
-    let generated =
-        if plan.is_none() && config::related_selection(ctx.top, config::At::Run(ctx.run_dir))? {
+    let setting = config::test_selection(ctx.top, config::At::Run(ctx.run_dir))?;
+    let mut auto_mode = None;
+    let mut keep = None;
+    let mut resolved_reach = None;
+    let mut resolved_selected = None;
+    let generated = match (plan, setting) {
+        (Some(_), _) | (None, config::TestSelection::Configured) => None,
+        (None, config::TestSelection::Related) => {
             selected_scope(ctx.run_dir, None);
-            Some(deterministic_related_plan(ctx, &scope_paths, &frozen)?)
-        } else {
-            None
-        };
+            Some(deterministic_related_plan(ctx, &scope_paths, &frozen, false)?.plan)
+        }
+        (None, config::TestSelection::Auto) => match resolve_auto(ctx, &scope_paths, &frozen)? {
+            Resolved::Related {
+                plan,
+                gaps,
+                selected,
+            } => {
+                selected_scope(ctx.run_dir, None);
+                auto_mode = Some(crate::auto_selection::Mode::Related);
+                resolved_reach = Some(gaps);
+                resolved_selected = Some(selected);
+                Some(plan)
+            }
+            Resolved::Configured {
+                fallback,
+                keep: kept,
+            } => {
+                clear_selected_scope(ctx.run_dir);
+                auto_mode = Some(crate::auto_selection::Mode::Configured(fallback));
+                keep = kept;
+                None
+            }
+        },
+    };
+    if let Some(mode) = auto_mode {
+        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .map_err(|error| PackError::new(error.message, error.next))?
+            .git_tree;
+        remember_test_selection(ctx.run_dir, step, &tree, mode);
+    }
     let plan = plan.or(generated.as_ref());
     // A test that reaches a changed file through a path built at run time joins the plan,
     // or the record says that the plan may miss it ("Paths built at run time").
-    let reach = match plan {
-        Some(plan) => Some(with_run_time_reach(ctx, plan, &scope_paths)?),
-        None => None,
+    let reach = if resolved_reach.is_some() {
+        None
+    } else {
+        match plan {
+            Some(plan) => Some(with_run_time_reach(ctx, plan, &scope_paths)?),
+            None => None,
+        }
     };
-    let plan = reach.as_ref().map(|(plan, _)| plan);
-    let gaps = reach.as_ref().and_then(|(_, gaps)| gaps.clone());
+    let plan = if resolved_reach.is_some() {
+        plan
+    } else {
+        reach.as_ref().map(|(plan, _)| plan)
+    };
+    let gaps = if resolved_reach.is_some() {
+        resolved_reach.flatten()
+    } else {
+        reach.as_ref().and_then(|(_, gaps)| gaps.clone())
+    };
     // A command that edits the tests it runs cannot prove them.
     let watched = test_record::freeze(ctx.top, &frozen.existing_paths(ctx.top))?;
-    let selected = if let Some(plan) = plan {
+    let selected = if let Some(selected) = resolved_selected {
+        selected
+    } else if let Some(plan) = plan {
         selected_from_plan(ctx, plan, &frozen, generated.is_some()).map_err(|error| {
             if generated.is_some() {
                 related_tests_needed()
@@ -7416,13 +7770,13 @@ fn build_checked<'a>(
             );
         }
         // Later steps on this tree run the same related tests ("One selection per tree").
-        if let Some(plan) = plan {
+        if let Some(plan) = plan.or(keep.as_ref()) {
             crate::related_selection::save(
                 ctx.run_dir,
                 &changes::base(ctx.run_dir)?,
                 &before,
                 plan,
-                if generated.is_some() {
+                if generated.is_some() || keep.is_some() {
                     "deterministic"
                 } else {
                     "agent"

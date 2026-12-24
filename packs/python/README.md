@@ -288,8 +288,8 @@ To update the grammar:
 - **No switched build or parallel workers.** Mutation runs one mutant at a time, with the related command or the
   selected command.
 - **Whole members at `build`.** pytest cannot list the tests that a changed source file reaches. With
-  `test.selection: "related"`, `build` narrows a pytest command to the changed test files only, such as
-  `python3 -m pytest ./tests/test_refund.py` ([contract](../../docs/contract.md#related-test-selection)). A change to
+  `test.selection` `"related"`, or `"auto"` when the plan leaves out a member, `build` narrows a pytest command to the
+  changed test files only, such as `python3 -m pytest ./tests/test_refund.py` ([contract](../../docs/contract.md#related-test-selection)). A change to
   code runs the command with one `--ignore=<member>` for each workspace member that the change cannot reach. pytest
   writes JUnit results for that command, so `build` proves the tests of test-first from them. When the change reaches
   every member, or the core cannot read the members, the whole configured command runs.
