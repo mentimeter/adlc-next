@@ -1,9 +1,10 @@
 //! One source file with many mutants, each behind a switch (contract, "Mutation: switched
 //! build"). The rule data gives the text of a switch. This code only puts the texts together.
 use crate::{
-    Mutant, Mutator, MutatorError,
+    Mutant, Mutator, MutatorError, SwitchAbsence,
     rules::{Part, Template},
 };
+use std::collections::BTreeMap;
 
 /// The values that a switch template names besides the code.
 pub struct SwitchVars<'a> {
@@ -35,6 +36,8 @@ pub struct Switched {
     pub sites: Vec<Site>,
     /// The ids of the mutants that have no switch here.
     pub left_out: Vec<String>,
+    /// Why each mutant in `left_out` has no switch here.
+    pub left_out_reasons: BTreeMap<String, SwitchAbsence>,
 }
 
 struct Item<'a> {
@@ -109,16 +112,22 @@ impl Mutator {
         mutants: &[(usize, &Mutant)],
         vars: &SwitchVars,
     ) -> Result<Switched, MutatorError> {
-        let unchanged = |left_out: Vec<String>| Switched {
-            bytes: source.to_vec(),
-            sites: Vec::new(),
-            left_out,
-        };
-        let all = || {
-            mutants
-                .iter()
-                .map(|(_, m)| m.id.clone())
-                .collect::<Vec<_>>()
+        let unchanged = |mutants: &[(usize, &Mutant)]| {
+            let mut left_out = Vec::new();
+            let mut left_out_reasons = BTreeMap::new();
+            for (_, mutant) in mutants {
+                left_out.push(mutant.id.clone());
+                left_out_reasons.insert(
+                    mutant.id.clone(),
+                    mutant.switch_absence.unwrap_or(SwitchAbsence::DoesNotParse),
+                );
+            }
+            Switched {
+                bytes: source.to_vec(),
+                sites: Vec::new(),
+                left_out,
+                left_out_reasons,
+            }
         };
         let (Some(grammar), Ok(text)) = (
             self.grammars
@@ -126,9 +135,10 @@ impl Mutator {
                 .position(|g| adlc_paths::glob::any_match(&g.files, file)),
             std::str::from_utf8(source),
         ) else {
-            return Ok(unchanged(all()));
+            return Ok(unchanged(mutants));
         };
         let mut left_out = Vec::new();
+        let mut left_out_reasons = BTreeMap::new();
         let mut items = Vec::new();
         for (number, mutant) in mutants {
             let template = self
@@ -152,7 +162,15 @@ impl Mutator {
                     wrap,
                     template,
                 }),
-                _ => left_out.push(mutant.id.clone()),
+                _ => {
+                    let reason = if template.is_none() {
+                        SwitchAbsence::NoTemplate
+                    } else {
+                        mutant.switch_absence.unwrap_or(SwitchAbsence::DoesNotParse)
+                    };
+                    left_out.push(mutant.id.clone());
+                    left_out_reasons.insert(mutant.id.clone(), reason);
+                }
             }
         }
         // Outer nodes first. Mutants of one node keep their order.
@@ -172,6 +190,7 @@ impl Mutator {
             }
             if open.last().is_some_and(|end| item.wrap.1 > *end) {
                 left_out.push(item.mutant.id.clone());
+                left_out_reasons.insert(item.mutant.id.clone(), SwitchAbsence::DoesNotParse);
                 continue;
             }
             open.push(item.wrap.1);
@@ -195,12 +214,13 @@ impl Mutator {
                     good.push(item);
                 } else {
                     left_out.push(item.mutant.id.clone());
+                    left_out_reasons.insert(item.mutant.id.clone(), SwitchAbsence::DoesNotParse);
                 }
             }
             kept = good;
             (out, spans) = indexed(&kept);
             if !kept.is_empty() && !parses(&out)? {
-                return Ok(unchanged(all()));
+                return Ok(unchanged(mutants));
             }
         }
         let line_of = |offset: usize| {
@@ -231,6 +251,7 @@ impl Mutator {
             bytes: out.into_bytes(),
             sites,
             left_out,
+            left_out_reasons,
         })
     }
 }

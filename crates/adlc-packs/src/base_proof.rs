@@ -340,39 +340,47 @@ fn run_in_tree(
     last.ok_or_else(|| error("No test command was selected."))
 }
 
-/// Run a test command in the base export, with its own Cargo build folder and with Git cut
-/// off from the checkout's config and object stores, as base-proof runs it. The second value
-/// is the first line of the standard error.
+/// Run a test command in the base export, with the packs' build and cache folders outside
+/// the export and with Git cut off from the checkout's config and object stores, as
+/// base-proof runs it. The second value is the first line of the standard error.
 pub(crate) fn run_in_export(
     tree: &tree::Tree,
     command: &str,
     limits: &command::Limits,
     scope: &[(&'static str, std::ffi::OsString)],
 ) -> Result<(command::Ran, Option<String>), PackError> {
-    let target = tree.cargo_target()?;
     // `run_test_with_env` applies [`command::ISOLATED_GIT_ENV`] when the run config selects
     // isolated Git config, so the base side gets the same list as the head side.
-    let mut env: Vec<(&str, &std::ffi::OsStr)> = vec![("CARGO_TARGET_DIR", target.as_os_str())];
+    let copy_env = tree.copy_env();
+    let mut env: Vec<(&str, &std::ffi::OsStr)> = copy_env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_os_str()))
+        .collect();
     env.extend(scope.iter().map(|(key, value)| (*key, value.as_os_str())));
-    command::run_test_with_env(
-        &tree.path(),
-        command,
-        limits,
-        &env,
-        &[
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG",
-            "GIT_EXTERNAL_DIFF",
-            "GIT_ATTR_SOURCE",
-            "GIT_SHALLOW_FILE",
-            "GIT_NAMESPACE",
-            "GIT_CEILING_DIRECTORIES",
-            "GIT_GRAFT_FILE",
-        ],
-    )
+    tree.restore_caches();
+    let result = crate::trace::without_tree(|| {
+        command::run_test_with_env(
+            &tree.path(),
+            command,
+            limits,
+            &env,
+            &[
+                "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_CONFIG_PARAMETERS",
+                "GIT_CONFIG",
+                "GIT_EXTERNAL_DIFF",
+                "GIT_ATTR_SOURCE",
+                "GIT_SHALLOW_FILE",
+                "GIT_NAMESPACE",
+                "GIT_CEILING_DIRECTORIES",
+                "GIT_GRAFT_FILE",
+            ],
+        )
+    });
+    tree.stash_caches();
+    result
 }
 
 fn run_one_in_tree(
@@ -900,7 +908,8 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             for (index, command) in narrowed_commands.iter().enumerate() {
                 let id = steps::command_id("head-precheck", index);
                 let limits = steps::limits(ctx, "base-proof", &id)?;
-                let ran = steps::run_scoped_test(ctx, command, &limits)?;
+                let ran =
+                    crate::trace::without_tree(|| steps::run_scoped_test(ctx, command, &limits))?;
                 if ran.exit != Exit::Code(0) {
                     passed = false;
                     break;

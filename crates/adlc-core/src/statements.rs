@@ -1775,17 +1775,18 @@ fn unproven_notice(step: &str, record: &adlc_evidence::UnprovenTests) -> String 
     )
 }
 
-/// Name the static commands that `static-checks` reused from build's run beside its tests,
-/// with each one's time. The record counts only for the tree it names.
+/// Name the static commands that `step` reused on the same tree, with each one's time. The
+/// record counts only for the tree it names.
 fn record_reused_static(
     repo: &Repo,
     st: &RunState,
+    step: &str,
     tree: &str,
     evidence: &mut Vec<adlc_evidence::EvidenceRef>,
     notices: &mut Vec<String>,
 ) -> Result<(), Refusal> {
     let Some(reused) =
-        adlc_packs::static_overlap::reused(&state::run_dir(&repo.common_dir, &st.run))
+        adlc_packs::static_overlap::reused(&state::run_dir(&repo.common_dir, &st.run), step)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?
     else {
         return Ok(());
@@ -1806,14 +1807,33 @@ fn record_reused_static(
         adlc_packs::static_overlap::EVIDENCE,
         &bytes,
     )?);
-    let checks: Vec<String> = reused["checks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|check| Some(format!("`{}`", check["check"].as_str()?)))
-        .collect();
+    let from = reused["step"].as_str().unwrap_or("build");
+    let mut checks = Vec::new();
+    let mut steps: Vec<String> = Vec::new();
+    for check in reused["checks"].as_array().into_iter().flatten() {
+        let Some(key) = check["check"].as_str() else {
+            continue;
+        };
+        checks.push(format!("`{key}`"));
+        let check_step = check["step"].as_str().unwrap_or(from);
+        if !steps.iter().any(|seen| seen == check_step) {
+            steps.push(check_step.to_owned());
+        }
+    }
+    let steps_text = if steps.len() == 1 {
+        format!("step `{}`", steps[0])
+    } else {
+        format!(
+            "steps {}",
+            steps
+                .iter()
+                .map(|step| format!("`{step}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
     notices.push(format!(
-        "Step `static-checks` reused the passing {} that ran beside build's tests on the same tree.",
+        "Step `{step}` reused the passing {} that ran in {steps_text} on the same tree.",
         checks.join(", ")
     ));
     Ok(())
@@ -2390,7 +2410,16 @@ fn record_inner(
     }
     if step == "static-checks" {
         record_replaced_checks(repo, st, &mut evidence, &mut notices)?;
-        record_reused_static(repo, st, &digest.git_tree, &mut evidence, &mut notices)?;
+    }
+    if matches!(step, "test-first" | "build" | "static-checks" | "mutation") {
+        record_reused_static(
+            repo,
+            st,
+            step,
+            &digest.git_tree,
+            &mut evidence,
+            &mut notices,
+        )?;
     }
     let full_after_review = matches!(step, "build" | "static-checks")
         && crate::signals::load(&state::run_dir(&repo.common_dir, &st.run))?.is_some_and(

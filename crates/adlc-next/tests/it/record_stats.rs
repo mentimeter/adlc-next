@@ -61,7 +61,7 @@ fn commit_record(
     assert!(committed.success());
 }
 
-fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
+fn stats_cmd(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let out = adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
         .arg("stats")
         .args(args)
@@ -73,6 +73,10 @@ fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
         String::from_utf8(out.stdout).unwrap(),
         String::from_utf8(out.stderr).unwrap(),
     )
+}
+
+fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    stats_cmd(dir, args)
 }
 
 #[test]
@@ -268,6 +272,109 @@ missed light only by the line limit: 0 of 1 runs (0%); only by the module limit:
     );
     assert!(text.contains("+ Some values are unknown."), "{text}");
     [by_step, by_model, by_month, by_version]
+}
+
+#[test]
+fn stats_records_add_build_and_test_sums_without_changing_usage_or_cost() {
+    // Each row: whether the record holds the additive buildMs and testMs fields.
+    let mut texts = Vec::new();
+    for with_fields in [false, true] {
+        let dir = scratch_repo("record-stats-additive");
+        let dir = &dir.path;
+        std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "--quiet", "-m", "Base"]);
+        let mut build = json!({
+            "step":"build","phase":4,"wallMs":2000,"coreMs":5,
+            "usage":[{"role":"builder","model":"team/mid","costUsd":0.5,
+                "tokens":{"input":100,"output":10}}]
+        });
+        if with_fields {
+            build["buildMs"] = json!(120);
+            build["testMs"] = json!(380);
+        }
+        let stats = json!({
+            "steps":[build],
+            "repeats":[{"run":"T-1","kind":"test","key":"aaaaaaaaaaaa","tree":"tree-a","count":2,"steps":["build","static-checks"]}]
+        });
+        commit_record(dir, "T-1", Some(stats), None, None, "2026-12-01T10:00:00Z");
+        let (code, out, err) = stats_cmd(dir, &["--records", "--json"]);
+        assert_eq!(code, 0, "{err}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        let row = &reply["rows"][0];
+        assert_eq!(row["key"], "build");
+        assert_eq!(row["inputTokens"], 100);
+        assert_eq!(row["outputTokens"], 10);
+        assert_eq!(row["costUsd"], 0.5);
+        assert_eq!(row["costComplete"], true);
+        assert_eq!(
+            (&row["buildMs"], &row["testMs"]),
+            (
+                &json!(if with_fields { 120 } else { 0 }),
+                &json!(if with_fields { 380 } else { 0 }),
+            )
+        );
+        let (code, model_out, err) = stats_cmd(dir, &["--records", "--by", "model", "--json"]);
+        assert_eq!(code, 0, "{err}");
+        let model: Value = serde_json::from_str(&model_out).unwrap();
+        let model_row = &model["rows"][0];
+        assert_eq!(model_row["key"], "team/mid");
+        assert_eq!(model_row["inputTokens"], 100);
+        assert_eq!(model_row["costUsd"], 0.5);
+        assert!(model_row["buildMs"].is_null());
+        assert!(model_row["testMs"].is_null());
+        let (code, text, err) = stats_cmd(dir, &["--records"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(text.starts_with("step"), "{text}");
+        assert!(text.contains("0.50"), "{text}");
+        texts.push(text);
+    }
+    assert_eq!(
+        texts[0], texts[1],
+        "the additive fields change no text output"
+    );
+    // The classic counts are additive to the totals too, and leave tokens and cost as they are.
+    let dir = scratch_repo("record-stats-classic-additive");
+    let dir = &dir.path;
+    std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Base"]);
+    let stats = json!({
+        "steps":[{
+            "step":"build","phase":4,"wallMs":2000,"coreMs":5,
+            "usage":[{"role":"builder","model":"team/mid","costUsd":0.5,
+                "tokens":{"input":100,"output":10}}]
+        }],
+        "classic":{"mutants":4,"classic":2,"reasons":{"verdict-undecided":2}}
+    });
+    commit_record(dir, "T-1", Some(stats), None, None, "2026-12-01T10:00:00Z");
+    let (code, out, err) = stats_cmd(dir, &["--records", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    let row = &reply["rows"][0];
+    assert_eq!(
+        (
+            &row["inputTokens"],
+            &row["outputTokens"],
+            &row["costUsd"],
+            &row["costComplete"]
+        ),
+        (&json!(100), &json!(10), &json!(0.5), &json!(true))
+    );
+    assert_eq!(
+        reply["totals"]["classicPath"],
+        json!({"mutants":4,"classic":2,"reasons":{"verdict-undecided":2}})
+    );
+    let (code, text, err) = stats_cmd(dir, &["--records"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(text.starts_with("step"), "{text}");
+    assert!(text.contains("0.50"), "{text}");
+    assert!(
+        text.contains(
+            "\nclassic path: 2 of 4 mutants used the classic path (verdict-undecided: 2)\n"
+        ),
+        "{text}"
+    );
 }
 
 #[test]

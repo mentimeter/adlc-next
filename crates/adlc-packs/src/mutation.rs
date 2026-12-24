@@ -350,8 +350,10 @@ impl CommandRunner<'_> {
         command: &str,
         timeout: Duration,
     ) -> Result<command::Ran, MutatorError> {
-        run_tests(self.top, command, timeout, Kind::Mutant, self.log.clone())
-            .map_err(|error| self.capture_error(error))
+        crate::trace::without_tree(|| {
+            run_tests(self.top, command, timeout, Kind::Mutant, self.log.clone())
+        })
+        .map_err(|error| self.capture_error(error))
     }
 
     /// Runs a mutant's tests, and stops at the first failed test that the owning pack's
@@ -384,7 +386,7 @@ impl CommandRunner<'_> {
             git_config: Default::default(),
         };
         // A chain stops in one of its parts, and that part runs the test alone.
-        command::run_test_watched(self.top, command, &limits, watch)
+        crate::trace::without_tree(|| command::run_test_watched(self.top, command, &limits, watch))
             .map(|(ran, watched)| {
                 // The part that ended the run: where it stopped or failed, or the last one.
                 let ended = watched
@@ -547,7 +549,7 @@ impl Runner for CommandRunner<'_> {
                 continue;
             }
             let proof = Instant::now();
-            let ran = self.run_tests(&alone, timeout);
+            let ran = crate::trace::command_rerun(|| self.run_tests(&alone, timeout));
             self.rechecks.proof_time += proof.elapsed();
             let ran = ran?;
             let proven = ran.exit == Exit::Code(0)
@@ -782,7 +784,7 @@ impl CommandRunner<'_> {
         if timeout.is_zero() {
             return Ok(false);
         }
-        let ran = self.run_tests(&alone, timeout)?;
+        let ran = crate::trace::command_rerun(|| self.run_tests(&alone, timeout))?;
         Ok(matches!(ran.exit, Exit::Code(code) if code != 0)
             && ran
                 .tail
@@ -798,7 +800,9 @@ impl CommandRunner<'_> {
         self.killing_file = None;
         self.killing_test = None;
         self.syntax_check = None;
-        let ran = self.run_tests(&recheck.command, recheck.limit.min(timeout))?;
+        let ran = crate::trace::command_rerun(|| {
+            self.run_tests(&recheck.command, recheck.limit.min(timeout))
+        })?;
         if let Some((test, failed_line)) = &recheck.test {
             // The killing test alone fails with its own failed-test line.
             let killed = matches!(ran.exit, Exit::Code(code) if code != 0)
@@ -902,23 +906,25 @@ impl CommandRunner<'_> {
         }
         // A run whose tests did not load proves no kill, even when the source compiles.
         let load_failure = test_report::reports_load_failure(&ran.tail);
-        let ran = run_syntax(
-            self.top,
-            pack,
-            &format!("Pack `{}` syntaxCheck", pack.id),
-            syntax,
-            &[file.into()],
-            &Limits {
-                kind: Kind::Syntax,
-                id: "syntax".into(),
-                timeout: left,
-                log: self
-                    .log
-                    .as_ref()
-                    .map(|path| path.with_file_name("syntax.log")),
-                ..Limits::default()
-            },
-        )
+        let ran = crate::trace::without_tree(|| {
+            run_syntax(
+                self.top,
+                pack,
+                &format!("Pack `{}` syntaxCheck", pack.id),
+                syntax,
+                &[file.into()],
+                &Limits {
+                    kind: Kind::Syntax,
+                    id: "syntax".into(),
+                    timeout: left,
+                    log: self
+                        .log
+                        .as_ref()
+                        .map(|path| path.with_file_name("syntax.log")),
+                    ..Limits::default()
+                },
+            )
+        })
         .map_err(|error| self.capture_error(error))?;
         self.syntax_check = match ran.exit {
             Exit::Code(0) => Some(adlc_mutator::SyntaxCheck::pass()),
@@ -1307,7 +1313,8 @@ fn baseline_syntax(
             tail_bytes: 64 * 1024,
             ..Limits::default()
         };
-        let ran = run_syntax(top, pack, &label, syntax, files, &limits)?;
+        let ran =
+            crate::trace::without_tree(|| run_syntax(top, pack, &label, syntax, files, &limits))?;
         crate::setup::failed_output(top, &ran, &limits, &label, false)?;
         if !ran.passed() {
             return Err(PackError::new(
@@ -1687,7 +1694,16 @@ pub fn mutate_reply(input: &Value) -> Value {
         } else {
             saved_switched(top, &input["switched"])
         };
+        let (switched_dir, _switched_lease) = match &folder {
+            Some(folder) if switched::has_switch(&prepared, &generated.mutants) => {
+                switched::copy_dir(top, folder)
+            }
+            Some(folder) => (folder.join("switched"), None),
+            None => (PathBuf::new(), None),
+        };
         if let Some(folder) = folder {
+            let kept = _switched_lease.is_some();
+            let kept_fresh = _switched_lease.as_ref().is_some_and(|lease| lease.fresh);
             let mut engine = builtin(id)?;
             let switched_started = Instant::now();
             switched_record = switched::load_record(&folder, "one-off");
@@ -1695,6 +1711,9 @@ pub fn mutate_reply(input: &Value) -> Value {
                 &switched::Prepare {
                     top,
                     state: &folder,
+                    dir: &switched_dir,
+                    kept,
+                    kept_fresh,
                     key: "one-off",
                     deadline,
                     selected: command,
@@ -1715,7 +1734,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             stages.switched = switched_started.elapsed();
             if prepared_stages == switched::Stages::Done {
                 build = switched::Build::new(
-                    &folder,
+                    &switched_dir,
                     &prepared,
                     command,
                     &generated.mutants,
@@ -1786,6 +1805,8 @@ pub fn mutate_reply(input: &Value) -> Value {
                 }
             }) as OwedBaseline<'_>
         });
+        let switch_files = prepared.switch.keys().cloned().collect::<BTreeSet<_>>();
+        let no_switch_files = prepared.no_switch_files.clone();
         let mut runner = CommandRunner {
             top,
             command,
@@ -1847,8 +1868,17 @@ pub fn mutate_reply(input: &Value) -> Value {
             .with_cause("budget-exhausted"));
         }
         stages.total = started.elapsed();
+        assign_classic_reasons(
+            &mut generated.mutants,
+            &switch_files,
+            &no_switch_files,
+            &switched_record,
+        );
+        let mutants = serde_json::to_value(&generated.mutants).map_err(|e| error(e.to_string()))?;
+        let classic_reasons =
+            classic_reason_counts(mutants.as_array().map(Vec::as_slice).unwrap_or_default());
         Ok(
-            json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage,"switched":switched_record,"byWorkers":by_workers,"stages":stages.to_json()}),
+            json!({"mutants":mutants,"classicReasons":classic_reasons,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage,"switched":switched_record,"byWorkers":by_workers,"stages":stages.to_json()}),
         )
     })
 }
@@ -2388,6 +2418,115 @@ pub(crate) fn checked_with_packs(
 ) -> Result<Checked, Verdict> {
     check_inner(ctx, packs, &mut read, builtin).map_err(Verdict::from)
 }
+/// The reasons that a mutant finished on the classic path can carry. The first matching code
+/// in this order is the most specific one.
+pub(crate) const CLASSIC_NO_SWITCH_FORM: &str = "no-switch-form";
+pub(crate) const CLASSIC_NO_TEMPLATE: &str = "no-template";
+pub(crate) const CLASSIC_OUTSIDE_CODE: &str = "outside-code";
+pub(crate) const CLASSIC_NOSWITCH: &str = "noswitch";
+pub(crate) const CLASSIC_DOES_NOT_PARSE: &str = "does-not-parse";
+pub(crate) const CLASSIC_DROPPED_BY_SYNTAX_CHECK: &str = "dropped-by-syntax-check";
+pub(crate) const CLASSIC_BUILD_NOT_USED: &str = "build-not-used";
+pub(crate) const CLASSIC_KEPT_NO_FULL_COMMAND: &str = "kept-selection-no-full-command";
+pub(crate) const CLASSIC_VERDICT_UNDECIDED: &str = "verdict-undecided";
+/// The closed set of classic-path reason codes.
+pub(crate) const CLASSIC_REASONS: [&str; 9] = [
+    CLASSIC_NO_SWITCH_FORM,
+    CLASSIC_NO_TEMPLATE,
+    CLASSIC_OUTSIDE_CODE,
+    CLASSIC_NOSWITCH,
+    CLASSIC_DOES_NOT_PARSE,
+    CLASSIC_DROPPED_BY_SYNTAX_CHECK,
+    CLASSIC_BUILD_NOT_USED,
+    CLASSIC_KEPT_NO_FULL_COMMAND,
+    CLASSIC_VERDICT_UNDECIDED,
+];
+
+/// Sets `classicReason` on each decided mutant of a classic path that has no saved reason.
+/// Switched-path, pending and invalid mutants keep no reason.
+fn assign_classic_reasons(
+    mutants: &mut [adlc_mutator::Mutant],
+    switch_files: &BTreeSet<String>,
+    no_switch_files: &BTreeSet<String>,
+    record: &Value,
+) {
+    for mutant in mutants {
+        if mutant.outcome == "pending"
+            || mutant.outcome == "invalid"
+            || mutant.carried
+            || matches!(
+                mutant.path,
+                Some(adlc_mutator::DecidedBy::Switch | adlc_mutator::DecidedBy::SwitchWhole)
+            )
+        {
+            continue;
+        }
+        if mutant.classic_reason.is_some() {
+            continue;
+        }
+        let reason = if !switch_files.contains(&mutant.file) {
+            if no_switch_files.contains(&mutant.file) {
+                CLASSIC_KEPT_NO_FULL_COMMAND
+            } else {
+                CLASSIC_NO_SWITCH_FORM
+            }
+        } else if let Some(absence) = mutant.switch_absence {
+            absence.code()
+        } else if let Some(code) = record["leftOut"][&mutant.id]
+            .as_str()
+            .filter(|code| CLASSIC_REASONS.contains(code))
+        {
+            code
+        } else if record["dropped"]
+            .as_object()
+            .is_some_and(|dropped| dropped.contains_key(&mutant.id))
+        {
+            CLASSIC_DROPPED_BY_SYNTAX_CHECK
+        } else if record["status"] != "ready" || record["note"].is_string() {
+            CLASSIC_BUILD_NOT_USED
+        } else {
+            CLASSIC_VERDICT_UNDECIDED
+        };
+        mutant.classic_reason = Some(reason.to_owned());
+    }
+}
+
+/// Counts the classic-path reasons of the mutants, by reason code.
+pub(crate) fn classic_reason_counts(mutants: &[Value]) -> Value {
+    let mut counts = BTreeMap::<&str, u64>::new();
+    for mutant in mutants {
+        if let Some(reason) = mutant["classicReason"]
+            .as_str()
+            .filter(|reason| CLASSIC_REASONS.contains(reason))
+        {
+            *counts.entry(reason).or_default() += 1;
+        }
+    }
+    json!(counts)
+}
+
+/// The step-summary sentence about the classic path. Empty when no mutant used it.
+fn classic_summary(result: &Value) -> String {
+    let mutants = result["mutants"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let counts = classic_reason_counts(mutants);
+    let Some(counts) = counts.as_object() else {
+        return String::new();
+    };
+    let total: u64 = counts.values().filter_map(Value::as_u64).sum();
+    if total == 0 {
+        return String::new();
+    }
+    let reasons = counts
+        .iter()
+        .map(|(reason, count)| format!("{reason}: {}", count.as_u64().unwrap_or(0)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(" Classic path: {total} mutants ({reasons}).")
+}
+
 fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), PackError> {
     mutant.outcome = field(old, "outcome")?.into();
     if mutant.outcome != "pending" {
@@ -2405,6 +2544,7 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
         mutant.syntax_check = serde_json::from_value(old["syntaxCheck"].clone()).ok();
         mutant.stopped_at = old["stoppedAt"].as_str().map(str::to_owned);
         mutant.path = serde_json::from_value(old["path"].clone()).ok();
+        mutant.classic_reason = old["classicReason"].as_str().map(str::to_owned);
         mutant.reach = serde_json::from_value(old["reach"].clone()).ok();
     }
     Ok(())
@@ -2890,21 +3030,26 @@ pub fn recover_leftover(top: &Path, run_dir: &Path) -> Result<(), MutatorError> 
 pub fn totals(run_dir: &Path) -> Option<Value> {
     let totals: Value =
         serde_json::from_slice(&fs::read(run_dir.join("mutation/totals.json")).ok()?).ok()?;
-    // `cached`, `rechecked` and `new` are optional: a saved totals file from before they existed
-    // lacks them.
+    // `cached`, `rechecked`, `new` and `classicReasons` are optional: a saved totals file from
+    // before they existed lacks them.
     let optional = ["cached", "rechecked", "new"];
     let notice = totals.get("nothingToMutate");
     let present = optional
         .iter()
         .filter(|field| totals.get(**field).is_some())
         .collect::<Vec<_>>();
+    let classic = totals.get("classicReasons").is_some();
     let fields = totals.as_object()?.len();
-    (fields == 5 + present.len() + usize::from(notice.is_some())
+    (fields == 5 + present.len() + usize::from(notice.is_some()) + usize::from(classic)
         && notice.is_none_or(Value::is_string)
         && ["selected", "run", "carriedOver", "ms"]
             .iter()
             .chain(present)
             .all(|field| totals[field].is_u64())
+        && (!classic
+            || totals["classicReasons"]
+                .as_object()
+                .is_some_and(|reasons| reasons.values().all(Value::is_u64)))
         && totals["skipped"].as_object()?.values().all(Value::is_u64))
     .then_some(totals)
 }
@@ -2953,7 +3098,8 @@ pub(crate) fn report(result: &Value, run: usize) -> Value {
     let cached = finished.saturating_sub(run);
     let (new, rechecked) = incremental::counts(mutants);
     json!({"selected":mutants.len(), "run":run, "carriedOver":carried_over, "cached":cached,
-        "rechecked":rechecked, "new":new, "skipped":skipped, "ms":result["ms"].as_u64().unwrap_or(0)})
+        "rechecked":rechecked, "new":new, "skipped":skipped, "ms":result["ms"].as_u64().unwrap_or(0),
+        "classicReasons":classic_reason_counts(mutants)})
 }
 
 const LINT_HANDOFF_RESERVE: Duration = Duration::from_secs(60);
@@ -3315,6 +3461,7 @@ fn check_inner_mode(
     mode: &Mode,
     skip_preflight: bool,
 ) -> Result<Checked, PackError> {
+    crate::steps::trace_tree(ctx);
     // The snapshots of a mutation call share the reads that a full object id keys, also
     // when no request opened a scope. Inside a request this scope is the request's own.
     // Each mutant's command starts after a check boundary, so every other read is fresh.
@@ -3645,6 +3792,8 @@ fn mutation_checked(
         .map_err(|e| error(format!("Cannot remove the mutant worker copies: {e}.")))?;
     // A switched copy whose run folder is gone has no run that removes it.
     switched_folder::sweep();
+    // A kept folder whose checkout is gone has no run that removes it.
+    crate::kept_folder::sweep();
     let mut built = changes::load_built_in(ctx.top, ctx.run_dir)?;
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let notes = format!(".adlc/changes/{}/mutation.json", ctx.folder);
@@ -4333,6 +4482,14 @@ fn mutation_checked(
         // The baseline is saved before the stages of the switched build, so a call that the
         // time cuts in a stage does not run the baseline again.
         adlc_mutator::save(&state, &value).map_err(engine_error)?;
+        let (switched_dir, _switched_lease) = if switched::has_switch(&prepared, &generated.mutants)
+        {
+            switched::copy_dir(ctx.top, &state)
+        } else {
+            (state.join("switched"), None)
+        };
+        let kept = _switched_lease.is_some();
+        let kept_fresh = _switched_lease.as_ref().is_some_and(|lease| lease.fresh);
         let stages = {
             let mut engines = BTreeMap::<String, Mutator>::new();
             let mut render = |file: &str,
@@ -4357,6 +4514,9 @@ fn mutation_checked(
                 &switched::Prepare {
                     top: ctx.top,
                     state: &state,
+                    dir: &switched_dir,
+                    kept,
+                    kept_fresh,
                     key: &key,
                     deadline: ctx.deadline,
                     selected: &command,
@@ -4391,7 +4551,7 @@ fn mutation_checked(
             return Err(error);
         }
         let build = switched::Build::new(
-            &state,
+            &switched_dir,
             &prepared,
             &command,
             &generated.mutants,
@@ -4647,6 +4807,8 @@ fn mutation_checked(
                 Ok(Some(baseline))
             }) as OwedBaseline<'_>
         });
+        let switch_files = prepared.switch.keys().cloned().collect::<BTreeSet<_>>();
+        let no_switch_files = prepared.no_switch_files.clone();
         let mut runner = CommandRunner {
             top: ctx.top,
             command: &command,
@@ -4720,10 +4882,28 @@ fn mutation_checked(
             - recorded_before;
         let mut result = value;
         carry::record_identities(ctx.top, &mut generated.mutants);
+        assign_classic_reasons(
+            &mut generated.mutants,
+            &switch_files,
+            &no_switch_files,
+            &result["switched"],
+        );
         result["mutants"] = serde_json::to_value(generated.mutants).expect("mutants JSON");
+        result["classicReasons"] = classic_reason_counts(
+            result["mutants"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        );
         (result, ran)
     };
     result["ms"] = json!(elapsed_ms());
+    result["classicReasons"] = classic_reason_counts(
+        result["mutants"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+    );
     adlc_mutator::save(&state, &result).map_err(engine_error)?;
     telemetry::record(ctx, &state, &result, attempted, started.elapsed());
     ran?;
@@ -4829,6 +5009,7 @@ fn mutation_checked(
                 + &telemetry::phase_summary(&result)
                 + &coverage::summary(&result)
                 + &switched::summary(&result)
+                + &classic_summary(&result)
                 + &related::summary(&result)
         ),
     )?;
@@ -4854,6 +5035,7 @@ fn mutation_checked(
     changes::save_built(ctx.run_dir, &before)?;
     save_explained(&state, &explained)?;
     // The step passed. Until then, a call with new tests builds on the switched build.
+    // A kept folder keeps its source copy and build; the switch folders of the run go.
     let _ = fs::remove_dir_all(switched::work_dir(&state));
     switched_folder::remove(ctx.run_dir);
     let mut totals = totals;

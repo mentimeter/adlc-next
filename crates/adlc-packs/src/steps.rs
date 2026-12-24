@@ -347,7 +347,21 @@ pub fn statement_replaced_checks(
 ) -> Result<Vec<serde_json::Value>, PackError> {
     let base = changes::base(run_dir)?;
     let files = changes::changed_files_in(top, run_dir, &base)?;
-    let plan = static_check_plan(top, run_dir, &base, &files, false)?;
+    let mut plan = static_check_plan(top, run_dir, &base, &files, false)?;
+    plan.checks
+        .extend(repository_check_commands(top, &files, &plan.repository));
+    let cover_checks: Vec<CoverCheck> = plan
+        .checks
+        .iter()
+        .filter_map(|check| command_cover_check(check, &plan.repository))
+        .collect();
+    let edges = cover_edges(&cover_checks);
+    let skipped = skipped_keys(&cover_checks, &edges);
+    plan.replaced.retain(|entry| {
+        entry["check"]
+            .as_str()
+            .is_none_or(|key| !skipped.contains(key))
+    });
     Ok(plan.replaced)
 }
 
@@ -641,6 +655,20 @@ pub fn review_selected(
     )
 }
 
+/// Sets the tree label of this request's command entries from the current run tree.
+pub(crate) fn trace_tree(ctx: &Ctx) {
+    if let Some(tree) = crate::static_overlap::tree_label(ctx.top, ctx.run_dir) {
+        crate::trace::tree(tree);
+    }
+}
+
+/// Sets the tree label from a change snapshot that the caller already read.
+fn trace_tree_of(ctx: &Ctx, snapshot: &serde_json::Value) {
+    if let Some(tree) = crate::static_overlap::tree_label_of(ctx.top, ctx.run_dir, snapshot) {
+        crate::trace::tree(tree);
+    }
+}
+
 pub fn test_first(ctx: &Ctx) -> Verdict {
     verdict(test_first_check(ctx, None, None).map(|_| ()))
 }
@@ -649,6 +677,7 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
 /// match its seal, and the core locks it as any passed `test-first` does.
 pub fn test_first_without_proof(ctx: &Ctx) -> Verdict {
     verdict((|| {
+        crate::static_overlap::clear_reused(ctx.run_dir)?;
         test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
         test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)
     })())
@@ -666,8 +695,10 @@ fn test_first_check(
     base: Option<(&str, bool)>,
     boundary: Option<&str>,
 ) -> Result<Option<crate::base_proof::Proof>, PackError> {
+    trace_tree(ctx);
     clear_selected_scope(ctx.run_dir);
     clear_related_tests(ctx.run_dir);
+    crate::static_overlap::clear_reused(ctx.run_dir)?;
     test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     // Only the test command of this check names the tests that failed before the change.
     crate::test_failure::clear_before(ctx.run_dir)?;
@@ -708,7 +739,8 @@ fn test_first_check(
     let frozen = test_record::freeze(ctx.top, &tests)?;
     // Run test-file format and static checks before executing the test command so
     // formatting, lint, and type errors fail fast instead of after a slow test run.
-    test_file_checks(ctx, packs, &tests, &frozen, true)?;
+    let mut reused = Vec::new();
+    test_file_checks(ctx, packs, &tests, &frozen, true, &mut reused)?;
     // At HEAD only the new tests need to fail, so Cargo runs just their targets.
     // A changed test data file has no Cargo target of its own: try narrowing to the
     // changed pack/module tests first, and fall back to the configured command only if
@@ -764,6 +796,7 @@ fn test_first_check(
     frozen.unchanged(ctx.top, "the test command")?;
     let proof = proof?;
     test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
+    save_reused_evidence(ctx, "test-first", &reused)?;
     Ok(proof)
 }
 
@@ -1153,9 +1186,13 @@ pub(crate) fn test_file_checks(
     tests: &[String],
     frozen: &test_record::Frozen,
     config_open: bool,
+    reused: &mut Vec<crate::static_overlap::ReusedPass>,
 ) -> Result<(), PackError> {
     let overrides = config::static_checks(ctx.top, config::At::Run(ctx.run_dir), packs)?;
+    let repository_checks = config::repository_checks(ctx.top, config::At::Run(ctx.run_dir))?;
+    config::validate_repository_covers(&repository_checks, packs)?;
     let base = changes::base(ctx.run_dir)?;
+    let snapshot = changes::snapshot(ctx.top, ctx.run_dir)?;
     let resolver = Resolver::new(ctx.top, &base, &overrides);
     let choice = crate::rule_packs::at_base(ctx.top, &base)?;
     let files_by_pack = packs
@@ -1173,6 +1210,86 @@ pub(crate) fn test_file_checks(
         })
         .filter(|(_, files)| !files.is_empty())
         .collect::<Vec<_>>();
+    // The checks that would run at test-first, before covers skips any of them.
+    let mut cover_checks = Vec::new();
+    let mut pack_test_first: BTreeMap<String, (Vec<String>, CoverPolicy)> = BTreeMap::new();
+    for (pack, files) in &files_by_pack {
+        for check in &pack.static_checks {
+            if !(check.format || check.test_first.is_some()) {
+                continue;
+            }
+            let key = format!("{}/{}", pack.id, check.id);
+            let resolved = resolver.resolve(&key, check);
+            if resolved.source == Source::Unconfigured {
+                continue;
+            }
+            let scoped = (resolved.source == Source::Pack)
+                .then(|| nearest_command(ctx.top, check, files))
+                .flatten();
+            let command = scoped.as_deref().unwrap_or(resolved.command.as_ref());
+            let policy = (!check.format)
+                .then(|| check.test_first.as_ref().expect("test-first check"))
+                .map(|policy| CoverPolicy {
+                    allow: policy.allow.clone(),
+                    refuse: policy.refuse.clone(),
+                });
+            if !check.format
+                && check.lint.is_none()
+                && let Some(policy) = &policy
+            {
+                pack_test_first.insert(key.clone(), (files.clone(), policy.clone()));
+            }
+            cover_checks.push(CoverCheck {
+                key,
+                covers: check.covers.clone(),
+                files: files.clone(),
+                uses_files: uses_files(command),
+                policy,
+            });
+        }
+    }
+    let mut repository_lint_keys = BTreeSet::new();
+    for repository in &repository_checks {
+        let Some(kind) = repository.kind else {
+            continue;
+        };
+        let files: Vec<String> = repository
+            .matching(tests)
+            .into_iter()
+            .filter(|path| ctx.top.join(path).is_file())
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        let key = repository.key();
+        if kind == config::RepositoryCheckKind::Lint {
+            repository_lint_keys.insert(key.clone());
+        }
+        cover_checks.push(CoverCheck {
+            key,
+            covers: repository.covers.clone(),
+            files,
+            uses_files: uses_files(&repository.command),
+            policy: (kind == config::RepositoryCheckKind::Lint).then(CoverPolicy::default),
+        });
+    }
+    let edges = cover_edges(&cover_checks);
+    let skipped = skipped_keys(&cover_checks, &edges);
+    let mut covered_pack_checks: BTreeMap<String, Vec<(Vec<String>, CoverPolicy)>> =
+        BTreeMap::new();
+    for (index, check) in cover_checks.iter().enumerate() {
+        if repository_lint_keys.contains(&check.key) {
+            covered_pack_checks.insert(
+                check.key.clone(),
+                transitive_covered(&edges, index)
+                    .into_iter()
+                    .filter_map(|covered| pack_test_first.get(&cover_checks[covered].key))
+                    .cloned()
+                    .collect(),
+            );
+        }
+    }
     // Run format checks first, then in-process adlc-lint checks (milliseconds), then
     // external static checks (such as linters or type checkers).
     for (format, in_process_lint) in [(true, false), (false, true), (false, false)] {
@@ -1183,6 +1300,9 @@ pub(crate) fn test_file_checks(
                 .filter(|check| check.format == format && (format || check.test_first.is_some()))
             {
                 let key = format!("{}/{}", pack.id, check.id);
+                if skipped.contains(&key) {
+                    continue;
+                }
                 let id = format!("{}-{}", pack.id, check.id);
                 let resolved = resolver.resolve(&key, check);
                 if resolved.source == Source::Unconfigured {
@@ -1199,30 +1319,64 @@ pub(crate) fn test_file_checks(
                 let command = scoped.as_deref().unwrap_or(resolved.command.as_ref());
                 if check.lint.is_none() || resolved.source != Source::Pack {
                     // The pack's own command runs a tool that `setup.bins` finds under another
-                    // file name. The text of `command` stays as it is for reuse checks.
+                    // file name.
                     let runs = if scoped.is_none() && resolved.source == Source::Pack {
                         crate::setup::resolved(ctx.top, pack, command)
                     } else {
                         command.to_owned()
                     };
-                    let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
-                        let mut limit = limits(ctx, "test-first", &id)?;
-                        if !format {
-                            limit.kind = Kind::Static;
+                    let cache_files = command_files(&runs, files);
+                    if let Some(pass) = crate::static_overlap::lookup(
+                        ctx.top,
+                        ctx.run_dir,
+                        &base,
+                        &snapshot,
+                        &key,
+                        &runs,
+                        &cache_files,
+                    ) {
+                        reused.push(crate::static_overlap::ReusedPass::of(&pass));
+                    } else {
+                        let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
+                            let mut limit = limits(ctx, "test-first", &id)?;
+                            if !format {
+                                limit.kind = Kind::Static;
+                            }
+                            let ran = crate::trace::without_causes(|| {
+                                command::run_args(ctx.top, &runs, files, &limit)
+                            });
+                            Ok((ran, limit))
+                        })?;
+                        let passed = ran
+                            .as_ref()
+                            .ok()
+                            .filter(|ran| ran.passed())
+                            .map(|ran| u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX));
+                        let checked = Checked {
+                            check,
+                            key: &key,
+                            command,
+                            source: resolved.source,
+                            config_open,
+                        };
+                        check_test_file_output(ctx, &checked, files, &limit, ran)?;
+                        if let Some(ms) = passed {
+                            crate::static_overlap::record(
+                                ctx.top,
+                                ctx.run_dir,
+                                &base,
+                                &snapshot,
+                                "test-first",
+                                &crate::static_overlap::PassInput {
+                                    check: key.clone(),
+                                    id: id.clone(),
+                                    command: runs,
+                                    files: cache_files,
+                                    ms,
+                                },
+                            );
                         }
-                        let ran = crate::trace::without_causes(|| {
-                            command::run_args(ctx.top, &runs, files, &limit)
-                        });
-                        Ok((ran, limit))
-                    })?;
-                    let checked = Checked {
-                        check,
-                        key: &key,
-                        command,
-                        source: resolved.source,
-                        config_open,
-                    };
-                    check_test_file_output(ctx, &checked, files, &limit, ran)?;
+                    }
                 }
                 if let Some(file) = &check.lint {
                     let report = guard_test_file_check(ctx, frozen, format, || {
@@ -1243,24 +1397,53 @@ pub(crate) fn test_file_checks(
             }
         }
         if format {
-            repository_test_file_checks(ctx, tests, frozen, config::RepositoryCheckKind::Format)?;
+            repository_test_file_checks(
+                ctx,
+                tests,
+                frozen,
+                config::RepositoryCheckKind::Format,
+                &repository_checks,
+                &skipped,
+                &covered_pack_checks,
+                &base,
+                &snapshot,
+                reused,
+            )?;
         }
     }
-    repository_test_file_checks(ctx, tests, frozen, config::RepositoryCheckKind::Lint)
+    repository_test_file_checks(
+        ctx,
+        tests,
+        frozen,
+        config::RepositoryCheckKind::Lint,
+        &repository_checks,
+        &skipped,
+        &covered_pack_checks,
+        &base,
+        &snapshot,
+        reused,
+    )
 }
 
 /// Runs each repository check of `kind` on the test files that it matches, from the run's
 /// config (contract §11.1, "Repository checks"). A format check refuses the test files that
 /// its output names as unformatted. A lint check refuses them as a pack check with
-/// `testFirst: {}` does.
+/// `testFirst: {}` does, or judges them as each covered pack check it stands in for.
+#[allow(clippy::too_many_arguments)]
 fn repository_test_file_checks(
     ctx: &Ctx,
     tests: &[String],
     frozen: &test_record::Frozen,
     kind: config::RepositoryCheckKind,
+    repository_checks: &[config::RepositoryCheck],
+    skipped: &BTreeSet<String>,
+    covered_pack_checks: &BTreeMap<String, Vec<(Vec<String>, CoverPolicy)>>,
+    base: &str,
+    snapshot: &serde_json::Value,
+    reused: &mut Vec<crate::static_overlap::ReusedPass>,
 ) -> Result<(), PackError> {
     let format = kind == config::RepositoryCheckKind::Format;
-    for repository in config::repository_checks(ctx.top, config::At::Run(ctx.run_dir))? {
+    for repository in repository_checks {
         if repository.kind != Some(kind) {
             continue;
         }
@@ -1274,7 +1457,23 @@ fn repository_test_file_checks(
             continue;
         }
         let key = repository.key();
+        if skipped.contains(&key) {
+            continue;
+        }
         let id = key.replace('/', "-");
+        let cache_files = command_files(&repository.command, &files);
+        if let Some(pass) = crate::static_overlap::lookup(
+            ctx.top,
+            ctx.run_dir,
+            base,
+            snapshot,
+            &key,
+            &repository.command,
+            &cache_files,
+        ) {
+            reused.push(crate::static_overlap::ReusedPass::of(&pass));
+            continue;
+        }
         let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
             let mut limit = limits(ctx, "test-first", &id)?;
             if !format {
@@ -1285,13 +1484,70 @@ fn repository_test_file_checks(
             });
             Ok((ran, limit))
         })?;
+        let passed = ran
+            .as_ref()
+            .ok()
+            .filter(|ran| ran.passed())
+            .map(|ran| u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX));
         let Some((ran, output)) = failed_check_output(ctx, &key, format, &limit, ran)? else {
+            if let Some(ms) = passed {
+                crate::static_overlap::record(
+                    ctx.top,
+                    ctx.run_dir,
+                    base,
+                    snapshot,
+                    "test-first",
+                    &crate::static_overlap::PassInput {
+                        check: key.clone(),
+                        id: id.clone(),
+                        command: repository.command.clone(),
+                        files: cache_files,
+                        ms,
+                    },
+                );
+            }
             continue;
         };
         if format {
             format_refusal(ctx, &key, &repository.command, &files, &ran, &output)?;
         } else {
-            let lines = static_output_failures(&output, ctx.top, &files, &[], &[]);
+            let lines = match covered_pack_checks
+                .get(&key)
+                .filter(|covered| !covered.is_empty())
+            {
+                None => static_output_failures(&output, ctx.top, &files, &[], &[]),
+                Some(covered) => {
+                    let mut lines = Vec::new();
+                    let mut covered_files = BTreeSet::new();
+                    for (pack_files, policy) in covered {
+                        covered_files.extend(pack_files.iter().cloned());
+                        for line in static_output_failures(
+                            &output,
+                            ctx.top,
+                            pack_files,
+                            &policy.allow,
+                            &policy.refuse,
+                        ) {
+                            if !lines.contains(&line) {
+                                lines.push(line);
+                            }
+                        }
+                    }
+                    let own: Vec<String> = files
+                        .iter()
+                        .filter(|file| !covered_files.contains(*file))
+                        .cloned()
+                        .collect();
+                    if !own.is_empty() {
+                        for line in static_output_failures(&output, ctx.top, &own, &[], &[]) {
+                            if !lines.contains(&line) {
+                                lines.push(line);
+                            }
+                        }
+                    }
+                    lines
+                }
+            };
             if !lines.is_empty() {
                 return Err(static_test_error(
                     &key,
@@ -1971,27 +2227,320 @@ impl CheckCommand {
             .cloned()
             .collect();
         let id = format!("{}-base", self.id);
-        let ran = limits(ctx, step, &id).and_then(|limits| match planned {
-            Some(pack) => setup::run_planned(
-                tree,
-                pack,
-                &self.label,
-                &self.command,
-                &files,
-                true,
-                &limits,
-            ),
-            None => command::run_args(tree, &self.command, &files, &limits),
+        let ran = limits(ctx, step, &id).and_then(|limits| {
+            crate::trace::without_tree(|| match planned {
+                Some(pack) => setup::run_planned(
+                    tree,
+                    pack,
+                    &self.label,
+                    &self.command,
+                    &files,
+                    true,
+                    &limits,
+                ),
+                None => command::run_args(tree, &self.command, &files, &limits),
+            })
         });
         Some((id, ran))
     }
 }
 
+/// Whether a command has an unquoted `{files}` word.
+fn uses_files(command: &str) -> bool {
+    command::words(command).iter().any(|word| word == "{files}")
+}
+
+/// The `testFirst` allow and refuse lists that judge a non-format check at `test-first`.
+#[derive(Clone, Debug, Default)]
+struct CoverPolicy {
+    allow: Vec<String>,
+    refuse: Vec<String>,
+}
+
+/// One running check in a step, as the covers rules see it.
+#[derive(Clone, Debug)]
+struct CoverCheck {
+    key: String,
+    covers: Vec<String>,
+    /// The files that the check would check in this step.
+    files: Vec<String>,
+    uses_files: bool,
+    /// The `test-first` policy of a non-format check. `None` for format checks and at
+    /// `static-checks`, where the covered check's own judgment is used.
+    policy: Option<CoverPolicy>,
+}
+
+impl CoverCheck {
+    fn is_strict_enough(&self, covered: &Self) -> bool {
+        match (&self.policy, &covered.policy) {
+            (Some(covering), Some(covered)) => {
+                if covering.allow.is_empty() {
+                    return true;
+                }
+                covering
+                    .allow
+                    .iter()
+                    .all(|allow| covered.allow.contains(allow))
+                    && covered
+                        .refuse
+                        .iter()
+                        .all(|refuse| covering.refuse.contains(refuse))
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// The valid covers edges among `checks`: each covering index lists the indexes of the
+/// checks that it covers in this step.
+fn cover_edges(checks: &[CoverCheck]) -> Vec<Vec<usize>> {
+    let mut edges = vec![Vec::new(); checks.len()];
+    for (from, covering) in checks.iter().enumerate() {
+        for target_key in &covering.covers {
+            let Some((to, covered)) = checks
+                .iter()
+                .enumerate()
+                .find(|(_, check)| &check.key == target_key)
+            else {
+                continue;
+            };
+            if !covered
+                .files
+                .iter()
+                .all(|file| covering.files.contains(file))
+            {
+                continue;
+            }
+            if covering.uses_files && !covered.uses_files {
+                continue;
+            }
+            if !covering.is_strict_enough(covered) {
+                continue;
+            }
+            edges[from].push(to);
+        }
+    }
+    edges
+}
+
+/// The keys of checks that another check covers in this step.
+fn skipped_keys(checks: &[CoverCheck], edges: &[Vec<usize>]) -> BTreeSet<String> {
+    edges
+        .iter()
+        .flat_map(|targets| targets.iter())
+        .map(|&index| checks[index].key.clone())
+        .collect()
+}
+
+/// The indexes of every check that `from` covers, directly or through other checks.
+fn transitive_covered(edges: &[Vec<usize>], from: usize) -> BTreeSet<usize> {
+    let mut seen = BTreeSet::new();
+    let mut pending: Vec<usize> = edges
+        .get(from)
+        .map(|targets| targets.to_vec())
+        .unwrap_or_default();
+    while let Some(index) = pending.pop() {
+        if seen.insert(index) {
+            pending.extend(edges.get(index).into_iter().flatten().copied());
+        }
+    }
+    seen
+}
+
+/// The running root coverers of the check at `target`: the checks that cover it, directly
+/// or through other checks, and that no other check covers.
+fn covering_roots(edges: &[Vec<usize>], target: usize) -> Vec<usize> {
+    let mut parents = vec![Vec::new(); edges.len()];
+    for (from, targets) in edges.iter().enumerate() {
+        for &to in targets {
+            parents[to].push(from);
+        }
+    }
+    let mut ancestors = BTreeSet::new();
+    let mut pending: Vec<usize> = parents.get(target).cloned().unwrap_or_default();
+    while let Some(index) = pending.pop() {
+        if ancestors.insert(index) {
+            pending.extend(parents[index].iter().copied());
+        }
+    }
+    ancestors
+        .into_iter()
+        .filter(|&index| parents[index].is_empty())
+        .collect()
+}
+
+/// The key of a static or repository check command in a step.
+fn check_command_key(check: &CheckCommand) -> Option<String> {
+    match &check.source {
+        CheckSource::Static { pack, .. } => {
+            let name = check.id.strip_prefix(&format!("{}-", pack.id))?;
+            Some(format!("{}/{}", pack.id, name))
+        }
+        CheckSource::Repository { .. } => {
+            let (pack, name) = check.id.split_once('-')?;
+            Some(format!("{pack}/{name}"))
+        }
+        _ => None,
+    }
+}
+
+/// Build the covers view of a static or repository check command.
+fn command_cover_check(
+    check: &CheckCommand,
+    repository_checks: &[config::RepositoryCheck],
+) -> Option<CoverCheck> {
+    let key = check_command_key(check)?;
+    match &check.source {
+        CheckSource::Static { pack, files, .. } => {
+            let name = key.split_once('/')?.1;
+            let definition = pack.static_checks.iter().find(|check| check.id == name)?;
+            Some(CoverCheck {
+                key,
+                covers: definition.covers.clone(),
+                files: files.clone(),
+                uses_files: uses_files(&check.command),
+                policy: None,
+            })
+        }
+        CheckSource::Repository { files } => {
+            let repository = repository_checks.iter().find(|check| check.key() == key)?;
+            Some(CoverCheck {
+                key,
+                covers: repository.covers.clone(),
+                files: files.clone(),
+                uses_files: uses_files(&check.command),
+                policy: None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The static-check commands of the repository checks of `repository_checks` that match
+/// `changed`, in config order.
+fn repository_check_commands(
+    top: &Path,
+    changed: &[String],
+    repository_checks: &[config::RepositoryCheck],
+) -> Vec<CheckCommand> {
+    let mut commands = Vec::new();
+    for repository in repository_checks {
+        let matching = repository.matching(changed);
+        if matching.is_empty() {
+            continue;
+        }
+        let key = repository.key();
+        commands.push(CheckCommand {
+            id: key.replace('/', "-"),
+            label: format!("Static check `{key}`"),
+            command: repository.command.clone(),
+            source: CheckSource::Repository {
+                files: matching
+                    .into_iter()
+                    .filter(|path| top.join(path).is_file())
+                    .cloned()
+                    .collect(),
+            },
+        });
+    }
+    commands
+}
+
 /// What a watched test command saw, and the failed-test line that it read with.
 type WatchedRun = (command::Watched, Option<manifest::StopAt>);
 
-fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), PackError> {
-    run_checks_with(ctx, step, checks, None, None, None, None, None, None)
+/// The checked HEAD tree, or `None` when it cannot be read. Evidence that names no tree is
+/// not saved; the pass cache still keeps the passes.
+fn head_tree(top: &Path) -> Option<String> {
+    adlc_evidence::subject(top, "HEAD", None)
+        .ok()
+        .map(|subject| subject.git_tree)
+}
+
+/// Saves the passes a step reused for its statement, when HEAD can be read.
+fn save_reused_evidence(
+    ctx: &Ctx,
+    step: &str,
+    reused: &[crate::static_overlap::ReusedPass],
+) -> Result<(), PackError> {
+    if reused.is_empty() {
+        return Ok(());
+    }
+    let Some(tree) = head_tree(ctx.top) else {
+        return Ok(());
+    };
+    crate::static_overlap::save_reused(ctx.run_dir, step, &tree, reused)
+}
+
+/// Joins several refusals into one. The first error keeps its kind and cause; the other
+/// messages and next actions follow it.
+fn combine_errors(errors: Vec<PackError>) -> PackError {
+    let mut iter = errors.into_iter();
+    let mut first = iter.next().expect("at least one error");
+    for other in iter {
+        if !other.message.is_empty() {
+            if !first.message.is_empty() {
+                first.message.push('\n');
+            }
+            first.message.push_str(&other.message);
+        }
+        if !other.next.is_empty() && !first.next.contains(&other.next) {
+            if !first.next.is_empty() {
+                first.next.push('\n');
+            }
+            first.next.push_str(&other.next);
+        }
+    }
+    first
+}
+
+/// The sentence that a build or static-checks refusal carries so one builder pass fixes
+/// every failure.
+const FIX_ALL_FAILURES: &str =
+    "Fix every failure listed in this refusal, tests and static checks, before the next done.";
+
+fn ensure_fix_all(next: &mut String) {
+    if !next.contains(FIX_ALL_FAILURES) {
+        if !next.is_empty() {
+            next.push(' ');
+        }
+        next.push_str(FIX_ALL_FAILURES);
+    }
+}
+
+/// Keeps one passing static command in the run-scoped cache. The cache never refuses.
+fn record_static_pass(
+    ctx: &Ctx,
+    base: &str,
+    snapshot: &serde_json::Value,
+    step: &str,
+    pass: &crate::static_overlap::PassInput,
+) {
+    crate::static_overlap::record(ctx.top, ctx.run_dir, base, snapshot, step, pass);
+}
+
+/// Runs the checks and returns the static and repository checks that passed, with their
+/// times, for the pass cache.
+fn run_checks_recording(
+    ctx: &Ctx,
+    step: &str,
+    checks: Vec<CheckCommand>,
+) -> (Result<(), PackError>, Vec<crate::static_overlap::PassInput>) {
+    let mut passed = Vec::new();
+    let result = run_checks_with(
+        ctx,
+        step,
+        checks,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(&mut passed),
+    );
+    (result, passed)
 }
 
 /// What a check needs to verify its failed test commands on the run base (contract §6,
@@ -2684,7 +3233,7 @@ impl Reruns {
         };
         let log = |id: &str| flaky_log(ctx, step, id, ran);
         let first_log = log(&check.id);
-        match rerun.run(ctx, step) {
+        match crate::trace::command_rerun(|| rerun.run(ctx, step)) {
             Ok(second) if second.passed() => Rerun::Passed(Box::new((
                 adlc_evidence::FlakyRerun {
                     command: check.command.clone(),
@@ -2896,7 +3445,7 @@ impl Reruns {
             }
         };
         let first_log = flaky_log(ctx, step, &check.id, ran);
-        match rerun.run(ctx, step) {
+        match crate::trace::command_rerun(|| rerun.run(ctx, step)) {
             Ok(second) if second.passed() => {
                 let mut failed = if names.is_empty() {
                     files.clone()
@@ -3025,7 +3574,7 @@ impl Reruns {
             },
         };
         let first_log = flaky_log(ctx, step, &check.id, ran);
-        let second = match rerun.run(ctx, step) {
+        let second = match crate::trace::command_rerun(|| rerun.run(ctx, step)) {
             Ok(second) if second.passed() => second,
             Ok(second) => {
                 return Rerun::Failed(format!(
@@ -3066,7 +3615,7 @@ impl Reruns {
                 ),
                 source: CheckSource::Test { results, ask },
             };
-            match whole.run(ctx, step) {
+            match crate::trace::command_rerun(|| whole.run(ctx, step)) {
                 Ok(third) if third.passed() => {
                     let log = flaky_log(ctx, step, &whole.id, &third);
                     (
@@ -3279,6 +3828,7 @@ fn run_checks_with(
     mut verify: Option<&mut VerifyBase>,
     mut passed_runs: Option<&mut Vec<CheckResultRun>>,
     batches: Option<&crate::check_batch::Batches>,
+    mut passed_static: Option<&mut Vec<crate::static_overlap::PassInput>>,
 ) -> Result<(), PackError> {
     // Passing results are reused only on the same tree, config and environment. The core
     // sets `ctx.reuse` from the last passing build statement; the checks verify the rest.
@@ -3473,6 +4023,24 @@ fn run_checks_with(
             Ok(ran) if ran.passed() => {
                 if appendix {
                     check_results.push(format!("{label} (`{command}`) passed."));
+                }
+                if reused.is_none()
+                    && let Some(records) = passed_static.as_deref_mut()
+                    && let Some(key) = check_command_key(&check)
+                    && let Some(files) = match &check.source {
+                        CheckSource::Static { files, .. } | CheckSource::Repository { files } => {
+                            Some(command_files(command, files))
+                        }
+                        _ => None,
+                    }
+                {
+                    records.push(crate::static_overlap::PassInput {
+                        check: key,
+                        id: check.id.clone(),
+                        command: command.clone(),
+                        files,
+                        ms: u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
+                    });
                 }
                 if reused.is_none()
                     && let Some(out) = passed_runs.as_deref_mut()
@@ -3901,6 +4469,9 @@ fn run_checks_with(
             next.push('\n');
             next.push_str(&setup.next);
         }
+        if step == "build" {
+            ensure_fix_all(&mut next);
+        }
         Err(PackError::new(failures.join("\n"), next))
     }
 }
@@ -3917,7 +4488,7 @@ const TEST_FIRST_TIMED_OUT_NEXT: &str = "Do not change the tests or the test com
 const TIMED_OUT_NEXT: &str = "Do not change code for this: no test failed. Lower the load on the machine, or narrow the test command with test.scopes in .adlc/config.json on the base branch, then run the build checks again.";
 
 /// The next action of a `static-checks` refusal that the builder can fix.
-const STATIC_CHECKS_NEXT: &str = "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done.";
+const STATIC_CHECKS_NEXT: &str = "Dispatch the builder to fix every failed check. Fix every failure listed in this refusal, tests and static checks, before the next done. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done.";
 
 /// A failure that the builder can fix joined a refusal of checks that fail on the run base,
 /// so the builder fixes it first and no owner is asked.
@@ -4188,6 +4759,7 @@ pub fn build_full_selected(ctx: &Ctx, plan: &crate::related_plan::Plan) -> Verdi
 }
 
 pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), PackError> {
+    trace_tree(ctx);
     let checks = failed_first(ctx.run_dir, step, commands)
         .into_iter()
         .map(|i| CheckCommand {
@@ -4219,6 +4791,7 @@ pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), Pa
         None,
         None,
         Some(&mut verify),
+        None,
         None,
         None,
     );
@@ -4496,7 +5069,9 @@ fn failed_tests_first(ctx: &Ctx, reruns: &mut Reruns) -> Result<Option<PackError
                 ask: None,
             },
         };
-        let ran = match crate::trace::without_causes(|| check.run(ctx, "build")) {
+        let ran = match crate::trace::command_rerun(|| {
+            crate::trace::without_causes(|| check.run(ctx, "build"))
+        }) {
             Ok(ran) => ran,
             Err(_) => return Ok(None),
         };
@@ -4600,7 +5175,10 @@ fn build_check(
     crate::test_failure::clear(ctx.run_dir)?;
     crate::base_failures::clear(ctx.run_dir)?;
     crate::base_failures::clear_verdict(ctx.run_dir)?;
-    let (built, _, on_base) = build_checked(ctx, "build", full, plan)?;
+    let (built, _, on_base) = build_checked(ctx, "build", full, plan).map_err(|mut error| {
+        ensure_fix_all(&mut error.next);
+        error
+    })?;
     changes::save_built(ctx.run_dir, &built)?;
     // The tree was built and its tests ran, but the check failed in tests that fail the same
     // way on the run base. The core records the failure and the run goes on. The failed-test
@@ -6397,6 +6975,7 @@ fn build_checked<'a>(
     PackError,
 > {
     let before_base = changes::base(ctx.run_dir)?;
+    crate::static_overlap::clear_reused(ctx.run_dir)?;
     let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &before_base)?;
     // A feedback round selects tests from its own change. Without a round baseline, or
     // without `broadTests: "ci"` in the config, this is the whole run's change.
@@ -6453,7 +7032,6 @@ fn build_checked<'a>(
     } else {
         crate::test_proof::scripts_unchanged(ctx.top, &base, &selected.commands())?;
     }
-    crate::static_overlap::clear(ctx.run_dir);
     crate::mutation::build_baseline::clear(ctx.run_dir);
     crate::related_selection::clear(ctx.run_dir);
     // Frozen tests whose pack names a result format need per-test proof. The repository's
@@ -6582,6 +7160,7 @@ fn build_checked<'a>(
     // Still run every command when one program is missing. Keep coverage errors
     // too, so removing a Check cannot turn a broken Appendix into a pass.
     let before = changed.snapshot()?;
+    trace_tree_of(ctx, &before);
     let mut reruns = Reruns::new(ctx, &changed.paths)?;
     if plan.is_some() {
         reruns.before = None;
@@ -6609,10 +7188,12 @@ fn build_checked<'a>(
         verifier: crate::base_failures::Verifier::new(),
         own: None,
     });
-    let (result, passed) = std::thread::scope(|scope| {
+    let (result, overlap) = std::thread::scope(|scope| {
         let side = (!overlap.is_empty()).then(|| {
+            let base = &base;
+            let before = &before;
             scope.spawn(crate::command::slots::carried(move || {
-                crate::trace::recording(|| run_overlap(ctx, overlap))
+                crate::trace::recording(|| run_overlap(ctx, overlap, base, before))
             }))
         });
         let result = run_checks_with(
@@ -6625,16 +7206,26 @@ fn build_checked<'a>(
             verify.as_mut(),
             Some(&mut passed_runs),
             Some(&batches),
+            None,
         );
         // Wait for the static commands too, so none outlives this check.
-        let passed = side.map_or_else(Vec::new, |side| match side.join() {
-            Ok((passed, trace)) => {
-                crate::trace::absorb_commands(trace);
-                passed
-            }
-            Err(_) => Vec::new(),
-        });
-        (result, passed)
+        let overlap = side.map_or_else(
+            || Overlap {
+                passed: Vec::new(),
+                reused: Vec::new(),
+            },
+            |side| match side.join() {
+                Ok((overlap, trace)) => {
+                    crate::trace::absorb_commands(trace);
+                    overlap
+                }
+                Err(_) => Overlap {
+                    passed: Vec::new(),
+                    reused: Vec::new(),
+                },
+            },
+        );
+        (result, overlap)
     });
     let result = result.map_err(|mut error| {
         if error.cause == Some(TIMED_OUT_CAUSE) && !selected.uncovered.is_empty() {
@@ -6673,22 +7264,18 @@ fn build_checked<'a>(
     // The test commands run after the done-when checks, so a check that edited the code can
     // make a test fail. A failed run reads the tree once more and says so. A passing run reads
     // it below, as every run did before.
+    let mut after_checks: Option<AfterChecks<'_>> = None;
     let result = result.map_err(|mut error| {
         if error.kind != crate::ErrorKind::Setup
-            && let Ok(now) = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &before_base)
-                .and_then(|snapshot| snapshot.snapshot())
-            && let Ok(paths) = without_check_outputs(
-                ctx.top,
-                ctx.run_dir,
-                &before,
-                changes::differ(&before, &now),
-            )
-            && !paths.is_empty()
+            && let Ok(after) = read_after_checks(ctx.top, ctx.run_dir, &before, &before_base)
         {
-            error.message.push('\n');
-            error
-                .message
-                .push_str(&code_changed("A build check command", &paths).message);
+            if !after.paths.is_empty() {
+                error.message.push('\n');
+                error
+                    .message
+                    .push_str(&code_changed("A build check command", &after.paths).message);
+            }
+            after_checks = Some(after);
         }
         error
     });
@@ -6720,10 +7307,10 @@ fn build_checked<'a>(
         // as any other.
         let on_base =
             matches!(&result, Err(error) if error.cause == Some(crate::base_failures::BUILD_CAUSE));
-        let result = match result {
-            Err(error) if error.kind != crate::ErrorKind::Setup && !on_base => return Err(error),
-            result => result,
-        };
+        let normal_failure = matches!(
+            &result,
+            Err(error) if error.kind != crate::ErrorKind::Setup && !on_base
+        );
         let proven = (|| -> Result<(), PackError> {
             if !on_base && result.is_err() {
                 return Ok(());
@@ -6771,21 +7358,41 @@ fn build_checked<'a>(
         // included, is the tree that they started on. Tests can write files,
         // such as snapshots. Nothing between the commands and this read
         // writes the work tree, so it is the tree that the commands left.
-        let mut after =
-            changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &changes::base(ctx.run_dir)?)?;
-        let now = after.snapshot()?;
-        let passed = if now == before { passed } else { Vec::new() };
-        let moved = changes::differ(&before, &now);
-        let count = moved.len();
-        let paths = without_check_outputs(ctx.top, ctx.run_dir, &before, moved)?;
-        if paths.len() != count {
-            // The core removed a declared output, so read the tree again.
-            after = changes::ChangeSnapshot::read_in(
-                ctx.top,
-                ctx.run_dir,
-                &changes::base(ctx.run_dir)?,
-            )?;
+        let ac = match after_checks {
+            Some(ac) => ac,
+            None => read_after_checks(ctx.top, ctx.run_dir, &before, &before_base)?,
+        };
+        if normal_failure {
+            let mut error = result.expect_err("normal failure is an error");
+            let (section, static_unchanged) = if step == "build" {
+                match build_failure_static_section(ctx, &before_base, &changed.paths, &ac.current) {
+                    Ok(value) => value,
+                    Err(failure) => (
+                        format!(
+                            "Static checks on the same tree: not run ({}).\n",
+                            failure.message.trim()
+                        ),
+                        false,
+                    ),
+                }
+            } else {
+                (String::new(), true)
+            };
+            if !section.is_empty() {
+                error.message.push('\n');
+                error.message.push_str(&section);
+            }
+            if step == "build" && !ac.changed && static_unchanged {
+                for pass in &overlap.passed {
+                    record_static_pass(ctx, &before_base, &before, "build", pass);
+                }
+            }
+            if step == "build" {
+                ensure_fix_all(&mut error.next);
+            }
+            return Err(error);
         }
+        let paths = ac.paths;
         if !paths.is_empty() {
             return Err(code_changed(
                 "The test command or a done-when check",
@@ -6829,7 +7436,11 @@ fn build_checked<'a>(
         if !tests_reused {
             save_unproven(ctx, step, std::mem::take(&mut runner.unproven))?;
         }
-        crate::static_overlap::save(ctx.top, ctx.run_dir, &before, &passed);
+        if !ac.changed {
+            for pass in &overlap.passed {
+                record_static_pass(ctx, &before_base, &before, "build", pass);
+            }
+        }
         if let Some(plan) = plan {
             let scope = selected
                 .scope_evidence()
@@ -6840,8 +7451,11 @@ fn build_checked<'a>(
             verify.verifier.save(ctx, "build")?;
             crate::trace::cause(crate::base_failures::BUILD_CAUSE);
         }
+        if step == "build" {
+            save_reused_evidence(ctx, "build", &overlap.reused)?;
+        }
         // Only the fresh post-command read may feed the following static checks.
-        Ok((before, after, on_base))
+        Ok((before, ac.after, on_base))
     } else {
         let mut error = problems(issues);
         if let Err(failed) = result {
@@ -6950,7 +7564,8 @@ fn overlap_checks(ctx: &Ctx, paths: &[String]) -> Vec<(CheckCommand, String)> {
     let Ok(plan) = static_check_plan(ctx.top, ctx.run_dir, &base, paths, false) else {
         return Vec::new();
     };
-    plan.checks
+    let beside: Vec<(CheckCommand, String)> = plan
+        .checks
         .into_iter()
         .filter_map(|check| {
             let CheckSource::Static {
@@ -6969,35 +7584,250 @@ fn overlap_checks(ctx: &Ctx, paths: &[String]) -> Vec<(CheckCommand, String)> {
             let key = format!("{}/{name}", pack.id);
             beside.then_some((check, key))
         })
+        .collect();
+    let repository_commands = repository_check_commands(ctx.top, paths, &plan.repository);
+    let mut cover_checks: Vec<CoverCheck> = beside
+        .iter()
+        .filter_map(|(check, _)| command_cover_check(check, &plan.repository))
+        .collect();
+    cover_checks.extend(
+        repository_commands
+            .iter()
+            .filter_map(|check| command_cover_check(check, &plan.repository)),
+    );
+    let edges = cover_edges(&cover_checks);
+    let skipped = skipped_keys(&cover_checks, &edges);
+    beside
+        .into_iter()
+        .filter(|(_, key)| !skipped.contains(key))
         .collect()
 }
 
-/// Run each overlapping static command once, as `static-checks` would, and keep the passes.
-/// A failure is not kept: `static-checks` runs that command again and reports it.
+/// The passes that the overlapping static commands gave: new passes to record when the
+/// tree is unchanged, and passes that a kept cache entry let them skip.
+struct Overlap {
+    passed: Vec<crate::static_overlap::PassInput>,
+    reused: Vec<crate::static_overlap::ReusedPass>,
+}
+
+/// Run each overlapping static command once, as `static-checks` would, or skip it when a
+/// kept pass matches `snapshot` and `base`. A failure is not kept: `static-checks` runs that
+/// command again and reports it.
 fn run_overlap(
     ctx: &Ctx,
     checks: Vec<(CheckCommand, String)>,
-) -> Vec<crate::static_overlap::Passed> {
+    base: &str,
+    snapshot: &serde_json::Value,
+) -> Overlap {
     let mut passed = Vec::new();
+    let mut reused = Vec::new();
     for (check, key) in checks {
+        let CheckSource::Static { files, .. } = &check.source else {
+            continue;
+        };
+        let cache_files = command_files(&check.command, files);
+        if let Some(pass) = crate::static_overlap::lookup(
+            ctx.top,
+            ctx.run_dir,
+            base,
+            snapshot,
+            &key,
+            &check.command,
+            &cache_files,
+        ) {
+            reused.push(crate::static_overlap::ReusedPass::of(&pass));
+            continue;
+        }
         let Ok(ran) = check.run(ctx, "static-checks") else {
             continue;
         };
         if !ran.passed() {
             continue;
         }
-        let CheckSource::Static { files, .. } = check.source else {
-            continue;
-        };
-        passed.push(crate::static_overlap::Passed {
+        passed.push(crate::static_overlap::PassInput {
             check: key,
-            id: check.id,
-            command: check.command,
-            files,
+            id: check.id.clone(),
+            command: check.command.clone(),
+            files: cache_files,
             ms: u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
         });
     }
-    passed
+    Overlap { passed, reused }
+}
+
+/// The tree after the build commands, before and after declared check outputs are removed.
+struct AfterChecks<'a> {
+    after: changes::ChangeSnapshot<'a>,
+    /// The snapshot after declared outputs were removed, for the following static checks.
+    current: serde_json::Value,
+    paths: Vec<String>,
+    changed: bool,
+}
+
+fn read_after_checks<'a>(
+    top: &'a Path,
+    run_dir: &Path,
+    before: &serde_json::Value,
+    base: &str,
+) -> Result<AfterChecks<'a>, PackError> {
+    let mut after = changes::ChangeSnapshot::read_in(top, run_dir, base)?;
+    let now = after.snapshot()?;
+    let changed = now != *before;
+    let moved = changes::differ(before, &now);
+    let count = moved.len();
+    let paths = without_check_outputs(top, run_dir, before, moved)?;
+    let current = if paths.len() != count {
+        after = changes::ChangeSnapshot::read_in(top, run_dir, base)?;
+        after.snapshot()?
+    } else {
+        now.clone()
+    };
+    Ok(AfterChecks {
+        after,
+        current,
+        paths,
+        changed,
+    })
+}
+
+/// The check key and exact files to pass to the pass cache for a static or repository check.
+fn cache_inputs(check: &CheckCommand) -> Option<(String, Vec<String>)> {
+    let key = check_command_key(check)?;
+    let files = match &check.source {
+        CheckSource::Static { files, .. } | CheckSource::Repository { files } => {
+            command_files(&check.command, files)
+        }
+        _ => return None,
+    };
+    Some((key, files))
+}
+
+/// The exact `{files}` list of a command: the files when the command uses `{files}`, and
+/// empty for a root command that takes no file words.
+fn command_files(command: &str, files: &[String]) -> Vec<String> {
+    if uses_files(command) {
+        files.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The refusal section of the static checks that run when `build` fails its tests. Each
+/// check runs sequentially on the same tree. Passes that left the tree unchanged are kept
+/// for later steps with step `build`. Returns the section and whether the tree stayed
+/// unchanged during the static phase.
+fn build_failure_static_section(
+    ctx: &Ctx,
+    base: &str,
+    changed_paths: &[String],
+    snapshot_before: &serde_json::Value,
+) -> Result<(String, bool), PackError> {
+    let mut plan = match static_check_plan(ctx.top, ctx.run_dir, base, changed_paths, false) {
+        Ok(plan) => plan,
+        Err(error) => {
+            return Ok((
+                format!(
+                    "Static checks on the same tree:\nnot run ({})\n",
+                    error.message.trim()
+                ),
+                true,
+            ));
+        }
+    };
+    let repository_commands = repository_check_commands(ctx.top, changed_paths, &plan.repository);
+    plan.checks.extend(repository_commands);
+    let cover_checks: Vec<CoverCheck> = plan
+        .checks
+        .iter()
+        .map(|check| {
+            command_cover_check(check, &plan.repository).expect("planned static check has a key")
+        })
+        .collect();
+    let edges = cover_edges(&cover_checks);
+    let skipped = skipped_keys(&cover_checks, &edges);
+    plan.checks
+        .retain(|check| check_command_key(check).is_none_or(|key| !skipped.contains(&key)));
+    let mut lines: Vec<String> = Vec::new();
+    let mut passed = Vec::new();
+    for check in plan.checks {
+        let Some((key, files)) = cache_inputs(&check) else {
+            continue;
+        };
+        if let Some(pass) = crate::static_overlap::lookup(
+            ctx.top,
+            ctx.run_dir,
+            base,
+            snapshot_before,
+            &key,
+            &check.command,
+            &files,
+        ) {
+            lines.push(format!(
+                "{key}: reused (passed in {} on the same tree)",
+                pass.step
+            ));
+            continue;
+        }
+        if Instant::now() >= ctx.deadline {
+            lines.push(format!("{key}: not run (no time left)"));
+            continue;
+        }
+        match check.run(ctx, "static-checks") {
+            Ok(ran) if ran.passed() => {
+                lines.push(format!("{key}: passed"));
+                passed.push(crate::static_overlap::PassInput {
+                    check: key,
+                    id: check.id.clone(),
+                    command: check.command.clone(),
+                    files,
+                    ms: u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
+                });
+            }
+            Ok(ran) => {
+                if ran.exit == Exit::TimedOut && Instant::now() >= ctx.deadline {
+                    lines.push(format!("{key}: not run (no time left)"));
+                    continue;
+                }
+                lines.push(format!("{key}: failed"));
+                let tail: Vec<&str> = ran.tail.trim().lines().collect();
+                for line in cap_diagnostic_lines(tail) {
+                    lines.push(format!("  {line}"));
+                }
+            }
+            Err(error) if error.cause == Some("budget-exhausted") => {
+                lines.push(format!("{key}: not run (no time left)"));
+            }
+            Err(error) => {
+                lines.push(format!("{key}: failed"));
+                let text = error.message.trim().to_owned();
+                for line in cap_diagnostic_lines(text.lines()) {
+                    lines.push(format!("  {line}"));
+                }
+            }
+        }
+    }
+    let after = changes::snapshot(ctx.top, ctx.run_dir)?;
+    let changed_paths = changes::differ(snapshot_before, &after);
+    let mut section = String::new();
+    if !lines.is_empty() {
+        section.push_str("Static checks on the same tree:\n");
+        for line in &lines {
+            section.push_str(line);
+            section.push('\n');
+        }
+    }
+    if changed_paths.is_empty() {
+        for pass in passed {
+            record_static_pass(ctx, base, snapshot_before, "build", &pass);
+        }
+        Ok((section, true))
+    } else {
+        section.push_str(&format!(
+            "The tree changed while the static checks ran: {}.\n",
+            backticked(&changed_paths)
+        ));
+        Ok((section, false))
+    }
 }
 
 /// Remove the files that a check created at a pack's declared `checkOutputs` paths, and
@@ -7351,6 +8181,8 @@ pub fn formatter_in_use(top: &Path) -> bool {
 struct StaticCheckPlan {
     checks: Vec<CheckCommand>,
     replaced: Vec<serde_json::Value>,
+    /// The repository checks from the run's config, validated against the packs.
+    repository: Vec<config::RepositoryCheck>,
     /// Team lint blocks that stay prose, one line each.
     team_notices: Vec<String>,
     lint: Vec<adlc_lint::Doc>,
@@ -7437,6 +8269,8 @@ fn static_check_plan(
     let mut lint_checks = Vec::new();
     let packs = manifest::builtin()?;
     let overrides = config::static_checks(top, config::At::Run(run_dir), packs)?;
+    let repository = config::repository_checks(top, config::At::Run(run_dir))?;
+    config::validate_repository_covers(&repository, packs)?;
     let resolver = Resolver::new(top, base, &overrides);
     let choice = crate::rule_packs::at_base(top, base)?;
     for pack in packs {
@@ -7488,6 +8322,7 @@ fn static_check_plan(
     Ok(StaticCheckPlan {
         checks,
         replaced,
+        repository,
         lint,
         lint_checks,
         team_notices: team.notices,
@@ -7503,12 +8338,46 @@ pub(crate) fn mutation_static_checks(
     changed: &mut changes::ChangeSnapshot<'_>,
     paths: &[String],
 ) -> Result<(), PackError> {
+    crate::static_overlap::clear_reused(ctx.run_dir)?;
     if paths.is_empty() {
         return Ok(());
     }
+    let snapshot = changes::snapshot(ctx.top, ctx.run_dir)?;
     let plan = static_check_plan(ctx.top, ctx.run_dir, base, paths, true)?;
     let report = crate::lint::run_files(ctx.top, changed, plan.lint, paths, Some(ctx.deadline))?;
-    let mut result = run_checks(ctx, "mutation-static-checks", plan.checks);
+    let cover_checks: Vec<CoverCheck> = plan
+        .checks
+        .iter()
+        .filter_map(|check| command_cover_check(check, &[]))
+        .collect();
+    let edges = cover_edges(&cover_checks);
+    let skipped = skipped_keys(&cover_checks, &edges);
+    let mut checks: Vec<CheckCommand> = plan
+        .checks
+        .into_iter()
+        .filter(|check| check_command_key(check).is_none_or(|key| !skipped.contains(&key)))
+        .collect();
+    let mut reused = Vec::new();
+    checks.retain(|check| {
+        let Some((key, files)) = cache_inputs(check) else {
+            return true;
+        };
+        if let Some(pass) = crate::static_overlap::lookup(
+            ctx.top,
+            ctx.run_dir,
+            base,
+            &snapshot,
+            &key,
+            &check.command,
+            &files,
+        ) {
+            reused.push(crate::static_overlap::ReusedPass::of(&pass));
+            false
+        } else {
+            true
+        }
+    });
+    let (mut result, ran_passes) = run_checks_recording(ctx, "mutation-static-checks", checks);
     if let Some(message) = crate::lint::failure(&report) {
         crate::trace::cause("lint-failed");
         let message = if plan.lint_checks.is_empty() {
@@ -7535,7 +8404,15 @@ pub(crate) fn mutation_static_checks(
             }
         }
     }
-    watched.unchanged(ctx.top, "the static checks")?;
+    let watched_result = watched.unchanged(ctx.top, "the static checks");
+    let after = changes::snapshot(ctx.top, ctx.run_dir)?;
+    if watched_result.is_ok() && result.is_ok() && after == snapshot {
+        for pass in &ran_passes {
+            record_static_pass(ctx, base, &snapshot, "mutation", pass);
+        }
+        save_reused_evidence(ctx, "mutation", &reused)?;
+    }
+    watched_result?;
     result
 }
 
@@ -7580,83 +8457,105 @@ fn static_check(
     // Keep validating the cache format, but never let its contents skip checks.
     changes::load_built(ctx.run_dir)?;
     let base = changes::base(ctx.run_dir)?;
+    let mut build_error: Option<PackError> = None;
     // After review, a changed tree must get an explicit build statement.
     let (built, mut changed) = if !after_review && built_snapshot_moved(ctx)? {
-        let (built, changed, _) = build_checked(ctx, "static-checks", false, selected)?;
-        changes::save_built(ctx.run_dir, &built)?;
-        (built, changed)
+        match build_checked(ctx, "static-checks", false, selected) {
+            Ok((built, changed, _)) => {
+                changes::save_built(ctx.run_dir, &built)?;
+                (built, changed)
+            }
+            Err(error) => {
+                build_error = Some(error);
+                let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &base)?;
+                let built = changed.snapshot()?;
+                (built, changed)
+            }
+        }
     } else {
         let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &base)?;
         (changed.snapshot()?, changed)
     };
+    trace_tree_of(ctx, &built);
     // A command that edits the tests it runs cannot prove them.
     let watched = test_record::freeze(
         ctx.top,
         &Record::at_with(ctx, Some(&changed.paths))?.existing_paths(ctx.top),
     )?;
     let mut plan = static_check_plan(ctx.top, ctx.run_dir, &base, &changed.paths, false)?;
-    // The packs whose command that covers their syntaxCheck runs here in its root form, or
-    // is reused from build on the same files.
-    let covering: Vec<&'static manifest::Pack> = plan
-        .checks
-        .iter()
-        .filter_map(|check| match &check.source {
-            CheckSource::Static {
-                pack,
-                shipped: true,
-                ..
-            } if crate::mutation::syntax_covered::covering(pack)
-                == Some(check.command.as_str()) =>
-            {
-                Some(*pack)
-            }
-            _ => None,
-        })
-        .collect();
-    // A shipped command that passed beside build's tests on these files runs no second time.
-    let kept = crate::static_overlap::reusable(ctx.top, ctx.run_dir, &built);
-    let mut reused = Vec::new();
-    plan.checks.retain(|check| {
-        let CheckSource::Static {
-            shipped: true,
-            files,
-            ..
-        } = &check.source
-        else {
-            return true;
-        };
-        let Some(pass) = kept
-            .iter()
-            .find(|p| p.id == check.id && p.command == check.command && &p.files == files)
-        else {
-            return true;
-        };
-        reused.push(pass.clone());
-        false
-    });
     // The repository's own checks run here, from the run's config (§11.1). Format and lint
     // checks also run at test-first.
-    for repository in config::repository_checks(ctx.top, config::At::Run(ctx.run_dir))? {
-        let matching = repository.matching(&changed.paths);
-        if matching.is_empty() {
+    let repository_commands = repository_check_commands(ctx.top, &changed.paths, &plan.repository);
+    plan.checks.extend(repository_commands);
+    let cover_checks: Vec<CoverCheck> = plan
+        .checks
+        .iter()
+        .map(|check| {
+            command_cover_check(check, &plan.repository).expect("planned static check has a key")
+        })
+        .collect();
+    let edges = cover_edges(&cover_checks);
+    let skipped = skipped_keys(&cover_checks, &edges);
+    // The packs whose command that covers their syntaxCheck runs here in its root form, or
+    // is reused from build on the same files. A running check that covers that command can
+    // cover the pack's syntaxCheck too.
+    let mut syntax_covering: Vec<(&'static manifest::Pack, String)> = Vec::new();
+    for pack in manifest::builtin()? {
+        let Some(check) = pack
+            .static_checks
+            .iter()
+            .find(|check| check.covers_syntax_check)
+        else {
             continue;
+        };
+        let key = format!("{}/{}", pack.id, check.id);
+        let Some(index) = plan
+            .checks
+            .iter()
+            .position(|command| check_command_key(command).as_deref() == Some(key.as_str()))
+        else {
+            continue;
+        };
+        if skipped.contains(&key) {
+            if let Some(&root) = covering_roots(&edges, index).first() {
+                syntax_covering.push((pack, plan.checks[root].command.clone()));
+            }
+        } else if matches!(
+            &plan.checks[index].source,
+            CheckSource::Static { shipped: true, .. }
+        ) {
+            syntax_covering.push((pack, check.command.clone()));
         }
-        let key = repository.key();
-        plan.checks.push(CheckCommand {
-            id: key.replace('/', "-"),
-            label: format!("Static check `{key}`"),
-            command: repository.command,
-            source: CheckSource::Repository {
-                files: matching
-                    .into_iter()
-                    .filter(|path| ctx.top.join(path).is_file())
-                    .cloned()
-                    .collect(),
-            },
-        });
     }
+    plan.checks
+        .retain(|check| check_command_key(check).is_none_or(|key| !skipped.contains(&key)));
+    plan.replaced.retain(|entry| {
+        entry["check"]
+            .as_str()
+            .is_none_or(|key| !skipped.contains(key))
+    });
+    // A command that passed on this tree in an earlier step runs no second time.
+    let mut reused = Vec::new();
+    plan.checks.retain(|check| {
+        let Some((key, files)) = cache_inputs(check) else {
+            return true;
+        };
+        let Some(pass) = crate::static_overlap::lookup(
+            ctx.top,
+            ctx.run_dir,
+            &base,
+            &built,
+            &key,
+            &check.command,
+            &files,
+        ) else {
+            return true;
+        };
+        reused.push(crate::static_overlap::ReusedPass::of(&pass));
+        false
+    });
     let report = crate::lint::run(ctx.top, &mut changed, plan.lint)?;
-    let mut result = run_checks(ctx, "static-checks", plan.checks);
+    let (mut result, ran_passes) = run_checks_recording(ctx, "static-checks", plan.checks);
     let mut lint_record = report.to_json();
     if !plan.team_notices.is_empty() {
         lint_record["teamNotices"] = serde_json::json!(plan.team_notices);
@@ -7694,22 +8593,41 @@ fn static_check(
             }
         }
     }
-    watched.unchanged(ctx.top, "the static checks")?;
-    let paths = changes::differ(&built, &changes::snapshot(ctx.top, ctx.run_dir)?);
-    let paths = without_check_outputs(ctx.top, ctx.run_dir, &built, paths)?;
-    if !paths.is_empty() {
-        return Err(code_changed("A static check", &paths));
+    let watched_result = watched.unchanged(ctx.top, "the static checks");
+    let after_tree = changes::snapshot(ctx.top, ctx.run_dir)?;
+    let moved = changes::differ(&built, &after_tree);
+    let moved_count = moved.len();
+    let paths = without_check_outputs(ctx.top, ctx.run_dir, &built, moved)?;
+    let after_clean = if paths.len() != moved_count {
+        changes::snapshot(ctx.top, ctx.run_dir)?
+    } else {
+        after_tree
+    };
+    if watched_result.is_ok() && paths.is_empty() && after_clean == built {
+        for pass in &ran_passes {
+            record_static_pass(ctx, &base, &built, "static-checks", pass);
+        }
     }
-    result?;
+    let mut errors: Vec<PackError> = Vec::new();
+    if let Err(error) = watched_result {
+        errors.push(error);
+    }
+    if !paths.is_empty() {
+        errors.push(code_changed("A static check", &paths));
+    }
+    if let Some(error) = build_error {
+        errors.push(error);
+    }
+    if let Err(error) = result {
+        errors.push(error);
+    }
+    if !errors.is_empty() {
+        return Err(combine_errors(errors));
+    }
     // Every check passed and the tree is as it was, so mutation may skip the baseline syntax
     // check of each covered pack on this tree.
-    crate::mutation::syntax_covered::save(ctx.top, ctx.run_dir, &base, &built, &covering);
-    if !reused.is_empty() {
-        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
-            .map_err(|e| PackError::new(e.message, e.next))?
-            .git_tree;
-        crate::static_overlap::save_reused(ctx.top, ctx.run_dir, &tree, &reused)?;
-    }
+    crate::mutation::syntax_covered::save(ctx.top, ctx.run_dir, &base, &built, &syntax_covering);
+    save_reused_evidence(ctx, "static-checks", &reused)?;
     let bytes = serde_json::to_vec(&plan.replaced).map_err(|e| {
         PackError::new(
             format!("Cannot encode static-checks.json: {e}."),

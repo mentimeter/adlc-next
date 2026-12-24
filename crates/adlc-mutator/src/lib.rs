@@ -131,6 +131,16 @@ pub struct Mutant {
     /// `switch`, `switch-whole` or `classic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<DecidedBy>,
+    /// Why a mutant that finished on the classic path had no switch.
+    #[serde(
+        default,
+        rename = "classicReason",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub classic_reason: Option<String>,
+    /// Why the mutant has no switch site, when its rule or file could have one.
+    #[serde(skip)]
+    pub switch_absence: Option<SwitchAbsence>,
     /// What the reach map of the switched build holds for this mutant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,
@@ -275,6 +285,29 @@ pub struct Subset {
     pub ms: u128,
     /// True when that command proved the kill. Otherwise the full command decided the outcome.
     pub killed: bool,
+}
+/// Why a mutant has no switch site though its file has a switch form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchAbsence {
+    /// The rule has no switch template.
+    NoTemplate,
+    /// The wrap node is not in executable code.
+    OutsideCode,
+    /// The wrap node is inside a `@noswitch` capture.
+    NoSwitch,
+    /// The switch would not parse, or its node cannot nest with another switch.
+    DoesNotParse,
+}
+impl SwitchAbsence {
+    /// The short code that telemetry and the result use.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NoTemplate => "no-template",
+            Self::OutsideCode => "outside-code",
+            Self::NoSwitch => "noswitch",
+            Self::DoesNotParse => "does-not-parse",
+        }
+    }
 }
 /// The path that decided a mutant's outcome.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

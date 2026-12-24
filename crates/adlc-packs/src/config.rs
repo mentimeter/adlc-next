@@ -157,9 +157,81 @@ fn repository_check_error(message: String) -> PackError {
     PackError::new(
         format!(".adlc/config.json: {message}"),
         format!(
-            "Set repositoryChecks to a list of at most {REPOSITORY_CHECKS} {{name, command}} entries, each with an optional nonempty paths list of relative path globs and an optional kind \"format\" or \"lint\", then call done."
+            "Set repositoryChecks to a list of at most {REPOSITORY_CHECKS} {{name, command}} entries, each with an optional nonempty paths list of relative path globs, an optional kind \"format\" or \"lint\", and an optional covers list of check keys, then call done."
         ),
     )
+}
+
+/// Refuse a `covers` key of a repository check that names no check of `checks` or `packs`,
+/// or that covers an in-process `adlc-lint` pack check, which the core runs itself.
+pub fn validate_repository_covers(
+    checks: &[RepositoryCheck],
+    packs: &[crate::manifest::Pack],
+) -> Result<(), PackError> {
+    let error = repository_check_error;
+    for (index, check) in checks.iter().enumerate() {
+        let own_format = check.kind == Some(RepositoryCheckKind::Format);
+        for key in &check.covers {
+            let Some((pack, id)) = key.split_once('/') else {
+                return Err(error(format!(
+                    "repositoryChecks[{index}].covers: `{key}` must be a check key `<pack>/<id>` with plain ASCII names, such as rust/check."
+                )));
+            };
+            if pack == REPOSITORY_CHECK_PACK {
+                let Some(target) = checks.iter().find(|target| target.name == id) else {
+                    return Err(error(format!(
+                        "repositoryChecks[{index}].covers: unknown repository check `{key}`; name a check from repositoryChecks or remove it."
+                    )));
+                };
+                let target_format = target.kind == Some(RepositoryCheckKind::Format);
+                if own_format && !target_format {
+                    return Err(error(format!(
+                        "repositoryChecks[{index}].covers: format check `{}` can cover only a format check, but `{key}` is not a format check; remove it or cover a format check.",
+                        check.name
+                    )));
+                }
+                if !own_format && target_format {
+                    return Err(error(format!(
+                        "repositoryChecks[{index}].covers: non-format check `{}` can cover only a non-format check, but `{key}` is a format check; remove it or use a format check.",
+                        check.name
+                    )));
+                }
+                continue;
+            }
+            let Some(definition) = packs.iter().find(|candidate| candidate.id == pack) else {
+                return Err(error(format!(
+                    "repositoryChecks[{index}].covers: unknown pack `{pack}` in `{key}`; name a built-in pack id or repository."
+                )));
+            };
+            let Some(target) = definition
+                .static_checks
+                .iter()
+                .find(|candidate| candidate.id == id)
+            else {
+                return Err(error(format!(
+                    "repositoryChecks[{index}].covers: `{key}` names no check of pack `{pack}`; name a check id from its staticChecks or remove it."
+                )));
+            };
+            if target.lint.is_some() {
+                return Err(error(format!(
+                    "repositoryChecks[{index}].covers: `{key}` is an in-process adlc-lint check, which the core runs itself and cannot be covered. Remove `{key}` from covers or cover a command check."
+                )));
+            }
+            if own_format && !target.format {
+                return Err(error(format!(
+                    "repositoryChecks[{index}].covers: format check `{}` can cover only a format check, but `{key}` is not a format check; remove it or cover a format check.",
+                    check.name
+                )));
+            }
+            if !own_format && target.format {
+                return Err(error(format!(
+                    "repositoryChecks[{index}].covers: non-format check `{}` can cover only a non-format check, but `{key}` is a format check; remove it or use a format check.",
+                    check.name
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Read `repositoryChecks` from config bytes already read by the caller.
@@ -190,10 +262,10 @@ pub fn repository_checks_from(text: &str) -> Result<Vec<RepositoryCheck>, PackEr
             .ok_or_else(|| error(format!("{field} must be an object.")))?;
         if let Some(key) = entry
             .keys()
-            .find(|key| !["name", "command", "paths", "kind"].contains(&key.as_str()))
+            .find(|key| !["name", "command", "paths", "kind", "covers"].contains(&key.as_str()))
         {
             return Err(error(format!(
-                "Unknown {field}.{key}; an entry accepts only name, command, paths and kind."
+                "Unknown {field}.{key}; an entry accepts only name, command, paths, kind and covers."
             )));
         }
         let name = entry
@@ -256,14 +328,170 @@ pub fn repository_checks_from(text: &str) -> Result<Vec<RepositoryCheck>, PackEr
                     })?,
             ),
         };
+        let covers = match entry.get("covers") {
+            None => Vec::new(),
+            Some(covers) => {
+                let list = covers
+                    .as_array()
+                    .filter(|list| !list.is_empty())
+                    .ok_or_else(|| {
+                        error(format!(
+                            "{field}.covers must be a nonempty list of check keys such as rust/check; remove covers or add one."
+                        ))
+                    })?;
+                let plain = |part: &str| {
+                    !part.is_empty()
+                        && part
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                };
+                let mut found = Vec::new();
+                for value in list {
+                    let key = value.as_str().ok_or_else(|| {
+                        error(format!(
+                            "{field}.covers entries must be strings such as rust/check."
+                        ))
+                    })?;
+                    let Some((pack, id)) = key.split_once('/') else {
+                        return Err(error(format!(
+                            "{field}.covers: `{key}` must be a check key `<pack>/<id>` with plain ASCII names, such as rust/check."
+                        )));
+                    };
+                    if !plain(pack) || !plain(id) {
+                        return Err(error(format!(
+                            "{field}.covers: `{key}` must be a check key `<pack>/<id>` with plain ASCII names, such as rust/check."
+                        )));
+                    }
+                    if key == format!("{REPOSITORY_CHECK_PACK}/{name}") {
+                        return Err(error(format!(
+                            "{field}.covers: `{key}` cannot cover the check itself; remove it."
+                        )));
+                    }
+                    if found.iter().any(|entry| entry == key) {
+                        return Err(error(format!(
+                            "{field}.covers repeats `{key}`; list each covered check once."
+                        )));
+                    }
+                    if pack != REPOSITORY_CHECK_PACK
+                        && crate::manifest::builtin()
+                            .is_ok_and(|packs| !packs.iter().any(|known| known.id == pack))
+                    {
+                        return Err(error(format!(
+                            "{field}.covers: unknown pack `{pack}` in `{key}`; name a built-in pack id or repository."
+                        )));
+                    }
+                    found.push(key.to_owned());
+                }
+                found
+            }
+        };
         checks.push(RepositoryCheck {
             name: name.to_owned(),
             command: command.to_owned(),
             paths,
             kind,
+            covers,
         });
     }
+    for (index, check) in checks.iter().enumerate() {
+        for key in &check.covers {
+            let (pack, id) = key.split_once('/').expect("covers key was validated");
+            if pack != REPOSITORY_CHECK_PACK {
+                continue;
+            }
+            let Some(target) = checks.iter().find(|target| target.name == id) else {
+                return Err(error(format!(
+                    "repositoryChecks[{index}].covers: unknown repository check `{key}`; name a check from repositoryChecks or remove it."
+                )));
+            };
+            let own_format = check.kind == Some(RepositoryCheckKind::Format);
+            let target_format = target.kind == Some(RepositoryCheckKind::Format);
+            if own_format && !target_format {
+                return Err(error(format!(
+                    "repositoryChecks[{index}].covers: format check `{}` can cover only a format check, but `{key}` is not a format check; remove it or cover a format check.",
+                    check.name
+                )));
+            }
+            if !own_format && target_format {
+                return Err(error(format!(
+                    "repositoryChecks[{index}].covers: non-format check `{}` can cover only a non-format check, but `{key}` is a format check; remove it or use a format check.",
+                    check.name
+                )));
+            }
+        }
+    }
+    let graph: Vec<Vec<usize>> = checks
+        .iter()
+        .map(|check| {
+            check
+                .covers
+                .iter()
+                .filter_map(|key| {
+                    let (pack, id) = key.split_once('/')?;
+                    if pack != REPOSITORY_CHECK_PACK {
+                        return None;
+                    }
+                    checks.iter().position(|target| target.name == id)
+                })
+                .collect()
+        })
+        .collect();
+    if let Some((from, cycle)) = find_cover_cycle(&graph) {
+        let bad = format!(
+            "{REPOSITORY_CHECK_PACK}/{}",
+            checks[*cycle.last().expect("a cycle has a node")].name
+        );
+        let chain = cycle
+            .iter()
+            .map(|&index| format!("{REPOSITORY_CHECK_PACK}/{}", checks[index].name))
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        return Err(error(format!(
+            "repositoryChecks[{from}].covers: `{bad}` makes a cover cycle (`{chain}`); remove one of the covers."
+        )));
+    }
     Ok(checks)
+}
+
+fn find_cover_cycle(graph: &[Vec<usize>]) -> Option<(usize, Vec<usize>)> {
+    fn visit(
+        node: usize,
+        graph: &[Vec<usize>],
+        state: &mut [u8],
+        stack: &mut Vec<usize>,
+    ) -> Option<(usize, Vec<usize>)> {
+        state[node] = 1;
+        stack.push(node);
+        for &next in &graph[node] {
+            if state[next] == 1 {
+                let at = stack
+                    .iter()
+                    .position(|&item| item == next)
+                    .expect("a visiting node is on the stack");
+                let mut cycle = stack[at..].to_vec();
+                cycle.push(next);
+                return Some((node, cycle));
+            }
+            if state[next] == 0
+                && let Some(found) = visit(next, graph, state, stack)
+            {
+                return Some(found);
+            }
+        }
+        stack.pop();
+        state[node] = 2;
+        None
+    }
+    let mut state = vec![0u8; graph.len()];
+    for start in 0..graph.len() {
+        if state[start] == 0 {
+            let mut stack = Vec::new();
+            if let Some(found) = visit(start, graph, &mut state, &mut stack) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 /// The per-test result formats that the repository turns on, by pack id.
@@ -447,13 +675,15 @@ pub fn check_test_settings(text: &str) -> Result<(), PackError> {
             }
         }
     }
-    for (index, repository) in repository_checks_from(text)?.iter().enumerate() {
+    let repository_checks = repository_checks_from(text)?;
+    for (index, repository) in repository_checks.iter().enumerate() {
         check(
             &format!("repositoryChecks[{index}].command"),
             &repository.command,
         )?;
     }
     if let Ok(packs) = crate::manifest::builtin() {
+        validate_repository_covers(&repository_checks, packs)?;
         test_results_from(text, packs)?;
     }
     crate::test_data::TestData::from_config(Some(text))?;

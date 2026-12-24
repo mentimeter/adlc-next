@@ -4,6 +4,8 @@ use adlc_mutator::TestFile;
 fn mutant(id: &str, line: usize, hash: &str, outcome: &str) -> Mutant {
     Mutant {
         path: None,
+        classic_reason: None,
+        switch_absence: None,
         reach: None,
         wrap: None,
         id: id.into(),
@@ -101,6 +103,7 @@ fn a_shifted_line_matches_and_plans_a_recheck_of_its_killing_file() {
             switch: BTreeMap::new(),
             kept: BTreeMap::new(),
             no_switch: None,
+            no_switch_files: BTreeSet::new(),
         };
         let related_records = json!({related_command: {
             "passed": true, "key": "current", "command": related_command,

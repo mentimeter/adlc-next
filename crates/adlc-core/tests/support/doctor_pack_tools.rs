@@ -511,3 +511,126 @@ fn doctor_names_the_checks_that_a_repository_declares_when_a_pack_steps_aside() 
         }
     }
 }
+
+#[test]
+fn doctor_prints_covers_relations_and_warns_when_two_checks_compile_the_same_code() {
+    // name, repositoryChecks, expected covers line, expected warning keys.
+    type Row = (
+        &'static str,
+        serde_json::Value,
+        Option<&'static str>,
+        Option<(&'static str, &'static str)>,
+    );
+    let rows: [Row; 8] = [
+        (
+            "a repository check covers rust/check",
+            serde_json::json!([{
+                "name": "clippy",
+                "command": "cargo clippy --all-targets",
+                "covers": ["rust/check"]
+            }]),
+            Some("covers: repository/clippy covers rust/check"),
+            None,
+        ),
+        (
+            "a cargo clippy check without covers warns",
+            serde_json::json!([{
+                "name": "clippy",
+                "command": "cargo clippy --all-targets"
+            }]),
+            None,
+            Some(("rust/check", "repository/clippy")),
+        ),
+        (
+            "a cargo clippy check with covers does not warn",
+            serde_json::json!([{
+                "name": "clippy",
+                "command": "cargo clippy --all-targets",
+                "covers": ["rust/check"]
+            }]),
+            Some("covers: repository/clippy covers rust/check"),
+            None,
+        ),
+        (
+            "unrelated repository checks do not warn",
+            serde_json::json!([
+                {"name": "format", "kind": "format", "command": "npx prettier --check {files}"},
+                {"name": "docs", "command": "make docs"}
+            ]),
+            None,
+            None,
+        ),
+        (
+            "a transitively covered check does not warn",
+            serde_json::json!([
+                {"name": "clippy", "command": "cargo clippy --all-targets", "covers": ["repository/strict"]},
+                {"name": "strict", "command": "cargo clippy --all-targets -- -D warnings", "covers": ["rust/check"]}
+            ]),
+            Some("covers: repository/strict covers rust/check"),
+            None,
+        ),
+        (
+            "npm run lint and npm run test do not warn",
+            serde_json::json!([
+                {"name": "lint", "command": "npm run lint"},
+                {"name": "test", "command": "npm run test"}
+            ]),
+            None,
+            None,
+        ),
+        (
+            "narrowed cargo clippy checks for two packages do not warn",
+            serde_json::json!([
+                {"name": "a", "command": "cargo clippy -p a"},
+                {"name": "b", "command": "cargo clippy -p b"}
+            ]),
+            None,
+            None,
+        ),
+        (
+            "a narrowed cargo clippy check for one package does not warn against rust/check",
+            serde_json::json!([{
+                "name": "clippy",
+                "command": "cargo clippy -p foo"
+            }]),
+            None,
+            None,
+        ),
+    ];
+    for (name, repository_checks, covers_line, warning) in rows {
+        let top = crate::testutil::temp_repo("doctor-covers");
+        std::fs::write(top.join("Cargo.toml"), "[package]\nname = \"synthetic\"\n").unwrap();
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            serde_json::json!({"repositoryChecks": repository_checks}).to_string(),
+        )
+        .unwrap();
+        let lines = super::static_check_lines(&top, false).unwrap();
+        let covers: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("covers: ") && !line.starts_with("covers: warning:"))
+            .collect();
+        match covers_line {
+            Some(expected) => assert!(
+                covers.iter().any(|line| line.as_str() == expected),
+                "{name}: {expected} missing in {lines:?}"
+            ),
+            None => assert!(covers.is_empty(), "{name}: {lines:?}"),
+        }
+        let warnings: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("covers: warning:"))
+            .collect();
+        match warning {
+            Some((a, b)) => {
+                assert_eq!(warnings.len(), 1, "{name}: {warnings:?}");
+                let expected = format!(
+                    "covers: warning: {a} and {b} both compile the code; neither covers the other. Fix: add \"covers\": [\"{a}\"] to the one that checks at least as much in .adlc/config.json, or to the pack check."
+                );
+                assert_eq!(warnings[0].as_str(), expected, "{name}: {warnings:?}");
+            }
+            None => assert!(warnings.is_empty(), "{name}: {warnings:?}"),
+        }
+    }
+}

@@ -34,6 +34,7 @@ struct Scenario {
 impl Drop for Scenario {
     fn drop(&mut self) {
         crate::mutation::switched_folder::remove(&self.state);
+        let _ = fs::remove_dir_all(crate::kept_folder::root_for(&self.scratch.path));
     }
 }
 impl Scenario {
@@ -2137,6 +2138,28 @@ fn main() {
                         && note.contains(note_part)),
                     "{case}: {report}"
                 );
+                let mutants = report["mutants"].as_array().unwrap();
+                let classic = mutants
+                    .iter()
+                    .filter(|m| m["classicReason"] == "kept-selection-no-full-command")
+                    .count();
+                assert!(classic > 0, "{case}: {report}");
+                assert_eq!(
+                    report["classicReasons"],
+                    json!({"kept-selection-no-full-command": classic}),
+                    "{case}: {report}"
+                );
+                let summary: Value = serde_json::from_slice(
+                    &fs::read(scenario.state.join("mutation/summary.json")).unwrap(),
+                )
+                .unwrap();
+                let message = summary["message"].as_str().unwrap();
+                assert!(
+                    message.contains(&format!(
+                        "Classic path: {classic} mutants (kept-selection-no-full-command: {classic})."
+                    )),
+                    "{case}: {message}"
+                );
                 let record = crate::steps::take_step_tests(&scenario.state, "mutation").unwrap();
                 assert_eq!(
                     record["baseline"],
@@ -2158,7 +2181,7 @@ fn main() {
 #[test]
 fn the_static_checks_cover_the_baseline_syntax_check_only_on_the_same_tree() {
     type Change = fn(&Path, &Path);
-    let cases: [(&str, Change, bool); 6] = [
+    let cases: [(&str, Change, bool); 7] = [
         ("the same tree", |_, _| {}, true),
         (
             "an added test",
@@ -2171,8 +2194,15 @@ fn the_static_checks_cover_the_baseline_syntax_check_only_on_the_same_tree() {
             false,
         ),
         (
-            "another covering command",
+            "a saved covering command",
             |_, state| edit_record(state, "/packs/rust/coveredBy"),
+            true,
+        ),
+        (
+            "an empty covering command",
+            |_, state| {
+                edit_record_value(state, "/packs/rust/coveredBy", json!(""));
+            },
             false,
         ),
         (
@@ -2212,12 +2242,50 @@ fn the_static_checks_cover_the_baseline_syntax_check_only_on_the_same_tree() {
         );
         assert_eq!(report["syntaxPassed"], true, "{case}: {report}");
     }
+    // A repository check that covers the pack's covering check records its own command as the
+    // covering command of the pack's syntaxCheck.
+    let scenario = Scenario::with_config(
+        true,
+        json!({
+            "test": {"command": "git diff --no-index --quiet -- .git/green .git/green"},
+            "repositoryChecks": [{
+                "name": "lint",
+                "command": "git --version",
+                "covers": ["rust/check"]
+            }]
+        }),
+        None,
+        None,
+    );
+    assert_eq!(crate::steps::static_checks(&scenario.ctx()), Verdict::Pass);
+    let record: Value =
+        serde_json::from_slice(&fs::read(scenario.state.join("syntax-covered.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        record["packs"]["rust"]["coveredBy"], "git --version",
+        "{record}"
+    );
+    let _ = check_with_packs(
+        &scenario.ctx(),
+        std::slice::from_ref(&rust),
+        |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+    );
+    let report = scenario.report();
+    assert_eq!(
+        report["syntaxFromStaticChecks"], true,
+        "a repository coverer covers the baseline syntax check: {report}"
+    );
+    assert_eq!(report["syntaxPassed"], true, "{report}");
 }
 
 fn edit_record(state: &Path, pointer: &str) {
+    edit_record_value(state, pointer, json!("other"));
+}
+
+fn edit_record_value(state: &Path, pointer: &str, value: Value) {
     let path = state.join("syntax-covered.json");
     let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    *record.pointer_mut(pointer).unwrap() = json!("other");
+    *record.pointer_mut(pointer).unwrap() = value;
     fs::write(path, record.to_string()).unwrap();
 }
 

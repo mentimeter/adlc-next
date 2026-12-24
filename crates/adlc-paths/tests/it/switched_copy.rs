@@ -47,6 +47,13 @@ fn only_the_switched_copy_of_the_guarded_checkout_is_closed_to_writes() {
     let ours = folder(&base, "adlc-next-switched-0123456789abcdef", Some(&root));
     let theirs = folder(&base, "adlc-next-switched-fedcba9876543210", Some(&other));
     let unowned = folder(&base, "adlc-next-switched-00000000aaaaaaaa", None);
+    let ours_kept = folder(&base, "adlc-next-kept-0123456789abcdef", Some(&root));
+    std::fs::create_dir_all(ours_kept.join("switched/src")).unwrap();
+    std::fs::create_dir_all(ours_kept.join("switched/build/debug")).unwrap();
+    let theirs_kept = folder(&base, "adlc-next-kept-fedcba9876543210", Some(&other));
+    std::fs::create_dir_all(theirs_kept.join("switched/src")).unwrap();
+    let unowned_kept = folder(&base, "adlc-next-kept-00000000aaaaaaaa", None);
+    std::fs::create_dir_all(unowned_kept.join("switched/src")).unwrap();
     let plain = folder(&base, "notes", None);
     let write = |path: &Path| json!({"tool":"write","args":{"filePath":path,"content":"x\n"}});
     let bash = |command: String| json!({"tool":"bash","args":{"command":command}});
@@ -96,6 +103,24 @@ fn only_the_switched_copy_of_the_guarded_checkout_is_closed_to_writes() {
             false,
         ),
         (
+            "a source file of this checkout's kept copy",
+            write(&ours_kept.join("switched/src/lib.rs")),
+            false,
+        ),
+        (
+            "a build file of this checkout's kept copy",
+            write(&ours_kept.join("switched/build/debug/it")),
+            false,
+        ),
+        (
+            "a shell removal of this checkout's kept build",
+            bash(format!(
+                "rm -rf {}",
+                ours_kept.join("switched/build").display()
+            )),
+            false,
+        ),
+        (
             "the copy of another checkout",
             write(&theirs.join("src/lib.rs")),
             true,
@@ -103,6 +128,16 @@ fn only_the_switched_copy_of_the_guarded_checkout_is_closed_to_writes() {
         (
             "a folder with the name and no owner",
             write(&unowned.join("src/lib.rs")),
+            true,
+        ),
+        (
+            "the kept copy of another checkout",
+            write(&theirs_kept.join("switched/src/lib.rs")),
+            true,
+        ),
+        (
+            "a kept folder with the name and no owner",
+            write(&unowned_kept.join("switched/src/lib.rs")),
             true,
         ),
         (

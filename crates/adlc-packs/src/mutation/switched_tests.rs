@@ -282,10 +282,16 @@ impl World {
         prepared: &related::Prepared,
         reuse_only: bool,
     ) -> Stages {
+        let (dir, lease) = copy_dir(&self.top, &self.state);
+        let kept = lease.is_some();
+        let kept_fresh = lease.as_ref().is_some_and(|lease| lease.fresh);
         prepare(
             &Prepare {
                 top: &self.top,
                 state: &self.state,
+                dir: &dir,
+                kept,
+                kept_fresh,
                 key,
                 deadline: Instant::now() + budget,
                 selected,
@@ -299,6 +305,11 @@ impl World {
             &mut render,
         )
         .unwrap()
+    }
+
+    /// The switched folder of this call, without a kept folder lease.
+    fn switched_dir(&self) -> PathBuf {
+        copy_dir(&self.top, &self.state).0
     }
 
     /// A ready build of [`KEY`].
@@ -320,16 +331,27 @@ impl World {
         limit: Duration,
         budget: Duration,
     ) -> Vec<Value> {
+        self.run_prepared(record, numbers, limit, budget, &prepared())
+    }
+
+    fn run_prepared(
+        &self,
+        record: &Value,
+        numbers: &[usize],
+        limit: Duration,
+        budget: Duration,
+        prepared: &related::Prepared,
+    ) -> Vec<Value> {
         let mut mutants = self.mutants.clone();
         for (index, mutant) in mutants.iter_mut().enumerate() {
             if !numbers.contains(&(index + 1)) {
                 mutant.outcome = "invalid".into();
             }
         }
-        let prepared = prepared();
         let deadline = Instant::now() + budget;
+        let dir = self.switched_dir();
         let mut runner = CommandRunner {
-            switched: Build::new(&self.state, &prepared, SELECTED, &mutants, KEY, record),
+            switched: Build::new(&dir, prepared, SELECTED, &mutants, KEY, record),
             top: &self.top,
             command: SELECTED,
             related: prepared.related.clone(),
@@ -358,6 +380,13 @@ impl World {
             &mut runner,
         )
         .unwrap();
+        let switch_files = prepared.switch.keys().cloned().collect::<BTreeSet<_>>();
+        super::assign_classic_reasons(
+            &mut mutants,
+            &switch_files,
+            &prepared.no_switch_files,
+            record,
+        );
         numbers
             .iter()
             .map(|number| serde_json::to_value(&mutants[number - 1]).unwrap())
@@ -384,7 +413,8 @@ impl World {
         }
         let prepared = prepared();
         let deadline = Instant::now() + budget;
-        let build = Build::new(&self.state, &prepared, SELECTED, &mutants, KEY, record).unwrap();
+        let dir = self.switched_dir();
+        let build = Build::new(&dir, &prepared, SELECTED, &mutants, KEY, record).unwrap();
         let packs = std::slice::from_ref(&self.pack);
         let logs = self.state.join("logs");
         let decided = switched_workers::run(
@@ -439,6 +469,13 @@ impl World {
             &mut runner,
         )
         .unwrap();
+        let switch_files = prepared.switch.keys().cloned().collect::<BTreeSet<_>>();
+        super::assign_classic_reasons(
+            &mut mutants,
+            &switch_files,
+            &prepared.no_switch_files,
+            record,
+        );
         let mutants = numbers
             .iter()
             .map(|number| serde_json::to_value(&mutants[number - 1]).unwrap())
@@ -495,6 +532,7 @@ fn prepared() -> related::Prepared {
     related::Prepared {
         kept: BTreeMap::new(),
         no_switch: None,
+        no_switch_files: BTreeSet::new(),
         coverage: BTreeMap::new(),
         switch: [("source.rs".to_owned(), form())].into(),
         related: [("source.rs".to_owned(), RELATED.to_owned())].into(),
@@ -541,6 +579,7 @@ fn render(
         bytes: text.into_bytes(),
         sites,
         left_out: Vec::new(),
+        left_out_reasons: BTreeMap::new(),
     })
 }
 
@@ -770,6 +809,7 @@ fn a_build_that_is_cut_too_often_runs_the_classic_way() {
         (&ran[0]["outcome"], &ran[0]["path"]),
         (&json!("survived"), &json!("classic"))
     );
+    assert_eq!(ran[0]["classicReason"], "build-not-used", "{}", ran[0]);
     assert!(ran[0].get("reach").is_none());
     // A later call does not build again.
     let calls = world.calls().len();
@@ -813,6 +853,19 @@ fn a_build_that_is_cut_too_often_runs_the_classic_way() {
         Stages::Done
     );
     assert_eq!(world.calls().len(), calls);
+    // A file with no switch form for the selected command has no path and says why.
+    let mut plain = prepared();
+    plain.switch.clear();
+    plain.kept.clear();
+    let ran = world.run_prepared(
+        &record,
+        &[1],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+        &plain,
+    );
+    assert!(ran[0].get("path").is_none(), "{}", ran[0]);
+    assert_eq!(ran[0]["classicReason"], "no-switch-form", "{}", ran[0]);
 }
 
 #[test]
@@ -856,6 +909,7 @@ fn mutants_on_the_lines_of_a_build_error_lose_their_switch() {
         Duration::from_secs(60),
     );
     assert_eq!(ran[0]["path"], "classic");
+    assert_eq!(ran[0]["classicReason"], "dropped-by-syntax-check");
     assert_eq!(ran[0]["command"], RELATED);
     assert_eq!(ran[0]["tests"], "related");
 }
@@ -963,10 +1017,9 @@ fn a_baseline_that_fails_on_the_copy_runs_the_classic_way() {
         Duration::from_secs(60),
         Duration::from_secs(60),
     );
-    assert!(
-        ran.iter()
-            .all(|mutant| mutant["path"] == "classic" && mutant["command"] == RELATED)
-    );
+    assert!(ran.iter().all(|mutant| mutant["path"] == "classic"
+        && mutant["command"] == RELATED
+        && mutant["classicReason"] == "build-not-used"));
     // The summary says why the switched build is not used.
     let text = super::switched::summary(&json!({"switched": record, "mutants": ran}));
     assert!(
@@ -1181,33 +1234,42 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
     // temporary folder, in a folder that only the owner can enter.
     let mut world = World::new("switched-git-state");
     world.state = world.top.join(".git/adlc-next/runs/run/mutation");
-    let dir = work_dir(&world.state);
-    let _ = fs::remove_dir_all(&dir);
+    let root = crate::kept_folder::root_for(&world.top);
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(work_dir(&world.state));
+    let dir = root.join(crate::kept_folder::SWITCHED_DIR);
     let record = world.ready();
     // scratch: allow: compares the path of the step's folder; the test removes it at its end.
     let temp = std::env::temp_dir().canonicalize().unwrap();
-    assert!(dir.starts_with(&temp), "{}", dir.display());
+    assert!(root.starts_with(&temp), "{}", root.display());
+    assert!(
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(crate::kept_folder::PREFIX)),
+        "{}",
+        root.display()
+    );
+    assert!(!work_dir(&world.state).exists());
     assert!(
         !dir.components().any(|part| part.as_os_str() == ".git"),
         "{}",
         dir.display()
     );
     assert_eq!(
-        fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        fs::metadata(&root).unwrap().permissions().mode() & 0o777,
         0o700
     );
     assert!(!world.state.join("switched").exists());
-    // The folder names its checkout and its run, for the guard and the cleanup, and the run
-    // folder records it.
+    // The kept folder names its checkout, for the guard and the cleanup, and the run folder
+    // records its switched folder.
     let owner: Value =
-        serde_json::from_slice(&fs::read(dir.join(super::switched_folder::OWNER_FILE)).unwrap())
+        serde_json::from_slice(&fs::read(root.join(super::switched_folder::OWNER_FILE)).unwrap())
             .unwrap();
     assert_eq!(
-        owner["top"],
-        json!(world.top.canonicalize().unwrap()),
+        owner,
+        json!({"top": world.top.canonicalize().unwrap()}),
         "{owner}"
     );
-    assert_eq!(owner["state"], json!(world.state), "{owner}");
     let run_dir = world.state.parent().unwrap().to_path_buf();
     let recorded: Value =
         serde_json::from_slice(&fs::read(run_dir.join(super::switched_folder::RECORD)).unwrap())
@@ -1221,19 +1283,65 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
                 dir.join(name_of(&record)).display()
             ))
     );
+    // A second call of the checkout reuses the kept copy and build, in the same folder.
+    fs::create_dir_all(dir.join("build")).unwrap();
+    fs::write(dir.join("build/kept"), "built").unwrap();
+    let runner_time = fs::metadata(dir.join("src/runner"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let mut next = Value::Null;
+    assert_eq!(
+        world.prepare("next-key", &mut next, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(next["status"], "ready", "{next}");
+    assert_eq!(crate::kept_folder::root_for(&world.top), root);
+    assert!(dir.join("src/source.rs").is_file());
+    assert!(dir.join("build/kept").is_file());
+    assert_eq!(
+        fs::metadata(dir.join("src/runner"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        runner_time
+    );
+    assert!(!work_dir(&world.state).exists());
+    // A concurrent call of the same checkout while the lock is held gets a cold folder of
+    // its own and leaves the kept folder as it is.
+    let held = crate::kept_folder::acquire(&world.top).unwrap();
+    let (cold, cold_lease) = copy_dir(&world.top, &world.state);
+    assert_eq!(cold, work_dir(&world.state));
+    assert!(cold_lease.is_none());
+    let mut busy = Value::Null;
+    assert_eq!(
+        world.prepare("busy-key", &mut busy, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(busy["status"], "ready", "{busy}");
+    assert!(work_dir(&world.state).join("src").is_dir());
+    assert!(!dir.join(name_of(&busy)).exists());
+    drop(held);
+    assert_eq!(
+        copy_dir(&world.top, &world.state).0,
+        dir,
+        "the kept folder is used again"
+    );
+    let _ = fs::remove_dir_all(work_dir(&world.state));
     // A folder that is not the core's own is made again, empty and private, before the
     // build uses it: one that others can enter, and one without the core's owner file, such
     // as a folder that an agent made first with a planted build.
+    let mut other = Value::Null;
     for (case, change) in [
         ("others can enter it", 0o755),
         ("an agent made it first", 0o700),
     ] {
-        fs::set_permissions(&dir, fs::Permissions::from_mode(change)).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(change)).unwrap();
         if change == 0o700 {
-            fs::remove_file(dir.join(super::switched_folder::OWNER_FILE)).unwrap();
+            fs::remove_file(root.join(super::switched_folder::OWNER_FILE)).unwrap();
         }
         fs::create_dir_all(dir.join("build/planted")).unwrap();
-        let mut other = Value::Null;
+        other = Value::Null;
         assert_eq!(
             world.prepare("other-key", &mut other, Duration::from_secs(60)),
             Stages::Done,
@@ -1241,19 +1349,57 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
         );
         assert!(!dir.join("build/planted").exists(), "{case}");
         assert_eq!(
-            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
             0o700,
             "{case}"
         );
         assert!(
-            dir.join(super::switched_folder::OWNER_FILE).is_file(),
+            root.join(super::switched_folder::OWNER_FILE).is_file(),
             "{case}"
         );
     }
-    // A mutation call removes the folder of a run whose run folder is gone.
-    fs::remove_dir_all(&run_dir).unwrap();
-    super::switched_folder::sweep();
-    assert!(!dir.exists(), "{}", dir.display());
+    // A stopped or passed run removes the run-scoped switch folders and keeps the copy and
+    // the build.
+    fs::write(dir.join(name_of(&other)).join("active"), "1").unwrap();
+    fs::create_dir_all(dir.join("build")).unwrap();
+    fs::write(dir.join("build/kept"), "built").unwrap();
+    super::switched_folder::remove(&run_dir);
+    assert!(!dir.join(name_of(&other)).exists());
+    assert!(dir.join("src/source.rs").is_file());
+    assert!(dir.join("build/kept").is_file());
+    assert!(!run_dir.join(super::switched_folder::RECORD).exists());
+    // A mutation call removes the kept folder of a checkout that is gone.
+    fs::remove_dir_all(&world.top).unwrap();
+    crate::kept_folder::sweep();
+    assert!(!root.exists(), "{}", root.display());
+}
+
+#[test]
+fn a_link_at_the_kept_switched_folder_is_replaced_without_touching_its_target() {
+    let mut world = World::new("switched-link");
+    world.state = world.top.join(".git/adlc-next/runs/run/mutation");
+    let root = crate::kept_folder::root_for(&world.top);
+    let _ = fs::remove_dir_all(&root);
+    drop(crate::kept_folder::acquire(&world.top).unwrap());
+    let elsewhere = world._scratch.path.join("elsewhere");
+    fs::create_dir_all(elsewhere.join("src")).unwrap();
+    fs::write(elsewhere.join("src/keep.txt"), "keep").unwrap();
+    let dir = root.join(crate::kept_folder::SWITCHED_DIR);
+    std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+    let mut record = Value::Null;
+    assert_eq!(
+        world.prepare(KEY, &mut record, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(record["status"], "ready", "{record}");
+    assert!(
+        elsewhere.join("src/keep.txt").is_file(),
+        "the link target is untouched"
+    );
+    let meta = fs::symlink_metadata(&dir).unwrap();
+    assert!(meta.is_dir() && !meta.file_type().is_symlink(), "{meta:?}");
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1405,6 +1551,7 @@ fn a_run_that_proves_nothing_goes_the_classic_way() {
         Duration::from_secs(60),
     );
     assert_eq!(ran[0]["path"], "classic");
+    assert_eq!(ran[0]["classicReason"], "verdict-undecided", "{}", ran[0]);
     assert_eq!(ran[0]["outcome"], "survived");
     assert_eq!(
         world.calls()[before..],
@@ -1420,6 +1567,7 @@ fn a_run_that_proves_nothing_goes_the_classic_way() {
     );
     assert_eq!(ran[0]["outcome"], "pending");
     assert!(ran[0].get("path").is_none());
+    assert!(ran[0].get("classicReason").is_none(), "{}", ran[0]);
     assert_eq!(world.calls()[before..], ["8|none|0|test --unit two --kept"]);
     let active = world
         .state
@@ -1427,6 +1575,23 @@ fn a_run_that_proves_nothing_goes_the_classic_way() {
         .join(name_of(&record))
         .join("active");
     assert_eq!(fs::read_to_string(active).unwrap(), "");
+    // A carried mutant without a saved reason gets no new classic reason.
+    let prepared = prepared();
+    let mut carried = world.mutants.clone();
+    carried[0].outcome = "killed".into();
+    carried[0].carried = true;
+    let switch_files = prepared.switch.keys().cloned().collect::<BTreeSet<_>>();
+    super::assign_classic_reasons(
+        &mut carried,
+        &switch_files,
+        &prepared.no_switch_files,
+        &Value::Null,
+    );
+    assert!(
+        carried[0].classic_reason.is_none(),
+        "{:?}",
+        carried[0].classic_reason
+    );
 }
 
 #[test]
@@ -2046,15 +2211,8 @@ fn a_saved_record_that_cannot_be_read_or_checked_is_built_again() {
 fn the_classic_baseline_is_owed_unless_the_switched_build_decides_every_mutant() {
     let world = World::new("switched-classic-owed");
     let record = world.ready();
-    let build = Build::new(
-        &world.state,
-        &prepared(),
-        SELECTED,
-        &world.mutants,
-        KEY,
-        &record,
-    )
-    .unwrap();
+    let dir = world.switched_dir();
+    let build = Build::new(&dir, &prepared(), SELECTED, &world.mutants, KEY, &record).unwrap();
     let (planned, unplanned): (Vec<Mutant>, Vec<Mutant>) = world
         .mutants
         .iter()
@@ -2097,6 +2255,7 @@ fn selected_only() -> related::Prepared {
     related::Prepared {
         kept: BTreeMap::new(),
         no_switch: None,
+        no_switch_files: BTreeSet::new(),
         coverage: BTreeMap::new(),
         switch: [("source.rs".to_owned(), form())].into(),
         related: BTreeMap::new(),

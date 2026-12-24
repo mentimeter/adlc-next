@@ -12,6 +12,7 @@ pub mod command;
 pub mod config;
 pub mod external;
 pub mod failed_tests;
+pub mod kept_folder;
 pub mod learned_lint;
 pub mod measure_check;
 pub mod measure_findings;

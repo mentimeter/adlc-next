@@ -1,4 +1,4 @@
-use crate::{Generated, Input, Mutant, Mutator, MutatorError};
+use crate::{Generated, Input, Mutant, Mutator, MutatorError, SwitchAbsence};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
@@ -142,23 +142,39 @@ impl Mutator {
                     // A switch replaces the `@wrap` node of the same match. It must hold the
                     // target and lie inside executable code, and outside each node where a
                     // switch would change what the code means to the compiler.
-                    let wrap = found
+                    let raw_wrap = found
                         .captures()
                         .iter()
                         .find(|c| Some(c.index) == wrap_capture)
                         .map(|c| (c.node.start_byte(), c.node.end_byte()));
                     for capture in found.captures().iter().filter(|c| c.index == target) {
                         let node = capture.node;
-                        let wrap = wrap.filter(|(start, end)| {
-                            *start <= node.start_byte()
-                                && node.end_byte() <= *end
-                                && code.as_ref().is_none_or(|(ranges, fixed)| {
-                                    ranges.iter().any(|(from, to)| from <= start && end <= to)
-                                        && !fixed
-                                            .iter()
-                                            .any(|(from, to)| from <= start && end <= to)
-                                })
-                        });
+                        let (wrap, absent) = match (rule.switch.as_ref(), raw_wrap) {
+                            (None, _) => (None, Some(SwitchAbsence::NoTemplate)),
+                            (Some(_), None) => (None, Some(SwitchAbsence::OutsideCode)),
+                            (Some(_), Some((start, end)))
+                                if !(start <= node.start_byte() && node.end_byte() <= end) =>
+                            {
+                                (None, Some(SwitchAbsence::OutsideCode))
+                            }
+                            (Some(_), Some((start, end))) => match code.as_ref() {
+                                Some((_, fixed))
+                                    if fixed
+                                        .iter()
+                                        .any(|&(from, to)| from <= start && end <= to) =>
+                                {
+                                    (None, Some(SwitchAbsence::NoSwitch))
+                                }
+                                Some((ranges, _))
+                                    if !ranges
+                                        .iter()
+                                        .any(|&(from, to)| from <= start && end <= to) =>
+                                {
+                                    (None, Some(SwitchAbsence::OutsideCode))
+                                }
+                                _ => (Some((start, end)), None),
+                            },
+                        };
                         let text = &source[node.byte_range()];
                         let candidates = if let Some(substitute) = &rule.substitute {
                             substitute.edits(text)
@@ -188,14 +204,14 @@ impl Mutator {
                             {
                                 continue;
                             }
-                            edits.push((start, end, rule_index, replacement, line, wrap));
+                            edits.push((start, end, rule_index, replacement, line, wrap, absent));
                         }
                     }
                 }
             }
             edits.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3).cmp(&(&b.0, &b.1, &b.2, &b.3)));
             let mut ids = BTreeMap::<String, usize>::new();
-            for (start, end, rule_index, replacement, line, wrap) in edits {
+            for (start, end, rule_index, replacement, line, wrap, absent) in edits {
                 let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
                 let column = source[line_start..start].chars().count() + 1;
                 let line_end = source[start..]
@@ -238,6 +254,8 @@ impl Mutator {
                     recheck_test: None,
                     subset: None,
                     path: None,
+                    classic_reason: None,
+                    switch_absence: absent,
                     reach: None,
                     wrap,
                     matched: false,

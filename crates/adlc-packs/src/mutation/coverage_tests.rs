@@ -54,6 +54,7 @@ fn prepared(form: manifest::Coverage) -> related::Prepared {
     related::Prepared {
         kept: BTreeMap::new(),
         no_switch: None,
+        no_switch_files: BTreeSet::new(),
         switch: BTreeMap::new(),
         coverage: [("source.rs".to_owned(), form.clone())].into(),
         related: [("source.rs".to_owned(), RELATED.to_owned())].into(),

@@ -908,15 +908,16 @@ fn execute(
         started: Instant,
         exit: Exit,
         took: Option<Duration>,
+        build: Option<Duration>,
         running: Option<running::Entry>,
     }
     impl Drop for Record<'_> {
         fn drop(&mut self) {
             if let Some(running) = self.running.take() {
-                running.end(self.exit, self.took);
+                running.end(self.exit, self.took, self.build);
             }
             let took = self.took.unwrap_or_else(|| self.started.elapsed());
-            crate::trace::command_ran(self.limits, self.command, took, self.exit);
+            crate::trace::command_ran(self.limits, self.command, took, self.exit, self.build);
             crate::trace::failed_run(self.command, self.limits, took, self.exit);
         }
     }
@@ -926,6 +927,7 @@ fn execute(
         started,
         exit: Exit::Signal,
         took: None,
+        build: None,
         running: Some(running::begin(command, limits, waited)),
     };
     let (wake, woken) = mpsc::channel::<()>();
@@ -1090,7 +1092,11 @@ fn execute(
     let took = started.elapsed();
     record.took = Some(took);
     if let Some(at) = capture.first_test {
-        phases::add(at.saturating_duration_since(started));
+        let build = at.saturating_duration_since(started);
+        phases::add(build);
+        if matches!(limits.kind, Kind::Test | Kind::Baseline) {
+            record.build = Some(build);
+        }
     }
     // The parts of a chain run one after the other under one watch, so their names add up.
     WATCHED.with(|cell| cell.borrow_mut().add(std::mem::take(&mut capture.watched)));

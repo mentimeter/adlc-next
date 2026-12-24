@@ -87,19 +87,52 @@ fn temp_folder() -> PathBuf {
     temp.canonicalize().unwrap_or(temp)
 }
 
+/// Removes one switch folder of this run, and never follows a link.
+fn remove_switch_part(path: &Path) {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+            let _ = fs::remove_dir_all(path);
+        }
+        Ok(_) => {
+            let _ = fs::remove_file(path);
+        }
+        Err(_) => {}
+    }
+}
+
 /// Removes the switched folder of the run in `run_dir`, by its record and by its name, and
-/// the record. Nothing else is removed.
+/// the record. Nothing else is removed. A kept folder keeps its source copy and build; only
+/// the switch folder of this run goes, and only while this call holds the kept folder's
+/// lease.
 pub fn remove(run_dir: &Path) {
     let record = run_dir.join(RECORD);
     let recorded = fs::read(&record)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| value["path"].as_str().map(PathBuf::from));
-    let named = switched::work_dir(&run_dir.join("mutation"));
-    for dir in recorded.into_iter().chain([named]) {
-        if is_switched_folder(&dir) {
+    let state = run_dir.join("mutation");
+    if let Some(dir) = recorded {
+        if crate::kept_folder::is_kept_switched(&dir) {
+            if let Some(root) = dir.parent()
+                && let Some(top) = crate::kept_folder::owner_top(root)
+                && let Some(lease) = crate::kept_folder::acquire(&top)
+                && lease.root == root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
+            {
+                let name = fs::read(state.join("switched.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|value| switched::saved_name(&value).map(str::to_owned));
+                if let Some(name) = name {
+                    remove_switch_part(&dir.join(name));
+                }
+            }
+        } else if is_switched_folder(&dir) {
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+    let named = switched::work_dir(&state);
+    if is_switched_folder(&named) {
+        let _ = fs::remove_dir_all(&named);
     }
     let _ = fs::remove_file(record);
 }
