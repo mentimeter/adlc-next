@@ -1347,6 +1347,7 @@ impl Engine {
                     step: step.into(),
                     message: message.clone(),
                     next: next.clone(),
+                    code: Some(code.into()),
                     fingerprint: facts.tree.clone(),
                     facts: Some(facts.clone()),
                 });
@@ -1540,6 +1541,7 @@ impl Engine {
                         step: step.into(),
                         message: message.clone(),
                         next: next.clone(),
+                        code: Some(code.into()),
                         fingerprint: facts.tree.clone(),
                         facts: Some(facts.clone()),
                     });
@@ -2116,6 +2118,7 @@ impl Engine {
             step: step.into(),
             message: saved.message.clone(),
             next: saved.next.clone(),
+            code: saved.code.clone(),
             fingerprint: facts.tree.clone(),
             facts: Some(facts.clone()),
         };
@@ -2454,6 +2457,7 @@ impl Engine {
                     step: "build".into(),
                     message: message.clone(),
                     next: "Fix the test on the default branch, then run `adlc-next move`.".into(),
+                    code: Some("not-ready".into()),
                     fingerprint: facts.tree.clone(),
                     facts: Some(facts),
                 });
