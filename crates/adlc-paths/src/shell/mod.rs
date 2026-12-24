@@ -600,7 +600,8 @@ fn dashboard_markers(text: &str) -> bool {
 
 // `adlc-next update` replaces the core. Only the owner updates it: on the core's confirmation page or in
 // their terminal. Text that names the program and `update` is reserved where the arguments cannot be read.
-/// Inline code that names the `adlc-next` program and the word `mcp`.
+/// Inline code that names the `adlc-next` program and the word `mcp`, or the hidden verb `__forward`
+/// that passes an MCP call to a kept build.
 fn mcp_markers(text: &str) -> bool {
     let joined: String = text
         .chars()
@@ -621,7 +622,7 @@ fn mcp_markers(text: &str) -> bool {
                 | "adlc-next.com"
                 | "adlc-next.ps1"
         );
-        mcp |= word == "mcp";
+        mcp |= word == "mcp" || word == "__forward";
     }
     program && mcp
 }
@@ -720,6 +721,7 @@ fn names_reserved_verb(args: &[Word]) -> bool {
     has(&[
         "hook",
         "mcp",
+        "__forward",
         "update",
         "grant",
         "archive",

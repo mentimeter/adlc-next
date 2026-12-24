@@ -125,12 +125,21 @@ impl Unusable {
 /// file with the same owner and write rule; its bytes hash to the recorded value.
 pub fn usable(folder: &Path, run_dir: &Path) -> Result<KeptBuild, Unusable> {
     let sha256 = crate::steps::recorded_sha256(run_dir).ok_or(Unusable::NotRecorded)?;
+    usable_hash(folder, &sha256)
+}
+
+/// [`usable`] for a hash that the caller already read from a run's record. `sha256` must be 64
+/// lowercase hex digits: it becomes a file name in `folder`.
+pub fn usable_hash(folder: &Path, sha256: &str) -> Result<KeptBuild, Unusable> {
+    if !is_sha256(sha256) {
+        return Err(Unusable::NotRecorded);
+    }
     match fs::symlink_metadata(folder) {
         Ok(meta) if private(&meta, true) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Unusable::Missing),
         _ => return Err(Unusable::NotPrivate),
     }
-    let path = folder.join(&sha256);
+    let path = folder.join(sha256);
     match fs::symlink_metadata(&path) {
         Ok(meta) if private(&meta, false) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Unusable::Missing),
@@ -140,12 +149,12 @@ pub fn usable(folder: &Path, run_dir: &Path) -> Result<KeptBuild, Unusable> {
     if sha256_reader(file).map_err(|_| Unusable::Missing)? != sha256 {
         return Err(Unusable::HashDiffers);
     }
-    let build = read_sidecar(folder, &sha256)
+    let build = read_sidecar(folder, sha256)
         .and_then(|sidecar| sidecar.build)
         .filter(|build| crate::steps::plain_build(build));
     Ok(KeptBuild {
         path,
-        sha256,
+        sha256: sha256.to_owned(),
         build,
     })
 }

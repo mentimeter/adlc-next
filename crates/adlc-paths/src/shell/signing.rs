@@ -887,7 +887,12 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                 }
                 // Claude Code starts the MCP server. From a tool call, its requests could
                 // name any session, so the verb is not an agent verb (contract §8).
-                if verb.first().is_some_and(|word| word.text == "mcp") {
+                // `__forward mcp` is the verb that a newer build runs on a kept copy to pass an MCP
+                // call: it takes any session's request from stdin, so it is no agent verb either.
+                if verb
+                    .first()
+                    .is_some_and(|word| word.text == "mcp" || word.text == "__forward")
+                {
                     state.mcp = true;
                     return true;
                 }

@@ -104,6 +104,8 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "ADLC_NEXT_EVAL",
         "ADLC_NEXT_GRANT",
         "ADLC_NEXT_CARGO_TEST_WRAPPER",
+        // A process that a forward to a kept build started never forwards again.
+        "ADLC_NEXT_FORWARDED",
         // A developer may run the suite inside Claude Code.
         "ADLC_NEXT_HARNESS",
         "ADLC_NEXT_SESSION",

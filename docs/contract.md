@@ -10830,10 +10830,15 @@ it does with each open run of the repository in the working folder, and warns ab
 ([`update_preview.rs`](../crates/adlc-core/src/update_preview.rs)).
 
 - Update runs the new build with the hidden verb `__open-runs`. The new build prints one entry for each open run:
-  `same`, `carry`, `back` with the step that opens again, or `refuse`. It reads the runs and changes nothing.
+  `same`, `carry`, `back` with the step that opens again, or `refuse`. An entry also holds `sha256` and `build`, which
+  the run's `binary.json` records, or `null`. It reads the runs and changes nothing.
 - Update prints one line for each run that goes back a step or that the new build refuses. A `back` line says that the
-  checks of that step and of each later step run again, that the commits stay and that the owner is asked nothing. A
-  `refuse` line says to finish the run before the update, or to stop it and start a new run after it.
+  checks of that step and of each later step run again, that the commits stay and that the owner is asked nothing.
+- A refused run whose `sha256` is the hash of the build that update replaces, or of a copy that is already kept and
+  passes every use check (§13, "The kept build"), gets a line that says that it will use the old build. The line names
+  the build, says that the copy is kept for up to `KEPT_DAYS` days, and says that the run keeps that build's guard and
+  checks. Any other refused run gets a line that says to finish the run before the update, or to stop it and start a
+  new run after it.
 - Update asks nothing more and goes on. A new build that does not know the verb, or that fails, gives no line.
 - `the_new_build_names_what_it_does_with_each_open_run` in [`cli.rs`](../crates/adlc-next/tests/cli/cli.rs) and the
   preview check of `step_table_vectors_pass` in
@@ -21633,6 +21638,10 @@ or the current branch. So a learning shows from the first session start after it
 The server refuses to start when `ADLC_NEXT_HARNESS` is not `claude-code`. It prints the reason and exits 2. The next
 action is to run `adlc-next setup claude-code` and restart Claude Code.
 
+A call for a run that this build cannot read goes to the kept copy of the build that started the run (§13, "Passing a
+request to the kept build"). The server runs `<copy> __forward mcp` for that one call and returns its reply with a
+`keptBuild` field.
+
 The tool takes these fields, and no others. Each is text, except `judgeReplies` and `answers`:
 
 | Field | Use |
@@ -21752,6 +21761,9 @@ agent command.
 - Serve sends such a run no `forward` nonce. It removes `approvalPrompt`, `openSpec`, `confirmPrompt` and
   `confirmPage` from the reply. The run is the one the reply names, or else the one that the session's pending
   confirmation names.
+- A request of a run that this build cannot read goes to the kept copy of the build that started the run (§13,
+  "Passing a request to the kept build"). Serve runs `<copy> serve` for that one request and passes its output lines on.
+  The reply has a `keptBuild` field.
 - Serve stops when its harness session ends, so no serve process outlives its harness:
   - It stops at the end of its input.
   - On Unix, it also stops when the process that started it ends, even when another process keeps its input open.
@@ -22716,7 +22728,7 @@ core"). CI checks what the new core does.
 Every `adlc-next` verb passes in every step, with any literal arguments and global options. The exceptions are the
 verbs that sign, decide for the owner or belong to the harness ("The signing check"): `approve`, `stop`,
 `grant`, `archive`, `reopen`, `delegate`, `countersign`, `repin`, `answer --remote`, `hook`, `mcp`, `serve`,
-`__complete` and the live dashboard.
+`__forward`, `__complete` and the live dashboard.
 
 - A dynamic verb, a substitution in the arguments, or an ambiguous global option value is denied when the guard cannot
   establish that the command avoids those verbs. The denial says "Cannot establish that this adlc-next command
@@ -33305,8 +33317,49 @@ the core"). The hash ties a file in the writable place to a record in the protec
 | The hash stops | The hash does not stop |
 |---|---|
 | A copy that is not the run's build: a later build kept under another name, a cut or damaged file, a file copied from elsewhere | A process with the user's rights that writes both the record and the folder. It can already replace the installed binary |
-| An agent that swaps a kept file for another program: it needs a SHA-256 preimage | The short time between the hash and a later start of the file |
+| An agent that swaps a kept file for another program: it needs a SHA-256 preimage | The short time between the hash and the start of the file. The core hashes the copy, then starts it by its path. A process with the user's rights that replaces the file between the two runs its own program |
 | A record that points the core at any program: the core never runs a path from `binary.json`. It picks by hash a file in the folder beside its own binary | A fault in the old build. The run keeps that build's checks |
+
+**Passing a request to the kept build.** A run that the installed build cannot read goes on with the kept copy of the
+build that started it. The code is in [`kept_forward.rs`](../crates/adlc-core/src/engine/kept_forward.rs) (the
+decision) and [`kept_forward.rs`](../crates/adlc-core/src/kept_forward.rs) (the transport). The core decides before it
+writes anything, and only after the rules of "Moving a run to a newer step table" and "Going back to a changed step"
+gave no way on.
+
+- A request goes to a kept copy when each open run that it concerns is refused by this build's step table (the
+  `refuse` answer of §7.1, "Open runs"), every such run records the same `sha256`, and the copy for that hash passes
+  every check of the table above. The runs that a request concerns are the run that `run` names, or else the runs
+  that govern the session.
+- A request never goes to a copy in these cases: it is a `start`; the process or the run is an eval one (§7.5); the
+  process is itself a forward (it holds `ADLC_NEXT_FORWARDED`); the run was bound by this very build; the platform is
+  not Unix; this build cannot read its own bytes to compare them. The request is then answered as without a copy.
+- The core hashes the copy at each request, also in `serve` and `mcp`, which stay running. It does not remember a
+  verified hash.
+- The core runs only the copy that it picked by hash in the folder beside its own binary. It never runs a path from
+  `binary.json`, and no text of a report reaches the command. The arguments are fixed verbs, except for the command
+  line, which passes its own arguments on.
+- A run on a kept copy keeps that build's guard and checks. A fix in the newer build does not reach it.
+
+| Way in | What the core does |
+|---|---|
+| Command line verb that sends a request to the core (not `start`) | Prints one line on stderr that names the copy, then replaces its own process with the copy. The copy gets the same arguments, input, output and environment. The exit code is the copy's. |
+| `adlc-next hook pre-tool-use` and `stop` | Runs `<copy> hook <event>` with the same input. It prints the copy's output and exits with the copy's code. |
+| `adlc-next serve` | Runs `<copy> serve`, writes the one request line, and passes each output line on: the reply budget frames and the reply. The reply gets a `keptBuild` field with `build` and `path`. |
+| `adlc-next mcp` | Runs `<copy> __forward mcp` with `{"schema":"adlc.forward/1","request":{…}}` on stdin, and reads the one reply. The reply gets a `keptBuild` field. |
+
+- A forwarded request is never forwarded again. The process that the core starts holds `ADLC_NEXT_FORWARDED`.
+- A fixture step table other than `builtin` is a test build's. The core then sets `ADLC_NEXT_STEP_TABLE` for the copy to
+  the run's table. No other variable changes.
+- The hidden verb `__forward mcp` runs one MCP tool call as the server does, with the same launch checks. It runs only in
+  a process that holds `ADLC_NEXT_FORWARDED`. The guard denies it to the agent as it denies `mcp` (§8, "Arguments to
+  `adlc-next`").
+- A copy that does not start, or that does not know the verb, changes nothing: the core answers as without a copy. A
+  copy that starts and gives no reply may have done part of the request. The core then refuses `kept-build-failed` and
+  does not send the request again. Its next action says to call `status` and to repeat the request once.
+- The `post-tool-use` and `session-start` hooks, and the verbs that do not send a request to the core, such as `report`
+  and `runs`, are not passed on.
+- On a system without `/proc/self/exe`, a run that starts just after an update replaced the file can record the hash of
+  the new build. No copy has that hash, so the run is refused as without a copy.
 
 **Cleanup.** Each install deletes copies after it keeps the replaced build. The limits are `KEPT_MAX` (5 copies) and
 `KEPT_DAYS` (14 days) in [`kept_build.rs`](../crates/adlc-core/src/kept_build.rs). The core deletes, in this order:

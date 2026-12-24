@@ -47,6 +47,7 @@ pub fn cli_verbs() -> &'static [&'static str] {
         "update",
         "completion",
         "__open-runs",
+        "__forward",
         "__complete",
     ]
 }
