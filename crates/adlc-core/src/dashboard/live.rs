@@ -417,11 +417,12 @@ mod unix {
         let mut known = std::collections::BTreeMap::new();
         let start_loading = |rows: &[super::super::Row]| {
             let ids = opencode::session_ids(rows);
+            let watched = opencode::watched_ids(rows, &ids);
             let (sender, receiver) = mpsc::channel();
             thread::Builder::new()
                 .name("dashboard-opencode".into())
                 .spawn(move || {
-                    let _ = sender.send(opencode::load(&ids));
+                    let _ = sender.send(opencode::load(&ids, &watched));
                 })
                 .ok()
                 .map(|_| receiver)

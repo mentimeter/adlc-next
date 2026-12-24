@@ -221,6 +221,11 @@ pub struct Session {
     /// The input, cache and output tokens of the session. Claude Code sessions only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// The other OpenCode sessions that work for the run: the sessions between the open
+    /// session and the holder, the holder, and the bound child, builder and planner. The run
+    /// is busy when one of them is busy. Only the live view and the table use it.
+    #[serde(skip)]
+    pub watch: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Open {
@@ -683,6 +688,18 @@ pub(crate) fn row(
         open: open_session.clone(),
         ..Session::default()
     };
+    if !claude {
+        let children = crate::dispatch_state::snapshot(dir)
+            .and_then(|record| record.child)
+            .into_iter()
+            .chain(st.builder.clone())
+            .chain(st.planner.clone());
+        for id in seen.into_iter().chain(children) {
+            if id != open_session && !id.is_empty() && !session.watch.contains(&id) {
+                session.watch.push(id);
+            }
+        }
+    }
     let mut remote = false;
     if claude {
         // A subagent's child session belongs to the Claude Code session that runs it.
@@ -870,7 +887,8 @@ pub(crate) fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
 /// Fill `session.gone` and `session.busy` of OpenCode runs when a compatible OpenCode server
 /// runs; otherwise leave them null. Claude Code runs get them from their own files.
 pub fn enrich_from_opencode(view: &mut Dashboard) {
-    if let Some(infos) = opencode::load(&opencode::session_ids(&view.runs)) {
+    let ids = opencode::session_ids(&view.runs);
+    if let Some(infos) = opencode::load(&ids, &opencode::watched_ids(&view.runs, &ids)) {
         opencode::apply(&mut view.runs, &infos);
     }
 }

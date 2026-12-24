@@ -2065,6 +2065,50 @@ mod opencode_data {
     }
 
     #[test]
+    fn a_busy_builder_or_planner_makes_an_idle_run_session_busy() {
+        // (open session, builder, expected busy of the row)
+        for (own, builder, expected) in [
+            (Some("idle"), Some("busy"), Some(true)),
+            (Some("busy"), Some("idle"), Some(true)),
+            (Some("idle"), Some("idle"), Some(false)),
+            (None, Some("retry"), Some(true)),
+            (None, Some("idle"), Some(false)),
+            (Some("idle"), None, Some(false)),
+            (None, None, None),
+        ] {
+            let (path, common, mut st) = fixture("dashboard-opencode-children");
+            st.builder = Some("builder1".into());
+            save(&common, &st, NOW - 60_000);
+            let mut snap = snapshot(&path, false);
+            assert_eq!(snap.runs[0].session.watch, ["builder1"]);
+            let mut statuses = serde_json::Map::new();
+            for (id, kind) in [("child", own), ("builder1", builder)] {
+                if let Some(kind) = kind {
+                    statuses.insert(id.into(), json!({"type": kind}));
+                }
+            }
+            let statuses = Value::Object(statuses);
+            let (port, heads) = fake(move |p| {
+                Some(match p {
+                    "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                    "/api/session/child" => reply("200 OK", &json!({"data":{}})),
+                    "/session/status" => reply("200 OK", &statuses),
+                    _ => reply("500 Internal Server Error", &json!({})),
+                })
+            });
+            let file = register(&path.join("state"), port, pid(), None);
+            let ids = opencode::session_ids(&snap.runs);
+            let watched = opencode::watched_ids(&snap.runs, &ids);
+            assert_eq!(watched, ["builder1"]);
+            let infos = opencode::load_watching_at(&file, &ids, &watched).unwrap();
+            opencode::apply(&mut snap.runs, &infos);
+            assert_eq!(snap.runs[0].session.busy, expected, "{own:?} {builder:?}");
+            // The watched session costs no request of its own.
+            assert_eq!(heads.lock().unwrap().len(), 3);
+        }
+    }
+
+    #[test]
     fn activity_is_unknown_when_the_status_list_fails_or_is_not_a_map() {
         for status in [
             reply("500 Internal Server Error", &json!({})),

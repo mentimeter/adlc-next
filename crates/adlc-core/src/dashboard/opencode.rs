@@ -16,24 +16,43 @@ const MAX_REPLY: u64 = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 const TOTAL_BUDGET: Duration = Duration::from_millis(1500);
 
+/// Whether `id` is safe in a URL path.
+pub fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 512
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn opencode_rows(rows: &[Row]) -> impl Iterator<Item = &Row> {
+    rows.iter()
+        .filter(|row| row.harness != Some(crate::claude_code::HARNESS))
+}
+
 /// The distinct `session.open` ids of the OpenCode rows of `rows` that are safe in a URL path.
 pub fn session_ids(rows: &[Row]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
-    for row in rows
-        .iter()
-        .filter(|row| row.harness != Some(crate::claude_code::HARNESS))
-    {
+    for row in opencode_rows(rows) {
         let id = &row.session.open;
-        let plain = id.len() <= 512
-            && !id.starts_with('-')
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        if plain && !id.is_empty() && !ids.contains(id) && ids.len() < MAX_SESSIONS {
+        if plain_id(id) && !ids.contains(id) && ids.len() < MAX_SESSIONS {
             ids.push(id.clone());
         }
     }
     ids
+}
+
+/// The distinct `session.watch` ids of the OpenCode rows of `rows` that are safe in a URL path
+/// and not in `ids`. Only the status list tells about them.
+pub fn watched_ids(rows: &[Row], ids: &[String]) -> Vec<String> {
+    let mut watched: Vec<String> = Vec::new();
+    for id in opencode_rows(rows).flat_map(|row| &row.session.watch) {
+        if plain_id(id) && !ids.contains(id) && !watched.contains(id) {
+            watched.push(id.clone());
+        }
+    }
+    watched
 }
 
 /// What the server tells about one session: each field when known.
@@ -52,12 +71,22 @@ impl Info {
 }
 
 /// Copy the known `gone` and `busy` of each session to its rows. Unknown fields stay as they are.
+/// A row is busy when its open session or one of its watched sessions is busy.
 pub fn apply(rows: &mut [Row], infos: &BTreeMap<String, Info>) {
     for row in rows {
-        if let Some(info) = infos.get(&row.session.open) {
+        let own = infos.get(&row.session.open);
+        if let Some(info) = own {
             row.session.gone = info.gone.or(row.session.gone);
-            row.session.busy = info.busy.or(row.session.busy);
         }
+        let mut busy = own.and_then(|info| info.busy);
+        for id in &row.session.watch {
+            match infos.get(id).and_then(|info| info.busy) {
+                Some(true) => busy = Some(true),
+                Some(false) if busy.is_none() => busy = Some(false),
+                _ => {}
+            }
+        }
+        row.session.busy = busy.or(row.session.busy);
     }
 }
 
@@ -69,26 +98,41 @@ pub fn titles(infos: &BTreeMap<String, Info>) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// What the server told about each session. `None` means no usable server.
-pub fn load(ids: &[String]) -> Option<BTreeMap<String, Info>> {
-    let path = registration_path(
+/// The default registration file from the environment.
+pub fn default_registration() -> Option<PathBuf> {
+    registration_path(
         std::env::var("XDG_STATE_HOME").ok().as_deref(),
         std::env::var_os("HOME").map(PathBuf::from).as_deref(),
-    )?;
-    load_info_at(&path, ids)
+    )
 }
 
-/// One request per session gives its name and `gone`. One status request gives `busy`.
+/// What the server told about each session in `ids`, and the `busy` of each session in
+/// `watched`. `None` means no usable server.
+pub fn load(ids: &[String], watched: &[String]) -> Option<BTreeMap<String, Info>> {
+    load_watching_at(&default_registration()?, ids, watched)
+}
+
+/// [`load_watching_at`] with no watched sessions.
 pub fn load_info_at(path: &Path, ids: &[String]) -> Option<BTreeMap<String, Info>> {
+    load_watching_at(path, ids, &[])
+}
+
+/// One request per session of `ids` gives its name and `gone`. One status request gives `busy`
+/// of the sessions of `ids` and `watched`.
+pub fn load_watching_at(
+    path: &Path,
+    ids: &[String],
+    watched: &[String],
+) -> Option<BTreeMap<String, Info>> {
     let mut server = Server::discover_at(path)?;
     let mut infos: BTreeMap<String, Info> = ids
         .iter()
         .filter_map(|id| Some((id.clone(), server.info(id)?)))
         .collect();
-    if !ids.is_empty()
+    if !(ids.is_empty() && watched.is_empty())
         && let Some(statuses) = server.statuses()
     {
-        for id in ids {
+        for id in ids.iter().chain(watched) {
             if let Some(busy) = busy(&statuses, id) {
                 infos.entry(id.clone()).or_default().busy = Some(busy);
             }
