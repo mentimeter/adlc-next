@@ -32,8 +32,9 @@ pub(crate) const LOG_BYTES: usize = 1024 * 1024;
 pub const LOG_CUT_MARKER: &str =
     "[adlc-next: the output between the first 1 MiB and the last 1 MiB is not in this log]";
 /// How long the output of an exited command may stay open before it counts as held by
-/// another process. The command's own exit closes its output, so a reader reaches the end
-/// at once. The time only covers a reader thread that the machine starts late.
+/// another process. The command's own exit closes its output. On Unix the system tells
+/// when no process holds an output, so a reader thread that the machine runs late does not
+/// count. Elsewhere the time covers that reader.
 pub const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
 /// The longest wait between two checks of a running command's time limit and state.
 const WAIT_SLICE: Duration = Duration::from_millis(50);
@@ -393,6 +394,91 @@ fn reader(
         }
     })
 }
+/// A watch on the read end of a command's output pipe. It tells whether every process
+/// closed its write end, whatever the reader thread has read so far. It shares the reader's
+/// own descriptor, so the pipe closes when the reader ends, as without the watch.
+struct OutputEnd {
+    #[cfg(unix)]
+    pipe: std::sync::Weak<File>,
+}
+
+/// Without `poll`, an output ends only with its reader, and the job of the command tells
+/// whether a process still holds it.
+#[cfg(not(unix))]
+impl OutputEnd {
+    /// The output for its reader thread, and its watch.
+    fn share<P: Read + Send + 'static>(output: P) -> (P, Self) {
+        (output, Self {})
+    }
+
+    fn closed(&self) -> bool {
+        false
+    }
+}
+
+/// The read end of an output pipe that the reader thread shares with an [`OutputEnd`].
+#[cfg(unix)]
+struct SharedOutput(Arc<File>);
+
+#[cfg(unix)]
+impl Read for SharedOutput {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+#[cfg(unix)]
+impl OutputEnd {
+    /// The output for its reader thread, and its watch.
+    fn share(output: impl Into<std::os::fd::OwnedFd>) -> (SharedOutput, Self) {
+        let file = Arc::new(File::from(output.into()));
+        let pipe = Arc::downgrade(&file);
+        (SharedOutput(file), Self { pipe })
+    }
+
+    /// Whether no process holds the write end of the output any more. The system reports
+    /// it while the pipe still holds output that the reader has not read. After the reader
+    /// ends, the pipe is gone and the reader's end answers instead.
+    #[allow(unsafe_code)]
+    fn closed(&self) -> bool {
+        use std::ffi::{c_int, c_short};
+        use std::os::fd::AsRawFd;
+        #[repr(C)]
+        struct PollFd {
+            fd: c_int,
+            events: c_short,
+            revents: c_short,
+        }
+        // `nfds_t`: `unsigned long` in glibc, musl and illumos, `unsigned int` in Bionic
+        // and the BSDs.
+        #[cfg(any(target_os = "linux", target_os = "illumos", target_os = "solaris"))]
+        type Count = std::ffi::c_ulong;
+        #[cfg(not(any(target_os = "linux", target_os = "illumos", target_os = "solaris")))]
+        type Count = std::ffi::c_uint;
+        // The same values on every supported Unix. macOS reports a hang-up only on a
+        // descriptor that asks for input events.
+        const POLLIN: c_short = 0x1;
+        const POLLHUP: c_short = 0x10;
+        // OS boundary: the standard library has no call that tells whether a pipe still
+        // has a writer without reading from it.
+        unsafe extern "C" {
+            fn poll(fds: *mut PollFd, count: Count, timeout: c_int) -> c_int;
+        }
+        let Some(pipe) = self.pipe.upgrade() else {
+            return false;
+        };
+        let mut entry = PollFd {
+            fd: pipe.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `entry` is one valid `pollfd` for the duration of the call, and `pipe`
+        // keeps its descriptor open. A zero timeout returns at once.
+        let ready = unsafe { poll(&mut entry, 1, 0) };
+        ready == 1 && entry.revents & POLLHUP != 0
+    }
+}
+
 pub(crate) fn kill(child: &mut Child) -> std::io::Result<()> {
     #[cfg(windows)]
     {
@@ -931,18 +1017,13 @@ fn execute(
         running: Some(running::begin(command, limits, waited)),
     };
     let (wake, woken) = mpsc::channel::<()>();
-    let stdout = reader(
-        child.stdout.take().expect("piped stdout"),
-        capture.clone(),
-        false,
-        wake.clone(),
-    );
-    let stderr = reader(
-        child.stderr.take().expect("piped stderr"),
-        capture.clone(),
-        true,
-        wake,
-    );
+    // A watch on each output, so the core can ask the system whether a process still
+    // holds it, apart from the progress of the reader threads.
+    let (stdout_pipe, stdout_end) = OutputEnd::share(child.stdout.take().expect("piped stdout"));
+    let (stderr_pipe, stderr_end) = OutputEnd::share(child.stderr.take().expect("piped stderr"));
+    let outputs = [stdout_end, stderr_end];
+    let stdout = reader(stdout_pipe, capture.clone(), false, wake.clone());
+    let stderr = reader(stderr_pipe, capture.clone(), true, wake);
     // After both outputs end, the command is about to exit, or a process that it left keeps
     // running without output: check again soon, then less often.
     let mut after_output = Duration::from_micros(100);
@@ -1003,14 +1084,31 @@ fn execute(
     // kill. Drain for a bounded grace period on both normal exit and timeout;
     // unfinished readers are detached, never joined without a deadline.
     let exited = Instant::now();
-    while !(stdout.is_finished() && stderr.is_finished()) && exited.elapsed() < OUTPUT_SETTLE {
+    // An output has ended when its reader is done, or when no process holds it any more.
+    // The reader of a closed output reaches the end of it, however late the machine runs
+    // that reader.
+    let ended = |handle: &thread::JoinHandle<_>, output: &OutputEnd| {
+        handle.is_finished() || output.closed()
+    };
+    let all_ended = || ended(&stdout, &outputs[0]) && ended(&stderr, &outputs[1]);
+    while !all_ended() && exited.elapsed() < OUTPUT_SETTLE {
         thread::sleep(Duration::from_millis(1));
     }
     // The exit of the command closed its own output. Output that is still open now is
     // held by a process that the command left behind.
-    let late_output = !(stdout.is_finished() && stderr.is_finished());
+    let late_output = !all_ended();
+    // A closed output ends its reader soon, so the wait for it lasts up to the command's
+    // own time limit. An output that a process still holds gets a short drain.
     let drain_deadline = exited + Duration::from_millis(500);
-    while !(stdout.is_finished() && stderr.is_finished()) && Instant::now() < drain_deadline {
+    let closed_deadline = (timer + limits.timeout).max(drain_deadline);
+    while !(stdout.is_finished() && stderr.is_finished())
+        && Instant::now()
+            < if all_ended() {
+                closed_deadline
+            } else {
+                drain_deadline
+            }
+    {
         thread::sleep(Duration::from_millis(10));
     }
     let stopped = capture
