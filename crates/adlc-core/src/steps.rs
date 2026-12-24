@@ -322,6 +322,12 @@ impl StepTable {
     }
 
     pub fn check_binding(&self, run_dir: &Path) -> Result<(), Refusal> {
+        self.check_binding_in(run_dir, crate::kept_build::running_folder().as_deref())
+    }
+
+    /// [`check_binding`](Self::check_binding) with the folder of kept copies given, so a test
+    /// points it at a folder of its own. `None` means no folder is known.
+    pub fn check_binding_in(&self, run_dir: &Path, kept: Option<&Path>) -> Result<(), Refusal> {
         // An older core must not move a newer core's run to its own table (§13).
         if let Some(state) = crate::writer::saved_state(&run_dir.join("state.json")) {
             let run = run_dir
@@ -397,7 +403,7 @@ impl StepTable {
             ),
             None => "This run's step-table.json names no known step table.".into(),
         };
-        let next = format!("{next} {}", binaries_text(run_dir));
+        let next = format!("{next} {}", binaries_text_in(run_dir, kept));
         Err(Refusal::new("table-mismatch", message, next).agent_cannot_fix())
     }
 
@@ -872,11 +878,16 @@ enum Carry {
 /// The file in the run folder that names the binary that bound the step table.
 const BINARY_FILE: &str = "binary.json";
 
-/// Records this binary's path and build as the binary that bound the run's step table.
+/// Records this binary's path, build and SHA-256 as the binary that bound the run's step table.
+/// The hash ties a kept copy of this build to the run (contract §13, "The kept build"). A binary
+/// that cannot read its own bytes records no hash, and the run then cannot fall back.
 fn record_binary(run_dir: &Path) -> std::io::Result<()> {
     let mut record = json!({"build": adlc_packs::binary_version()});
     if let Some(path) = this_binary() {
         record["path"] = json!(path);
+    }
+    if let Some(sha256) = crate::kept_build::running_sha256() {
+        record["sha256"] = json!(sha256);
     }
     crate::state::save_json_atomic(run_dir, BINARY_FILE, &record)
 }
@@ -888,18 +899,35 @@ fn this_binary() -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Names the binary that bound the run's step table and this binary, so the reader knows
-/// which binary has the run's original steps. The record is saved run data: a field that is
-/// not a plain absolute path or build identity counts as not recorded.
-fn binaries_text(run_dir: &Path) -> String {
-    let this = describe(Some(adlc_packs::binary_version().to_owned()), this_binary());
-    // Only a small regular file is read: the check never blocks on a pipe or follows a link.
+/// The run's `binary.json`. Only a small regular file is read: the check never blocks on a pipe
+/// or follows a link.
+fn read_record(run_dir: &Path) -> Option<Value> {
     let file = run_dir.join(BINARY_FILE);
-    let record: Option<Value> = std::fs::symlink_metadata(&file)
+    std::fs::symlink_metadata(&file)
         .ok()
         .filter(|meta| meta.file_type().is_file() && meta.len() <= 64 * 1024)
         .and_then(|_| std::fs::read(&file).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// The SHA-256 that the run's `binary.json` records for the build that bound its step table, when
+/// it is 64 lowercase hex digits.
+pub(crate) fn recorded_sha256(run_dir: &Path) -> Option<String> {
+    read_record(run_dir)?
+        .get("sha256")?
+        .as_str()
+        .filter(|sha256| crate::kept_build::is_sha256(sha256))
+        .map(str::to_owned)
+}
+
+/// Names the binary that bound the run's step table and this binary, so the reader knows
+/// which binary has the run's original steps. The record is saved run data: a field that is
+/// not a plain absolute path or build identity counts as not recorded.
+/// A kept copy of the run's build is named too, when ADLC knows one and the run was bound by another
+/// build than this one. `kept` is the folder of kept copies, or `None` when no folder is known.
+fn binaries_text_in(run_dir: &Path, kept: Option<&Path>) -> String {
+    let this = describe(Some(adlc_packs::binary_version().to_owned()), this_binary());
+    let record = read_record(run_dir);
     let field = |name: &str| {
         record
             .as_ref()
@@ -909,6 +937,10 @@ fn binaries_text(run_dir: &Path) -> String {
     };
     let build = field("build").filter(|build| plain_build(build));
     let path = field("path").filter(|path| plain_path(path));
+    // A run that this binary bound has no other build to fall back to, so the text names no kept copy.
+    let same_build = build.as_deref() == Some(adlc_packs::binary_version())
+        || recorded_sha256(run_dir)
+            .is_some_and(|sha256| Some(sha256.as_str()) == crate::kept_build::running_sha256());
     let run = if build.is_none() && path.is_none() {
         "This run does not record the binary that bound its step table.".to_owned()
     } else {
@@ -917,7 +949,36 @@ fn binaries_text(run_dir: &Path) -> String {
             describe(build, path)
         )
     };
-    format!("{run} This binary is {this}.")
+    let kept = if same_build {
+        String::new()
+    } else {
+        kept_text(run_dir, kept)
+    };
+    format!("{run} This binary is {this}.{kept}")
+}
+
+/// What ADLC knows about a kept copy of the run's build, for the next action of `table-mismatch`.
+/// A run that records no hash, and an eval process, get no sentence.
+fn kept_text(run_dir: &Path, kept: Option<&Path>) -> String {
+    use crate::kept_build::{KEPT_DAYS, KEPT_MAX, Unusable};
+    if crate::eval::process_env().is_some() {
+        return String::new();
+    }
+    let Some(folder) = kept else {
+        return String::new();
+    };
+    match crate::kept_build::usable(folder, run_dir) {
+        Ok(kept) => format!(
+            " ADLC kept that build at `{}`, and its hash matches the run's record. The owner can finish the run with that file, or stop the run and start a new one.",
+            kept.path.display()
+        ),
+        Err(Unusable::NotRecorded) => String::new(),
+        Err(Unusable::Missing) => format!(
+            " ADLC no longer keeps that build: it keeps at most {KEPT_MAX} builds for {KEPT_DAYS} days, and only while an open run uses them. Stop the run and start a new one, or install that build again and repeat the request."
+        ),
+        Err(Unusable::HashDiffers) => " The file that ADLC kept for that build does not match the run's record, so ADLC does not run it. Stop the run and start a new one.".to_owned(),
+        Err(Unusable::NotPrivate) => " The folder or the file that ADLC kept for that build is a link, belongs to another user or can be written by others, so ADLC does not run it. Stop the run and start a new one.".to_owned(),
+    }
 }
 
 fn describe(build: Option<String>, path: Option<String>) -> String {
@@ -931,7 +992,7 @@ fn describe(build: Option<String>, path: Option<String>) -> String {
     }
 }
 
-fn plain_build(build: &str) -> bool {
+pub(crate) fn plain_build(build: &str) -> bool {
     !build.is_empty()
         && build.len() <= 200
         && build

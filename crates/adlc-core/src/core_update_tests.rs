@@ -1006,14 +1006,17 @@ fn a_main_build_runs_away_from_the_worktree_and_user_cargo_settings() {
 }
 
 /// A remote update installs only bytes whose SHA-256 is the signed one, from one read: a file that
-/// changes after its check is refused and the installed core stays.
+/// changes after its check is refused and the installed core stays. The replaced build is kept under
+/// its hash, and the install deletes a kept copy that is too old.
 #[cfg(unix)]
 #[test]
 fn a_checked_swap_installs_only_the_signed_bytes() {
     use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
     let scratch = testutil::temp_repo("checked-swap");
     let dir = scratch.to_path_buf();
     let target = dir.join("adlc-next");
+    let kept_folder = crate::kept_build::folder_beside(&target);
     std::fs::write(&target, "installed").unwrap();
     let new = dir.join("new");
     std::fs::write(&new, "signed").unwrap();
@@ -1030,9 +1033,34 @@ fn a_checked_swap_installs_only_the_signed_bytes() {
         refused.message
     );
     assert_eq!(std::fs::read(&target).unwrap(), b"installed");
+    assert!(!kept_folder.exists(), "a refused install keeps nothing");
+    // A copy that an earlier install kept, from a time past the limit.
+    std::fs::create_dir_all(&kept_folder).unwrap();
+    let old = "a".repeat(64);
+    std::fs::write(kept_folder.join(&old), "old").unwrap();
+    std::fs::write(
+        kept_folder.join(format!("{old}.json")),
+        r#"{"build":null,"keptAt":1,"runs":[]}"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&kept_folder, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(&new, "signed").unwrap();
     crate::update::swap_checked(&new, &target, &signed).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"signed");
+    let replaced: String = Sha256::digest(b"installed")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        std::fs::read(kept_folder.join(&replaced)).unwrap(),
+        b"installed"
+    );
+    let sidecar: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(kept_folder.join(format!("{replaced}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert!(sidecar["keptAt"].as_u64().unwrap() > 1, "{sidecar}");
+    assert!(!kept_folder.join(&old).exists(), "an expired copy stays");
 }
 
 #[test]

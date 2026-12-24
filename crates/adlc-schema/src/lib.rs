@@ -1814,7 +1814,12 @@ pub const SPECS: &[Spec] = &[
             // The run's signal-derived steps.
             opt("runSteps", Ty::StrList),
             // The exact bytes of the run's binary.json, the binary that bound the step table.
+            // `<sha256>` stands for the SHA-256 of the build that started the run, and `<build>`
+            // for the build identity of the binary that reads the run.
             opt("binary", Ty::Str),
+            // A kept copy of that build in the folder of kept builds. `other-bytes`: its name is the
+            // recorded hash, and its bytes are another program's.
+            opt("kept", Ty::OneOf(&["other-bytes"])),
             // The step table of the binary that reads the run.
             req("table", STEP_TABLE),
             req(
@@ -1844,6 +1849,9 @@ pub const SPECS: &[Spec] = &[
             if v.get("saved").is_some() && v.get("boundBy").is_some() {
                 return Err("give saved or boundBy, not both".into());
             }
+            if v.get("kept").is_some() && v.get("binary").is_none() {
+                return Err("kept needs binary, which records the hash of the kept build".into());
+            }
             if v["expect"] == "accept"
                 && (v.get("message").is_some()
                     || v.get("next").is_some()
@@ -1860,6 +1868,78 @@ pub const SPECS: &[Spec] = &[
             }
             if !back && v.get("runStepsAfter").is_some() {
                 return Err("runStepsAfter needs expect step-table-went-back".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "run-state/kept-build.jsonl",
+        id_prefix: "kept-build.",
+        fields: &[
+            // A use case: what the run's binary.json records, and what is in the folder of kept builds.
+            opt("recorded", Ty::OneOf(&["hash", "none", "not-hex"])),
+            opt(
+                "copy",
+                Ty::OneOf(&[
+                    "match",
+                    "other-bytes",
+                    "missing",
+                    "link",
+                    "group-writable",
+                    "folder-link",
+                ]),
+            ),
+            opt(
+                "expect",
+                Ty::OneOf(&[
+                    "usable",
+                    "not-recorded",
+                    "missing",
+                    "not-private",
+                    "hash-differs",
+                ]),
+            ),
+            // A cleanup case: the copies in the folder, and the names that are left after cleanup.
+            opt("copies", Ty::List),
+            opt("kept", Ty::StrList),
+            // What the folder itself is, when it is not a private real folder. Cleanup must leave it alone.
+            opt("folder", Ty::OneOf(&["link", "group-writable"])),
+        ],
+        check: |v| {
+            let use_case =
+                v.get("recorded").is_some() || v.get("copy").is_some() || v.get("expect").is_some();
+            let cleanup = v.get("copies").is_some() || v.get("kept").is_some();
+            if use_case == cleanup {
+                return Err("give recorded, copy and expect, or give copies and kept".into());
+            }
+            if use_case
+                && (v.get("recorded").is_none()
+                    || v.get("copy").is_none()
+                    || v.get("expect").is_none())
+            {
+                return Err("a use case has recorded, copy and expect".into());
+            }
+            if cleanup && (v.get("copies").is_none() || v.get("kept").is_none()) {
+                return Err("a cleanup case has copies and kept".into());
+            }
+            if use_case && v.get("folder").is_some() {
+                return Err("folder belongs to a cleanup case".into());
+            }
+            for copy in v
+                .get("copies")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                check_fields(
+                    copy,
+                    &[
+                        req("name", Ty::NonEmptyStr),
+                        req("ageDays", Ty::Count),
+                        req("runs", Ty::OneOf(&["none", "open", "closed", "gone"])),
+                    ],
+                    "copies",
+                )?;
             }
             Ok(())
         },
