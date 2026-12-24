@@ -266,6 +266,11 @@ impl ModelsConfig {
             .is_some_and(|(prefix, _)| self.virtual_families.contains(prefix))
     }
 
+    /// Whether a prefix is listed in `models.virtualFamilies`.
+    pub fn is_virtual_prefix(&self, prefix: &str) -> bool {
+        self.virtual_families.contains(prefix)
+    }
+
     /// Virtual prefixes that no configured model uses.
     pub fn unused_virtual_families(&self) -> Vec<&str> {
         self.virtual_families
@@ -373,10 +378,9 @@ fn limit_to_families(
             Origin::Repository => return Err(error(&format!("{path}.fallback"), fix)),
             Origin::BuiltIn => {
                 // A reviewer that lost its other-family fallback could not follow the review
-                // family rule from a pin, so it resolves from its strength instead. With one
-                // family there is no other family to move to.
+                // family rule from a pin, so it resolves from its strength instead.
                 let reviewer = name == "reviewer" || name.starts_with("reviewer.");
-                if reviewer && allowed.len() > 1 {
+                if reviewer {
                     return Ok(None);
                 }
                 setting.fallback = RoleFallback::Strength;

@@ -10271,7 +10271,7 @@ say `models.roles sets every tier`.
 - For each listed prefix that no configured model uses, doctor prints a `models: note:` line before the role
   lines.
 - Doctor prints one `models: families:` line before the role lines. It lists `models.families`, or says that every
-  family is allowed. With one allowed family, doctor also prints one `models: note:` line: reviewers stay in the
+  family is allowed. With one allowed family that is not a `models.virtualFamilies` prefix, doctor also prints one `models: note:` line: reviewers stay in the
   builder's family and each review statement records `reviewer-other-family` as missing, and the approver has no other
   family, so a person decides each approval (§7.4).
 - When the `models` section of the repository equals an earlier built-in set, doctor prints one `models: note:` line.
@@ -29735,7 +29735,7 @@ A refused family gives `agent proposal <index>: refused: <why> Fix: <next action
 `agent proposals: refused:` line. A refusal gives no proposal.
 
 A valid answer gives one line `proposal: models.families = <list> (from the agent's models file; review and apply; not
-written)`. With one family, the line also names the effects on review and approval (§7.4): reviewers stay in the
+written)`. With one family that is not a `models.virtualFamilies` prefix, the line also names the effects on review and approval (§7.4): reviewers stay in the
 builder's family and each review statement records `reviewer-other-family` as missing, and a person decides each
 approval. `--apply-proposals` writes `models.families` and no other model key, and never an exact model id. The proposal
 replaces a present `families` list. A list that the config already has gives no proposal.

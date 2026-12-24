@@ -2588,7 +2588,9 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         Some(families) => {
             let names: Vec<&str> = families.iter().map(String::as_str).collect();
             writeln!(out, "models: families: {}", names.join(", "))?;
-            if let [family] = names.as_slice() {
+            if let [family] = names.as_slice()
+                && !config.is_virtual_prefix(family)
+            {
                 writeln!(
                     out,
                     "models: note: {}. Fix: add a second family to models.families to get reviews from another family and model approvals.",

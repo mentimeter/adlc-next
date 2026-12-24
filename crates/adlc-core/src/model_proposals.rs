@@ -199,7 +199,7 @@ pub fn proposals(config: &Value, text: &str) -> Proposals {
     {
         return result;
     }
-    let effect = if valid.len() == 1 {
+    let effect = if valid.len() == 1 && !strengths.is_virtual_prefix(&valid[0]) {
         format!("{}; ", one_family_effects(&valid[0]))
     } else {
         String::new()

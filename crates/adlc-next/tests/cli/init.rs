@@ -1833,6 +1833,43 @@ fn agent_model_proposals_are_checked_and_applied() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn an_agent_models_file_that_cannot_be_read_is_refused() {
+    for kind in ["missing", "folder", "pipe", "too-large", "not-text"] {
+        let r = Repo::new();
+        let file = r.0.join("agent-models.json");
+        match kind {
+            "folder" => fs::create_dir(&file).unwrap(),
+            "pipe" => {
+                let made = Command::new("mkfifo").arg(&file).status().unwrap();
+                assert!(made.success(), "mkfifo");
+            }
+            "too-large" => fs::write(&file, vec![b' '; 1024 * 1024 + 1]).unwrap(),
+            "not-text" => fs::write(&file, [0xff, 0xfe]).unwrap(),
+            _ => {}
+        }
+        let o = r
+            .command(BIN)
+            .args(["init", "--agent-models", "agent-models.json"])
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert_eq!(o.status.code(), Some(1), "{kind}: {text}");
+        assert!(
+            text.contains("init-config")
+                && text.contains("Cannot read the --agent-models file agent-models.json")
+                && text.contains("run adlc-next init --agent-models <file> again"),
+            "{kind}: {text}"
+        );
+        assert!(!r.0.join(".adlc").exists(), "{kind}");
+    }
+}
+
 #[test]
 fn agent_model_proposals_refuse_a_conflict_and_a_bad_file() {
     let anthropic = available(&[&ANTHROPIC_MODELS]);
@@ -1893,6 +1930,16 @@ fn agent_model_proposals_refuse_a_conflict_and_a_bad_file() {
                 refusals.iter().all(|line| line.contains("Fix:")),
                 "{refusals:?}"
             );
+            if existing == Some(conflict) {
+                assert!(
+                    refusals.len() == 1
+                        && refusals[0]
+                            .starts_with("agent proposals: refused: the families conflict")
+                        && refusals[0].contains("models.roles.builder")
+                        && refusals[0].contains("choose families that include the pinned models"),
+                    "{refusals:?}"
+                );
+            }
             if whole_file {
                 let count = refusals
                     .iter()
@@ -2020,6 +2067,9 @@ fn agent_model_proposals_refuse_unreachable_families() {
     assert_eq!(models_of(&r.config()), None);
 }
 
+const GATEWAY_STRENGTHS: &str = r#""virtualFamilies":["gw"],"strengths":{"cheap":["gw/a","gw/b"],"mid":["gw/a","gw/b"],"frontier":["gw/a","gw/b"]}"#;
+const GATEWAY_MODELS: &str = r#"{"families":["gw"],"virtualFamilies":["gw"],"strengths":{"cheap":["gw/a","gw/b"],"mid":["gw/a","gw/b"],"frontier":["gw/a","gw/b"]}}"#;
+
 #[test]
 fn one_family_effect_is_named_by_init_and_doctor() {
     support::opencode_beside_binary();
@@ -2030,17 +2080,19 @@ fn one_family_effect_is_named_by_init_and_doctor() {
     ));
     let path = std::env::join_paths(paths).unwrap();
     for (models, line, effect) in [
-        (None, None, false),
+        (None, "models: families: any", false),
         (
             Some(r#"{"families":["anthropic"]}"#),
-            Some("models: families: anthropic"),
+            "models: families: anthropic",
             true,
         ),
         (
             Some(r#"{"families":["anthropic","openai"]}"#),
-            Some("models: families: anthropic, openai"),
+            "models: families: anthropic, openai",
             false,
         ),
+        // Aliases under one gateway prefix are separate families, so no note promises a person.
+        (Some(GATEWAY_MODELS), "models: families: gw", false),
     ] {
         let r = Repo::new();
         put_models(&r, models);
@@ -2067,12 +2119,8 @@ fn one_family_effect_is_named_by_init_and_doctor() {
             .lines()
             .filter(|l| l.starts_with("models: families:"))
             .collect();
-        if let Some(line) = line {
-            assert_eq!(families.len(), 1, "{models:?}\n{text}");
-            assert!(families[0].starts_with(line), "{}", families[0]);
-        } else {
-            assert!(families.len() <= 1, "{text}");
-        }
+        assert_eq!(families.len(), 1, "{models:?}\n{text}");
+        assert!(families[0].starts_with(line), "{}", families[0]);
         let effects: Vec<&str> = text
             .lines()
             .filter(|l| l.starts_with("models: note:") && l.contains("reviewer-other-family"))
@@ -2083,15 +2131,29 @@ fn one_family_effect_is_named_by_init_and_doctor() {
         }
     }
     // The proposal of init names the same effect for one family, and not for two.
-    for (families, ids, effect) in [
-        (vec!["anthropic"], available(&[&ANTHROPIC_MODELS]), true),
+    let gateway = format!("{{{GATEWAY_STRENGTHS}}}");
+    for (existing, families, ids, effect) in [
         (
+            None,
+            vec!["anthropic"],
+            available(&[&ANTHROPIC_MODELS]),
+            true,
+        ),
+        (
+            None,
             vec!["anthropic", "openai"],
             available(&[&ANTHROPIC_MODELS, &OPENAI_MODELS]),
             false,
         ),
+        (
+            Some(gateway.as_str()),
+            vec!["gw"],
+            available(&[&["gw/a", "gw/b"]]),
+            false,
+        ),
     ] {
         let r = Repo::new();
+        put_models(&r, existing);
         let answer = serde_json::json!({"available": ids, "families": families});
         let (first, _) = proposed_then_applied(&r, &answer.to_string());
         let lines = model_proposals(&first);
