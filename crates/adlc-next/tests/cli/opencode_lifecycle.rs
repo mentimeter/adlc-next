@@ -84,6 +84,8 @@ impl Bed {
             let path = self.config.join(name);
             assert_eq!(path.is_file(), installed, "{}", path.display());
         }
+        let path = self.root.join(".agents/skills/adlc-next/SKILL.md");
+        assert_eq!(path.is_file(), installed, "{}", path.display());
     }
 
     fn put(&self, path: &str, content: &str) -> PathBuf {
@@ -149,6 +151,10 @@ fn disable_is_idempotent_doctor_respects_it_and_setup_restores_integration() {
         fs::read_to_string(bed.config.join(MANAGED[6])).unwrap(),
         adlc_core::doctor::OPENCODE_LIFECYCLE
     );
+    assert_eq!(
+        fs::read_to_string(bed.root.join(".agents/skills/adlc-next/SKILL.md")).unwrap(),
+        adlc_core::doctor::NEXT_SKILL
+    );
     let package: serde_json::Value =
         serde_json::from_slice(&fs::read(bed.config.join(MANAGED[1])).unwrap()).unwrap();
     assert_eq!(package["exports"]["."], "./index.ts");
@@ -179,6 +185,10 @@ fn nonterminal_uninstall_removes_only_integration_and_keeps_binary() {
         bed.put(
             "config/opencode/skills/adlc-next-report-issue/notes.txt",
             "skill user data",
+        ),
+        bed.put(
+            ".agents/skills/adlc-next/notes.txt",
+            "agents skill user data",
         ),
         bed.put("config/opencode/plugins/adlc/index.ts", "old plugin"),
         bed.put("config/opencode/opencode.json", "user config"),
@@ -629,6 +639,44 @@ fn lifecycle_commands_refuse_symlinked_integration_directories() {
                 assert!(!output.status.success(), "{verb:?} {link}: {output:?}");
             }
             assert_eq!(snapshot(&external), before, "{verb:?} {link}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn lifecycle_commands_refuse_a_symlinked_agents_skill() {
+    use std::os::unix::fs::symlink;
+
+    for verb in [
+        &["disable", "opencode"][..],
+        &["setup", "opencode"],
+        &["uninstall"],
+        &["doctor"],
+    ] {
+        for link_file in [false, true] {
+            let bed = Bed::new("opencode-agents-symlink");
+            bed.ok(&["setup", "opencode"]);
+            let skill_dir = bed.root.join(".agents/skills/adlc-next");
+            let skill_file = skill_dir.join("SKILL.md");
+            let external = bed.root.join("outside");
+            fs::create_dir_all(&external).unwrap();
+            if link_file {
+                fs::remove_file(&skill_file).unwrap();
+                fs::write(external.join("SKILL.md"), "external").unwrap();
+                symlink(external.join("SKILL.md"), &skill_file).unwrap();
+            } else {
+                fs::remove_dir_all(&skill_dir).unwrap();
+                fs::write(external.join("SKILL.md"), "external").unwrap();
+                symlink(&external, &skill_dir).unwrap();
+            }
+            let before = snapshot(&external);
+            let output = bed.run(verb);
+            assert!(
+                !output.status.success(),
+                "{verb:?} file={link_file}: {output:?}"
+            );
+            assert_eq!(snapshot(&external), before, "{verb:?}");
         }
     }
 }

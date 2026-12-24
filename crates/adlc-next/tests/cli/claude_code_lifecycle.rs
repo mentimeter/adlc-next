@@ -106,6 +106,13 @@ fn setup_merges_with_the_users_hooks_and_disable_restores_them() {
     let bed = Bed::new("claude-code-merge");
     let mine = serde_json::to_string_pretty(&users_settings()).unwrap();
     fs::write(bed.user_settings(), &mine).unwrap();
+    // An older core installed `/adlc-next` as a command. Setup replaces it with the skill and
+    // removes the old command, while keeping the user's own commands.
+    let old_command = bed.home.join(".claude/commands/adlc-next.md");
+    fs::create_dir_all(old_command.parent().unwrap()).unwrap();
+    fs::write(&old_command, "old slash command").unwrap();
+    let own_command = bed.home.join(".claude/commands/mine.md");
+    fs::write(&own_command, "my command").unwrap();
 
     let output = bed.ok(&["setup", "claude-code"]);
     assert!(output.contains("Restart Claude Code"), "{output}");
@@ -123,10 +130,15 @@ fn setup_merges_with_the_users_hooks_and_disable_restores_them() {
         fs::read_to_string(bed.home.join(".claude/adlc-next/hook.mjs")).unwrap(),
         HOOK
     );
-    for command in ["adlc-next.md", "adlc-next-update.md"] {
-        assert!(bed.home.join(".claude/commands").join(command).is_file());
-    }
+    assert!(
+        bed.home
+            .join(".claude/commands/adlc-next-update.md")
+            .is_file()
+    );
+    assert!(!old_command.exists());
+    assert!(own_command.is_file());
     for name in [
+        "adlc-next/SKILL.md",
         "adlc-pr-artifact/SKILL.md",
         "adlc-pr-artifact/assets/starter.html",
     ] {
@@ -169,6 +181,8 @@ fn setup_merges_with_the_users_hooks_and_disable_restores_them() {
     for command in ["adlc-next.md", "adlc-next-update.md"] {
         assert!(!bed.home.join(".claude/commands").join(command).exists());
     }
+    assert!(own_command.is_file());
+    assert!(!skills.join("adlc-next").exists());
     assert!(!skills.join("adlc-next-report-issue").exists());
     assert!(!skills.join("adlc-next-user-config").exists());
     assert!(!skills.join("adlc-pr-artifact").exists());

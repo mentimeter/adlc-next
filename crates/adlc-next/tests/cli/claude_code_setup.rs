@@ -198,16 +198,26 @@ fn bare_setup_without_a_terminal_sets_up_the_harnesses_it_finds() {
 fn doctor_refreshes_the_recorded_harnesses_and_disable_keeps_them_off() {
     let bed = Bed::new("setup-refresh");
     assert!(bed.run(&["setup", "claude-code"], &[]).status.success());
-    // An older core left an older hook. Doctor, which update runs, puts this core's back.
+    // An older core left an older hook and the old `/adlc-next` command file. Doctor, which
+    // update runs, puts this core's files back, installs the new skill and removes the old command.
     let hook = bed.claude().join("adlc-next/hook.mjs");
     let skill = bed.claude().join("skills/adlc-next-user-config/SKILL.md");
+    let next_skill = bed.claude().join("skills/adlc-next/SKILL.md");
+    let old_command = bed.claude().join("commands/adlc-next.md");
     let current = fs::read(&hook).unwrap();
     fs::write(&hook, "// an older hook").unwrap();
     fs::remove_file(&skill).unwrap();
+    fs::remove_dir_all(next_skill.parent().unwrap()).unwrap();
+    fs::write(&old_command, "old slash command").unwrap();
     let text = doctor(&bed, &[]);
     assert!(text.contains("claude-code-adapter: updated"), "{text}");
     assert_eq!(fs::read(&hook).unwrap(), current);
     assert!(skill.is_file());
+    assert_eq!(
+        fs::read_to_string(&next_skill).unwrap(),
+        adlc_core::doctor::NEXT_SKILL
+    );
+    assert!(!old_command.exists());
     assert!(doctor(&bed, &[]).contains("claude-code-adapter: up to date"));
     // Doctor does not set up a harness that the record does not name.
     assert!(!bed.opencode().join("plugins/adlc-next").exists());

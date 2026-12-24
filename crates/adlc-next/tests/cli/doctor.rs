@@ -560,6 +560,35 @@ fn doctor_installs_and_updates_the_static_skill_files() {
 }
 
 #[test]
+fn doctor_installs_and_updates_the_agents_skill_file() {
+    let root = scratch_repo("doctor-agents-skill");
+    set_up_opencode(&root);
+    let skill = root.join(".agents/skills/adlc-next/SKILL.md");
+    let run = |expected: &str, ok: bool| {
+        let output = doctor(&root, true, binary_dir());
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut lines = text.lines();
+        assert!(lines.any(|line| line.starts_with("plugin:")), "{text}");
+        let expected_line = format!("adlc-next-skill: {expected} ({})", skill.display());
+        assert!(lines.any(|line| line == expected_line), "{text}");
+        assert_eq!(text.lines().last() == Some("OK"), ok, "{text}");
+    };
+    run("installed", false);
+    assert_eq!(
+        std::fs::read_to_string(&skill).unwrap(),
+        adlc_core::doctor::NEXT_SKILL
+    );
+    run("up to date", true);
+    std::fs::write(&skill, "stale").unwrap();
+    run("updated", false);
+    assert_eq!(
+        std::fs::read_to_string(&skill).unwrap(),
+        adlc_core::doctor::NEXT_SKILL
+    );
+}
+
+#[test]
 fn pr_artifact_skill_holds_the_shared_diagram_rules() {
     let skill = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))

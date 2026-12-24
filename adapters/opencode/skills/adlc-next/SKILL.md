@@ -1,20 +1,25 @@
 ---
-description: Take a code change from request to reviewed pull request with adlc-next
-argument-hint: [request]
+name: adlc-next
+description: Take a code change from request to reviewed pull request with adlc-next. Use when the user asks to run adlc-next, mentions adlc-next, or wants a change taken through the adlc-next workflow, including resuming a run on this branch.
 ---
 
 Use adlc-next for this request. Call the adlc_next tool with your session id, as the session context says. Without
 the tool, run its verbs in the shell instead.
 
-- If the request below is empty, use action `next` (`adlc-next next`) to resume the run of this branch.
+The request is the user's words that asked for this work, word for word. When the message names this skill with
+`@adlc-next`, `$adlc-next` or `/adlc-next`, the request is the words after that mention. When a line says
+`ARGUMENTS:`, the request is the words after it. When you load this skill on your own, the request is the user's whole
+message. Never add to or change the request. If there are no such words, the request is empty.
+
+- If the request is empty, use action `next` (`adlc-next next`) to resume the run of this branch.
   - If the reply says to call start with no request, use action `start` without a request. In the shell, run
     `adlc-next start` with no argument.
   - If the reply says to call start with a request, ask the owner what to change. Then use their words as the request.
-- If the request below is `--handoff <id>`, use action `start` with `handoff` set to that id and no request. In the
+- If the request is `--handoff <id>`, use action `start` with `handoff` set to that id and no request. In the
   shell, run `adlc-next start --handoff <id>`.
-- Otherwise use action `start` with the request below, word for word. In the shell, pass it to `adlc-next start` as
+- Otherwise use action `start` with the request, word for word. In the shell, pass it to `adlc-next start` as
   one single-quoted argument.
-- If the chat before this command agreed a plan or decisions, always pass `context`, even when the request is only
+- If the chat before this invocation agreed a plan or decisions, always pass `context`, even when the request is only
   `go`: your own summary of the agreed outcome, each decision with the owner's own answer, constraints, links and
   open questions. Under a `Decisions:` line, write each agreed choice as `- D1 <question> Owner: <answer>`. Do the
   same for the choices of a ticket that the chat read. In the shell, write it to a file and pass
@@ -33,7 +38,3 @@ allows a relayed chat approval, they approve in their own words in the chat, and
 The packet names the other routes. `adlc-next approve` in their own terminal is the last route.
 When you end a turn that waits on the owner, end it with one concrete next step that they can answer in a word, such
 as "Should I update the pull request description?".
-
-Request:
-
-$ARGUMENTS
