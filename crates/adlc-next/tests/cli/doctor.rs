@@ -121,7 +121,7 @@ fn doctor_lists_all_roles() {
         .lines()
         .filter(|line| line.starts_with("model "))
         .collect();
-    assert_eq!(lines.len(), 12, "{text}");
+    assert_eq!(lines.len(), 14, "{text}");
     for role in [
         "planner",
         "builder",
@@ -135,6 +135,8 @@ fn doctor_lists_all_roles() {
         "reviewer",
         "reviewer.tests",
         "reviewer.security",
+        "reviewer.fix cheap",
+        "reviewer.fix mid",
     ] {
         assert_eq!(
             lines
@@ -157,6 +159,14 @@ fn doctor_lists_all_roles() {
         text.contains("model reviewer: globex/mid (mid, effort: medium)"),
         "{text}"
     );
+    for tier in ["cheap", "mid"] {
+        assert!(
+            text.contains(&format!(
+                "model reviewer.fix {tier}: globex/mid (mid, effort: medium)"
+            )),
+            "{text}"
+        );
+    }
     let judge = lines
         .iter()
         .find(|line| line.starts_with("model judge:"))
@@ -171,7 +181,8 @@ fn doctor_lists_all_roles() {
         "model reviewer.security: openai/gpt-6.2-sol",
         "model reviewer.tests: google/gemini-4-argon",
         "model reviewer.dismissal: openai/gpt-6.2-sol",
-        "model reviewer.fix: openai/gpt-6.2-sol",
+        "model reviewer.fix cheap: openai/gpt-6-luna",
+        "model reviewer.fix mid: openai/gpt-6.2-sol",
         "model premortem: openai/gpt-6.1-terra",
         "model approver: openai/gpt-6.2-sol",
     ] {
@@ -205,6 +216,44 @@ fn doctor_keeps_pins_and_shows_same_family_advice() {
     }
     assert!(
         text.contains("model judge: acme/judge (pinned, effort: default)\n"),
+        "{text}"
+    );
+    for tier in ["cheap", "mid"] {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("model reviewer.fix {tier}:")))
+            .unwrap();
+        assert!(
+            line.contains("acme/default (pinned, effort: high)"),
+            "{line}"
+        );
+        assert!(line.contains("models.roles sets every tier"), "{line}");
+    }
+    let root = scratch_repo("doctor-pinned-fix-model");
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    std::fs::write(
+        root.join(".adlc/config.json"),
+        r#"{"models":{"roles":{"reviewer.fix":"globex/fix"}}}"#,
+    )
+    .unwrap();
+    let output = model_doctor(&root);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    for tier in ["cheap", "mid"] {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("model reviewer.fix {tier}:")))
+            .unwrap();
+        assert!(
+            line.contains("globex/fix (pinned, effort: default)"),
+            "{line}"
+        );
+        assert!(line.contains("models.roles sets every tier"), "{line}");
+    }
+    assert!(
+        !text
+            .lines()
+            .any(|line| line.starts_with("model reviewer.fix:")),
         "{text}"
     );
 }

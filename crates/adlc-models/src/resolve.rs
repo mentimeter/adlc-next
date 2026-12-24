@@ -103,7 +103,32 @@ pub fn resolve_for_run(
 }
 
 pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -> Resolution {
-    let mut reviewer = resolve(cfg, role);
+    family_rule(cfg, role, resolve(cfg, role), builder)
+}
+
+/// The fix reviewer at `tier` (contract §6). An explicit `models.roles."reviewer.fix"` or
+/// the shared `models.roles.reviewer` pins every tier. Without one, the tier's strength
+/// resolves, then the family rule applies.
+pub fn resolve_fix_reviewer(
+    cfg: &ModelsConfig,
+    tier: Strength,
+    builder: &Resolution,
+) -> Resolution {
+    let role = Role::Reviewer("fix".into());
+    if cfg.sets_role("reviewer.fix") || cfg.sets_role("reviewer") {
+        return resolve_reviewer(cfg, &role, builder);
+    }
+    let mut start = resolve_strength(cfg, &role, tier);
+    start.fallback = crate::config::RoleFallback::Strength;
+    family_rule(cfg, &role, start, builder)
+}
+
+fn family_rule(
+    cfg: &ModelsConfig,
+    role: &Role,
+    mut reviewer: Resolution,
+    builder: &Resolution,
+) -> Resolution {
     if !matches!(role, Role::Reviewer(_)) || reviewer.family != builder.family {
         return reviewer;
     }

@@ -1,14 +1,16 @@
 //! The review of a fix that is not minimal (contract §6, "Review: the fix review").
 //!
-//! One cheap reviewer reads only the diff of the fix against the confirmed findings that the
-//! fix is for. Its findings go through the verifier and the fixer like other findings. The
-//! loop ends when a pass finds nothing, or after a final pass whose findings are only Low.
+//! One `reviewer.fix` reads only the diff of the fix against the confirmed findings that the
+//! fix is for. Its tier is `cheap` for a `light` fix with no carried risk and no `full`
+//! reason, else `mid`. Its findings go through the verifier and the fixer like other
+//! findings. The loop ends when a pass finds nothing, or after a final pass whose findings are
+//! only Low.
 use crate::{
     Result,
     findings::{Finding, Severity},
     packet::{DATA_HEADER, MAX_PACKET_BYTES, Packet},
 };
-use adlc_models::{ModelsConfig, Provider, Role};
+use adlc_models::{ModelsConfig, Provider};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -35,9 +37,42 @@ impl FixDelta {
             full: Some("not-sized".into()),
         }
     }
+    /// The fix review tier: `cheap` for a `light` fix with no carried risk and no `full`
+    /// reason, else `mid`.
+    pub fn tier(&self) -> FixTier {
+        if self.size == "light" && self.carried.is_empty() && self.full.is_none() {
+            FixTier::Cheap
+        } else {
+            FixTier::Mid
+        }
+    }
 }
 
-/// The reviewer id of the fix review. `models.roles` can set `reviewer.fix`.
+/// The strength of the fix review: cheap for a `light` fix with no carried risk and no `full`
+/// reason, else mid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FixTier {
+    Cheap,
+    Mid,
+}
+impl FixTier {
+    pub fn strength(self) -> adlc_models::Strength {
+        match self {
+            Self::Cheap => adlc_models::Strength::Cheap,
+            Self::Mid => adlc_models::Strength::Mid,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cheap => "cheap",
+            Self::Mid => "mid",
+        }
+    }
+}
+
+/// The reviewer id of the fix review. `models.roles` can set `reviewer.fix` to pin one model
+/// or strength for every fix.
 pub const ROLE: &str = "fix";
 
 /// The instruction of the fix review. It names no other reviewer role.
@@ -108,23 +143,27 @@ pub(crate) fn harness_packet(packet: &Packet, fixed: &[Finding], answer: &str) -
     ))
 }
 
+/// The fix reviewer resolution for `tier`: the builder, then the fix reviewer at that tier.
+pub(crate) fn resolution(config: &ModelsConfig, tier: FixTier) -> adlc_models::Resolution {
+    let builder = adlc_models::resolve(config, &adlc_models::Role::Builder);
+    adlc_models::resolve_fix_reviewer(config, tier.strength(), &builder)
+}
+
 /// Ask the provider to review the fix. The answer is a findings reply for `packet`.
 pub(crate) fn check(
     provider: &dyn Provider,
-    config: &ModelsConfig,
+    resolution: &adlc_models::Resolution,
     run_dir: &std::path::Path,
     step: &str,
     packet: &Packet,
     fixed: &[Finding],
 ) -> Result<(Vec<Finding>, String)> {
     let data = data(packet, fixed)?;
-    let builder = adlc_models::resolve(config, &Role::Builder);
-    let resolution = adlc_models::resolve_reviewer(config, &Role::Reviewer(ROLE.into()), &builder);
     let model = resolution.model.as_str().to_string();
     let provider = crate::run::PromptProvider::plain(provider, PROMPT);
     let answer = adlc_models::call_role(
         &provider,
-        &resolution,
+        resolution,
         step,
         &data,
         crate::findings::schema(),

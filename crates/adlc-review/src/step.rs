@@ -249,6 +249,9 @@ pub struct Handoff {
     /// The gateway model that the handoff names itself, such as the cheap reviewer model of a
     /// review eval trial. `None` lets the core choose the role's model.
     pub model: Option<String>,
+    /// The effort that the handoff names itself, such as the effort of the fix review tier.
+    /// `None` lets the core choose the role's effort.
+    pub effort: Option<String>,
 }
 pub fn dispatch(dir: &Path) -> Result<Option<Handoff>> {
     dispatch_kind(dir, Kind::Review)
@@ -274,6 +277,7 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
                 .replace("{round}", &state.round.to_string()),
             file,
             model: None,
+            effort: None,
         }));
     }
     if state.phase == Phase::FixReviewing {
@@ -291,7 +295,8 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
             role: format!("reviewer.{}", crate::fix_review::ROLE),
             brief,
             file,
-            model: None,
+            model: check.model.clone(),
+            effort: check.effort.clone(),
         }));
     }
     let (role, brief) = match state.phase {
@@ -337,6 +342,7 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         brief,
         file: dir.join(kind.file("-findings.json")),
         model: None,
+        effort: None,
     }))
 }
 /// The sentence that the fixer brief adds for the final loop of a fix review whose findings
@@ -364,6 +370,7 @@ fn eval_handoffs(dir: &Path, kind: Kind) -> Result<Vec<Handoff>> {
             brief: dispatch.brief,
             file: dispatch.file,
             model: Some(dispatch.model).filter(|model| !model.is_empty()),
+            effort: None,
         })
         .collect())
 }
@@ -393,6 +400,7 @@ fn reviewer_handoffs(dir: &Path, state: &State) -> Vec<Handoff> {
                 model: (id == "second-opinion")
                     .then(|| state.harness_model.clone())
                     .flatten(),
+                effort: None,
             }
         })
         .collect()
@@ -2435,17 +2443,19 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         } else {
             "unavailable"
         };
+        let tier = delta.tier();
         state.fixes.push(state::FixRecord {
             size: delta.size,
             carried: delta.carried,
             full: delta.full,
             review: review.into(),
+            tier: (review == "ran").then_some(tier),
         });
         state.to = after.clone();
         pin_snapshot(ctx, state, &after)?;
         write_fix_paths(ctx, state)?;
         if review == "ran" {
-            return start_fix_review(ctx, state, &before, &fixed);
+            return start_fix_review(ctx, state, &before, &fixed, tier);
         }
         if review == "unavailable" {
             state.unreviewed_fix = true;
@@ -2513,11 +2523,13 @@ fn start_fix_review(
     state: &mut State,
     from: &str,
     fixed: &[Finding],
+    tier: crate::fix_review::FixTier,
 ) -> Result<Action> {
     // A fix review that cannot be prepared keeps the old caveat and passes.
     let unavailable = |ctx: &StepContext, state: &mut State| -> Result<Action> {
         if let Some(last) = state.fixes.last_mut() {
             last.review = "unavailable".into();
+            last.tier = None;
         }
         state.unreviewed_fix = true;
         state.phase = Phase::Passed;
@@ -2531,13 +2543,14 @@ fn start_fix_review(
     let Some(pass) = state.fix_passes.checked_add(1) else {
         return unavailable(ctx, state);
     };
+    let resolution = crate::fix_review::resolution(ctx.config, tier);
     // This review is a new result for the round; the round's earlier results stay in history.
     state.history.append(&mut state.results);
     state.fix_review_from = Some(from.to_owned());
     if let Some(provider) = ctx.provider {
         let (findings, model) = crate::fix_review::check(
             provider,
-            ctx.config,
+            &resolution,
             ctx.run_dir,
             ctx.kind.id(),
             &packet,
@@ -2572,6 +2585,8 @@ fn start_fix_review(
         from: from.to_owned(),
         fixed: fixed.to_vec(),
         pass,
+        model: Some(resolution.model.as_str().into()),
+        effort: resolution.effort.clone(),
     });
     state.phase = Phase::FixReviewing;
     Ok(Action::Continue)
@@ -2609,6 +2624,7 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         Err(_) => {
             if let Some(last) = state.fixes.last_mut() {
                 last.review = "unavailable".into();
+                last.tier = None;
             }
             state.unreviewed_fix = true;
             state.fix_check = None;

@@ -8277,7 +8277,8 @@ of a request.
 
 - The fix diff runs from the reviewed tree before the fix to the tree after it, without run data (§5).
 - A path that is a test file carries `frozen-test`. A path that an earlier fix of the run changed carries
-  `review-fix`. The carried risks are the same for `review` and `second-opinion`.
+  `review-fix`. A `sensitive-code` or `trust-root-change` signal on the fix diff carries that signal id. The
+  carried risks are the same for `review` and `second-opinion`.
 - A manifest or lock file, a config path, undecided signals or an unreadable diff or rule set counts as `full`. A
   diff that the core cannot size counts as `full`.
 
@@ -8295,9 +8296,23 @@ The core acts on the size:
 - When the reviewer cannot run, the step passes and keeps the old `fix-review` mark and caveat. The fixed paths are
   still in the `fix-paths` evidence.
 
-A fix review has one reporter, `reviewer.fix`, at mid strength unless `models.roles` sets it. It reads only its
-packet: the confirmed findings that the fix is for, the changed paths and lines of the fix diff, and the diff of
-those files. It does not read the repository or run code.
+A fix review has one reporter, `reviewer.fix`. It reads only its packet: the confirmed findings that the fix is
+for, the changed paths and lines of the fix diff, and the diff of those files. It does not read the repository or
+run code.
+
+The fix review tier is `cheap` for a `light` fix with no carried risk and no `full` reason. The tier is `mid`
+otherwise.
+
+| Fix review tier | Fix diff |
+|---|---|
+| `cheap` | `light`, with no carried risk and no `full` reason |
+| `mid` | Any other fix diff: `quick`, `full` or `deep`, a `full` reason, or any carried risk |
+
+- An explicit `models.roles."reviewer.fix"`, or the shared `models.roles.reviewer`, pins one model or strength for
+  every fix. The family rule still applies (§7.4).
+- The provider route calls the chosen model. On the harness route, the dispatch names the chosen model when the
+  harness reports `modelPerDispatch` (§8).
+- The core chooses the tier once, when it sizes the fix. It makes no second model call to choose it.
 
 - The harness subagent writes a findings reply with `"complete": true` to
   `.adlc/changes/<run>/review-r<round>-<kind>-fix<pass>.json`, where `<kind>` is `review` or `second-opinion`
@@ -8322,9 +8337,10 @@ each fix that changes code:
   cannot be named in run data, so the fix review does not run, the statement keeps the `fix-review` mark, and the step
   passes.
 
-The core records one `FixRecord` for each fix of the step: `size`, `carried`, `full` when it is not `None`, and
-`review` (`skipped`, `ran`, `unavailable` or `final-low`). The statement's `fix-paths` evidence lists the sorted paths
-of every fix outside run data and these records (§9.2). A reverted fix restores the earlier records and paths.
+The core records one `FixRecord` for each fix of the step: `size`, `carried`, `full` when it is not `None`,
+`review` (`skipped`, `ran`, `unavailable` or `final-low`), and `tier` (`cheap` or `mid`) when the fix review ran. An
+older record without `tier` stays valid. The statement's `fix-paths` evidence lists the sorted paths of every fix
+outside run data and these records (§9.2). A reverted fix restores the earlier records and paths.
 
 #### Review: large files that grow
 
@@ -10087,7 +10103,9 @@ own environment sets `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR` to a nonempt
 - The line does not fail doctor.
 
 **Roles.** Doctor lists each supported role and each configured reviewer. Each line shows the model, the strength or
-pin, the effort, and any family advice.
+pin, the effort, and any family advice. Doctor prints `model reviewer.fix cheap` and `model reviewer.fix mid` for the
+two fix review tiers. When `models.roles` sets `reviewer.fix` or `reviewer`, both lines name that setting's model and
+say `models.roles sets every tier`.
 
 - A line whose model is under a `models.virtualFamilies` prefix says that the model counts as its own family, with
   independence assumed.
@@ -19536,7 +19554,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `reviewer.<id>` | Fresh-context subagents in parallel | mid, from a model family other than the builder's, unless its model is pinned | The harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `reviewer.dismissal` | Subagent, fresh context, only when the harness reports `subagents` | mid, from a model family other than the builder's, unless its model is pinned | The harness | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
-| `reviewer.fix` | Subagent, fresh context, only for a fix review when the harness reports `subagents` and the run is not an eval | mid, or the model that `models.roles` sets | The harness | Reading only the diff of a fix against its confirmed findings (§6, "Review: the fix review") |
+| `reviewer.fix` | Subagent, fresh context, only for a fix review when the harness reports `subagents` and the run is not an eval | cheap for a `light` fix with no carried risk and no `full` reason, else mid; `models.roles` pins one model or strength for every fix | The harness | Reading only the diff of a fix against its confirmed findings (§6, "Review: the fix review") |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Subagent, fresh context, as `reviewer.second-opinion`, only when the harness reports `subagents` | frontier, from a third family where one is available | The harness | A whole-change review, by signal |
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
@@ -24324,9 +24342,10 @@ A `second-opinion` statement on a feedback round can also hold `round-scoped`:
 
 A statement whose step had a fix outside run data has one `fix-paths` evidence entry: `{"schema":
 "adlc.fix-paths/1", "paths": [...], "fixes": [...]}`. `paths` lists, sorted, each path outside run data that a fix of
-the step changed. `fixes` lists one record for each fix: `size`, `carried`, `full` when present, and `review`
-(`skipped`, `ran`, `unavailable` or `final-low`). The gate reads it (§10, "Tests of test-first at the gate"). A
-statement from an older core with the `fix-review` mark keeps its `fix-review` evidence entry:
+the step changed. `fixes` lists one record for each fix: `size`, `carried`, `full` when present, `review`
+(`skipped`, `ran`, `unavailable` or `final-low`), and `tier` (`cheap` or `mid`) when present. The gate reads it
+(§10, "Tests of test-first at the gate"). A statement from an older core with the `fix-review` mark keeps its
+`fix-review` evidence entry:
 `{"schema":"adlc.fix-review/1","paths":[...]}`.
 
 A `review` or `second-opinion` statement whose verifier confirmed a finding also has one evidence entry named
@@ -32634,7 +32653,8 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
   working tree. So a change cannot pick its own reviewer models or families.
 
 The built-in model settings equal the settings that `init` writes. Both use one shared default list. An existing
-`models` section keeps its own roles and strengths; new built-in role pins do not override it.
+`models` section keeps its own roles and strengths; new built-in role pins do not override it. The built-in settings
+set no `reviewer.fix`, so the fix review takes the strength of its tier for each fix.
 
 The built-in settings and new configurations use `deepseek/deepseek-v4.1-flash-1214` for the `correctness` and `contract`
 reviewers and the `verifier`. Each reviewer has `openai/gpt-6.2-sol` as its named fallback. The family and fallback

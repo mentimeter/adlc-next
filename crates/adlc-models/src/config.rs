@@ -250,6 +250,10 @@ impl ModelsConfig {
             .keys()
             .filter_map(|role| role.strip_prefix("reviewer."))
     }
+
+    pub fn sets_role(&self, name: &str) -> bool {
+        self.roles.contains_key(name)
+    }
 }
 
 fn strengths(value: &Value) -> Result<BTreeMap<Strength, Vec<ModelId>>, ConfigError> {

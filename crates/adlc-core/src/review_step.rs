@@ -282,7 +282,7 @@ pub(crate) fn pre_review_dispatches(ctx: &CheckCtx, drop: &std::path::Path) -> V
     .map(|handoff| Dispatch {
         role: handoff.role,
         model: handoff.model,
-        effort: None,
+        effort: handoff.effort,
         brief: "{request}",
         input: Some(DispatchInput {
             label: "pre-review handoff",
@@ -507,7 +507,7 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
     Some(Dispatch {
         role: handoff.role,
         model: handoff.model,
-        effort: None,
+        effort: handoff.effort,
         brief: "{request}",
         input: Some(DispatchInput {
             label: "review handoff",
@@ -534,7 +534,7 @@ pub fn reviewer_dispatches(ctx: &CheckCtx, step_id: &str) -> Vec<Dispatch> {
         .map(|handoff| Dispatch {
             role: handoff.role,
             model: handoff.model,
-            effort: None,
+            effort: handoff.effort,
             brief: "{request}",
             input: Some(DispatchInput {
                 label,

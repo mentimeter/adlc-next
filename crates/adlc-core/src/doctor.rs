@@ -2381,7 +2381,9 @@ fn publication_line(
 }
 
 fn model_checks(out: &mut impl Write) -> io::Result<()> {
-    use adlc_models::{ModelsConfig, Role, resolve, resolve_reviewer};
+    use adlc_models::{
+        ModelsConfig, Role, Strength, resolve, resolve_fix_reviewer, resolve_reviewer,
+    };
     let config = match std::env::current_dir()
         .ok()
         .and_then(|cwd| crate::git::discover(&cwd).ok())
@@ -2417,6 +2419,7 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
     roles.extend(
         config
             .reviewer_ids()
+            .filter(|id| *id != "fix")
             .map(|id| (format!("reviewer.{id}"), Role::Reviewer(id.into()))),
     );
     for (name, role) in roles {
@@ -2441,6 +2444,35 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         writeln!(
             out,
             "model {name}: {} ({}, effort: {}){virtual_family}{}",
+            model.as_str(),
+            resolution.strength.map_or("pinned", |s| s.as_str()),
+            resolution.effort.as_deref().unwrap_or("default"),
+            resolution
+                .note
+                .map(|n| format!("; {n}"))
+                .unwrap_or_default(),
+        )?;
+    }
+    let pinned = config.sets_role("reviewer.fix") || config.sets_role("reviewer");
+    for (tier, label, reason) in [
+        (Strength::Cheap, "cheap", "light fix with no carried risk"),
+        (Strength::Mid, "mid", "full or deep fix, or a carried risk"),
+    ] {
+        let resolution = resolve_fix_reviewer(&config, tier, &builder);
+        let model = &resolution.model;
+        let virtual_family = if config.is_virtual(model.as_str()) {
+            "; virtual family: counts as its own family, independence assumed"
+        } else {
+            ""
+        };
+        let pinned_note = if pinned {
+            "; models.roles sets every tier"
+        } else {
+            ""
+        };
+        writeln!(
+            out,
+            "model reviewer.fix {label}: {} ({}, effort: {}){virtual_family}; {reason}{pinned_note}{}",
             model.as_str(),
             resolution.strength.map_or("pinned", |s| s.as_str()),
             resolution.effort.as_deref().unwrap_or("default"),

@@ -933,7 +933,7 @@ impl Engine {
                     harness.as_ref(),
                     &d.role,
                     Some(model),
-                    d.effort,
+                    d.effort.as_deref(),
                     &brief,
                 ))
             } else if st.capabilities.get("modelPerDispatch") == Some(&true) {
@@ -965,7 +965,7 @@ impl Engine {
                     harness.as_ref(),
                     &d.role,
                     None,
-                    d.effort,
+                    d.effort.as_deref(),
                     &brief,
                 ))
             }

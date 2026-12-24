@@ -204,12 +204,13 @@ but not all. Yet another full reviewer round on every fix repeats the false-posi
 - The core sizes each fix diff with the same level rules as a request or a feedback round, including carried risks.
 - A minimal fix diff (`quick` size, no carried risk) skips the fix review. The core records its paths in the
   `fix-paths` evidence with no caveat.
-- A larger fix diff, or one with a carried risk, gets one cheap reviewer of only the fix diff against the confirmed
-  findings. Its findings go through the verifier and the fixer, and another fix review follows each code-changing
-  fix.
+- A larger fix diff, or one with a carried risk, gets one reviewer of only the fix diff against the confirmed
+  findings. The review is `cheap` for a `light` fix with no carried risk and no `full` reason, else
+  `mid`. Its findings go through the verifier and the fixer, and another fix review follows each code-changing fix.
 - A final pass whose findings are only Low goes to the fixer, which fixes only the Low findings it believes and
   leaves the rest. The loop then ends.
 - When the reviewer cannot run, the step passes with the old `fix-review` caveat and the `fix-paths` evidence.
-- `reviewer.fix` has mid strength by default and `models.roles` can override it.
+- An explicit `models.roles."reviewer.fix"`, or the shared `models.roles.reviewer`, pins one model or strength for
+  every fix review.
 
 The exact rules are in [the contract](../contract.md#review-the-fix-review).

@@ -592,43 +592,207 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
 /// the old caveat.
 #[test]
 fn fix_review_vectors_pass() {
-    use adlc_review::fix_review::FixDelta;
-    // (name, size, carried, provider route, review action, fix-review mark)
-    let cases = [
+    use adlc_review::fix_review::{FixDelta, FixTier};
+    type FixReviewCase<'a> = (
+        &'a str,
+        &'a str,
+        &'a [&'a str],
+        Option<&'a str>,
+        &'a str,
+        Option<&'a str>,
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+        bool,
+        Option<&'a str>,
+    );
+    // (name, size, carried, full, route, config, review action, tier, model, fix-review mark,
+    // expected effort)
+    let cases: [FixReviewCase; 13] = [
         (
             "minimal fix skips reviewer.fix",
             "quick",
-            vec![],
-            true,
+            &[],
+            None,
+            "provider",
+            None,
             "skipped",
+            None,
+            None,
             false,
+            None,
         ),
         (
-            "a larger fix runs reviewer.fix",
+            "a light fix runs reviewer.fix at cheap",
             "light",
-            vec![],
-            true,
+            &[],
+            None,
+            "provider",
+            None,
             "ran",
+            Some("cheap"),
+            Some("openai/gpt-6-luna"),
             false,
+            None,
         ),
         (
-            "a quick fix with a carried risk runs reviewer.fix",
+            "a quick fix with a carried risk runs reviewer.fix at mid",
             "quick",
-            vec!["frozen-test"],
-            true,
+            &["frozen-test"],
+            None,
+            "provider",
+            None,
             "ran",
+            Some("mid"),
+            Some("openai/gpt-6.2-sol"),
             false,
+            None,
+        ),
+        (
+            "a light fix with review-fix runs reviewer.fix at mid",
+            "light",
+            &["review-fix"],
+            None,
+            "provider",
+            None,
+            "ran",
+            Some("mid"),
+            Some("openai/gpt-6.2-sol"),
+            false,
+            None,
+        ),
+        (
+            "a light fix with a full reason runs reviewer.fix at mid",
+            "light",
+            &[],
+            Some("unbounded"),
+            "provider",
+            None,
+            "ran",
+            Some("mid"),
+            Some("openai/gpt-6.2-sol"),
+            false,
+            None,
+        ),
+        (
+            "a full fix runs reviewer.fix at mid",
+            "full",
+            &[],
+            None,
+            "provider",
+            None,
+            "ran",
+            Some("mid"),
+            Some("openai/gpt-6.2-sol"),
+            false,
+            None,
+        ),
+        (
+            "a deep fix with sensitive-code runs reviewer.fix at mid",
+            "deep",
+            &["sensitive-code"],
+            None,
+            "provider",
+            None,
+            "ran",
+            Some("mid"),
+            Some("openai/gpt-6.2-sol"),
+            false,
+            None,
+        ),
+        (
+            "a pinned light fix keeps the pinned model",
+            "light",
+            &[],
+            None,
+            "provider",
+            Some(r#"{"models":{"roles":{"reviewer.fix":"globex/fix"}}}"#),
+            "ran",
+            Some("cheap"),
+            Some("globex/fix"),
+            false,
+            None,
+        ),
+        (
+            "a pinned full fix keeps the pinned model",
+            "full",
+            &[],
+            None,
+            "provider",
+            Some(r#"{"models":{"roles":{"reviewer.fix":"globex/fix"}}}"#),
+            "ran",
+            Some("mid"),
+            Some("globex/fix"),
+            false,
+            None,
+        ),
+        (
+            "a light harness fix names the cheap model",
+            "light",
+            &[],
+            None,
+            "harness",
+            None,
+            "ran",
+            Some("cheap"),
+            Some("openai/gpt-6-luna"),
+            false,
+            None,
+        ),
+        (
+            "a full harness fix names the mid model",
+            "full",
+            &[],
+            None,
+            "harness",
+            None,
+            "ran",
+            Some("mid"),
+            Some("openai/gpt-6.2-sol"),
+            false,
+            None,
+        ),
+        (
+            "a pinned harness fix names the pinned model and effort",
+            "light",
+            &[],
+            None,
+            "harness",
+            Some(r#"{"models":{"roles":{"reviewer.fix":{"model":"globex/fix","effort":"high"}}}}"#),
+            "ran",
+            Some("cheap"),
+            Some("globex/fix"),
+            false,
+            Some("high"),
         ),
         (
             "an unavailable reviewer keeps the caveat",
             "light",
-            vec![],
-            false,
+            &[],
+            None,
             "unavailable",
+            None,
+            "unavailable",
+            None,
+            None,
             true,
+            None,
         ),
     ];
-    for (name, size, carried, provider_route, expected_review, marked) in cases {
+    for (
+        name,
+        size,
+        carried,
+        full,
+        route,
+        config_json,
+        expected_review,
+        expected_tier,
+        expected_model,
+        marked,
+        expected_effort,
+    ) in cases
+    {
         let repo = Repo::default();
         repo.write("src/a.rs", "first change\n");
         repo.write("src/b.rs", "unrelated initial change\n");
@@ -636,10 +800,13 @@ fn fix_review_vectors_pass() {
             finding: true,
             ..Default::default()
         };
+        let config = config_json.map_or_else(ModelsConfig::builtin, |text| {
+            ModelsConfig::from_config_json(Some(text)).unwrap()
+        });
         let delta = FixDelta {
             size: size.into(),
             carried: carried.iter().map(|s| s.to_string()).collect(),
-            full: None,
+            full: full.map(str::to_string),
         };
         let sizer = |_from: &str, _to: &str| delta.clone();
         let ctx = Context {
@@ -657,30 +824,38 @@ fn fix_review_vectors_pass() {
             fix_size: Some(&sizer),
             eval: false,
             signals: vec!["behavior-change".into()],
-            config: &ModelsConfig::builtin(),
-            provider: provider_route.then_some(&provider as &dyn adlc_models::Provider),
+            config: &config,
+            provider: (route == "provider").then_some(&provider as &dyn adlc_models::Provider),
             autofix: Default::default(),
             covered: None,
             production: None,
         };
-        let advance = || {
-            if provider_route {
-                step::advance_with_tests(&ctx, step::Kind::Review, true, &|_, _| Ok(()))
-            } else {
-                step::advance_with_dispatch_proof(
-                    &ctx,
-                    step::Kind::Review,
-                    None,
-                    true,
-                    &|_, _| Ok(()),
-                    step::Harness {
-                        dispatch_proof: false,
-                        subagents: false,
-                    },
-                )
-            }
+        let advance = || match route {
+            "provider" => step::advance_with_tests(&ctx, step::Kind::Review, true, &|_, _| Ok(())),
+            "harness" => step::advance_with_dispatch_proof(
+                &ctx,
+                step::Kind::Review,
+                None,
+                true,
+                &|_, _| Ok(()),
+                step::Harness {
+                    dispatch_proof: false,
+                    subagents: true,
+                },
+            ),
+            _ => step::advance_with_dispatch_proof(
+                &ctx,
+                step::Kind::Review,
+                None,
+                true,
+                &|_, _| Ok(()),
+                step::Harness {
+                    dispatch_proof: false,
+                    subagents: false,
+                },
+            ),
         };
-        if provider_route {
+        if route == "provider" {
             assert_eq!(advance().unwrap(), Action::Continue, "{name}");
             support::confirm(&repo, "confirmed");
             assert_eq!(advance().unwrap(), Action::Continue, "{name}");
@@ -703,13 +878,23 @@ fn fix_review_vectors_pass() {
             "{name}"
         );
         repo.write("src/a.rs", "fixed change\n");
-        assert_eq!(advance().unwrap(), Action::Pass, "{name}");
+        if route == "provider" {
+            assert_eq!(advance().unwrap(), Action::Pass, "{name}");
+        } else if route == "harness" {
+            assert_eq!(advance().unwrap(), Action::Continue, "{name}");
+            let handoff = step::dispatch(&repo.dir).unwrap().unwrap();
+            assert_eq!(handoff.role, "reviewer.fix", "{name}");
+            assert_eq!(handoff.model.as_deref(), expected_model, "{name}");
+            assert_eq!(handoff.effort.as_deref(), expected_effort, "{name}");
+            support::answer_fix(&repo, 1, 1, json!([]));
+            assert_eq!(advance().unwrap(), Action::Pass, "{name}");
+        } else {
+            assert_eq!(advance().unwrap(), Action::Pass, "{name}");
+        }
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-        assert_eq!(
-            state.fixes.last().map(|fix| fix.review.as_str()),
-            Some(expected_review),
-            "{name}"
-        );
+        let last = state.fixes.last().unwrap();
+        assert_eq!(last.review.as_str(), expected_review, "{name}");
+        assert_eq!(last.tier.map(FixTier::as_str), expected_tier, "{name}");
         let terminal = step::terminal(&repo.dir).unwrap().unwrap();
         assert_eq!(
             terminal
@@ -735,7 +920,30 @@ fn fix_review_vectors_pass() {
                 "{name}"
             );
         }
+        if route == "provider"
+            && let Some(expected_model) = expected_model
+        {
+            let requests = provider.requests.lock().unwrap();
+            let fix_request = requests
+                .iter()
+                .find(|request| request.system.contains("reviewer.fix"))
+                .unwrap_or_else(|| panic!("{name}: no fix review request"));
+            assert_eq!(fix_request.model.as_str(), expected_model, "{name}");
+            let fix = terminal
+                .reviewers
+                .iter()
+                .find(|r| r.id == adlc_review::fix_review::ROLE)
+                .unwrap();
+            assert_eq!(fix.model, expected_model, "{name}");
+        }
     }
+    let record: adlc_review::state::FixRecord =
+        serde_json::from_str(r#"{"size":"light","review":"ran"}"#).unwrap();
+    assert_eq!(record.tier, None);
+    let check: adlc_review::state::FixCheck =
+        serde_json::from_str(r#"{"from":"0","fixed":[],"pass":1}"#).unwrap();
+    assert_eq!(check.model, None);
+    assert_eq!(check.effort, None);
 }
 
 /// Contract §6, "Review: fixes": the fixer fixes only what a finding needs, inside the plan.
