@@ -1,0 +1,1 @@
+{"fixes":[{"carried":["frozen-test"],"review":"unavailable","size":"quick"}],"paths":["crates/adlc-next/tests/support/builder_session.rs"],"schema":"adlc.fix-paths/1"}
