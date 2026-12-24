@@ -441,7 +441,7 @@ fn install_release(
     let fetched = fetch_release(release, &folder.0, &mut |line| println!("{line}"))?;
     let line = check_version(&fetched.binary, Some(version))?;
     crate::update_preview::warn(&fetched.binary);
-    swap(&fetched.binary, &installed.path)?;
+    say_all(swap(&fetched.binary, &installed.path)?);
     let code = finish(&installed.path, &line);
     drop(lock);
     code
@@ -984,7 +984,7 @@ fn install_branch(
         branch,
     )?;
     crate::update_preview::warn(&binary);
-    swap(&binary, &installed.path)?;
+    say_all(swap(&binary, &installed.path)?);
     let code = finish(&installed.path, &line);
     drop(lock);
     code
@@ -1498,17 +1498,20 @@ pub(crate) fn check_version(binary: &Path, expected: Option<&str>) -> Result<Str
 
 /// Copy the new binary beside the installed one, then rename it over the installed one. The rename is atomic,
 /// so the installed path always holds a whole program, and doctor's pin stays valid.
-pub(crate) fn swap(new: &Path, target: &Path) -> Result<(), Failure> {
+///
+/// Before the rename, the replaced build is kept for the open runs that it started (contract §13, "The kept
+/// build"). The answer holds the lines to print when that failed: the update goes on without a copy.
+pub(crate) fn swap(new: &Path, target: &Path) -> Result<Vec<String>, Failure> {
     replace(new, target, None)
 }
 
 /// [`swap`], but only when the new binary's bytes have the SHA-256 `expected`. The bytes are read once:
 /// the hash and the staged copy come from the same read, so a file changed after its check is not installed.
 pub(crate) fn swap_checked(new: &Path, target: &Path, expected: &str) -> Result<(), Failure> {
-    replace(new, target, Some(expected))
+    replace(new, target, Some(expected)).map(|_| ())
 }
 
-fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<(), Failure> {
+fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<Vec<String>, Failure> {
     use sha2::{Digest, Sha256};
     let folder = target.parent().unwrap_or(Path::new("."));
     let bytes = fs::read(new).map_err(|error| {
@@ -1531,6 +1534,12 @@ fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<(), Fail
             ));
         }
     }
+    // Keep the build that this rename replaces, then clean up the folder of kept builds.
+    let notes = crate::kept_build::keep_replaced(
+        target,
+        std::env::current_dir().ok().as_deref(),
+        crate::worktree::now_secs(),
+    );
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_nanos());
@@ -1568,7 +1577,13 @@ fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<(), Fail
             ),
         ));
     }
-    Ok(())
+    Ok(notes)
+}
+
+fn say_all(lines: Vec<String>) {
+    for line in lines {
+        println!("{line}");
+    }
 }
 
 /// What every successful install says: which running sessions switch to the new core, and which need a restart.

@@ -1,0 +1,13 @@
+{"id":"kept-build.match","section":"13","issue":2709,"recorded":"hash","copy":"match","expect":"usable"}
+{"id":"kept-build.hash-differs","section":"13","issue":2709,"recorded":"hash","copy":"other-bytes","expect":"hash-differs"}
+{"id":"kept-build.missing","section":"13","issue":2709,"recorded":"hash","copy":"missing","expect":"missing"}
+{"id":"kept-build.link","section":"13","issue":2709,"recorded":"hash","copy":"link","expect":"not-private"}
+{"id":"kept-build.group-writable","section":"13","issue":2709,"recorded":"hash","copy":"group-writable","expect":"not-private"}
+{"id":"kept-build.folder-link","section":"13","issue":2709,"recorded":"hash","copy":"folder-link","expect":"not-private"}
+{"id":"kept-build.not-recorded","section":"13","issue":2709,"recorded":"none","copy":"match","expect":"not-recorded"}
+{"id":"kept-build.not-hex","section":"13","issue":2709,"recorded":"not-hex","copy":"match","expect":"not-recorded"}
+{"id":"kept-build.no-open-run","section":"13","issue":2709,"copies":[{"name":"a","ageDays":1,"runs":"closed"},{"name":"b","ageDays":1,"runs":"gone"},{"name":"c","ageDays":1,"runs":"open"}],"kept":["c"]}
+{"id":"kept-build.unnamed-stays","section":"13","issue":2709,"copies":[{"name":"a","ageDays":1,"runs":"none"}],"kept":["a"]}
+{"id":"kept-build.age","section":"13","issue":2709,"copies":[{"name":"old","ageDays":15,"runs":"open"},{"name":"new","ageDays":13,"runs":"open"}],"kept":["new"]}
+{"id":"kept-build.cap","section":"13","issue":2709,"copies":[{"name":"a","ageDays":6,"runs":"open"},{"name":"b","ageDays":5,"runs":"none"},{"name":"c","ageDays":4,"runs":"open"},{"name":"d","ageDays":3,"runs":"open"},{"name":"e","ageDays":2,"runs":"open"},{"name":"f","ageDays":1,"runs":"open"}],"kept":["a","c","d","e","f"]}
+{"id":"kept-build.cap-all-open","section":"13","issue":2709,"copies":[{"name":"a","ageDays":6,"runs":"open"},{"name":"b","ageDays":5,"runs":"open"},{"name":"c","ageDays":4,"runs":"open"},{"name":"d","ageDays":3,"runs":"open"},{"name":"e","ageDays":2,"runs":"open"},{"name":"f","ageDays":1,"runs":"open"}],"kept":["b","c","d","e","f"]}

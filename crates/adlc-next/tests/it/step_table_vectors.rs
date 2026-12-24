@@ -54,9 +54,23 @@ fn step_table_vectors_pass() {
             let signals = json!({"base": null, "signals": [], "steps": steps, "notRun": [], "reviewers": [], "size": "full"});
             std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
         }
+        // The build that started the run. A kept copy of it has its hash as the name.
+        let started = b"the build that started the run";
+        let started_hash = adlc_evidence::lower_hex(&sha2::Sha256::digest(started));
         if let Some(binary) = case.value.get("binary").and_then(Value::as_str) {
+            let binary = binary.replace("<sha256>", &started_hash);
             std::fs::write(dir.join("binary.json"), binary).unwrap();
         }
+        let kept = case.value.get("kept").map(|_| {
+            let folder = root.join(case.id()).join("kept-builds");
+            std::fs::create_dir_all(&folder).unwrap();
+            set_mode(&folder, 0o700);
+            // Same name, other bytes: a copy that is not the build that started the run.
+            let copy = folder.join(&started_hash);
+            std::fs::write(&copy, b"another program").unwrap();
+            set_mode(&copy, 0o500);
+            folder
+        });
         if let Some(open) = case.value.get("open") {
             // An open step waits for the owner with one open question, so a move that went back
             // shows that it asks the owner nothing.
@@ -97,7 +111,7 @@ fn step_table_vectors_pass() {
         if !matches {
             failures.push(format!("{}: preview {preview:?}", case.at()));
         }
-        let result = table(case.str("table")).check_binding(&dir);
+        let result = table(case.str("table")).check_binding_in(&dir, kept.as_deref());
         let after = std::fs::read(dir.join("step-table.json")).ok();
         if case.str("expect") == "step-table-went-back" {
             went_back(case, &dir, &files_before, before.as_deref(), &mut failures);
@@ -161,6 +175,15 @@ fn step_table_vectors_pass() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[cfg(unix)]
+fn set_mode(path: &std::path::Path, bits: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &std::path::Path, _bits: u32) {}
 
 /// The run id of every case.
 const RUN: &str = "T-0000000000000000000000000A";

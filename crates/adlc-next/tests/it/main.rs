@@ -39,6 +39,7 @@ mod full_lifecycle;
 mod harness_owned_base;
 mod human_gates;
 mod javascript_lifecycle;
+mod kept_build_vectors;
 mod learn;
 mod learn_ci;
 mod learn_export;

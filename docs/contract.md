@@ -10700,8 +10700,9 @@ worktrees (§7.1, "New work in a worktree") of the repository that holds its wor
 It holds the lock from the download or build to the end of doctor. A second install of the same binary refuses while
 the lock is held, and changes nothing.
 
-**Replacement.** Update writes the new binary to a new file with an unpredictable name beside the installed one, and
-renames it into place. The new file must not exist before, so a link there refuses. The rename is atomic, and
+**Replacement.** Update first keeps the file that it replaces, for the open runs that it started, and deletes kept
+copies that are too many or too old (§13, "The kept build"). Update writes the new binary to a new file with an
+unpredictable name beside the installed one, and renames it into place. The new file must not exist before, so a link there refuses. The rename is atomic, and
 doctor's pin stays valid when the integration is enabled. Then update runs the new binary's `doctor`. A
 disabled integration stays disabled. When doctor fails, update exits one and says that the new binary is installed.
 
@@ -32849,8 +32850,9 @@ build can select a fixture step table with `ADLC_NEXT_STEP_TABLE`. A release bui
   - `binds`: for each step id, a text that names the evidence a pass of that step binds.
 - An example: `{"name":"builtin","steps":["plan",…],"binds":{"plan":"ticket.json and spec.md under the plan rules",…}}`.
 - Beside it, the core writes `binary.json`. It names the binary that bound the step table: `build`, the build identity
-  as in `writer`, and `path`, the canonical path of the executable when the core can read it. A move to a newer step
-  table writes it again.
+  as in `writer`, `path`, the canonical path of the executable when the core can read it, and `sha256`, the SHA-256 of
+  the bytes of that executable as 64 lowercase hex digits when the core can read them. A move to a newer step table
+  writes it again, with the hash of the binary that moved the run.
 - Each binary declares the `binds` texts in [`steps.rs`](../crates/adlc-core/src/steps.rs) (`binds`). A step changes
   its text when it starts to bind other evidence, or the same evidence with another meaning.
 - Before the core uses a run for a request, it compares `step-table.json` with the binary's own step table as JSON
@@ -32950,10 +32952,79 @@ binary's table, or a step whose place up to the open step differs.
   the binary in `binary.json`, then the build and path of this binary. A missing path reads `at an unknown path`.
 - `binary.json` is saved run data. A `build` that is not letters, digits and `.-+_`, or a `path` that is not absolute
   or holds a control character or a backtick, counts as missing. When both are missing, the next action says that the
-  run does not record the binary.
+  run does not record the binary. A `sha256` that is not 64 lowercase hex digits counts as missing.
 - [`step-table.jsonl`](../conformance/vectors/run-state/step-table.jsonl) holds the cases. The `open` field of a case
   is the run's open step; a case without it has no `state.json`. The `status` field of a case is the run's status
   when it is not open. `openAfter`, `stepAfter` and `runStepsAfter` are the run after it went back.
+
+#### The kept build
+
+`adlc-next update` replaces the installed binary (§7.1, "Update the core"). Before it does, it keeps the file that it
+replaces, so that an open run that this build started still has the build. The code is in
+[`kept_build.rs`](../crates/adlc-core/src/kept_build.rs).
+
+- The folder is `.adlc-next-builds` beside the installed binary. It has mode `0700`. The core derives its path from its
+  own binary, never from `binary.json`.
+- A kept build is a regular file named by the SHA-256 of its bytes, with mode `0500`. Its sidecar `<sha256>.json` holds
+  `build` (the build identity, or `null`), `keptAt` (seconds since the epoch) and `runs` (the absolute folders of the
+  open runs that record this hash).
+- Update writes the copy to a new file with an unpredictable name and renames it to its hash. A copy that is already
+  there with the right bytes is not written again. Each install sets `keptAt` again.
+- Each install adds to `runs` each open run of the repository that holds its working folder when the `sha256` of the
+  run's `binary.json` is this hash. An install writes nothing else outside that folder. A run of another repository is
+  not named.
+- When update cannot keep the build, such as when the disk is full, it goes on with the install. It prints a line for
+  each open run of its repository that has the hash of the replaced build, and one line when it cannot read the hash.
+  The line says that the run cannot fall back to the build that started it.
+
+The core may use a kept copy for a run only when all of these are true. If any is false, the run is refused as
+without a copy.
+
+| Check | Unusable as |
+|---|---|
+| The run's `binary.json` has a `sha256` of 64 lowercase hex digits | `not-recorded` |
+| The kept-build folder exists | `missing` |
+| The folder is a real folder, not a link, that the effective user owns and that group and others cannot write | `not-private` |
+| The file named by the hash exists | `missing` |
+| The file is a regular file, not a link, with the same owner and write rule | `not-private` |
+| The SHA-256 of the file's bytes is the recorded `sha256`. The core hashes the file at each use | `hash-differs` |
+
+- The core reads the folder only. It never deletes, repairs or writes a copy when it uses one.
+- Without a usable copy, `table-mismatch` is refused. Its next action then names why: the copy is gone, it does not
+  match the record, or the folder is not private. With a usable copy, the next action names its path.
+- A kept copy is a build that has the guard and checks of its time. A fix in a newer build does not reach a run that
+  goes on with a copy.
+- Only an install through `adlc-next update` keeps a copy. `cargo install`, npm and a copy by hand keep none.
+
+**What the hash stops.** The run's `binary.json` is in the run folder under the git common directory, where the guard
+denies tool writes (§8). The kept-build folder is beside the installed binary, which the agent may write (§8, "Updating
+the core"). The hash ties a file in the writable place to a record in the protected place.
+
+| The hash stops | The hash does not stop |
+|---|---|
+| A copy that is not the run's build: a later build kept under another name, a cut or damaged file, a file copied from elsewhere | A process with the user's rights that writes both the record and the folder. It can already replace the installed binary |
+| An agent that swaps a kept file for another program: it needs a SHA-256 preimage | The short time between the hash and a later start of the file |
+| A record that points the core at any program: the core never runs a path from `binary.json`. It picks by hash a file in the folder beside its own binary | A fault in the old build. The run keeps that build's checks |
+
+**Cleanup.** Each install deletes copies after it keeps the replaced build. The limits are `KEPT_MAX` (5 copies) and
+`KEPT_DAYS` (14 days) in [`kept_build.rs`](../crates/adlc-core/src/kept_build.rs). The core deletes, in this order:
+
+1. A file whose bytes do not hash to its name, a link or other non-file with a copy's name, a sidecar with no copy, and
+   a temporary file.
+2. A copy kept more than `KEPT_DAYS` days ago.
+3. A copy whose sidecar names runs when none of them is open. A run is open when its folder exists and its
+   `state.json` has the status `open`.
+4. While more than `KEPT_MAX` copies are left: the oldest copy that no open run names, then the oldest copy.
+
+A copy whose sidecar names no run stays until rule 2 or rule 4 deletes it, because an install sees only the runs of one
+repository. Deleting a copy deletes its sidecar. A run whose copy is gone is refused as without a copy.
+
+- [`kept-build.jsonl`](../conformance/vectors/run-state/kept-build.jsonl) holds the cases. A use case has `recorded`
+  (what the run's `binary.json` holds), `copy` (what the folder holds) and `expect` (`usable` or the name in the table).
+  A cleanup case has `copies`, each with `ageDays` and `runs` (`none`, `open`, `closed` or `gone`), and `kept`, the
+  copies that are left.
+- The `step-table.kept-build-differs` case in `step-table.jsonl` pins the refusal when the copy's bytes are not the
+  recorded build.
 
 #### Eval runs and stopped runs
 

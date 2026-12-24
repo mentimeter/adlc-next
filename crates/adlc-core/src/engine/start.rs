@@ -328,6 +328,9 @@ impl Engine {
         phased: bool,
         approved_work: Option<&Value>,
     ) -> Result<Value, Refusal> {
+        // The run records the hash of this binary. Hashing a large binary takes longer than the
+        // rest of the start, so it runs beside it.
+        crate::kept_build::start_hashing();
         // A fresh session starts from a saved hand-off (contract §7.2, "A long chat at
         // `start`"). The hand-off is used once, when its start succeeds.
         let handoff = if approved_work.is_none() {
