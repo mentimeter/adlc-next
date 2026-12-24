@@ -514,7 +514,8 @@ fn package_managers_and_missing_dependency() {
         assert_eq!(v["test"]["command"], expected);
         assert!(config.ends_with('\n'));
         assert!(config.find("\"test\"") < config.find("\"signing\""));
-        assert!(config.find("\"signing\"") < config.find("\"models\""));
+        assert!(config.find("\"signing\"") < config.find("\"packs\""));
+        assert!(!config.contains("\"models\""), "{config}");
         assert!(text.contains("packs: typescript (package.json)"), "{text}");
         assert!(
             text.contains("warning") && text.contains("typescript"),
@@ -550,7 +551,7 @@ fn stub_tsconfig_and_no_pack_have_no_test() {
         assert!(text.contains(&format!("packs: {pack}")), "{text}");
         let v: Value = serde_json::from_str(&r.config()).unwrap();
         assert!(v.get("test").is_none());
-        assert!(v.get("signing").is_some() && v.get("models").is_some());
+        assert!(v.get("signing").is_some() && v.get("models").is_none());
     }
 }
 
@@ -965,7 +966,7 @@ fn append_preserves_prefix_order_indent_and_line_endings() {
         assert_eq!(r.config(), merged);
         assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), before);
         assert!(
-            text.contains("signing: kept") && text.contains("models: kept"),
+            text.contains("signing: kept") && text.contains("models: built-in defaults apply"),
             "{text}"
         );
     }
