@@ -4030,17 +4030,15 @@ The core records which test targets failed. The record is `build-test-failure.js
   "Rerun of failed tests by name". For a command with a test target, a name filter or `--`, such as a narrowed
   command, the output must also agree with that selection
   ([`cargo_identified_failed_tests`](../crates/adlc-packs/src/test_targets.rs)).
-- A test module of a target (§11.1, "Cargo test targets at `test-first`") that other modules of its target name is a
-  **used test module**. It is a standalone test module in all other respects. Its **users** are the other top-level
-  modules of the target that name it, or name a user, in their code, with the rules of a test module of a target.
-  A module that `main.rs` declares with `#[path]`, when its file declares a module of its own, and a module with a
-  file that holds `include!` or a `path` attribute, count as users too, because the core cannot read them in full.
-  The failed tests of the target whose names start with `<module>::` or `<user>::` have the kind of the file. The
-  other failed tests of that target keep the kind of the target. The core sorts them only from a complete report, as
-  for a standalone test module.
-- Any other such file, such as a shared helper module, can be used by any target. The core then calls no failed
+- A test module of a target that other modules of its target name in their code (a shared support module, §11.1,
+  "Scoped test commands") is a **used test module** when its file holds no `macro_rules` and all the other conditions
+  of a standalone test module hold (`used_module_of` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs)).
+  At `build`, the failed tests of its target whose names start with `<module>::` have the kind of the file. Every
+  other failed test of that target keeps the kind of the target, also a test of a module that names the used module.
+  The core sorts them only from a complete report, as for a standalone test module.
+- Any other such file, such as `tests/common/mod.rs`, can be used by any target. The core then calls no failed
   target untouched. A failed test command then writes the record with `unclassified`, the list of those files, and no
-  failed target or test. So does a standalone test module without a complete report. A record without
+  failed target or test. So does a standalone or used test module without a complete report. A record without
   `unclassified` sorted its tests. A path in it that is not a relative path under a `tests/` folder ending in `.rs`,
   or that holds a `.` or `..` part, a backtick, a backslash or a control character, voids the record.
 
@@ -4316,8 +4314,8 @@ names, after the rerun of "`build`: a failed test command", and all of these hol
 - The pack names the failed tests by §11.1, "Rerun of failed tests by name". So a command with a test target, a name
   filter or `--`, such as a narrowed command of a related-test plan, does not qualify.
 - The run's change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of
-  its own, other than a standalone test module ("A test outside the change fails"). With a standalone test module, the
-  command's report is complete, as that section says.
+  its own, other than a standalone test module or a used test module ("A test outside the change fails"). With a
+  standalone or used test module, the command's report is complete, as that section says.
 
 Then the refusal has the cause `test-failed-before-change`, and:
 
@@ -4384,7 +4382,7 @@ A failure is **verified on the run base** when all of these hold:
 - No failed test is a test of test-first or a test that the change adds or edits, by the kinds of "A test outside the
   change fails".
 - The change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of its own,
-  other than a standalone test module.
+  other than a standalone test module or a used test module.
 
 Only the core's own run of the same command on the exact run base verifies a failure. A match by name or by target only
 does not. The base test run ("The base test run"), the record of "Tests that failed before the change", a CI result and
@@ -4649,10 +4647,11 @@ The core reruns a failed test command only when all of these hold:
   change adds or edits. When the pack names failed tests, none is such a test by the kinds of "A test outside the
   change fails". A failure of the run's own tests is always a real failure.
 - The run's change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of its
-  own, such as `tests/common/mod.rs`. Any target can use such a file, so each failed target can be the run's own.
-- With a standalone test module ("A test outside the change fails"), the core never reruns failed test files: a rerun
-  of its target could turn its failure into a pass. It reruns the failed tests alone, by name, only when the report of
-  the command is complete, as that section says, and no failed test is in the module.
+  own, other than a standalone or used test module. Any target can use such a file, such as `tests/common/mod.rs`,
+  so each failed target can be the run's own.
+- With a standalone or used test module ("A test outside the change fails"), the core never reruns failed test files:
+  a rerun of its target could turn its failure into a pass. It reruns the failed tests alone, by name, only when the
+  report of the command is complete, as that section says, and no failed test is in the module.
 - The whole output of the command agrees with the failed test files that the pack selected (§11.1, "Rerun: the whole
   output must agree"). The tests of the run print into that output, so its last lines alone prove nothing.
 - For a filtered or targeted Cargo command (including commands of a related-test plan), the rerun command strips the
