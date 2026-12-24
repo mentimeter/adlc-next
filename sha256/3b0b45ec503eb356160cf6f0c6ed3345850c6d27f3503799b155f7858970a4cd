@@ -1,0 +1,1 @@
+{"reverted":[{"check":"test-command","ids":["R1","R2","R3","R4","R5","R6"],"paths":["crates/adlc-core/src/doctor.rs","crates/adlc-core/src/init.rs","crates/adlc-core/src/model_proposals.rs","crates/adlc-models/src/config.rs","crates/adlc-models/tests/it/family.rs","crates/adlc-next/tests/cli/init.rs","docs/configuration.md","docs/contract.md"]}],"schema":"adlc.fix-reverted/1"}
