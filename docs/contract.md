@@ -27610,6 +27610,7 @@ A pack names its runners in `test.runners` of the manifest. The shipped TypeScri
 | `files` | The test files of test-first that the runner must report. |
 | `failureSummary` | Optional. `pytest`: the core reads the failed tests from the output at `test-first` (§6, "`test-first`: pytest outcomes"). |
 | `narrowOptions` | Optional. The options with which the core narrows the command to test files ("Supported narrowing"). Each starts with `-` and sets no option of `refuseArgs`. |
+| `folderOption` | Optional. An option of the program that runs it in another folder, such as `-C` of `go`. It can stand with its folder between the first word of `words` and the others. The form needs at least two `words`. |
 
 The shipped Python pack names one form:
 
@@ -27656,12 +27657,18 @@ itself.
 - For a `go-json` form, the file declares a test: a `func Test<Name>(`, `func Example<Name>(` or `func Fuzz<Name>(`
   line other than `func TestMain(`. A Go test file without one is a helper, such as a file of fixtures or of
   `TestMain`, so it needs none.
+- For a `go-json` form, the core finds a module where the runner runs (see "`go-json`" below). Without one, such as in
+  GOPATH mode, the core cannot name the test file of a test, so the file needs none.
 
 **Known forms.** The core knows two forms of a test command:
 
 - **The runner command.** After its variable assignments, the command is nothing or one prefix, then the `words` of a
   form, then any other arguments. The program name counts without its folder and without `.cmd` or `.exe`. So
   `vitest run`, `npx vitest run --coverage` and `CI=1 ./node_modules/.bin/jest --ci` are known.
+- **The runner command in another folder.** A form with `folderOption` also knows its first word, then the option and
+  its folder, then its other words: `go -C backend test ./...` and `go -C=backend test ./...`. The folder is a plain
+  relative path inside the repository, with only ASCII letters, digits, `-`, `_`, `.` and `/`, and no `..` part. The
+  runner runs in that folder.
 - **A package script.** The command runs one package script and has no word after the script name
   ([tests of test-first without a results file](#tests-of-test-first-without-a-results-file) names these commands). The
   `package.json` is a file at the run base. The text of the script is the same at the run base and in the working tree,
@@ -27715,8 +27722,12 @@ copies the standard output of the command into the results file. The core reads 
 `go test -json`, one event on each line:
 
 - An event names a `Package` and an `Action`. The core ignores a line with neither. It refuses a line that is not JSON.
-- The `module` line of the `go.mod` at the repository top maps the import path of a package to a folder. A package
-  outside the module is refused.
+- The modules that `go` uses map the import path of a package to a folder. As `go` does, the core looks for a
+  `go.work` in the folder where the runner runs and in each folder above it, up to the repository top. A `go.work`
+  names its modules with its `use` directives, each a folder with a `go.mod`. Without a `go.work`, the core looks for a
+  `go.mod` in the same folders. The `module` line of each `go.mod` gives the module path.
+- The module with the longest path that holds the package gives its folder. A package in no module is refused. A
+  `use` folder outside the repository is refused.
 - An event with a `Test` name and no `/` in it is a test. The core reads no subtest as a test. The folder of the
   package holds the test file: the core finds the one `_test.go` file that declares `func Test<Name>(`,
   `func Example<Name>(` or `func Fuzz<Name>(`. It refuses a test that no file declares, and a test that more than one
@@ -28630,7 +28641,7 @@ the `import` declarations of the repository ([`go_imports.rs`](../crates/adlc-pa
 | --- | --- |
 | `manifest` | The file name of the module manifest, such as `go.mod`. It is a name without a folder. |
 | `words` | The program and subcommand of the configured command, such as `go test`. |
-| `keep` | Options that the selected command may hold and that the related command keeps. Each starts with `-`. |
+| `keep` | Options that the selected command may hold and that the related command keeps. Each starts with `-`. An entry that ends in `=`, such as `-timeout=`, keeps that option with any value that is not empty. |
 | `all` | The one word of the command that selects every package, such as `./...`. |
 | `buildFiles` | Globs of build files. A change to one needs a plan. |
 
@@ -29524,6 +29535,9 @@ marker is at the repository root at the run base.
   no <markers>; set staticChecks <pack>/<id> in .adlc/config.json to run it)`.
 - A lint check cannot set `configuredBy`.
 - The Python pack sets `configuredBy` on its `mypy` check.
+- The Go pack sets `configuredBy` on its `vet` check, with the markers `go.mod` and `go.work`. `go vet` runs from the
+  repository root, so it needs a module there. A repository with only a module in a subfolder can add
+  `go -C <folder> vet ./...` as a repository check.
 
 The test `python_static_checks_run_only_when_the_run_base_configures_their_tool` in
 [`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) pins these rules on the Python workspace at

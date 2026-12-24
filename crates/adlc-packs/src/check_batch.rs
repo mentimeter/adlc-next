@@ -381,6 +381,7 @@ mod tests {
                 files: vec![],
                 skip_markers: vec![],
                 failure_summary: None,
+                dir: String::new(),
             },
             members: vec![
                 Member {

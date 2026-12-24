@@ -62,6 +62,9 @@ pub struct RunnerForm {
     /// With these options, and no other word after the runner, the pack narrows the command to
     /// named test files (contract §11.1, "Supported narrowing").
     pub narrow_options: Option<Vec<String>>,
+    /// An option of the program that runs it in another folder, such as `-C` of `go`. It can
+    /// stand with its folder between the program and the other words of the form.
+    pub folder_option: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct StaticCheck {
@@ -1223,8 +1226,20 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     "/test/runners/{field}/narrowOptions must list options that start with -, have no placeholder and set no option of refuseArgs."
                 )));
             }
+            let folder_option = form["folderOption"].as_str().map(str::to_owned);
+            if folder_option.as_ref().is_some_and(|option| {
+                words.len() < 2
+                    || !option.starts_with('-')
+                    || option == "--"
+                    || option.contains(['{', '=', ' '])
+            }) {
+                return Err(error(format!(
+                    "/test/runners/{field}/folderOption must be one option that starts with -, with no placeholder or =, in a form whose words name the program and a subcommand."
+                )));
+            }
             runners.forms.push(RunnerForm {
                 narrow_options,
+                folder_option,
                 words,
                 args,
                 refuse_args,

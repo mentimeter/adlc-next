@@ -16,7 +16,51 @@ fn typescript() -> &'static Pack {
 
 fn form(command: &str) -> Option<String> {
     let args = program_words(command)?;
-    plain(typescript(), &args, true).map(|form| form.words.join(" "))
+    plain(typescript(), &args, true).map(|(form, _)| form.words.join(" "))
+}
+
+/// The folder of the Go runner form of `command`, or `None` when the Go pack does not know it.
+fn go_folder(command: &str) -> Option<String> {
+    let go = crate::manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "go")
+        .unwrap();
+    plain(go, &program_words(command)?, true).map(|(_, dir)| dir)
+}
+
+#[test]
+fn a_go_test_command_has_a_form_with_the_folder_of_its_folder_option() {
+    for (command, folder) in [
+        ("go test ./...", Some("")),
+        ("CGO_ENABLED=0 go test -race -count=1 ./...", Some("")),
+        (
+            "go test -coverprofile=cover.out ./svc/... ./lib/...",
+            Some(""),
+        ),
+        ("go -C backend test ./...", Some("backend")),
+        (
+            "go -C=./services/api/ test -race ./...",
+            Some("services/api"),
+        ),
+        ("go -C . test ./...", Some("")),
+        // The folder must be a plain folder inside the repository.
+        ("go -C ../other test ./...", None),
+        ("go -C /abs test ./...", None),
+        ("go -C 'back end' test ./...", None),
+        // Another option between the program and `test`, or the option without a folder.
+        ("go -x test ./...", None),
+        ("go -C", None),
+        ("go -C backend vet ./...", None),
+        // The command sets an option that the form sets itself, or the core does not know it.
+        ("go test -json ./...", None),
+        ("go -C backend test -json ./...", None),
+        ("go test -c ./...", None),
+        ("make test", None),
+        ("gotestsum -- ./...", None),
+    ] {
+        assert_eq!(go_folder(command).as_deref(), folder, "{command}");
+    }
 }
 
 #[test]
@@ -112,6 +156,7 @@ fn the_arguments_name_the_results_file_and_stay_literal_words() {
         files: Vec::new(),
         skip_markers: Vec::new(),
         failure_summary: None,
+        dir: String::new(),
     };
     let results = Path::new("/tmp/results dir/test.results");
     assert_eq!(

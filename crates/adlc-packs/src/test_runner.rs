@@ -32,6 +32,8 @@ pub(crate) struct Ask {
     pub skip_markers: Vec<String>,
     /// How the core reads the failed tests from the output at `test-first`, such as `pytest`.
     pub failure_summary: Option<String>,
+    /// The folder where the runner runs, from its `folderOption`. `""` for the repository root.
+    pub dir: String,
 }
 
 impl Ask {
@@ -72,10 +74,16 @@ pub(crate) fn refused(form: &RunnerForm, word: &str) -> bool {
         })
 }
 
-/// The form of the words `args` when they are a plain runner command of `pack`: nothing or
-/// one of the pack's prefixes, then the words of a form, then arguments that set none of
-/// the options of the form. Without `prefixes`, the runner must be the first word.
-pub(crate) fn plain<'a>(pack: &'a Pack, args: &[Word], prefixes: bool) -> Option<&'a RunnerForm> {
+/// The form of the words `args` when they are a plain runner command of `pack`, and the folder
+/// where the runner runs, `""` for the repository root: nothing or one of the pack's prefixes,
+/// then the words of a form, then arguments that set none of the options of the form. Without
+/// `prefixes`, the runner must be the first word. A form with a `folderOption` can have that
+/// option with a folder between its program and its other words, such as `go -C backend test`.
+pub(crate) fn plain<'a>(
+    pack: &'a Pack,
+    args: &[Word],
+    prefixes: bool,
+) -> Option<(&'a RunnerForm, String)> {
     let runners = &pack.test.runners;
     let starts: Vec<usize> = std::iter::once(0)
         .chain(
@@ -91,14 +99,74 @@ pub(crate) fn plain<'a>(pack: &'a Pack, args: &[Word], prefixes: bool) -> Option
                 .map(Vec::len),
         )
         .collect();
-    runners.forms.iter().find(|form| {
-        starts.iter().any(|start| {
-            let end = start + form.words.len();
-            args.get(*start..end)
-                .is_some_and(|words| matches_words(words, &form.words))
-                && args[end..].iter().all(|word| !refused(form, &word.text))
+    runners.forms.iter().find_map(|form| {
+        starts.iter().find_map(|start| {
+            let (end, dir) = form_end(form, args, *start)?;
+            args[end..]
+                .iter()
+                .all(|word| !refused(form, &word.text))
+                .then_some((form, dir))
         })
     })
+}
+
+/// The end of the words of `form` in `args` from `start`, and the folder that its
+/// `folderOption` names, `""` without one. `None` when the words do not match or the folder is
+/// not a plain folder inside the repository.
+fn form_end(form: &RunnerForm, args: &[Word], start: usize) -> Option<(usize, String)> {
+    let end = start + form.words.len();
+    if args
+        .get(start..end)
+        .is_some_and(|words| matches_words(words, &form.words))
+    {
+        return Some((end, String::new()));
+    }
+    let option = form.folder_option.as_deref()?;
+    let (program, rest) = form.words.split_first()?;
+    if !args
+        .get(start..=start)
+        .is_some_and(|word| matches_words(word, std::slice::from_ref(program)))
+    {
+        return None;
+    }
+    let next = args.get(start + 1)?;
+    let (dir, after) = if next.text == option {
+        (args.get(start + 2)?.text.as_str(), start + 3)
+    } else {
+        (
+            next.text.strip_prefix(option)?.strip_prefix('=')?,
+            start + 2,
+        )
+    };
+    let dir = plain_folder(dir)?;
+    let end = after + rest.len();
+    args.get(after..end)?
+        .iter()
+        .map(|word| &word.text)
+        .eq(rest.iter())
+        .then_some((end, dir))
+}
+
+/// `dir` as a folder from the repository root without `./` or a trailing `/`, `""` for the root.
+/// `None` when it is absolute, leaves the root or holds a `\` or a character outside plain names.
+fn plain_folder(dir: &str) -> Option<String> {
+    if dir.is_empty()
+        || dir.starts_with('/')
+        || !dir
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in dir.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 /// `command` with the test files `files`, when a runner form of a built-in pack narrows it
@@ -188,7 +256,8 @@ pub(crate) fn ask(top: &Path, base: &str, pack: &Pack, command: &str) -> Option<
     if pack.test.runners.forms.is_empty() || static_commands::set_aside(top, base, pack).is_some() {
         return None;
     }
-    let found = |form: &RunnerForm, separator: &[&str]| Ask {
+    let found = |(form, dir): (&RunnerForm, String), separator: &[&str]| Ask {
+        dir,
         separator: separator.iter().map(|word| (*word).to_string()).collect(),
         args: form.args.clone(),
         format: form.results.clone(),
@@ -227,7 +296,7 @@ pub(crate) fn ask(top: &Path, base: &str, pack: &Pack, command: &str) -> Option<
             }
             let script = program_words(before)?;
             let form = plain(pack, &script, true)?;
-            if trailing.iter().any(|word| refused(form, &word.text)) {
+            if trailing.iter().any(|word| refused(form.0, &word.text)) {
                 return None;
             }
             Some(found(form, separator))
@@ -396,11 +465,13 @@ pub(crate) fn plan(
                 .entry((at, *index))
                 .or_insert_with(|| ask(top, base, pack, runs[*index].0));
             // A Go test file that declares no test, such as a helper, has no entry in the
-            // results of `go test -json`.
+            // results of `go test -json`. Without a module, the core cannot name the file of a
+            // test, so it does not ask.
             if let Some(ask) = ask
                 && adlc_paths::glob::any_match(&ask.files, &file.path)
                 && (ask.format != crate::go_results::GO_JSON
-                    || crate::go_results::declares_test(top, &file.path))
+                    || (crate::go_results::has_module(top, &ask.dir)
+                        && crate::go_results::declares_test(top, &file.path)))
             {
                 plan.asks[*index].get_or_insert_with(|| ask.clone());
                 asked.push(*index);

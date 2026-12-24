@@ -39,11 +39,52 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// Where the Go code of a scenario lives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layout {
+    /// The module at the repository root.
+    Root,
+    /// The module in `backend/`, with no `go.mod` or `go.work` at the root.
+    Folder,
+    /// The module in `backend/`, and a root `go.work` that uses it.
+    Workspace,
+    /// The packages at the root, with no `go.mod`: `go` runs in GOPATH mode. The package that
+    /// imports another one by its module path is left out.
+    GoPath,
+}
+
+impl Layout {
+    /// The folder of the Go code from the repository root, with a trailing `/`.
+    fn folder(self) -> &'static str {
+        match self {
+            Layout::Root | Layout::GoPath => "",
+            Layout::Folder | Layout::Workspace => "backend/",
+        }
+    }
+}
+
 /// A run with `command` as its test command, in a repository that holds the Rust fixture and
 /// the Go module. The run base holds both.
 fn scenario(label: &str, command: &str) -> Scenario {
+    scenario_in(label, command, Layout::Root)
+}
+
+/// [`scenario`] with the Go code in `layout`.
+fn scenario_in(label: &str, command: &str, layout: Layout) -> Scenario {
     let s = Scenario::new(label, true, command);
-    copy_tree(&module(), &s.top);
+    let folder = s.top.join(layout.folder());
+    std::fs::create_dir_all(&folder).unwrap();
+    copy_tree(&module(), &folder);
+    match layout {
+        Layout::Root | Layout::Folder => {}
+        Layout::Workspace => {
+            std::fs::write(s.top.join("go.work"), "go 1.21\n\nuse ./backend\n").unwrap();
+        }
+        Layout::GoPath => {
+            std::fs::remove_file(s.top.join("go.mod")).unwrap();
+            std::fs::remove_dir_all(s.top.join("ledger")).unwrap();
+        }
+    }
     // The root ignore file of the Rust fixture is replaced by the one of the module.
     std::fs::write(s.top.join(".gitignore"), "/target\n").unwrap();
     support::commit(&s.top);
@@ -63,15 +104,37 @@ fn build_proves_the_tests_of_test_first_from_the_json_results_of_go_test() {
     ) {
         return;
     }
-    // The configured command, with an option that stays, runs red at test-first and green at
-    // build; the core copies the JSON of `go test` into the results file.
-    for command in ["go test ./...", "go test -count=1 ./..."] {
-        let s = scenario(&format!("go-build-{}", command.len()), command);
-        std::fs::write(s.top.join(TEST), FAILS_IN_ITS_BODY).unwrap();
+    // The configured command runs red at test-first and green at build; the core copies the
+    // JSON of `go test` into the results file. Each row: the layout, the command, and whether
+    // the core can name the test files of the results. In GOPATH mode it cannot, so the run
+    // records the test of test-first as unproven.
+    for (layout, command, proven) in [
+        (Layout::Root, "go test ./...", true),
+        (Layout::Root, "go test -count=1 ./...", true),
+        (Layout::Folder, "go -C backend test ./...", true),
+        (Layout::Workspace, "go test ./backend/...", true),
+        (Layout::GoPath, "GO111MODULE=off go test ./...", false),
+    ] {
+        let s = scenario_in(
+            &format!("go-build-{layout:?}-{}", command.len()),
+            command,
+            layout,
+        );
+        let test = format!("{}{TEST}", layout.folder());
+        std::fs::write(s.top.join(&test), FAILS_IN_ITS_BODY).unwrap();
         assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{command}");
-        std::fs::write(s.top.join("billing/refund.go"), FIXED).unwrap();
+        std::fs::write(
+            s.top.join(format!("{}billing/refund.go", layout.folder())),
+            FIXED,
+        )
+        .unwrap();
         assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{command}");
-        assert!(!s.state.join(steps::UNPROVEN_FILE).exists(), "{command}");
+        let record = std::fs::read_to_string(s.state.join(steps::UNPROVEN_FILE)).ok();
+        assert_eq!(
+            record.is_some_and(|record| record.contains(&test)),
+            !proven,
+            "{command}"
+        );
     }
     // A helper test file and a `TestMain` file beside the test declare no test. They need no
     // entry in the results, and the run records them as unproven.
@@ -135,28 +198,32 @@ fn go_static_checks_refuse_an_unformatted_file_and_a_vet_failure() {
     if skip_without_go("go_step::go_static_checks_refuse_an_unformatted_file_and_a_vet_failure") {
         return;
     }
-    // Each row: label, changed files, the check ids that run, the refused check.
+    // Each row: label, layout, changed files, the check ids that run, the refused check.
     type Row = (
         &'static str,
+        Layout,
         &'static [(&'static str, &'static str)],
         &'static [&'static str],
         Option<&'static str>,
     );
-    let rows: [Row; 4] = [
+    let rows: [Row; 6] = [
         (
             "go-static-clean",
+            Layout::Root,
             &[("billing/refund.go", CLEAN)],
             &["go-format", "go-vet"],
             None,
         ),
         (
             "go-static-unformatted",
+            Layout::Root,
             &[("billing/refund.go", UNFORMATTED)],
             &["go-format", "go-vet"],
             Some("go/format"),
         ),
         (
             "go-static-vet",
+            Layout::Root,
             &[("billing/refund.go", VET_FAILS)],
             &["go-format", "go-vet"],
             Some("go/vet"),
@@ -164,6 +231,7 @@ fn go_static_checks_refuse_an_unformatted_file_and_a_vet_failure() {
         // A change in another package runs both checks on it.
         (
             "go-static-other-package",
+            Layout::Root,
             &[(
                 "unrelated/unrelated.go",
                 "package unrelated\n\n// Name returns the name of this package.\nfunc Name() string {\n\treturn \"other\"\n}\n",
@@ -171,13 +239,38 @@ fn go_static_checks_refuse_an_unformatted_file_and_a_vet_failure() {
             &["go-format", "go-vet"],
             None,
         ),
+        // `go vet` needs a module at the root to run there. Without a root `go.mod` or
+        // `go.work`, it does not run; with `go.work`, it runs and refuses.
+        (
+            "go-static-folder-vet",
+            Layout::Folder,
+            &[("backend/billing/refund.go", VET_FAILS)],
+            &["go-format"],
+            None,
+        ),
+        (
+            "go-static-workspace-vet",
+            Layout::Workspace,
+            &[("backend/billing/refund.go", VET_FAILS)],
+            &["go-format", "go-vet"],
+            Some("go/vet"),
+        ),
     ];
-    for (label, change, runs, refused) in rows {
-        let s = scenario(label, "go test ./...");
+    for (label, layout, change, runs, refused) in rows {
+        let s = scenario_in(label, "go test ./...", layout);
         for (path, text) in change {
             std::fs::write(s.top.join(path), text).unwrap();
         }
         assert_eq!(steps::record_minimal(&s.ctx()), Verdict::Pass, "{label}");
+        // A check that does not run says so, with the files that turn it on.
+        let instruction = steps::static_check_instruction(&s.top, &s.state)
+            .unwrap()
+            .unwrap_or_default();
+        assert_eq!(
+            instruction.contains("go/vet does not run (the run base has no "),
+            layout == Layout::Folder,
+            "{label}: {instruction}"
+        );
         let mut ctx = s.ctx();
         ctx.built_tree = Some(support::git(&s.top, &["rev-parse", "HEAD^{tree}"]));
         let (verdict, trace) = adlc_packs::trace::recording(|| steps::static_checks(&ctx));

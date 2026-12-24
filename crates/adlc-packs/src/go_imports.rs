@@ -68,7 +68,7 @@ fn related(
             if all_at.replace(at).is_some() {
                 return Err(NO_ALL);
             }
-        } else if !rule.keep.contains(&word.text) {
+        } else if !keeps(&rule.keep, &word.text) {
             return Err(OPTION);
         }
     }
@@ -120,6 +120,17 @@ fn related(
         .ok_or(UNSAFE_WORD)?;
     rendered.splice(all_at..=all_at, words);
     Ok((rendered.join(" "), IMPORTS_REASON))
+}
+
+/// Whether the `keep` list keeps the option `word`: an entry is the word itself, or ends in `=`
+/// and keeps that option with any value, such as `-timeout=` for `-timeout=5m`.
+fn keeps(keep: &[String], word: &str) -> bool {
+    keep.iter().any(|entry| match entry.strip_suffix('=') {
+        Some(_) => word
+            .strip_prefix(entry.as_str())
+            .is_some_and(|value| !value.is_empty()),
+        None => entry == word,
+    })
 }
 
 /// The packages of one module and who imports whom.

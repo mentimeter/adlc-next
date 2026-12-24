@@ -3491,6 +3491,9 @@ pub const SPECS: &[Spec] = &[
             // The text of each file of the repository, by path. A `go-json` vector needs the
             // `go.mod` file and the test files that declare the tests of its results.
             opt("files", Ty::Obj),
+            // The folder where the runner ran, from the `folderOption` of its form, such as
+            // `backend` for `go -C backend test`. Absent: the repository root.
+            opt("dir", Ty::NonEmptyStr),
             // The frozen test files that the one test command covers.
             req("frozen", Ty::StrList),
             // The frozen test files that hold a skip or focus marker themselves.
