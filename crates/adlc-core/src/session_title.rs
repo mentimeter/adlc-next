@@ -577,6 +577,14 @@ mod tests {
             wait,
             round,
             check: None,
+            joined: false,
+        };
+        let joined = |wait, check| Open {
+            step: Some("test-first"),
+            wait,
+            check,
+            joined: true,
+            ..Open::default()
         };
         let checking = |step, check| Open {
             step: Some(step),
@@ -692,6 +700,33 @@ mod tests {
             ),
             (
                 issue,
+                joined(None, None),
+                None,
+                "#242 · P4 Build · Export rows",
+            ),
+            (
+                issue,
+                joined(Some(Wait::Answer), None),
+                None,
+                "⏳ #242 · P4 Build · Waiting for your answer · Export rows",
+            ),
+            (
+                issue,
+                joined(None, Some("0/1 targets finished")),
+                None,
+                "#242 · P4 Build · 0/1 targets finished",
+            ),
+            (
+                issue,
+                Open {
+                    joined: false,
+                    ..joined(None, None)
+                },
+                None,
+                "#242 · P3 Test · Export rows",
+            ),
+            (
+                issue,
                 open("static-checks", None, None),
                 None,
                 "#242 · P4 Build · Export rows",
@@ -789,6 +824,7 @@ mod tests {
             wait: Some(Wait::Approval),
             round: None,
             check: None,
+            joined: false,
         };
         let title = root_title(&format!("#123 · {long}"), waiting, None);
         assert_eq!(title.chars().count(), 80);

@@ -603,6 +603,13 @@ fn rust_fixture_one_builder_session_runs_from_test_first_to_mutation() {
         planned["dispatch"]["title"], "P3–P4 · Tests + code",
         "{planned}"
     );
+    // The main session title reads as in the build step, without the joined agent's wording.
+    let title = planned["sessionTitle"]
+        .as_str()
+        .expect("main session title");
+    assert!(title.contains("P4 Build"), "{planned}");
+    assert!(!title.contains("P3 Test"), "{planned}");
+    assert!(!title.contains("Tests + code"), "{planned}");
     assert!(
         planned["dispatch"]["brief"]
             .as_str()
@@ -687,6 +694,11 @@ fn second_signal_keeps_two_builder_dispatches() {
         planned["dispatch"]["title"], "P3 Test · Write tests",
         "{planned}"
     );
+    let title = planned["sessionTitle"]
+        .as_str()
+        .expect("main session title");
+    assert!(title.contains("P3 Test"), "{planned}");
+    assert!(!title.contains("P4 Build"), "{planned}");
     assert!(
         !planned["dispatch"]["brief"]
             .as_str()
