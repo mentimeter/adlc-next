@@ -265,6 +265,8 @@ fn step_timing(stats: &StepStats, phase: u8, samples: &Samples) -> Map<String, V
         step.insert("ownerWaitMs".into(), json!(stats.owner_wait_ms));
     }
     step.insert("coreMs".into(), json!(stats.core_ms));
+    step.insert("buildMs".into(), json!(stats.build_ms));
+    step.insert("testMs".into(), json!(stats.test_ms));
     if !stats.refusals.is_empty() {
         step.insert("refusals".into(), json!(stats.refusals));
     }
@@ -422,7 +424,23 @@ pub fn build(
     }
     set_rounds(&mut section, dir, entries, st, now);
     set_cores(&mut section, entries, writer);
+    set_repeats(&mut section, entries, st);
+    section.insert("classic".into(), crate::stats::classic_path_in(dir));
     Some(Value::Object(section))
+}
+
+/// Sets `repeats` of `section` from the commands of the log entries of the run.
+fn set_repeats(section: &mut Map<String, Value>, entries: &[Value], st: &RunState) {
+    let repeats = crate::stats::repeats_in(&st.run, entries);
+    section.insert(
+        "repeats".into(),
+        json!(
+            repeats
+                .iter()
+                .map(crate::stats::Repeat::to_json)
+                .collect::<Vec<_>>()
+        ),
+    );
 }
 
 /// Sets `cores` of `section` from the log, when `core` names the build that takes it.
@@ -445,6 +463,7 @@ pub fn after_round(
 ) -> Value {
     set_rounds(&mut section, dir, entries, st, now);
     set_cores(&mut section, entries, core);
+    set_repeats(&mut section, entries, st);
     Value::Object(section)
 }
 

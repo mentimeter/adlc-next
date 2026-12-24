@@ -547,6 +547,124 @@ pub(crate) fn set_aside_lines(
         .collect()
 }
 
+/// A running check that doctor checks for covers relations and duplicate compilation.
+struct DoctorCompileCheck {
+    key: String,
+    command: String,
+    covers: Vec<String>,
+    compiles_like: Vec<Vec<String>>,
+    pack: Option<String>,
+    repository: bool,
+}
+
+fn command_words(command: &str) -> Vec<String> {
+    adlc_packs::command::words(command)
+}
+
+/// Whether the leading words of `command` are `words`.
+fn starts_with_words(command: &[String], words: &[String]) -> bool {
+    command.len() >= words.len() && command[..words.len()] == words[..]
+}
+
+/// Whether words after a matched compile prefix narrow the command to a package, a
+/// manifest or paths, so it does not compile the whole project code.
+fn narrowed_after_prefix(words: &[String]) -> bool {
+    words.iter().any(|word| {
+        word.starts_with("-p")
+            || word == "--package"
+            || word.starts_with("--package=")
+            || word == "--manifest-path"
+            || word.starts_with("--manifest-path=")
+            || word.contains('/')
+            || word.starts_with('.')
+    })
+}
+
+/// Whether `check` covers `target` directly or through other running checks.
+fn covers_transitively(checks: &[DoctorCompileCheck], check: &str, target: &str) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pending = vec![check.to_owned()];
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let Some(node) = checks.iter().find(|node| node.key == current) else {
+            continue;
+        };
+        for next in &node.covers {
+            if next == target {
+                return true;
+            }
+            if !seen.contains(next) {
+                pending.push(next.clone());
+            }
+        }
+    }
+    false
+}
+
+/// The `covers:` lines of doctor: one line per covers relation, and one warning for each
+/// unordered pair of running checks that compile the same code and neither covers the other.
+fn covers_lines(checks: &[DoctorCompileCheck]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for check in checks {
+        for covered in &check.covers {
+            lines.push(format!("covers: {} covers {covered}", check.key));
+        }
+    }
+    let mut seen_pairs = std::collections::BTreeSet::new();
+    for (first, a) in checks.iter().enumerate() {
+        for b in &checks[first + 1..] {
+            if a.key == b.key {
+                continue;
+            }
+            // A pack's own different checks do not warn.
+            if a.pack.is_some() && a.pack == b.pack {
+                continue;
+            }
+            // Two repository checks do not warn for each other.
+            if a.repository && b.repository {
+                continue;
+            }
+            let matches_like = |provider: &DoctorCompileCheck, other: &DoctorCompileCheck| {
+                if provider.pack.is_none() || provider.compiles_like.is_empty() {
+                    return false;
+                }
+                let words = command_words(&other.command);
+                provider.compiles_like.iter().any(|like| {
+                    starts_with_words(&words, like) && !narrowed_after_prefix(&words[like.len()..])
+                })
+            };
+            let provider = if matches_like(a, b) {
+                a
+            } else if matches_like(b, a) {
+                b
+            } else {
+                continue;
+            };
+            if covers_transitively(checks, &a.key, &b.key)
+                || covers_transitively(checks, &b.key, &a.key)
+            {
+                continue;
+            }
+            let pair = if a.key < b.key {
+                (a.key.clone(), b.key.clone())
+            } else {
+                (b.key.clone(), a.key.clone())
+            };
+            if !seen_pairs.insert(pair) {
+                continue;
+            }
+            let suggested = &provider.key;
+            lines.push(format!(
+                "covers: warning: {} and {} both compile the code; neither covers the other. Fix: add \"covers\": [\"{suggested}\"] to the one that checks at least as much in .adlc/config.json, or to the pack check.",
+                a.key, b.key
+            ));
+        }
+    }
+    lines
+}
+
 fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_packs::PackError> {
     use adlc_packs::static_commands::{Fallback, Resolver, Source};
     let checks = adlc_packs::config::repository_checks(top, adlc_packs::config::At::Worktree)
@@ -556,15 +674,17 @@ fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_pac
         .is_ok_and(|data| !data.test_globs().is_empty());
     let aside = set_aside_lines(top, &checks, test_files);
     let detected = crate::init::detected_pack_ids(top, Path::is_file);
-    if detected.is_empty() {
-        return Ok(aside);
-    }
     let packs = adlc_packs::manifest::builtin()?;
-    let overrides =
-        adlc_packs::config::static_checks(top, adlc_packs::config::At::Worktree, packs)?;
+    adlc_packs::config::validate_repository_covers(&checks, packs)?;
+    let overrides = if detected.is_empty() {
+        Default::default()
+    } else {
+        adlc_packs::config::static_checks(top, adlc_packs::config::At::Worktree, packs)?
+    };
     let resolver = Resolver::new(top, "HEAD", &overrides);
     let mut lines = aside;
     let mut runs = Vec::new();
+    let mut running = Vec::new();
     for pack in packs.iter().filter(|pack| detected.contains(&pack.id)) {
         for check in &pack.static_checks {
             let key = format!("{}/{}", pack.id, check.id);
@@ -588,6 +708,14 @@ fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_pac
             };
             let command = resolved.command.replace('\r', "\\r").replace('\n', "\\n");
             lines.push(format!("static-check {key}: {command} ({origin})"));
+            running.push(DoctorCompileCheck {
+                key: key.clone(),
+                command: resolved.command.to_string(),
+                covers: check.covers.clone(),
+                compiles_like: check.compiles_like.clone(),
+                pack: Some(pack.id.clone()),
+                repository: false,
+            });
             if dry_run && resolved.source != Source::Pack {
                 let outcome =
                     adlc_packs::steps::dry_run_static_check(top, pack, check, &resolved.command);
@@ -595,6 +723,17 @@ fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_pac
             }
         }
     }
+    for repository in &checks {
+        running.push(DoctorCompileCheck {
+            key: repository.key(),
+            command: repository.command.clone(),
+            covers: repository.covers.clone(),
+            compiles_like: Vec::new(),
+            pack: None,
+            repository: true,
+        });
+    }
+    lines.extend(covers_lines(&running));
     lines.extend(runs);
     Ok(lines)
 }
@@ -1213,6 +1352,29 @@ fn cargo_target_line(env: impl Fn(&str) -> Option<OsString>) -> Option<String> {
         "cargo-target: warning: {name} is {}, so Cargo checks of every run and your own builds share one target folder. They wait for each other and rebuild each other's changes. Fix: unset {name}, then restart OpenCode",
         value.to_string_lossy()
     ))
+}
+
+/// The `kept-builds:` lines of doctor, one for each kept build folder of this user.
+fn kept_builds_lines(folders: &[adlc_packs::kept_folder::KeptInfo]) -> Vec<String> {
+    if folders.is_empty() {
+        return vec!["kept-builds: none".into()];
+    }
+    folders
+        .iter()
+        .map(|folder| {
+            format!(
+                "kept-builds: {}: switched {}, base {}{}",
+                folder.top.display(),
+                crate::worktree::human_size(folder.switched),
+                crate::worktree::human_size(folder.base),
+                if folder.gone {
+                    "; checkout gone, removed at next mutation call"
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect()
 }
 
 fn executable(path: &Path) -> bool {
@@ -2140,6 +2302,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             "{}",
             crate::worktree::doctor_line(&repo.common_dir, crate::worktree::now_secs())
         )?;
+        for line in kept_builds_lines(&adlc_packs::kept_folder::folders()) {
+            writeln!(out, "{line}")?;
+        }
         writeln!(out, "{}", crate::learn::ci::doctor_line(&repo.top))?;
         for line in crate::ci_tests::doctor_lines(&repo.top) {
             writeln!(out, "{line}")?;
@@ -2574,6 +2739,34 @@ mod tests {
             std::fs::write(&plain, "x").unwrap();
             let line = cargo_test_wrapper_line(Some(plain.into_os_string())).unwrap();
             assert!(line.contains("is not an executable file"), "{line}");
+        }
+    }
+
+    #[test]
+    fn kept_builds_lines_name_sizes_and_gone_checkouts() {
+        let folder = |top: &str, switched, base, gone| adlc_packs::kept_folder::KeptInfo {
+            top: PathBuf::from(top),
+            switched,
+            base,
+            gone,
+        };
+        assert_eq!(kept_builds_lines(&[]), ["kept-builds: none"]);
+        let rows = [
+            (
+                folder("/work/repo", 0, 0, false),
+                "kept-builds: /work/repo: switched 0 B, base 0 B",
+            ),
+            (
+                folder("/work/repo", 2048, 512, false),
+                "kept-builds: /work/repo: switched 2.0 KiB, base 512 B",
+            ),
+            (
+                folder("/work/gone", 1536, 1048576, true),
+                "kept-builds: /work/gone: switched 1.5 KiB, base 1.0 MiB; checkout gone, removed at next mutation call",
+            ),
+        ];
+        for (info, expected) in rows {
+            assert_eq!(kept_builds_lines(std::slice::from_ref(&info)), [expected]);
         }
     }
 

@@ -30,6 +30,8 @@ pub struct RepositoryCheck {
     /// that it matches, and refuses a test file that its output names. `None` runs the check
     /// only at `static-checks`.
     pub kind: Option<RepositoryCheckKind>,
+    /// Check keys that this check also covers, such as `rust/check` on a clippy check.
+    pub covers: Vec<String>,
 }
 
 /// The `kind` of a repository check (contract §11.1, "Repository checks").

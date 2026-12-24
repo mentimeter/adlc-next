@@ -1050,6 +1050,8 @@ pub const SPECS: &[Spec] = &[
             // The lines of the run's `host.jsonl`, one object for each line. Without it, the
             // run has no such file, as an older run.
             opt("host", Ty::List),
+            // The lines of the run's `mutation/telemetry.jsonl`, one object for each line.
+            opt("telemetry", Ty::List),
             // The time of the finish, in Unix milliseconds. An open step runs to it.
             req("now", Ty::Count),
             // The `retroactive` of run state, for a retroactive run.
@@ -1066,7 +1068,7 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::Obj),
         ],
         check: |v| {
-            for field in ["log", "usage", "spend", "host"] {
+            for field in ["log", "usage", "spend", "host", "telemetry"] {
                 if !v[field]
                     .as_array()
                     .into_iter()
@@ -1143,6 +1145,9 @@ pub const SPECS: &[Spec] = &[
             opt("covers", Ty::List),
             // The `log.jsonl` of each run with a log: each is a list of lines, as text.
             opt("logs", Ty::List),
+            // The `mutation/telemetry.jsonl` of each run with telemetry: each is a list of
+            // lines, as text.
+            opt("telemetry", Ty::List),
             // The newest committed run record of each run, as JSON objects, for
             // `stats --records`.
             opt("records", Ty::List),
@@ -1161,6 +1166,14 @@ pub const SPECS: &[Spec] = &[
                 let lines = log.as_array().ok_or("each log is a list of lines")?;
                 if !lines.iter().all(Value::is_string) {
                     return Err("each log line is a string".into());
+                }
+            }
+            for telemetry in v["telemetry"].as_array().into_iter().flatten() {
+                let lines = telemetry
+                    .as_array()
+                    .ok_or("each telemetry run is a list of lines")?;
+                if !lines.iter().all(Value::is_string) {
+                    return Err("each telemetry line is a string".into());
                 }
             }
             if v["expect"].get("steps").is_some() != v["expect"].get("runTime").is_some() {
@@ -1259,6 +1272,8 @@ pub const SPECS: &[Spec] = &[
                         req("wallUnknown", Ty::Count),
                         req("coreMs", Ty::Count),
                         req("coreComplete", Ty::Bool),
+                        req("buildMs", Ty::Count),
+                        req("testMs", Ty::Count),
                         req("refused", Ty::Count),
                         // Each cause and its count.
                         req("causes", Ty::Obj),
@@ -1305,6 +1320,45 @@ pub const SPECS: &[Spec] = &[
                     return Err("each cover is a count or null".into());
                 }
             }
+            if let Some(classic) = v["expect"].get("classicPath") {
+                if v.get("telemetry").is_none() && classic["mutants"].as_u64() != Some(0) {
+                    return Err("expect.classicPath needs telemetry".into());
+                }
+                check_fields(
+                    classic,
+                    &[
+                        req("mutants", Ty::Count),
+                        req("classic", Ty::Count),
+                        req("reasons", Ty::Obj),
+                    ],
+                    "expect.classicPath",
+                )?;
+                if !classic["reasons"]
+                    .as_object()
+                    .is_some_and(|reasons| reasons.values().all(Value::is_u64))
+                {
+                    return Err("expect.classicPath.reasons maps each reason to a count".into());
+                }
+            }
+            if let Some(repeats) = v["expect"].get("repeats") {
+                if v.get("logs").is_none() {
+                    return Err("expect.repeats needs logs".into());
+                }
+                for repeat in repeats.as_array().into_iter().flatten() {
+                    check_fields(
+                        repeat,
+                        &[
+                            req("run", Ty::NonEmptyStr),
+                            req("kind", Ty::OneOf(&["static", "check", "syntax", "test"])),
+                            req("key", Ty::NonEmptyStr),
+                            req("tree", Ty::NonEmptyStr),
+                            req("count", Ty::Count),
+                            req("steps", Ty::StrList),
+                        ],
+                        "expect.repeats[]",
+                    )?;
+                }
+            }
             check_fields(
                 &v["expect"],
                 &[
@@ -1314,8 +1368,12 @@ pub const SPECS: &[Spec] = &[
                     opt("bad", Ty::Obj),
                     opt("steps", Ty::List),
                     opt("runTime", Ty::Obj),
+                    // Commands that ran more than once on the same tree in one run.
+                    opt("repeats", Ty::List),
                     // How often review raised a light run, from the logs.
                     opt("reviewRaises", Ty::Obj),
+                    // The classic-path counts from the telemetry files.
+                    opt("classicPath", Ty::Obj),
                     // The same count from the records.
                     opt("recordReviewRaises", Ty::Obj),
                     // The level shares, raises and light misses from the records.

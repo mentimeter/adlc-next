@@ -2,6 +2,7 @@
   "schema": "adlc.pack/1",
   "id": "rust",
   "localCaches": ["target"],
+  "copies": { "env": [{ "name": "CARGO_TARGET_DIR", "value": "{build}" }] },
   "files": ["**/*.rs"],
   "compiled": true,
   "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs", "**/tests.rs"],
@@ -118,6 +119,7 @@
     {
       "id": "check",
       "command": "cargo check --offline --all-targets",
+      "compilesLike": [["cargo", "check"], ["cargo", "clippy"], ["cargo", "build"]],
       "coversSyntaxCheck": true,
       "nearest": {
         "package": { "manifest": "Cargo.toml", "table": "package", "key": "name" },

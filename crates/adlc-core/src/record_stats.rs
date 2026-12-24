@@ -77,6 +77,8 @@ struct Row {
     wall: Sum,
     owner: Sum,
     core: Sum,
+    build_ms: u64,
+    test_ms: u64,
     refusals: u64,
     input: Sum,
     output: Sum,
@@ -94,6 +96,8 @@ impl Row {
             wall: Sum::new(),
             owner: Sum::new(),
             core: Sum::new(),
+            build_ms: 0,
+            test_ms: 0,
             refusals: 0,
             input: Sum::new(),
             output: Sum::new(),
@@ -109,6 +113,12 @@ impl Row {
         self.wall.add(step["wallMs"].as_u64());
         self.owner.add(read::owner_wait(step));
         self.core.add(step["coreMs"].as_u64());
+        self.build_ms = self
+            .build_ms
+            .saturating_add(step["buildMs"].as_u64().unwrap_or(0));
+        self.test_ms = self
+            .test_ms
+            .saturating_add(step["testMs"].as_u64().unwrap_or(0));
         self.refusals += step["refusals"]
             .as_object()
             .into_iter()
@@ -145,6 +155,8 @@ impl Row {
             "wallMs": time(&self.wall),
             "ownerWaitMs": time(&self.owner),
             "coreMs": time(&self.core),
+            "buildMs": self.timed.then_some(self.build_ms),
+            "testMs": self.timed.then_some(self.test_ms),
             "timeComplete": self.timed.then_some(self.wall.complete && self.owner.complete && self.core.complete),
             "refusals": self.timed.then_some(self.refusals),
             "inputTokens": self.input.value,
@@ -515,8 +527,25 @@ pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
     let mut rounds = RoundTotals::default();
     let mut findings = BTreeMap::<(String, String), (BTreeSet<usize>, [u64; 6])>::new();
     let mut changes = CoreChanges::default();
+    let mut classic: Option<(u64, u64, BTreeMap<String, u64>)> = None;
     for (index, stats) in sections.into_iter().enumerate() {
         changes.add(&stats["cores"]);
+        if let Some(part) = stats
+            .get("classic")
+            .filter(|part| part["mutants"].is_u64() && part["classic"].is_u64())
+        {
+            let totals = classic.get_or_insert_with(|| (0, 0, BTreeMap::new()));
+            totals.0 = totals
+                .0
+                .saturating_add(part["mutants"].as_u64().unwrap_or(0));
+            totals.1 = totals
+                .1
+                .saturating_add(part["classic"].as_u64().unwrap_or(0));
+            for (reason, count) in part["reasons"].as_object().into_iter().flatten() {
+                let sum = totals.2.entry(reason.clone()).or_default();
+                *sum = sum.saturating_add(count.as_u64().unwrap_or(0));
+            }
+        }
         if let Some(part) = stats.get("retroactive").filter(|part| part.is_object()) {
             retroactive.0 += 1;
             retroactive.1.add(part["commits"].as_u64());
@@ -559,7 +588,7 @@ pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
             Value::Object(row)
         })
         .collect();
-    json!({
+    let mut totals = json!({
         "retroactive": {
             "runs": retroactive.0,
             "commits": retroactive.1.value,
@@ -574,7 +603,15 @@ pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
         "feedbackRounds": rounds.to_json(),
         "findings": findings,
         "coreChanges": changes.to_json(),
-    })
+    });
+    if let Some((mutants, classic, reasons)) = classic {
+        totals["classicPath"] = json!({
+            "mutants": mutants,
+            "classic": classic,
+            "reasons": reasons,
+        });
+    }
+    totals
 }
 
 /// The core builds that took over a run after it started.
@@ -926,6 +963,12 @@ pub fn render_totals(totals: &Value) -> (String, bool) {
             n(part, "adopted"),
             crate::run_stats::duration(n(part, "wallMs")),
             part["costUsd"].as_f64().unwrap_or(0.0),
+        ));
+    }
+    if totals["classicPath"].is_object() {
+        out.push_str(&format!(
+            "\n{}\n",
+            crate::stats::classic_path_text(&totals["classicPath"])
         ));
     }
     let part = &totals["coreChanges"];

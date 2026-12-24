@@ -14,72 +14,126 @@ use serde_json::json;
 
 const CHECK: &str = "#!/bin/sh\nfor file in docs/owners.txt docs/extra.txt; do\n  if grep -q bad \"$file\" 2>/dev/null; then\n    echo \"error: $file names no owner\"\n    failed=1\n  fi\ndone\nexit \"${failed:-0}\"\n";
 
-/// One row: the name, the `paths` of the check or `None`, the files at the run base, the
-/// files that the change writes, whether the check runs, and the result: `pass`, `refuse`
-/// (the builder fixes it) or `base` (the owner decides).
+/// One row: the name, the `paths` of the check or `None`, its `covers` or `None`, the
+/// files at the run base, the files that the change writes, whether the check runs, whether
+/// `rust/check` runs, and the result: `pass`, `refuse` (the builder fixes it) or `base`
+/// (the owner decides).
 type Row = (
     &'static str,
     Option<serde_json::Value>,
+    Option<serde_json::Value>,
     &'static [(&'static str, &'static str)],
     &'static [(&'static str, &'static str)],
+    bool,
     bool,
     &'static str,
 );
 
 #[test]
 fn repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner() {
-    let rows: [Row; 6] = [
+    let rows: [Row; 9] = [
         (
             "matching paths run the check",
             Some(json!(["docs/**"])),
+            None,
             &[("docs/owners.txt", "ok\n")],
             &[("docs/notes.md", "Synthetic notes.\n")],
             true,
+            false,
             "pass",
         ),
         (
             "other paths skip the check",
             Some(json!(["docs/**"])),
+            None,
             &[("docs/owners.txt", "bad\n")],
-            &[("notes/plan.md", "Synthetic plan.\n")],
+            &[("notes/plan.md", "Synthetic notes.\n")],
+            false,
             false,
             "pass",
         ),
         (
             "no paths run the check for every change",
             None,
+            None,
             &[("docs/owners.txt", "ok\n")],
-            &[("notes/plan.md", "Synthetic plan.\n")],
+            &[("notes/plan.md", "Synthetic notes.\n")],
             true,
+            false,
             "pass",
         ),
         (
             "a failure only on the branch refuses",
             Some(json!(["docs/**"])),
+            None,
             &[("docs/owners.txt", "ok\n")],
             &[("docs/owners.txt", "bad\n")],
             true,
+            false,
             "refuse",
         ),
         (
             "a new failure beside an old one refuses",
             Some(json!(["docs/**"])),
+            None,
             &[("docs/owners.txt", "bad\n")],
             &[("docs/extra.txt", "bad\n")],
             true,
+            false,
             "refuse",
         ),
         (
             "the same failure on the base goes to the owner",
             Some(json!(["docs/**"])),
+            None,
             &[("docs/owners.txt", "bad\n")],
             &[("docs/notes.md", "Synthetic notes.\n")],
             true,
+            false,
+            "base",
+        ),
+        (
+            "a covers check replaces the pack check",
+            None,
+            Some(json!(["rust/check"])),
+            &[("docs/owners.txt", "ok\n")],
+            &[
+                ("docs/notes.md", "Synthetic notes.\n"),
+                ("src/lib.rs", "pub fn synthetic() {}\n"),
+            ],
+            true,
+            false,
+            "pass",
+        ),
+        (
+            "a coverer with narrower paths leaves the pack check running",
+            Some(json!(["docs/**"])),
+            Some(json!(["rust/check"])),
+            &[("docs/owners.txt", "ok\n")],
+            &[
+                ("docs/notes.md", "Synthetic notes.\n"),
+                ("src/lib.rs", "pub fn synthetic() {}\n"),
+            ],
+            true,
+            true,
+            "pass",
+        ),
+        (
+            "a covering check that fails on the base goes to the owner",
+            None,
+            Some(json!(["rust/check"])),
+            &[("docs/owners.txt", "bad\n"), ("docs/extra.txt", "ok\n")],
+            &[
+                ("docs/notes.md", "Synthetic notes.\n"),
+                ("src/lib.rs", "pub fn synthetic() {}\n"),
+            ],
+            true,
+            false,
             "base",
         ),
     ];
-    for (name, paths, base, change, runs, expect) in rows {
-        let s = scenario(name, paths, base);
+    for (name, paths, covers, base, change, runs, rust_runs, expect) in rows {
+        let s = scenario(name, paths, covers, base);
         for (path, text) in change {
             write(&s, path, text);
         }
@@ -92,6 +146,11 @@ fn repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner() 
             .iter()
             .any(|command| command["id"] == "repository-owners");
         assert_eq!(ran, runs, "{name}: {:?}", trace.commands);
+        let rust_ran = trace
+            .commands
+            .iter()
+            .any(|command| command["id"] == "rust-check");
+        assert_eq!(rust_ran, rust_runs, "{name}: {:?}", trace.commands);
         let on_base = trace.causes.contains(&steps::STATIC_BASE_CAUSE);
         match (expect, verdict) {
             ("pass", Verdict::Pass) => {}
@@ -255,11 +314,149 @@ fn a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_mat
             verdict => panic!("{name}: expected refuses={refuses}, got {verdict:?}"),
         }
     }
+    // A repository lint check that covers `rust/check` runs in its place at test-first when
+    // its command does not use `{files}` and it matches every test file of the pack.
+    for (name, command, pack_runs) in [
+        (
+            "a repository lint check covers rust/check at test-first",
+            "./check tests/new.rs",
+            false,
+        ),
+        (
+            "a files command cannot cover a root command",
+            "./check {files}",
+            true,
+        ),
+    ] {
+        let s = Scenario::new(
+            &format!(
+                "repository-test-first-covers-{}",
+                name.replace([' ', '/'], "-")
+            ),
+            true,
+            "test -f missing",
+        );
+        s.script("status=0\nfor file in \"$@\"; do\n  if grep -q FLAGGED \"$file\"; then\n    echo \"$file\"\n    status=1\n  fi\ndone\nexit $status");
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test": {"command": "test -f missing"},
+                "staticChecks": {"rust/check": "git --version"},
+                "repositoryChecks": [{
+                    "name": "lint",
+                    "kind": "lint",
+                    "command": command,
+                    "covers": ["rust/check"],
+                }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        crate::support::commit_config(&s.top);
+        write(&s, "tests/new.rs", "#[test]\nfn missing() {}\n");
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::test_first(&s.ctx()));
+        assert_eq!(verdict, Verdict::Pass, "{name}");
+        assert!(
+            trace
+                .commands
+                .iter()
+                .any(|command| command["id"] == "repository-lint"),
+            "{name}: {:?}",
+            trace.commands
+        );
+        let rust_ran = trace
+            .commands
+            .iter()
+            .any(|command| command["id"] == "rust-check");
+        assert_eq!(rust_ran, pack_runs, "{name}: {:?}", trace.commands);
+    }
+    // The covered pack check's `testFirst` allow and refuse lists judge the coverer's output.
+    for (name, output, refuses) in [
+        (
+            "an allowed diagnostic passes the coverer",
+            "error[E0425]: cannot find value `missing` in this scope\n --> tests/new.rs:3:5",
+            false,
+        ),
+        (
+            "a refused diagnostic in an allowed block refuses",
+            "error[E0425]: undeclared crate\n --> tests/new.rs:3:5",
+            true,
+        ),
+        (
+            "a diagnostic outside the allow list refuses",
+            "error[E0308]: mismatched types\n --> tests/new.rs:3:5",
+            true,
+        ),
+    ] {
+        let s = Scenario::new(
+            &format!(
+                "repository-test-first-judge-{}",
+                name.replace([' ', '/'], "-")
+            ),
+            true,
+            "test -f missing",
+        );
+        let (first, second) = output.split_once('\n').unwrap();
+        s.script(&format!("printf '%s\\n' '{first}' '{second}'\nexit 1"));
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test": {"command": "test -f missing"},
+                "staticChecks": {"rust/check": "git --version"},
+                "repositoryChecks": [{
+                    "name": "lint",
+                    "kind": "lint",
+                    "command": "./check tests/new.rs",
+                    "covers": ["rust/check"],
+                }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        crate::support::commit_config(&s.top);
+        write(&s, "tests/new.rs", "#[test]\nfn missing() {}\n");
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::test_first(&s.ctx()));
+        assert!(
+            trace
+                .commands
+                .iter()
+                .any(|command| command["id"] == "repository-lint"),
+            "{name}: {:?}",
+            trace.commands
+        );
+        assert!(
+            !trace
+                .commands
+                .iter()
+                .any(|command| command["id"] == "rust-check"),
+            "{name}: {:?}",
+            trace.commands
+        );
+        match (refuses, verdict) {
+            (false, Verdict::Pass) => {}
+            (true, Verdict::NotReady { message, next }) => {
+                assert!(
+                    message.contains("Static check `repository/lint`")
+                        && message.contains("./check tests/new.rs")
+                        && message.contains(first),
+                    "{name}: {message}"
+                );
+                assert!(next.contains("./check tests/new.rs"), "{name}: {next}");
+            }
+            (_, verdict) => panic!("{name}: expected refuses={refuses}, got {verdict:?}"),
+        }
+    }
 }
 
 /// A scenario whose base holds the check script, `files` and a repository check `owners`
-/// with `paths`. The language pack checks are replaced by a command that passes.
-fn scenario(name: &str, paths: Option<serde_json::Value>, files: &[(&str, &str)]) -> Scenario {
+/// with `paths` and `covers`. The language pack checks are replaced by a command that
+/// passes.
+fn scenario(
+    name: &str,
+    paths: Option<serde_json::Value>,
+    covers: Option<serde_json::Value>,
+    files: &[(&str, &str)],
+) -> Scenario {
     let s = Scenario::new(
         &format!("repository-check-{}", name.replace(' ', "-")),
         false,
@@ -276,6 +473,9 @@ fn scenario(name: &str, paths: Option<serde_json::Value>, files: &[(&str, &str)]
     let mut check = json!({"name":"owners","command":"./check-owners"});
     if let Some(paths) = paths {
         check["paths"] = paths;
+    }
+    if let Some(covers) = covers {
+        check["covers"] = covers;
     }
     let config = json!({
         "test":{"command":"git --version"},

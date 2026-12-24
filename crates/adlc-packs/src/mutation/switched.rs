@@ -77,13 +77,55 @@ pub(crate) fn work_dir(state: &Path) -> PathBuf {
     temp.join(format!("{TEMP_PREFIX}{}", &name[..16]))
 }
 
+/// The switched folder of a call of the checkout `top` whose mutation state is `state`,
+/// with the kept folder's lease when the call uses it. A run's state under a Git folder uses
+/// the kept folder of the checkout; a concurrent call of the same checkout that holds its
+/// lock gets a cold folder of its own for this call instead. A state outside a Git folder,
+/// such as one of a local test, stays in `state/switched`.
+pub(crate) fn copy_dir(top: &Path, state: &Path) -> (PathBuf, Option<crate::kept_folder::Lease>) {
+    if !names_git_folder(state) {
+        return (state.join("switched"), None);
+    }
+    if let Some(mut lease) = crate::kept_folder::acquire(top) {
+        let dir = lease.root.join(crate::kept_folder::SWITCHED_DIR);
+        let Some(fresh) = crate::kept_folder::ensure_private_dir(&dir) else {
+            drop(lease);
+            return (work_dir(state), None);
+        };
+        if fresh {
+            lease.fresh = true;
+        }
+        let recorded = state
+            .parent()
+            .ok_or_else(|| std::io::Error::other("no run folder"))
+            .and_then(|run_dir| {
+                fs::create_dir_all(run_dir)?;
+                adlc_evidence::write_atomic(
+                    &run_dir.join(super::switched_folder::RECORD),
+                    format!("{}\n", json!({"path": dir})).as_bytes(),
+                )
+                .map_err(std::io::Error::other)
+            });
+        if recorded.is_ok() {
+            return (dir, Some(lease));
+        }
+    }
+    (work_dir(state), None)
+}
+
+/// Whether a call of `prepared` on `mutants` can build a switched copy.
+pub(crate) fn has_switch(prepared: &related::Prepared, mutants: &[Mutant]) -> bool {
+    mutants
+        .iter()
+        .any(|mutant| prepared.switch.contains_key(&mutant.file))
+}
+
 impl Layout {
-    fn new(state: &Path, name: &str) -> Self {
-        let dir = work_dir(state);
+    fn new(dir: &Path, name: &str) -> Self {
         Self {
             copy: dir.join("src"),
             switch: dir.join(name),
-            dir,
+            dir: dir.to_path_buf(),
         }
     }
     fn active(&self) -> PathBuf {
@@ -826,6 +868,12 @@ pub(crate) struct Prepare<'a> {
     pub top: &'a Path,
     /// The mutation state folder of the run, outside the checkout.
     pub state: &'a Path,
+    /// The switched folder of this call, from [`copy_dir`].
+    pub dir: &'a Path,
+    /// True when the call uses the kept folder of the checkout.
+    pub kept: bool,
+    /// True when the call acquired a kept folder that the core rebuilt before this call.
+    pub kept_fresh: bool,
     pub key: &'a str,
     pub deadline: Instant,
     /// The selected test command.
@@ -947,6 +995,25 @@ fn numbers(rendered: &BTreeMap<String, adlc_mutator::Switched>) -> Value {
     )
 }
 
+/// Why each mutant of the rendered files has no switch site, by id.
+fn left_out(rendered: &BTreeMap<String, adlc_mutator::Switched>) -> Value {
+    json!(
+        rendered
+            .values()
+            .flat_map(|switched| switched
+                .left_out_reasons
+                .iter()
+                .map(|(id, reason)| (id.clone(), reason.code())))
+            .collect::<BTreeMap<_, _>>()
+    )
+}
+
+/// Sets the mutant numbers and the reasons of mutants without a switch in `record`.
+fn set_sites(record: &mut Value, rendered: &BTreeMap<String, adlc_mutator::Switched>) {
+    record["numbers"] = numbers(rendered);
+    record["leftOut"] = left_out(rendered);
+}
+
 /// The switch values of the rendered text in the input digest. No build uses them.
 const INPUT_VARS: SwitchVars<'static> = SwitchVars {
     name: "ADLC_SWITCH_INPUTS",
@@ -1040,7 +1107,7 @@ fn dropped_of(record: &Value) -> BTreeSet<String> {
 }
 
 /// A valid saved switch name.
-fn saved_name(record: &Value) -> Option<&str> {
+pub(crate) fn saved_name(record: &Value) -> Option<&str> {
     record["name"].as_str().filter(|name| {
         name.starts_with(NAME_PREFIX)
             && name
@@ -1063,7 +1130,7 @@ fn restored(
     let Some(name) = saved_name(record) else {
         return Ok(false);
     };
-    let layout = Layout::new(ctx.state, name);
+    let layout = Layout::new(ctx.dir, name);
     let Some(switch_dir) = plain_dir(&layout.switch) else {
         return Ok(false);
     };
@@ -1256,11 +1323,19 @@ fn stages(
         unavailable(record, "the saved switch name is not valid.");
         return Ok(Stages::Done);
     };
-    let layout = Layout::new(ctx.state, &name);
+    let layout = Layout::new(ctx.dir, &name);
     // A folder outside the Git folder names its checkout, so the guard keeps agents out. A
     // folder that was not the core's own is made again; then the saved stages are of no use.
     let claim = if names_git_folder(ctx.state) {
-        super::switched_folder::claim(ctx.top, ctx.state, &layout.dir)
+        if ctx.kept {
+            if ctx.kept_fresh {
+                super::switched_folder::Claim::Fresh
+            } else {
+                super::switched_folder::Claim::Kept
+            }
+        } else {
+            super::switched_folder::claim(ctx.top, ctx.state, &layout.dir)
+        }
     } else {
         super::switched_folder::Claim::Kept
     };
@@ -1328,7 +1403,7 @@ fn stages(
             return Ok(Stages::Done);
         }
         layout.set_active(OFF)?;
-        record["numbers"] = numbers(&texts);
+        set_sites(record, &texts);
         if record["numbers"]
             .as_object()
             .is_none_or(serde_json::Map::is_empty)
@@ -1369,13 +1444,15 @@ fn stages(
                 .map(|(name, value)| (name.as_str(), std::ffi::OsStr::new(value)))
                 .collect::<Vec<_>>();
             crate::trace::without_causes(|| {
-                command::run_test_watched_with_env(
-                    &layout.copy,
-                    command,
-                    &limits(id, timeout),
-                    watch,
-                    &env,
-                )
+                crate::trace::without_tree(|| {
+                    command::run_test_watched_with_env(
+                        &layout.copy,
+                        command,
+                        &limits(id, timeout),
+                        watch,
+                        &env,
+                    )
+                })
             })
         };
         let pack = command_files
@@ -1433,15 +1510,17 @@ fn stages(
                     .map(|(name, value)| (name.as_str(), std::ffi::OsStr::new(value)))
                     .collect::<Vec<_>>();
                 let ran = crate::trace::without_causes(|| {
-                    command::run_with_env(
-                        &layout.copy,
-                        &check,
-                        &Limits {
-                            kind: Kind::Syntax,
-                            ..limits("switched-check", left())
-                        },
-                        &env,
-                    )
+                    crate::trace::without_tree(|| {
+                        command::run_with_env(
+                            &layout.copy,
+                            &check,
+                            &Limits {
+                                kind: Kind::Syntax,
+                                ..limits("switched-check", left())
+                            },
+                            &env,
+                        )
+                    })
                 });
                 let Ok(ran) = ran else {
                     unavailable(
@@ -1487,7 +1566,7 @@ fn stages(
                     ));
                 }
                 let texts = rendered(ctx.top, mutants, &files, &dropped(record), &vars, render)?;
-                record["numbers"] = numbers(&texts);
+                set_sites(record, &texts);
                 save_record(ctx.state, record)?;
                 if let Err(note) = write_rendered(&layout.copy, &texts) {
                     unavailable(
@@ -2305,7 +2384,7 @@ pub(crate) struct Build {
 impl Build {
     /// The build that the record describes. With no switch form in the change, there is none.
     pub(crate) fn new(
-        state: &Path,
+        dir: &Path,
         prepared: &related::Prepared,
         selected: &str,
         mutants: &[Mutant],
@@ -2321,7 +2400,7 @@ impl Build {
             return None;
         }
         let name = record["name"].as_str().unwrap_or(NAME_PREFIX);
-        let layout = Layout::new(state, name);
+        let layout = Layout::new(dir, name);
         let dir = plain_dir(&layout.dir).unwrap_or_default();
         let env = prepared
             .switch
@@ -2492,9 +2571,11 @@ impl CommandRunner<'_> {
             git_config: Default::default(),
         };
         let copy = build.layout.copy.clone();
-        command::run_test_watched_with_env(&copy, command, &limits, watch, &env)
-            .map_err(|error| crate::setup::program(error, None, "Test command", false))
-            .map_err(|error| self.capture_error(error))
+        crate::trace::without_tree(|| {
+            command::run_test_watched_with_env(&copy, command, &limits, watch, &env)
+        })
+        .map_err(|error| crate::setup::program(error, None, "Test command", false))
+        .map_err(|error| self.capture_error(error))
     }
 
     /// Decides one mutant on the switched build, by the verdict rules of [`decide`].
@@ -2653,7 +2734,9 @@ impl CommandRunner<'_> {
                         }
                         None => {
                             set(self, OFF)?;
-                            let (ran, _) = self.run_on_copy(&mutant.file, &alone, left, None)?;
+                            let (ran, _) = crate::trace::command_rerun(|| {
+                                self.run_on_copy(&mutant.file, &alone, left, None)
+                            })?;
                             if ran.exit == Exit::TimedOut && timeout < limit {
                                 seen.cut = true;
                                 seen.passes_alone_off = Some(false);
@@ -2752,7 +2835,8 @@ impl CommandRunner<'_> {
         let Some(alone) = self.alone_file(full, file) else {
             return Ok(false);
         };
-        let (ran, _) = self.run_on_copy(mutant_file, &alone, timeout, None)?;
+        let (ran, _) =
+            crate::trace::command_rerun(|| self.run_on_copy(mutant_file, &alone, timeout, None))?;
         // The run of one file names only that file.
         Ok(matches!(ran.exit, Exit::Code(code) if code != 0)
             && test_report::reports_failed_test(&ran.tail)
@@ -2773,7 +2857,8 @@ impl CommandRunner<'_> {
         let Some((alone, _)) = self.alone(file, command, line) else {
             return Ok(false);
         };
-        let (ran, _) = self.run_on_copy(file, &alone, timeout, None)?;
+        let (ran, _) =
+            crate::trace::command_rerun(|| self.run_on_copy(file, &alone, timeout, None))?;
         Ok(matches!(ran.exit, Exit::Code(code) if code != 0)
             && ran
                 .tail

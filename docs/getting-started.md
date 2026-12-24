@@ -258,6 +258,9 @@ your shell: zsh, bash or fish. Then it checks your machine.
 
 - Run doctor a second time. A healthy install ends with `OK`.
 - Read every line. A missing prerequisite or pack tool prints `missing` and a fix, but doctor still exits with zero.
+  A `covers: warning:` line names a pack check and a whole-project repository check that compile the same code; add
+  `"covers": ["<pack check key>"]` to the repository check. `kept-builds:` lines list the build folders that the core
+  keeps in the system temporary folder.
 - Restart OpenCode once when doctor prints `plugin: installed` or `plugin: updated, restart OpenCode once`. After
   `plugin: updated`, running sessions switch on their next `adlc_next` call, without a restart.
 - In Claude Code, ask the agent to run `adlc-next doctor`. Check three lines: `harness: claude-code`,
@@ -291,8 +294,10 @@ Open `.adlc/config.json` and check it:
   ```json
   { "repositoryChecks": [
       { "name": "format", "kind": "format", "command": "rustfmt --check --edition 2024 {files}", "paths": ["**/*.rs"] },
-      { "name": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings", "paths": ["**/*.rs", "**/Cargo.toml", "Cargo.lock"] } ] }
+      { "name": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings", "covers": ["rust/check"], "paths": ["**/*.rs", "**/Cargo.toml", "Cargo.lock"] } ] }
   ```
+
+  `covers` marks a check that replaces a pack check, such as `rust/check`, so the core does not run both.
 
   [Configuration](configuration.md#repository-checks) shows examples for Ruby and Python.
 - If init skipped signing, add `"signing": {"mode": "git", "emailDomain": "example.com"}` with the domain of your

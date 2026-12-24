@@ -136,7 +136,7 @@ pub(super) fn begin(command: &str, limits: &Limits, waited: Duration) -> Entry {
 
 impl Entry {
     /// Records the result of the command and removes its running entry.
-    pub(super) fn end(self, exit: Exit, took: Option<Duration>) {
+    pub(super) fn end(self, exit: Exit, took: Option<Duration>, build: Option<Duration>) {
         let Some(dir) = &self.dir else { return };
         let ms = u64::try_from(took.unwrap_or_else(|| self.started.elapsed()).as_millis())
             .unwrap_or(u64::MAX);
@@ -160,6 +160,19 @@ impl Entry {
             if !self.waited.is_zero() {
                 entry["waitedMs"] =
                     json!(u64::try_from(self.waited.as_millis()).unwrap_or(u64::MAX));
+            }
+            if matches!(self.kind, "test" | "baseline")
+                && let Some(build) = build
+            {
+                let build_ms = u64::try_from(build.as_millis()).unwrap_or(u64::MAX);
+                entry["buildMs"] = json!(build_ms);
+                entry["testMs"] = json!(ms.saturating_sub(build_ms));
+            }
+            if let Some(tree) = crate::trace::current_tree() {
+                entry["tree"] = json!(tree);
+            }
+            if crate::trace::is_rerun() {
+                entry["rerun"] = json!(true);
             }
             finished.push(entry);
         });

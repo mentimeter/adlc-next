@@ -207,8 +207,10 @@ pub(crate) fn prepare(
                 continue;
             }
             let started = Instant::now();
-            let ran = crate::trace::without_causes(|| {
-                run_tests(top, &command, left, Kind::Baseline, None)
+            let ran = crate::trace::command_rerun(|| {
+                crate::trace::without_causes(|| {
+                    run_tests(top, &command, left, Kind::Baseline, None)
+                })
             })
             .ok();
             let passed = ran.as_ref().is_some_and(|ran| {
@@ -318,8 +320,10 @@ pub(crate) fn prepare_tests(
                 continue;
             }
             let started = Instant::now();
-            let ran = crate::trace::without_causes(|| {
-                run_tests(top, &command, left, Kind::Baseline, None)
+            let ran = crate::trace::command_rerun(|| {
+                crate::trace::without_causes(|| {
+                    run_tests(top, &command, left, Kind::Baseline, None)
+                })
             })
             .ok();
             let passed = ran.as_ref().is_some_and(|ran| {

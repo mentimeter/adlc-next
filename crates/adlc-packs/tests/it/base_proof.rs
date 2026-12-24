@@ -1008,7 +1008,7 @@ fn late_test_first_checks_inline_tests_after_the_build_boundary() {
 
 #[cfg(unix)]
 #[test]
-fn temporary_tree_is_removed_after_success_refusal_timeout_and_signal() {
+fn base_tree_stays_in_the_kept_folder_after_success_refusal_timeout_and_signal() {
     for (body, budget) in [
         (
             "if test -f tests/new.rs; then exit 1; fi",
@@ -1019,7 +1019,7 @@ fn temporary_tree_is_removed_after_success_refusal_timeout_and_signal() {
         ("kill -TERM $$", steps::STEP_BUDGET),
     ] {
         let s = scripted(&format!(
-            "printf 'tree=%s\\n' \"$PWD\"\ntest -d .git || exit 9\ntest \"$CARGO_TARGET_DIR\" = \"$PWD/target\" || exit 9\n{body}"
+            "printf 'tree=%s\\n' \"$PWD\"\ntest -d .git || exit 9\ncase \"$CARGO_TARGET_DIR\" in */base/build/rust) ;; *) exit 9;; esac\n{body}"
         ));
         s.change();
         let mut ctx = s.ctx();
@@ -1030,8 +1030,11 @@ fn temporary_tree_is_removed_after_success_refusal_timeout_and_signal() {
             .lines()
             .find_map(|line| line.strip_prefix("tree="))
             .unwrap();
-        assert!(!Path::new(path).exists(), "{path}");
-        assert!(!Path::new(path).parent().unwrap().exists());
+        let tree = Path::new(path);
+        assert!(tree.ends_with("base/tree"), "{path}");
+        assert!(tree.exists(), "{path}");
+        let kept = tree.parent().unwrap().parent().unwrap();
+        let _ = std::fs::remove_dir_all(kept);
         assert_eq!(result.is_ok(), body.starts_with("if test"), "{result:?}");
     }
 }
@@ -1449,7 +1452,7 @@ fn typescript_change(top: &Path) {
 #[test]
 fn typescript_base_proof_uses_a_copy_of_installed_dependencies() {
     let s = typescript(
-        "set -e\ntest ! -e node_modules/.vite\ntest ! -e node_modules/dep/.cache\ntest -f node_modules/dep/index.js\ntest \"$(readlink node_modules/.bin/dep)\" = ../dep/index.js\ntest -f node_modules/.bin/dep\ntest -f node_modules/@synthetic/lib/index.ts\ntest -f packages/lib/node_modules/inner/index.js\ntest \"$(readlink node_modules/example/bin/tool)\" = ../lib/tool\ntest \"$(readlink node_modules/example/bin/alias)\" = ../lib/tool\ntest \"$(readlink node_modules/inner)\" = ../packages/lib/node_modules/inner/index.js\ntest \"$(readlink packages/lib/node_modules/dep)\" = ../../../node_modules/dep\ntest -f node_modules/inner\ntest -f packages/lib/node_modules/dep/index.js\nif test -f src/answer.test.ts; then\n  test \"$(cat node_modules/example/bin/tool)\" = tool || exit 0\n  test ! -e node_modules/.cache || exit 0\n  exit 1\nfi\ntest \"$(cat node_modules/example/bin/alias)\" = tool\nmkdir node_modules/.cache\necho run-a > node_modules/.cache/results\necho changed > node_modules/dep/index.js\necho changed > node_modules/example/bin/tool",
+        "set -e\ntest ! -e node_modules/.vite\ntest ! -e node_modules/dep/.cache\ntest -f node_modules/dep/index.js\ntest \"$(readlink node_modules/.bin/dep)\" = ../dep/index.js\ntest -f node_modules/.bin/dep\ntest -f node_modules/@synthetic/lib/index.ts\ntest -f packages/lib/node_modules/inner/index.js\ntest \"$(readlink node_modules/example/bin/tool)\" = ../lib/tool\ntest \"$(readlink node_modules/example/bin/alias)\" = ../lib/tool\ntest \"$(readlink node_modules/inner)\" = ../packages/lib/node_modules/inner/index.js\ntest \"$(readlink packages/lib/node_modules/dep)\" = ../../../node_modules/dep\ntest -f node_modules/inner\ntest -f packages/lib/node_modules/dep/index.js\nif test -f src/answer.test.ts; then\n  test \"$(cat node_modules/example/bin/tool)\" = tool || exit 0\n  test \"$(cat node_modules/.cache/results)\" = run-a || exit 0\n  exit 1\nfi\ntest \"$(cat node_modules/example/bin/alias)\" = tool\nmkdir node_modules/.cache\necho run-a > node_modules/.cache/results\necho changed > node_modules/dep/index.js\necho changed > node_modules/example/bin/tool",
     );
     install(&s.top);
     // Absolute links into the checkout, also through another name for it and

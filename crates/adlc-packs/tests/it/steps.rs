@@ -3099,6 +3099,58 @@ fn static_checks_retest_code_changed_by_a_static_command() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn static_checks_refusal_keeps_tests_changed_first_when_a_check_also_fails() {
+    let s = Scenario::new("static-edit-and-fail", false, "./run-test");
+    script_at(&s, "run-test", "exit 0");
+    script_at(
+        &s,
+        "edit-test",
+        "if [ -f tests/new.rs ]; then\n  printf '%s' edited > tests/new.rs\n  echo 'synthetic static failure'\n  exit 1\nfi\nexit 0",
+    );
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command": "./run-test"},
+            "staticChecks": {"rust/check": "./edit-test"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    support::commit_config(&s.top);
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn synthetic() {}\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(s.top.join("src/note.rs"), "pub fn note() {}\n").unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let (verdict, trace) = adlc_packs::trace::recording(|| steps::static_checks(&s.ctx()));
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected a refusal, got {verdict:?}");
+    };
+    assert!(
+        message.contains("Test files changed while the static checks ran")
+            && message.contains("tests/new.rs"),
+        "{message}"
+    );
+    assert!(
+        message.contains("repository/") || message.contains("rust/check"),
+        "{message}"
+    );
+    assert!(message.contains("synthetic static failure"), "{message}");
+    assert_eq!(
+        trace.causes.last().copied(),
+        Some("tests-changed"),
+        "{:?}",
+        trace.causes
+    );
+    assert!(
+        next.contains(
+            "Fix every failure listed in this refusal, tests and static checks, before the next done."
+        ),
+        "{next}"
+    );
+}
+
 #[test]
 fn built_snapshot_includes_deleted_paths() {
     if !support::isolate_cargo("steps::built_snapshot_includes_deleted_paths") {
@@ -3471,6 +3523,180 @@ fn build_keeps_no_static_pass_when_the_tree_changed_while_it_ran() {
     assert!(!s.state.join("static-overlap.json").exists());
 }
 
+/// Writes an executable shell script in the scenario repository.
+#[cfg(unix)]
+fn script_at(s: &Scenario, name: &str, body: &str) {
+    evidence_repo::write_executable(&s.top.join(name), &format!("#!/bin/sh\n{body}\n"), 0o755);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_build_refusal_lists_each_static_check_result_and_failure() {
+    let s = Scenario::new("build-failure-static-checks", true, "./run-test");
+    script_at(&s, "run-test", "echo 'synthetic test failure'; exit 1");
+    script_at(&s, "pass-one", "echo 'synthetic pass'; exit 0");
+    script_at(&s, "fail-one", "echo 'synthetic failure one'; exit 1");
+    script_at(&s, "fail-two", "echo 'synthetic failure two'; exit 1");
+    script_at(&s, "slow-one", "sleep 60");
+    script_at(&s, "after-slow", "echo 'synthetic after slow'; exit 0");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command": "./run-test"},
+            "staticChecks": {"rust/check": "true"},
+            "repositoryChecks": [
+                {"name": "pass", "command": "./pass-one"},
+                {"name": "fail-one", "command": "./fail-one"},
+                {"name": "fail-two", "command": "./fail-two"},
+                {"name": "slow", "command": "./slow-one"},
+                {"name": "after", "command": "./after-slow"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    support::commit_config(&s.top);
+    s.red();
+    let message = refusal(
+        steps::build(&s.budget(Duration::from_secs(4))),
+        "Static checks on the same tree:",
+    );
+    assert!(
+        message.contains("Test command (`./run-test`) failed"),
+        "{message}"
+    );
+    for expected in [
+        "repository/pass: passed",
+        "repository/fail-one: failed",
+        "repository/fail-two: failed",
+        "synthetic failure one",
+        "synthetic failure two",
+        "repository/slow: not run (no time left)",
+        "repository/after: not run (no time left)",
+    ] {
+        assert!(message.contains(expected), "missing {expected}: {message}");
+    }
+    let seen_pass = message.find("repository/pass: passed").unwrap();
+    let seen_fail = message.find("repository/fail-one: failed").unwrap();
+    assert!(message.find("Static checks on the same tree:").unwrap() < seen_pass);
+    assert!(seen_pass < seen_fail);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_moved_tree_build_failure_and_static_checks_refusal_are_combined() {
+    let s = Scenario::new("moved-build-static", false, "./run-test");
+    script_at(
+        &s,
+        "run-test",
+        "if test -f .git/red; then echo 'synthetic build test failure'; exit 1; fi",
+    );
+    script_at(
+        &s,
+        "static-check",
+        "if test -f .git/static-fail; then echo 'synthetic static failure'; exit 1; fi",
+    );
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command": "./run-test"},
+            "staticChecks": {"rust/check": "true"},
+            "repositoryChecks": [{"name": "static", "command": "./static-check"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join("src/note.rs"), "pub fn note() {}\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(s.state.join("built.json").is_file());
+    std::fs::write(s.top.join(".git/red"), "").unwrap();
+    std::fs::write(s.top.join(".git/static-fail"), "").unwrap();
+    let (verdict, _) = adlc_packs::trace::recording(|| steps::static_checks(&s.ctx()));
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected a refusal, got {verdict:?}");
+    };
+    assert!(
+        message.contains("Test command (`./run-test`) failed"),
+        "{message}"
+    );
+    assert!(
+        message.contains("repository/static") && message.contains("synthetic static failure"),
+        "{message}"
+    );
+    let build_at = message.find("Test command (`./run-test`) failed").unwrap();
+    let static_at = message.find("repository/static").unwrap();
+    assert!(build_at < static_at, "{message}");
+    assert!(
+        next.contains(
+            "Fix every failure listed in this refusal, tests and static checks, before the next done."
+        ),
+        "{next}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn static_checks_refusal_lists_every_failing_static_check() {
+    let s = Scenario::new("multiple-static-failures", false, "./run-test");
+    script_at(&s, "run-test", "exit 0");
+    script_at(
+        &s,
+        "fail-one",
+        "if test -f src/note.rs; then echo 'synthetic first failure'; exit 1; fi",
+    );
+    script_at(
+        &s,
+        "fail-two",
+        "if test -f src/note.rs; then echo 'synthetic second failure'; exit 1; fi",
+    );
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command": "./run-test"},
+            "staticChecks": {"rust/check": "true"},
+            "repositoryChecks": [
+                {"name": "first", "command": "./fail-one"},
+                {"name": "second", "command": "./fail-two"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join("src/note.rs"), "pub fn note() {}\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let Verdict::NotReady { message, next } = steps::static_checks(&s.ctx()) else {
+        panic!("expected a refusal");
+    };
+    assert!(message.contains("repository/first"), "{message}");
+    assert!(message.contains("repository/second"), "{message}");
+    assert!(message.contains("synthetic first failure"), "{message}");
+    assert!(message.contains("synthetic second failure"), "{message}");
+    assert!(
+        s.state
+            .join("output/static-checks/repository-first.log")
+            .is_file(),
+        "the first static check ran"
+    );
+    assert!(
+        s.state
+            .join("output/static-checks/repository-second.log")
+            .is_file(),
+        "the second static check ran"
+    );
+    assert!(
+        next.contains(
+            "Fix every failure listed in this refusal, tests and static checks, before the next done."
+        ),
+        "{next}"
+    );
+}
+
 /// A format check at test-first that runs `body`, after the base drops `Cargo.lock`.
 #[cfg(unix)]
 fn output_scenario(label: &str, body: &str) -> Scenario {
@@ -3672,8 +3898,24 @@ fn build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files() {
     let (name, build) = flaky_base("flaky-pass", "./cargo test --no-fail-fast");
     let template = Scenario::template(&name, build).path;
     let before = crate::template::digest(&template);
-    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+    assert_eq!(verdict, Verdict::Pass);
     assert_eq!(crate::template::digest(&template), before);
+    let rerun = trace
+        .commands
+        .iter()
+        .find(|command| command["id"] == "test-rerun")
+        .expect("the flaky rerun is recorded");
+    assert_eq!(rerun["rerun"], true, "{rerun}");
+    assert!(
+        trace
+            .commands
+            .iter()
+            .filter(|command| command["id"] == "test")
+            .all(|command| command.get("rerun").is_none()),
+        "{:?}",
+        trace.commands
+    );
     let output = s.state.join("output/build");
     assert!(output.join("test.log").exists());
     assert!(output.join("test-rerun.log").exists());
@@ -4268,6 +4510,30 @@ fn a_build_retry_runs_only_the_named_failed_tests_first() {
         };
         evidence_repo::write_executable(&s.top.join("cargo"), &second, 0o755);
         let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+        let named = trace
+            .commands
+            .iter()
+            .filter(|command| {
+                command["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("test-failed-first-"))
+            })
+            .collect::<Vec<_>>();
+        assert!(!named.is_empty(), "{name}: {:?}", trace.commands);
+        assert!(
+            named.iter().all(|command| command["rerun"] == true),
+            "{name}: {:?}",
+            trace.commands
+        );
+        assert!(
+            trace
+                .commands
+                .iter()
+                .filter(|command| command["id"] == "test")
+                .all(|command| command.get("rerun").is_none()),
+            "{name}: {:?}",
+            trace.commands
+        );
         let calls_now: Vec<String> = std::fs::read_to_string(&calls)
             .unwrap_or_default()
             .lines()

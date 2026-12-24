@@ -82,6 +82,49 @@ fn scenario(label: &str, overrides: serde_json::Value) -> Option<(Scenario, Path
 }
 
 #[test]
+fn tree_label_is_stable_and_changes_with_content_base_and_config() {
+    let top = support::scratch("tree-label");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        r#"{"test":{"command":"true"}}"#,
+    )
+    .unwrap();
+    std::fs::write(top.join("a.txt"), "one\n").unwrap();
+    support::commit(&top);
+    let run = adlc_conformance::fixture::Scratch::temp("tree-label-run");
+    let head = support::git(&top, &["rev-parse", "HEAD"]);
+    std::fs::write(run.join("base"), &head).unwrap();
+    let label = || static_overlap::tree_label(&top, &run).unwrap();
+    let first = label();
+    assert!(
+        first.len() == 12 && first.chars().all(|c| c.is_ascii_hexdigit()),
+        "{first}"
+    );
+    assert_eq!(first, label(), "the same inputs give the same label");
+
+    std::fs::write(top.join("a.txt"), "two\n").unwrap();
+    let content = label();
+    assert_ne!(content, first, "changed file content changes the label");
+
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        r#"{"test":{"command":"false"}}"#,
+    )
+    .unwrap();
+    let config = label();
+    assert_ne!(config, content, "changed config changes the label");
+    assert_ne!(config, first);
+
+    support::commit(&top);
+    let next = support::git(&top, &["rev-parse", "HEAD"]);
+    std::fs::write(run.join("base"), &next).unwrap();
+    let base = label();
+    assert_ne!(base, config, "changed base changes the label");
+    assert_ne!(base, first);
+}
+
+#[test]
 fn build_runs_the_shipped_static_check_and_static_checks_reuses_its_pass() {
     let Some((s, runs_file, _)) = scenario("overlap-reuse", json!({})) else {
         return;
@@ -98,6 +141,15 @@ fn build_runs_the_shipped_static_check_and_static_checks_reuses_its_pass() {
         "the build line records the static command: {:?}",
         recorded.commands
     );
+    let tree = static_overlap::tree_label(&s.top, &s.state).unwrap();
+    assert!(
+        recorded
+            .commands
+            .iter()
+            .all(|command| command["tree"] == tree.as_str()),
+        "every build command carries the tree label: {:?}",
+        recorded.commands
+    );
     let log = std::fs::read_to_string(s.state.join(TYPECHECK_LOG)).unwrap();
     assert!(log.contains("synthetic tsc ran"), "{log}");
 
@@ -112,8 +164,10 @@ fn build_runs_the_shipped_static_check_and_static_checks_reuses_its_pass() {
         "{:?}",
         recorded.commands
     );
-    let reused = static_overlap::reused(&s.state).unwrap().unwrap();
-    assert_eq!(reused["schema"], "adlc.static-overlap/1");
+    let reused = static_overlap::reused(&s.state, "static-checks")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reused["schema"], "adlc.static-overlap/2");
     assert_eq!(reused["step"], "build");
     assert_eq!(reused["tree"], head_tree(&s.top));
     assert_eq!(reused["checks"][0]["check"], "typescript/typecheck");
@@ -154,7 +208,11 @@ fn a_static_check_that_failed_beside_build_runs_again_and_refuses() {
         3,
         "the failed check runs once on the base"
     );
-    assert!(static_overlap::reused(&s.state).unwrap().is_none());
+    assert!(
+        static_overlap::reused(&s.state, "static-checks")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -167,7 +225,11 @@ fn changed_files_after_build_run_the_static_check_again() {
     s.change_source("\nexport const count: number = 2;\n");
     assert_eq!(steps::static_checks(&after_build(&s)), Verdict::Pass);
     assert_eq!(runs(&runs_file), 2, "other files reuse nothing");
-    assert!(static_overlap::reused(&s.state).unwrap().is_none());
+    assert!(
+        static_overlap::reused(&s.state, "static-checks")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -225,10 +287,105 @@ fn a_rebuild_inside_static_checks_runs_no_static_check_beside_it() {
     };
     s.built();
     assert_eq!(runs(&runs_file), 1);
-    // No built tree: static-checks runs build's checks first, then its own checks once.
+    // No built tree: static-checks runs build's checks first, then reuses the pass of the
+    // earlier build on the same tree.
     assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
-    assert_eq!(runs(&runs_file), 2);
-    assert!(static_overlap::reused(&s.state).unwrap().is_none());
+    assert_eq!(runs(&runs_file), 1);
+    let reused = static_overlap::reused(&s.state, "static-checks")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reused["step"], "build");
+    assert_eq!(reused["checks"][0]["check"], "typescript/typecheck");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_test_first_pass_carries_to_build_and_static_checks_on_the_same_tree() {
+    if !support::needs_node(
+        "static_overlap::a_test_first_pass_carries_to_build_and_static_checks_on_the_same_tree",
+        false,
+    ) {
+        return;
+    }
+    let s = Scenario::new("overlap-test-first", true, "node check.cjs", json!({}));
+    let (runs_file, _fail) = synthetic_tsc(&s);
+    std::fs::write(
+        s.top.join("check.cjs"),
+        "if (require('fs').existsSync('.git/red')) process.exit(1);\n",
+    )
+    .unwrap();
+    std::fs::write(s.top.join(".git/red"), "").unwrap();
+    let test = s.top.join("test/failing.test.ts");
+    let text = std::fs::read_to_string(&test).unwrap();
+    std::fs::write(&test, format!("{text}\n// Changed test.\n")).unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(runs(&runs_file), 1, "test-first runs typecheck once");
+    std::fs::remove_file(s.top.join(".git/red")).unwrap();
+    // The tree did not change: build reuses the test-first pass.
+    s.spec(
+        "node --test test/passing.test.ts",
+        "node --test test/strong.test.ts",
+    );
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_eq!(runs(&runs_file), 1, "build reuses the test-first pass");
+    let built = static_overlap::reused(&s.state, "build").unwrap().unwrap();
+    assert_eq!(built["step"], "test-first");
+    assert_eq!(built["checks"][0]["check"], "typescript/typecheck");
+    assert_eq!(steps::static_checks(&after_build(&s)), Verdict::Pass);
+    assert_eq!(runs(&runs_file), 1, "static-checks reuses the pass");
+    let reused = static_overlap::reused(&s.state, "static-checks")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reused["schema"], "adlc.static-overlap/2");
+    assert_eq!(reused["step"], "test-first");
+    let pass: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("static-overlap.json")).unwrap())
+            .unwrap();
+    assert_eq!(pass["schema"], "adlc.static-overlap/2");
+    let entry = pass["passes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pass| pass["step"] == "test-first")
+        .unwrap();
+    assert_eq!(entry["files"], json!([]));
+    assert_eq!(entry["cwd"], ".");
+    assert_eq!(entry["check"], "typescript/typecheck");
+    assert_eq!(
+        entry["command"],
+        "node node_modules/typescript/bin/tsc --noEmit"
+    );
+    assert!(
+        entry["key"].is_string() && entry["base"].is_string(),
+        "{pass}"
+    );
+    assert!(
+        entry["snapshot"].is_string() && entry["configDigest"].is_string(),
+        "{pass}"
+    );
+    assert!(
+        entry["binaryVersion"].is_string() && entry["ms"].is_u64(),
+        "{pass}"
+    );
+}
+
+#[test]
+fn a_config_change_runs_the_static_check_again() {
+    let Some((s, runs_file, _)) = scenario("overlap-config", json!({})) else {
+        return;
+    };
+    s.built();
+    assert_eq!(runs(&runs_file), 1);
+    let config = s.top.join(".adlc/config.json");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}\n")).unwrap();
+    assert_eq!(steps::static_checks(&after_build(&s)), Verdict::Pass);
+    assert_eq!(runs(&runs_file), 2, "a changed config reuses nothing");
+    assert!(
+        static_overlap::reused(&s.state, "static-checks")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -247,7 +404,53 @@ fn a_replaced_static_check_waits_for_static_checks() {
     );
     assert_eq!(steps::static_checks(&after_build(&s)), Verdict::Pass);
     assert_eq!(runs(&runs_file), 1);
-    assert!(static_overlap::reused(&s.state).unwrap().is_none());
+    assert!(
+        static_overlap::reused(&s.state, "static-checks")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_beside_tests_check_covered_by_a_repository_check_is_skipped() {
+    if !support::needs_node(
+        "static_overlap::a_beside_tests_check_covered_by_a_repository_check_is_skipped",
+        false,
+    ) {
+        return;
+    }
+    let s = Scenario::new(
+        "overlap-covered-beside",
+        false,
+        "node --test test/passing.test.ts",
+        json!({}),
+    );
+    let (runs_file, _fail) = synthetic_tsc(&s);
+    let config_path = s.top.join(".adlc/config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    config["repositoryChecks"] = json!([{
+        "name": "typecheck",
+        "command": "node node_modules/typescript/bin/tsc --noEmit",
+        "paths": ["**/*.ts"],
+        "covers": ["typescript/typecheck"]
+    }]);
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    support::commit_config(&s.top);
+    s.change_source("\nexport const count: number = 1;\n");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_eq!(
+        runs(&runs_file),
+        0,
+        "the repository check covers the beside-tests check at build"
+    );
+    assert_eq!(steps::static_checks(&after_build(&s)), Verdict::Pass);
+    assert_eq!(
+        runs(&runs_file),
+        1,
+        "the covering repository check runs once at static-checks"
+    );
 }
 
 #[test]
@@ -269,7 +472,11 @@ fn a_static_check_that_timed_out_beside_build_is_not_kept() {
         2,
         "static-checks runs the timed-out check again"
     );
-    assert!(static_overlap::reused(&s.state).unwrap().is_none());
+    assert!(
+        static_overlap::reused(&s.state, "static-checks")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -279,6 +486,10 @@ fn a_damaged_cache_runs_every_check_and_refuses_nothing() {
         (
             "overlap-schema",
             r#"{"schema":"adlc.static-overlap/9","checks":[]}"#,
+        ),
+        (
+            "overlap-v1",
+            r#"{"schema":"adlc.static-overlap/1","snapshot":"x","configDigest":"x","checks":[]}"#,
         ),
     ] {
         let Some((s, runs_file, _)) = scenario(label, json!({})) else {
@@ -293,7 +504,9 @@ fn a_damaged_cache_runs_every_check_and_refuses_nothing() {
         );
         assert_eq!(runs(&runs_file), 2, "{label}");
         assert!(
-            static_overlap::reused(&s.state).unwrap().is_none(),
+            static_overlap::reused(&s.state, "static-checks")
+                .unwrap()
+                .is_none(),
             "{label}"
         );
     }

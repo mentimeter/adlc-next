@@ -287,19 +287,120 @@ pub fn read_spends(common_dir: &Path) -> Result<Vec<RunSpend>, Refusal> {
     Ok(spends)
 }
 
-/// Reads the `log.jsonl` of each run folder, as `status` reads it: a line that is not a JSON
-/// object counts as no line. A missing log adds nothing. A link or a log that cannot be read
-/// refuses `stats-unreadable` and names the path.
-pub fn read_logs(common_dir: &Path) -> Result<Vec<Vec<Value>>, Refusal> {
+/// Reads the `log.jsonl` of each run folder with its run label, as `status` reads it: a
+/// line that is not a JSON object counts as no line. A missing log adds nothing. A link or a
+/// log that cannot be read refuses `stats-unreadable` and names the path.
+pub fn read_run_logs(common_dir: &Path) -> Result<Vec<(String, Vec<Value>)>, Refusal> {
     let mut logs = Vec::new();
-    for (_, dir) in run_folders(common_dir)? {
+    for (run, dir) in run_folders(common_dir)? {
         let file = dir.join("log.jsonl");
         let Some(bytes) = read_run_file(&file)? else {
             continue;
         };
-        logs.push(log_entries(&String::from_utf8_lossy(&bytes)));
+        logs.push((run, log_entries(&String::from_utf8_lossy(&bytes))));
     }
     Ok(logs)
+}
+
+/// Reads the `log.jsonl` of each run folder, as `status` reads it: a line that is not a JSON
+/// object counts as no line. A missing log adds nothing. A link or a log that cannot be read
+/// refuses `stats-unreadable` and names the path.
+pub fn read_logs(common_dir: &Path) -> Result<Vec<Vec<Value>>, Refusal> {
+    Ok(read_run_logs(common_dir)?
+        .into_iter()
+        .map(|(_, entries)| entries)
+        .collect())
+}
+
+/// Reads the `mutation/telemetry.jsonl` of each run folder that has one, as `stats` reads a
+/// log: a line that is not a JSON object counts as no line, and a missing file adds nothing.
+pub fn read_telemetry(common_dir: &Path) -> Result<Vec<Vec<Value>>, Refusal> {
+    let mut telemetry = Vec::new();
+    for (_, dir) in run_folders(common_dir)? {
+        let file = dir.join("mutation").join("telemetry.jsonl");
+        let Some(bytes) = read_run_file(&file)? else {
+            continue;
+        };
+        telemetry.push(log_entries(&String::from_utf8_lossy(&bytes)));
+    }
+    Ok(telemetry)
+}
+
+/// The classic-path counts of one run's telemetry file. A missing or unreadable file counts as
+/// no telemetry.
+pub(crate) fn classic_path_in(dir: &Path) -> Value {
+    match std::fs::read_to_string(dir.join("mutation").join("telemetry.jsonl")) {
+        Ok(text) => classic_path(&[log_entries(&text)]),
+        Err(_) => classic_path(&[]),
+    }
+}
+
+/// Sums the classic-path counts over all runs, using only the last valid telemetry line of
+/// each run because each line holds the cumulative outcomes of its call. Each line's decided
+/// outcomes (all outcomes except `pending`) count as mutants; each `classicReasons` count sums
+/// the mutants that used the classic path and its reason. A missing field adds nothing.
+pub fn classic_path(telemetry: &[Vec<Value>]) -> Value {
+    let mut mutants = 0u64;
+    let mut classic = 0u64;
+    let mut reasons = BTreeMap::<String, u64>::new();
+    for entries in telemetry {
+        let Some(line) = entries.last() else {
+            continue;
+        };
+        if let Some(outcomes) = line["outcomes"].as_object() {
+            for (outcome, count) in outcomes {
+                if outcome != "pending" {
+                    mutants = mutants.saturating_add(count.as_u64().unwrap_or(0));
+                }
+            }
+        }
+        if let Some(counts) = line["classicReasons"].as_object() {
+            for (reason, count) in counts {
+                let count = count.as_u64().unwrap_or(0);
+                if count > 0 {
+                    classic = classic.saturating_add(count);
+                    let sum = reasons.entry(reason.clone()).or_default();
+                    *sum = sum.saturating_add(count);
+                }
+            }
+        }
+    }
+    json!({"mutants": mutants, "classic": classic, "reasons": reasons})
+}
+
+/// The text line of a classic-path count. It says that there is no telemetry when the count
+/// is empty.
+pub(crate) fn classic_path_text(path: &Value) -> String {
+    let mutants = path["mutants"].as_u64().unwrap_or(0);
+    let classic = path["classic"].as_u64().unwrap_or(0);
+    let reasons: Vec<(String, u64)> = path["reasons"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(reason, count)| {
+            let count = count.as_u64().unwrap_or(0);
+            (count > 0).then_some((reason.clone(), count))
+        })
+        .collect();
+    if mutants == 0 && classic == 0 && reasons.is_empty() {
+        return "classic path: no mutation telemetry".to_owned();
+    }
+    let mut line = format!("classic path: {classic} of {mutants} mutants used the classic path");
+    if !reasons.is_empty() {
+        let list = reasons
+            .iter()
+            .map(|(reason, count)| format!("{reason}: {count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        line.push_str(&format!(" ({list})"));
+    }
+    line
+}
+
+/// Appends the classic-path line.
+fn render_classic_path(path: &Value, out: &mut String) {
+    out.push_str(&classic_path_text(path));
+    out.push('\n');
 }
 
 /// The `log.jsonl` of each run folder, newest change first, read one at a time as the caller
@@ -348,6 +449,9 @@ pub struct StepRow {
     pub core_ms: u64,
     /// False when a line of the step has no `ms`.
     pub core_complete: bool,
+    /// The build and test time of the step's test and baseline commands.
+    pub build_ms: u64,
+    pub test_ms: u64,
     /// Refused calls while the step was open.
     pub refused: u64,
     /// The refusal causes, with their counts.
@@ -367,6 +471,8 @@ impl StepRow {
             "wallUnknown": self.wall_unknown,
             "coreMs": self.core_ms,
             "coreComplete": self.core_complete,
+            "buildMs": self.build_ms,
+            "testMs": self.test_ms,
             "refused": self.refused,
             "causes": self.causes,
             "causesUnknown": self.causes_unknown,
@@ -462,6 +568,8 @@ pub fn step_times(logs: &[Vec<Value>]) -> (Vec<StepRow>, RunTime) {
                 wall_unknown: 0,
                 core_ms: 0,
                 core_complete: true,
+                build_ms: 0,
+                test_ms: 0,
                 refused: 0,
                 causes: BTreeMap::new(),
                 causes_unknown: 0,
@@ -474,6 +582,8 @@ pub fn step_times(logs: &[Vec<Value>]) -> (Vec<StepRow>, RunTime) {
             }
             row.core_ms = row.core_ms.saturating_add(visits.core_ms);
             row.core_complete &= visits.core_complete;
+            row.build_ms = row.build_ms.saturating_add(visits.build_ms);
+            row.test_ms = row.test_ms.saturating_add(visits.test_ms);
             row.refused = row.refused.saturating_add(visits.refused);
             for (cause, count) in visits.causes {
                 let sum = row.causes.entry(cause).or_default();
@@ -588,23 +698,124 @@ pub fn owner_messages(logs: &[Vec<Value>]) -> OwnerMessages {
     out
 }
 
+/// A command that ran more than once on the same tree in one run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repeat {
+    pub run: String,
+    pub kind: String,
+    pub key: String,
+    pub tree: String,
+    pub count: u64,
+    /// The step ids where the command ran, in order of first appearance.
+    pub steps: Vec<String>,
+}
+
+impl Repeat {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "run": self.run,
+            "kind": self.kind,
+            "key": self.key,
+            "tree": self.tree,
+            "count": self.count,
+            "steps": self.steps,
+        })
+    }
+}
+
+/// The command kinds that `stats` checks for repeats on one tree.
+const REPEAT_KINDS: [&str; 4] = ["static", "check", "syntax", "test"];
+
+/// The repeated commands of each run: commands of one of [`REPEAT_KINDS`] with the same key
+/// that ran more than once on the same tree, with contract-required reruns left out.
+pub fn repeats(logs: &[(String, Vec<Value>)]) -> Vec<Repeat> {
+    logs.iter()
+        .flat_map(|(run, entries)| repeats_in(run, entries))
+        .collect()
+}
+
+/// The repeated commands in one run's log entries.
+pub fn repeats_in(run: &str, entries: &[Value]) -> Vec<Repeat> {
+    let mut groups: Vec<Repeat> = Vec::new();
+    for entry in entries {
+        let Some(commands) = entry["commands"].as_array() else {
+            continue;
+        };
+        for command in commands {
+            if command["rerun"] == true {
+                continue;
+            }
+            let Some(kind) = command["kind"]
+                .as_str()
+                .filter(|kind| REPEAT_KINDS.contains(kind))
+            else {
+                continue;
+            };
+            let Some(tree) = command["tree"].as_str().filter(|tree| !tree.is_empty()) else {
+                continue;
+            };
+            let Some(key) = command["key"].as_str().filter(|key| !key.is_empty()) else {
+                continue;
+            };
+            if command.get("exit").is_none_or(Value::is_null) {
+                continue;
+            }
+            let step = command["step"]
+                .as_str()
+                .or_else(|| entry["reply"]["step"].as_str())
+                .unwrap_or_default();
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|group| group.kind == kind && group.key == key && group.tree == tree)
+            {
+                group.count = group.count.saturating_add(1);
+                if !step.is_empty() && !group.steps.iter().any(|known| known == step) {
+                    group.steps.push(step.to_owned());
+                }
+            } else {
+                groups.push(Repeat {
+                    run: run.to_owned(),
+                    kind: kind.to_owned(),
+                    key: key.to_owned(),
+                    tree: tree.to_owned(),
+                    count: 1,
+                    steps: if step.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![step.to_owned()]
+                    },
+                });
+            }
+        }
+    }
+    groups.into_iter().filter(|group| group.count > 1).collect()
+}
+
 /// The `stats` reply: one row per check, one row per step, the run line, the number of run
 /// folders read, and the counts of `learn report`.
 pub fn stats(cwd: &Path) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let spends = read_spends(&repo.common_dir)?;
     let rows = tally(&spends)?;
-    let logs = read_logs(&repo.common_dir)?;
+    let named_logs = read_run_logs(&repo.common_dir)?;
+    let logs: Vec<Vec<Value>> = named_logs
+        .iter()
+        .map(|(_, entries)| entries.clone())
+        .collect();
     let (steps, run_time) = step_times(&logs);
     let owner = owner_messages(&logs);
+    let repeats = repeats(&named_logs);
+    let telemetry = read_telemetry(&repo.common_dir)?;
     Ok(json!({
         "ok": true,
         "runsRead": spends.len(),
         "checks": rows.iter().map(Row::to_json).collect::<Vec<_>>(),
         "steps": steps.iter().map(StepRow::to_json).collect::<Vec<_>>(),
         "runTime": run_time.to_json(),
+        "repeats": repeats.iter().map(Repeat::to_json).collect::<Vec<_>>(),
         "reviewRaises": review_raises(&logs).to_json(),
         "ownerMessages": {"total": owner.total, "partial": owner.partial},
+        "classicPath": classic_path(&telemetry),
         "findings": crate::learn::learned::stats_findings(&repo.top),
     }))
 }
@@ -672,6 +883,7 @@ pub fn render(reply: &Value) -> String {
         }
     }
     render_steps(reply, &mut out);
+    render_repeats(&reply["repeats"], &mut out);
     render_review_raises(&reply["reviewRaises"], &mut out);
     if let Some(owner) = reply.get("ownerMessages") {
         out.push_str(&format!(
@@ -680,6 +892,7 @@ pub fn render(reply: &Value) -> String {
             owner["partial"].as_u64().unwrap_or(0)
         ));
     }
+    render_classic_path(&reply["classicPath"], &mut out);
     let findings = &reply["findings"];
     if let Some(code) = findings["unavailable"].as_str() {
         out.push_str(&format!(
@@ -738,6 +951,8 @@ fn render_steps(reply: &Value, out: &mut String) {
             "wall_p50".into(),
             "wall_p90".into(),
             "core".into(),
+            "build".into(),
+            "test".into(),
             "refused".into(),
             "top causes".into(),
         ]];
@@ -773,19 +988,21 @@ fn render_steps(reply: &Value, out: &mut String) {
                     duration(&row["coreMs"]),
                     if complete { "" } else { "+" }
                 ),
+                duration(&row["buildMs"]),
+                duration(&row["testMs"]),
                 row["refused"].to_string(),
                 top.join(", "),
             ]);
         }
-        let widths: Vec<usize> = (0..8)
+        let widths: Vec<usize> = (0..10)
             .map(|col| table.iter().map(|row| row[col].len()).max().unwrap_or(0))
             .collect();
         for row in &table {
             let mut line = format!("{:<w$}", row[0], w = widths[0]);
-            for col in 1..7 {
+            for col in 1..9 {
                 line.push_str(&format!("  {:>w$}", row[col], w = widths[col]));
             }
-            line.push_str(&format!("  {}", row[7]));
+            line.push_str(&format!("  {}", row[9]));
             out.push_str(line.trim_end());
             out.push('\n');
         }
@@ -826,6 +1043,32 @@ fn render_steps(reply: &Value, out: &mut String) {
     }
     out.push_str(&line);
     out.push('\n');
+}
+
+/// Appends the repeated commands on one tree, or `none`.
+fn render_repeats(repeats: &Value, out: &mut String) {
+    let rows = repeats.as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        out.push_str("repeats: none\n");
+        return;
+    }
+    for row in rows {
+        let steps: Vec<&str> = row["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        out.push_str(&format!(
+            "repeats: {} {} on tree {} ran {} times in run {} (steps: {})\n",
+            row["kind"].as_str().unwrap_or_default(),
+            row["key"].as_str().unwrap_or_default(),
+            row["tree"].as_str().unwrap_or_default(),
+            row["count"].as_u64().unwrap_or(0),
+            row["run"].as_str().unwrap_or_default(),
+            steps.join(", "),
+        ));
+    }
 }
 
 /// Appends the review raise line, and the proposal when there is one.
@@ -914,6 +1157,35 @@ mod tests {
         );
         assert!(text.contains("lower bound"), "{text}");
         assert!(text.contains("learn-no-base"), "{text}");
+        assert!(text.contains("repeats: none\n"), "{text}");
+        assert!(
+            text.contains("classic path: no mutation telemetry\n"),
+            "{text}"
+        );
+        let reply = json!({
+            "checks": [],
+            "steps": [],
+            "repeats": [{"run":"runs/T-1","kind":"test","key":"abc","tree":"tree-a",
+                "count":2,"steps":["build","static-checks"]}],
+            "runTime": {"runs":0,"finished":0,"stopped":0,"open":0},
+            "reviewRaises": {"lightRuns": 0, "raised": 0, "proposal": null},
+            "classicPath": {"mutants": 10, "classic": 3,
+                "reasons": {"no-switch-form": 2, "verdict-undecided": 1}},
+            "findings": {"unavailable":"learn-no-base"},
+        });
+        let text = render(&reply);
+        assert!(
+            text.contains(
+                "repeats: test abc on tree tree-a ran 2 times in run runs/T-1 (steps: build, static-checks)\n"
+            ),
+            "{text}"
+        );
+        let classic = text.find("classic path: 3 of 10 mutants used the classic path (no-switch-form: 2, verdict-undecided: 1)\n").unwrap_or_else(|| panic!("{text}"));
+        assert!(text.find("review raises:").unwrap() < classic, "{text}");
+        assert!(
+            classic < text.find("recurring findings:").unwrap(),
+            "{text}"
+        );
     }
 
     #[test]

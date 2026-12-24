@@ -112,6 +112,14 @@ fn a_switch_that_does_not_parse_is_left_out() {
             "src/lib.rs:4:9:number-to-zero",
         ]
     );
+    let reasons: Vec<&str> = [
+        "src/lib.rs:1:20:number-to-zero",
+        "src/lib.rs:4:16:no-template",
+        "src/lib.rs:4:9:number-to-zero",
+    ]
+    .map(|id| out.left_out_reasons[id].code())
+    .to_vec();
+    assert_eq!(reasons, ["outside-code", "no-template", "does-not-parse"]);
     assert_eq!(mutants.len(), 5);
     // A switch spans every line of its text in the switched file. The outer switch of a
     // two-line node holds the node twice, and the inner switch once more.
@@ -130,6 +138,13 @@ fn a_switch_that_does_not_parse_is_left_out() {
             "src/lib.rs:3:9:remove-statement",
             "src/lib.rs:4:16:number-to-zero",
         ]
+    );
+    assert!(
+        out.left_out
+            .iter()
+            .all(|id| out.left_out_reasons[id].code() == "noswitch"),
+        "{:?}",
+        out.left_out_reasons
     );
     let sites = out
         .sites

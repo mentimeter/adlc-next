@@ -109,6 +109,23 @@ fn rust_pack_globs_grammar_and_rules() {
     assert_eq!(rust.grammars[0].wasm, "rust.wasm");
     assert_eq!(rust.rules.as_deref(), Some("rules.json"));
     assert!(rust.syntax_check.as_ref().unwrap().contains("cargo check"));
+    let check = rust
+        .static_checks
+        .iter()
+        .find(|check| check.id == "check")
+        .unwrap();
+    assert_eq!(
+        check.compiles_like,
+        [
+            vec!["cargo", "check"],
+            vec!["cargo", "clippy"],
+            vec!["cargo", "build"]
+        ]
+    );
+    assert_eq!(rust.copies.env.len(), 1);
+    assert_eq!(rust.copies.env[0].name, "CARGO_TARGET_DIR");
+    assert_eq!(rust.copies.env[0].value, "{build}");
+    assert!(rust.copies.keep.is_empty());
     let expected: std::collections::BTreeSet<_> = packs
         .iter()
         .flat_map(|pack| pack.test_files.iter().map(String::as_str))
@@ -656,7 +673,31 @@ fn typescript_vitest_forms_isolate_files_and_jest_has_no_recheck() {
         .find(|form| form["endsWith"] == json!(["jest"]))
         .unwrap();
     assert!(jest.get("recheck").is_none());
-    assert!(builtin().unwrap().iter().any(|p| p.id == "typescript"));
+    let packs = builtin().unwrap();
+    let typescript = packs.iter().find(|p| p.id == "typescript").unwrap();
+    let dirs: Vec<&str> = typescript
+        .copies
+        .keep
+        .iter()
+        .map(|keep| keep.dir.as_str())
+        .collect();
+    assert_eq!(
+        dirs,
+        [
+            "node_modules/.cache",
+            "node_modules/.vite",
+            "node_modules/.vitest"
+        ]
+    );
+    for keep in &typescript.copies.keep {
+        assert_eq!(keep.next_to, ["package.json"]);
+    }
+    let typecheck = typescript
+        .static_checks
+        .iter()
+        .find(|check| check.id == "typecheck")
+        .unwrap();
+    assert_eq!(typecheck.compiles_like, [vec!["tsc"], vec!["vue-tsc"]]);
 }
 
 #[test]
@@ -1076,5 +1117,270 @@ fn setup_bins_name_a_listed_tool_a_relative_package_file_and_a_plain_name() {
         let error = parse("rust", &changed.to_string()).unwrap_err();
         assert!(error.message.contains("/setup/bins"), "{field}: {error}");
         assert!(!error.next.trim().is_empty(), "{error}");
+    }
+}
+
+#[test]
+fn static_check_covers_names_another_non_lint_check_of_the_pack() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["staticChecks"] = json!([
+        {"id":"check","command":"cargo check --offline --all-targets"},
+        {"id":"clippy","command":"cargo clippy --offline --all-targets","covers":["rust/check"]},
+        {"id":"format","command":"fmt --check","kind":"format"},
+        {"id":"format-fix","command":"fmt --fix","kind":"format","covers":["rust/format"]}
+    ]);
+    let pack = parse("rust", &value.to_string()).unwrap();
+    assert_eq!(pack.static_checks[1].covers, ["rust/check"]);
+    assert_eq!(pack.static_checks[3].covers, ["rust/format"]);
+
+    let invalid = [
+        (
+            "empty covers",
+            json!([{"id":"check","command":"cargo check","covers":[]}]),
+            "/staticChecks/check/covers",
+            "",
+        ),
+        (
+            "duplicate covers",
+            json!([
+                {"id":"check","command":"cargo check"},
+                {"id":"clippy","command":"cargo clippy","covers":["rust/check","rust/check"]}
+            ]),
+            "/staticChecks/clippy/covers",
+            "rust/check",
+        ),
+        (
+            "unknown check id",
+            json!([
+                {"id":"check","command":"cargo check"},
+                {"id":"clippy","command":"cargo clippy","covers":["rust/missing"]}
+            ]),
+            "/staticChecks/clippy/covers",
+            "rust/missing",
+        ),
+        (
+            "check of another pack",
+            json!([
+                {"id":"check","command":"cargo check"},
+                {"id":"clippy","command":"cargo clippy","covers":["typescript/typecheck"]}
+            ]),
+            "/staticChecks/clippy/covers",
+            "typescript/typecheck",
+        ),
+        (
+            "key without a pack",
+            json!([
+                {"id":"check","command":"cargo check"},
+                {"id":"clippy","command":"cargo clippy","covers":["check"]}
+            ]),
+            "/staticChecks/clippy/covers",
+            "`check`",
+        ),
+        (
+            "self cover",
+            json!([{"id":"check","command":"cargo check","covers":["rust/check"]}]),
+            "/staticChecks/check/covers",
+            "rust/check",
+        ),
+        (
+            "lint check covered",
+            json!([
+                {"id":"check","command":"cargo check"},
+                {"id":"lint","lint":"lint.json"},
+                {"id":"clippy","command":"cargo clippy","covers":["rust/lint"]}
+            ]),
+            "/staticChecks/clippy/covers",
+            "rust/lint",
+        ),
+        (
+            "format check covers a non-format check",
+            json!([
+                {"id":"fmt","command":"fmt","kind":"format","covers":["rust/check"]},
+                {"id":"check","command":"cargo check"}
+            ]),
+            "/staticChecks/fmt/covers",
+            "rust/check",
+        ),
+        (
+            "non-format check covers a format check",
+            json!([
+                {"id":"fmt","command":"fmt","kind":"format"},
+                {"id":"check","command":"cargo check","covers":["rust/fmt"]}
+            ]),
+            "/staticChecks/check/covers",
+            "rust/fmt",
+        ),
+        (
+            "cover cycle",
+            json!([
+                {"id":"a","command":"a","covers":["rust/b"]},
+                {"id":"b","command":"b","covers":["rust/a"]}
+            ]),
+            "/staticChecks/b/covers",
+            "rust/a",
+        ),
+    ];
+    for (row, checks, field, entry) in invalid {
+        let mut changed = value.clone();
+        changed["staticChecks"] = checks;
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(error.message.contains(field), "{row}: {error}");
+        if !entry.is_empty() {
+            assert!(error.message.contains(entry), "{row}: {error}");
+        }
+        assert!(!error.next.trim().is_empty(), "{row}: {error}");
+    }
+}
+
+#[test]
+fn static_check_compiles_like_lists_plain_command_words() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["staticChecks"] = json!([{
+        "id":"check",
+        "command":"cargo check",
+        "compilesLike":[["cargo","check"],["cargo","clippy"],["cargo","build"],["tool-1","a.b/c"]]
+    }]);
+    let pack = parse("rust", &value.to_string()).unwrap();
+    assert_eq!(
+        pack.static_checks[0].compiles_like,
+        [
+            vec!["cargo", "check"],
+            vec!["cargo", "clippy"],
+            vec!["cargo", "build"],
+            vec!["tool-1", "a.b/c"]
+        ]
+    );
+    for (row, compiles, word) in [
+        ("empty list", json!([]), ""),
+        ("empty word list", json!([[]]), ""),
+        ("empty word", json!([["cargo", ""]]), ""),
+        (
+            "whitespace in word",
+            json!([["cargo check"]]),
+            "cargo check",
+        ),
+        ("invalid character", json!([["cargo", "a$b"]]), "a$b"),
+    ] {
+        let mut changed = value.clone();
+        changed["staticChecks"][0]["compilesLike"] = compiles;
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(
+            error.message.contains("/staticChecks/check/compilesLike"),
+            "{row}: {error}"
+        );
+        if !word.is_empty() {
+            assert!(error.message.contains(word), "{row}: {error}");
+        }
+        assert!(!error.next.trim().is_empty(), "{row}: {error}");
+    }
+}
+
+#[test]
+fn copies_names_env_variables_and_kept_folders() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["copies"] = json!({
+        "env":[{"name":"BUILD_DIR","value":"{build}/out"},{"name":"_FLAG","value":"1"}],
+        "keep":[
+            {"dir":".cache","nextTo":["package.json"]},
+            {"dir":"deps/build","nextTo":["Cargo.toml","package.json"]}
+        ]
+    });
+    let pack = parse("rust", &value.to_string()).unwrap();
+    assert_eq!(pack.copies.env.len(), 2);
+    assert_eq!(pack.copies.env[0].name, "BUILD_DIR");
+    assert_eq!(pack.copies.env[0].value, "{build}/out");
+    assert_eq!(pack.copies.env[1].name, "_FLAG");
+    assert_eq!(pack.copies.keep.len(), 2);
+    assert_eq!(pack.copies.keep[0].dir, ".cache");
+    assert_eq!(pack.copies.keep[0].next_to, ["package.json"]);
+    assert_eq!(pack.copies.keep[1].dir, "deps/build");
+    assert_eq!(pack.copies.keep[1].next_to, ["Cargo.toml", "package.json"]);
+
+    let mut absent: Value = serde_json::from_str(RUST).unwrap();
+    absent.as_object_mut().unwrap().remove("copies");
+    let pack = parse("rust", &absent.to_string()).unwrap();
+    assert!(pack.copies.env.is_empty());
+    assert!(pack.copies.keep.is_empty());
+
+    value["copies"] = json!({"env":[],"keep":[]});
+    assert!(parse("rust", &value.to_string()).is_ok());
+
+    for (row, copies, field) in [
+        (
+            "env name starts with a digit",
+            json!({"env":[{"name":"1BAD","value":"1"}]}),
+            "/copies/env/0/name",
+        ),
+        (
+            "env name with a hyphen",
+            json!({"env":[{"name":"BAD-NAME","value":"1"}]}),
+            "/copies/env/0/name",
+        ),
+        (
+            "empty env value",
+            json!({"env":[{"name":"BUILD_DIR","value":""}]}),
+            "/copies/env/0/value",
+        ),
+        (
+            "env value with a newline",
+            json!({"env":[{"name":"BUILD_DIR","value":"a\nb"}]}),
+            "/copies/env/0/value",
+        ),
+        (
+            "unknown copies field",
+            json!({"other":true}),
+            "/copies/other",
+        ),
+        (
+            "unknown env field",
+            json!({"env":[{"name":"BUILD_DIR","value":"1","other":true}]}),
+            "/copies/env/0/other",
+        ),
+        (
+            "keep dir with a parent part",
+            json!({"keep":[{"dir":"../x","nextTo":["package.json"]}]}),
+            "/copies/keep/0/dir",
+        ),
+        (
+            "keep dir is absolute",
+            json!({"keep":[{"dir":"/x","nextTo":["package.json"]}]}),
+            "/copies/keep/0/dir",
+        ),
+        (
+            "keep dir with a backslash",
+            json!({"keep":[{"dir":"a\\b","nextTo":["package.json"]}]}),
+            "/copies/keep/0/dir",
+        ),
+        (
+            "keep dir with an empty part",
+            json!({"keep":[{"dir":"a//b","nextTo":["package.json"]}]}),
+            "/copies/keep/0/dir",
+        ),
+        (
+            "empty nextTo",
+            json!({"keep":[{"dir":".cache","nextTo":[]}]}),
+            "/copies/keep/0/nextTo",
+        ),
+        (
+            "nextTo with a slash",
+            json!({"keep":[{"dir":".cache","nextTo":["a/package.json"]}]}),
+            "/copies/keep/0/nextTo",
+        ),
+        (
+            "nextTo with two dots",
+            json!({"keep":[{"dir":".cache","nextTo":[".."]}]}),
+            "/copies/keep/0/nextTo",
+        ),
+        (
+            "unknown keep field",
+            json!({"keep":[{"dir":".cache","nextTo":["package.json"],"other":true}]}),
+            "/copies/keep/0/other",
+        ),
+    ] {
+        let mut changed = value.clone();
+        changed["copies"] = copies;
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(error.message.contains(field), "{row}: {error}");
+        assert!(!error.next.trim().is_empty(), "{row}: {error}");
     }
 }

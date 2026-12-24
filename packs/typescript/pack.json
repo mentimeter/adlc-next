@@ -6,6 +6,13 @@
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/*.test.js", "**/*.spec.js", "**/*.test.jsx", "**/*.spec.jsx", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "testSupport": ["**/__mocks__/**", "**/__fixtures__/**", "**/setupTests.*", "**/e2e/**", "**/__snapshots__/**"],
   "localCaches": ["node_modules", ".cache", ".vite", ".vitest", ".turbo"],
+  "copies": {
+    "keep": [
+      { "dir": "node_modules/.cache", "nextTo": ["package.json"] },
+      { "dir": "node_modules/.vite", "nextTo": ["package.json"] },
+      { "dir": "node_modules/.vitest", "nextTo": ["package.json"] }
+    ]
+  },
   "ignoreLists": ["**/.prettierignore", "**/.eslintignore", "**/.stylelintignore", "**/.markdownlintignore", "**/.oxlintignore", "**/.gitignore"],
   "ignorePatternConfigs": ["**/.oxfmtrc.json", "**/.oxlintrc.json", "**/.eslintrc.json"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
@@ -81,6 +88,7 @@
       "id": "typecheck",
       "command": "node node_modules/typescript/bin/tsc --noEmit",
       "scripts": ["typecheck:affected", "typecheck"],
+      "compilesLike": [["tsc"], ["vue-tsc"]],
       "besideTests": true,
       "coversSyntaxCheck": true,
       "testFirst": {

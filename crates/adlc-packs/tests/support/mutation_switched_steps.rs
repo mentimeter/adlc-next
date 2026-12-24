@@ -527,6 +527,7 @@ fn a_classic_verdict_follows_the_classic_baseline_and_uses_its_limit() {
     for mutant in mutants {
         assert_eq!(mutant["outcome"], "killed", "{mutant}");
         assert_eq!(mutant["path"], "classic", "{mutant}");
+        assert_eq!(mutant["classicReason"], "verdict-undecided", "{mutant}");
         // The full limit of the classic baseline, not the provisional one.
         assert_eq!(
             mutant["timeoutMs"].as_u64().unwrap(),
@@ -536,6 +537,27 @@ fn a_classic_verdict_follows_the_classic_baseline_and_uses_its_limit() {
         // The baseline time is no part of a mutant's time.
         assert!(mutant["ms"].as_u64().unwrap() < 13_000, "{mutant}");
     }
+    let reasons = json!({"verdict-undecided": mutants.len()});
+    assert_eq!(report["classicReasons"], reasons, "{report}");
+    let state = fixture.scenario.state.clone();
+    let summary: Value =
+        serde_json::from_slice(&fs::read(state.join("mutation/summary.json")).unwrap()).unwrap();
+    let message = summary["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!(
+            "Classic path: {} mutants (verdict-undecided: {}).",
+            mutants.len(),
+            mutants.len()
+        )),
+        "{message}"
+    );
+    let totals: Value =
+        serde_json::from_slice(&fs::read(state.join("mutation/totals.json")).unwrap()).unwrap();
+    assert_eq!(totals["classicReasons"], reasons, "{totals}");
+    let telemetry = fs::read_to_string(state.join("mutation/telemetry.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(telemetry.lines().last().unwrap()).unwrap();
+    assert_eq!(last["schema"], "adlc.mutation-telemetry/1", "{last}");
+    assert_eq!(last["classicReasons"], reasons, "{last}");
     // The switch tried the first mutant, then the classic baseline ran once on the tree,
     // before the first mutant in the source.
     let calls = fixture.calls();

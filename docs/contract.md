@@ -19,6 +19,8 @@ The contract also describes designed behaviour that the binary does not have yet
 | Signal | A fact about a change that adds steps to its run. For example, the change touches sensitive code. |
 | Statement | A small signed record that one step ran on one change, with its result. |
 | Certificate | The chain of statements for a run. The pull request gate verifies it. |
+| Tree | The files of a checkout that a check runs on: tracked and untracked files that Git lists, without ignored files, with their bytes and modes. |
+| Kept build folder | A private folder per checkout in the system temporary folder that holds work kept across calls: the mutation switched copy and build and the base-proof export, build and caches. |
 | Pack | A folder of data that teaches the core one language (language pack) or one set of rules (rule pack). |
 | Policy | An organisation's settings. It can set a value and lock it. |
 
@@ -2944,7 +2946,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `retroactive`; replaces `test-first` |
 | `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1); the changed proof files match the approved records of each practice that has `files` and a `plan` section (§11.2, "Proof files and the inventory") | Any signal |
-| `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the practices that measure `at` `static-checks` (§11.2, "The `measure` step"); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
+| `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the practices that measure `at` `static-checks` (§11.2, "The `measure` step"); a passing static check from an earlier step on the same tree is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
@@ -3367,11 +3369,45 @@ follows these rules:
 Each export has a separate Git folder with a detached `HEAD` at the exported commit and an index from that commit. It
 shares objects with the isolated folder. It carries copies of the checkout's resolvable remote-tracking refs, but not
 its other refs, config, hooks or index. A symbolic ref keeps its target when that target is a remote-tracking ref. A
-symbolic ref that points outside `refs/remotes/` becomes a direct ref to the same object. Run B gets a fresh Git folder.
-Changes to the export's refs do not change the checkout's refs. The index is built without a checkout, so it does not
-run filters. An overlay updates the index to match the overlaid test paths. The test command does not inherit system or
-global Git config, Git environment config or object-store redirections. The command itself is not sandboxed and can
-change its own environment or Git folder.
+symbolic ref that points outside `refs/remotes/` becomes a direct ref to the same object. Run B rebuilds the export and
+its Git folder at the same path. Changes to the export's refs do not change the checkout's refs. The index is built
+without a checkout, so it does not run filters. An overlay updates the index to match the overlaid test paths. The test
+command does not inherit system or global Git config, Git environment config or object-store redirections. The command
+itself is not sandboxed and can change its own environment or Git folder.
+
+On Unix hosts, the export is kept for the checkout in its **kept build folder**. On other hosts, or when another call of
+the same checkout holds the kept folder lock, the core uses a fresh ephemeral export instead.
+
+- The kept build folder is `adlc-next-kept-<hash>` in the real system temporary folder. `<hash>` is 16 lower-case
+  hexadecimal characters from the SHA-256 digest of the checkout's canonical path. It has these parts:
+  - `owner.json`, with `{"top": "<checkout path>"}`;
+  - `lock`, a file that one call of the checkout holds;
+  - `base/tree`, the fixed export path for this checkout;
+  - `base/build/<pack>`, the build folder of each pack whose `copies.env` names `{build}`;
+  - `base/caches/<pack>/...`, the kept cache folders of each pack's `copies.keep`.
+- Only the owner can enter the kept folder. A folder that is a link, belongs to another user, has another owner, is
+  not private, or is not a folder is never used. The core removes a link or file at the kept root without following
+  it and makes the folder private. Under the lock, it rebuilds a kept folder that is not its own empty, sets it
+  private (`0700` on Unix) and writes `owner.json` again. A folder that it cannot claim gives the ephemeral export.
+- `copies.env` sets environment variables for base-proof commands. `{build}` becomes the pack's build folder outside
+  the export, and `{dir}` becomes the export path. The build folder is a private real folder, never a link. The Rust
+  pack sets `CARGO_TARGET_DIR` to `{build}`.
+- `copies.keep` names cache folders next to each base file named in `nextTo`. For each such folder that the base does
+  not track, the core keeps a copy at `base/caches/<pack>/<relative path>`. Before each command runs, the core moves
+  each kept cache into the export and replaces any copy that came from the checkout. After each command, and when
+  the export closes or Run B rebuilds it, the core moves each cache back out to the kept folder. A link at the export
+  path or at the kept cache is removed, never followed or moved into a kept folder. When a parent of the cache path
+  in the export has a link, the core leaves that cache alone. The TypeScript pack keeps `node_modules/.cache`,
+  `node_modules/.vite` and `node_modules/.vitest` next to each `package.json`.
+- Before a new export replaces an old one at `base/tree`, the core removes the old export without following links. It
+  makes folders that a command left without write permission removable, and moves an export that still cannot be
+  removed aside before it removes it. The isolated Git object view and the folders for overlays stay ephemeral.
+- Run A and Run B use the same fixed export path. The export tree stays in the kept folder after a pass, a refusal, a
+  timeout or a signal. The next export replaces it, while `base/build` and `base/caches` survive. An ephemeral export
+  is removed with its tree.
+- At each mutation call, the core removes each kept folder of this user whose absolute checkout path is gone. It
+  leaves a folder without a readable owner, whose checkout cannot be checked, or that is not private. A folder that a
+  live checkout owns stays.
 
 When proof requires tests, the selected test command comes from the current config and the scope of the whole diff
 (§11.1). It runs without a shell in the temporary tree. Each run narrows the command to its test files, as `test-first`
@@ -3386,9 +3422,9 @@ file globs and the log folder when the request asks for extra work. The step all
 
 - **Run A** uses the base alone. It runs the changed test files that the base has. When the base has none of them, it
   runs the selected command.
-- **Run B** uses a fresh base export. It overlays the committed regular test files from HEAD, including deletions. Only
-  the cargo target folder may carry over from Run A. It runs the changed test files. On a red base, it runs the files of
-  Run A and the changed test files.
+- **Run B** uses a fresh base export at the same path. It overlays the committed regular test files from HEAD, including
+  deletions. Its build folder and kept caches carry over from Run A, outside the export. It runs the changed test files.
+  On a red base, it runs the files of Run A and the changed test files.
 
 A passing Run A or C1 is kept for the next try of the step, in `output/base-proof/passed-runs.json`:
 
@@ -3406,9 +3442,10 @@ folder into the export, unless the base tracks that folder. In the TypeScript pa
 
 - The copy is a real copy: a platform clone where one exists (APFS `clonefile`), otherwise a file copy. A write by the
   test command into the export's dependency folder never reaches the checkout.
-- Tool cache folders inside a dependency folder are not copied: `.vitest-cache`, `.next` and the `localCaches`
-  names of the built-in packs, except dependency folders such as `node_modules`.
-- Each export gets a fresh copy. The copy from Run A does not carry over to Run B.
+- Tool cache folders inside a dependency folder are not copied from the checkout: `.vitest-cache`, `.next` and the
+  `localCaches` names of the built-in packs, except dependency folders such as `node_modules`. A kept cache of
+  `copies.keep` is moved in from the kept folder instead.
+- Each export gets a fresh dependency copy. The copy from Run A does not carry over to Run B.
 - After a run, the core compares each base file's inode, size, mtime and ctime with the values after the write, and
   compares the bytes when any differ.
 - The dependencies are the ones installed in the checkout, not the ones that the base would install.
@@ -3502,8 +3539,9 @@ Before it accepts the proof, the core checks that:
 
 Then the core locks the ticket ([the ticket seal](#the-ticket-seal)).
 
-A, B, C1 and C2 never write the checkout. The core attempts to remove the temporary tree on every return. Raw command
-logs stay under `<run dir>/output/base-proof/`. §9.2 describes the structured evidence.
+A, B, C1 and C2 never write the checkout. The core removes each ephemeral temporary tree on every return. A kept
+export stays in the kept build folder. Raw command logs stay under `<run dir>/output/base-proof/`. §9.2 describes the
+structured evidence.
 
 [Base-proof vectors](../conformance/vectors/retroactive/base-proof.jsonl) and
 [pack scenarios](../crates/adlc-packs/tests/it/base_proof.rs) pin the outcomes and boundaries.
@@ -3673,6 +3711,10 @@ After the pack format checks, `test-first` runs each repository check with `"kin
 checks") from the run's config. `{files}` expands to the changed test files that its `paths` match and that still
 exist. Without `paths`, it expands to all of them. A check that matches no such file does not run.
 
+A format check that another format check covers does not run in the same step (§11.1, "Checks that cover other
+checks"). A format check with a passing pass in `static-overlap.json` for the same inputs does not run again (§11.1,
+"Static checks on the same tree"); its statement holds the `reused-static-checks` evidence entry.
+
 The core refuses the step when a check fails and its output names a changed test file. The next
 action names the command. It asks the builder to format the tests, commit and call done. A check whose program is
 missing does not refuse `test-first`; `static-checks` reports it.
@@ -3685,6 +3727,13 @@ the repository root at `HEAD`, or that `.adlc/config.json` replaces.
 
 After the format checks, `test-first` runs the non-format static checks marked `testFirst` in the same packs. It
 resolves commands by the same rule. It adds no file arguments unless the command uses `{files}`.
+
+A check that another check covers in the same step does not run when the covering check covers every file, follows
+the `{files}` rule and judges at least as strictly with its `testFirst` lists (§11.1, "Checks that cover other
+checks"). A check with a passing pass in `static-overlap.json` for the same inputs does not run again (§11.1,
+"Static checks on the same tree"). Passing checks are kept in the pass cache with step `test-first` only when the tree
+did not change while they ran. When `test-first` passes, its statement holds the `reused-static-checks` evidence entry
+for the passes that it reused on its Git tree.
 
 The core filters diagnostic lines by their source file. It refuses line-based errors on changed test files, with one
 exception. An error is allowed when the diagnostic text after its file and location starts with an `allow` prefix.
@@ -3755,8 +3804,13 @@ exist. Without `paths`, it expands to all of them. A check that matches no such 
 - The core refuses the step when the check fails and its output names a changed test file, as for a pack check with
   `testFirst: {}`: no error is allowed. The refusal names the check, the command and the lines. The next action
   names the command.
+- When the lint check covers a pack check, the covered pack check's `testFirst.allow` and `testFirst.refuse` lists
+  judge the output for the files that the pack check would cover. Its own files that no covered pack check owns allow
+  no error. A failure refuses with the covering check's key and command.
 - A check that fails with no line that names a changed test file passes `test-first`. `static-checks` runs it again.
 - A check whose program is missing does not refuse `test-first`; `static-checks` reports it.
+- A lint check that another check covers does not run, and a passing lint check is kept in the pass cache with step
+  `test-first` when the tree did not change while it ran.
 
 #### `test-first`: lint
 
@@ -4560,6 +4614,8 @@ Then:
   or to fix the machine or its setup.
 
 A failure that is new on the branch refuses as before, and so does a failure whose base run passes or does not run.
+A check that another check covered did not run, so it has no base run. The covering check's failure belongs to the
+covering check, and goes to the owner by the same rule when it fails the same way on the base.
 No answer makes `static-checks` pass: it passes only when every static check passes.
 
 The [static-base vectors](../conformance/vectors/packs/static-base.jsonl) pin the failure lines and the comparison.
@@ -4614,6 +4670,30 @@ build. Reviewer packets list deferred checks in `deferredChecks`. The gate fails
 defers checks.
 
 The pinning test is `build_records_the_test_and_each_check` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
+#### Build failure: static checks in the same refusal
+
+When `build` fails a check, the core also runs the static checks that apply to the changed files on that same tree,
+within the time that is left. It appends a section to the refusal so the builder fixes tests and static checks in one
+pass. A setup failure and a failure that only fails the same way on the run base do not add this section.
+
+- The section starts with the line `Static checks on the same tree:`.
+- Static checks that cover another check skip the covered check, as in `static-checks` (§11.1, "Checks that cover
+  other checks"). A check with a matching pass in `static-overlap.json` is reused (§11.1, "Static checks on the same
+  tree").
+- Each check gives one line: `{key}: passed`, `{key}: failed` with its capped output tail below it,
+  `{key}: reused (passed in {step} on the same tree)`, or `{key}: not run (no time left)`. When the core cannot build
+  the plan, the section says `not run (<reason>)`.
+- When the static checks leave the tree unchanged, each passing check is kept in `static-overlap.json` with step
+  `build`. When the tree changed while they ran, the section names the changed paths and keeps no new pass.
+- The refusal's next action includes `Fix every failure listed in this refusal, tests and static checks, before the
+  next done.` The `build`, `static-checks` and existing-build briefs also include that sentence.
+- At `static-checks`, a moved-tree build failure does not stop the static checks. The core runs every static check and
+  lint, and lists every failure in one refusal: the build failure first, then each static check failure, lint
+  failures, and a change of the tree. The same `Fix every failure` sentence is in its next action.
+
+The pinning tests are `a_failing_build_refusal_lists_each_static_check_result_and_failure` and
+`a_moved_tree_build_failure_and_static_checks_refusal_are_combined` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
 #### `build`: the named failed tests first on a retry
 
@@ -5028,6 +5108,11 @@ check. When no files changed, it runs no extra static checks.
 - Pack checks such as `tsc --noEmit` check the whole project. The Rust `check` compiles the nearest package of the
   changed files when it can, and the whole project otherwise (§11.1, "Nearest package"). They run on each mutation
   `done` with changed files.
+- A covering check skips its covered check in the same step (§11.1, "Checks that cover other checks"). A matching
+  pass in `static-overlap.json` skips its check (§11.1, "Static checks on the same tree").
+- A passing check is kept in `static-overlap.json` with step `mutation`, and a reused pass goes into the
+  `reused-static-checks` evidence on a passing `mutation` statement, only when the mutation check passed and the tree
+  did not change. The evidence names the step that ran the command and the Git tree.
 - A failure keeps mutation open for the builder.
 
 Mutation's passing evidence names the tree used to select those checks. The checked tree is the latest passing
@@ -5319,17 +5404,25 @@ the step does not run the selected test command again on the same tree.
 #### Mutation: the static checks as the baseline syntax check
 
 The first `done` call of a new cache key can skip the baseline `syntaxCheck` of a pack when the last passing
-`static-checks` check already covered it on the same tree.
+`static-checks` check already covered it on the same tree. A covering check passes coverage through to the
+`coversSyntaxCheck` check that it covers (§11.1, "Checks that cover other checks").
 
 - A pack covers its `syntaxCheck` with a static check that sets `"coversSyntaxCheck": true` (§11.1, "Static checks").
   The check must check at least what `syntaxCheck` checks. The Rust pack's `check` runs `cargo check --offline
   --all-targets`, and the TypeScript pack's `typecheck` runs `tsc --noEmit`.
-- When `static-checks` passes, it keeps in `syntax-covered.json` in the run folder each pack whose covering check ran
-  with its shipped command, or reused a pass of that command from build (§11.1, "Static checks beside build's
-  tests"). A replaced command or a script does not cover. Every `static-checks` check removes the record first.
+- When `static-checks` passes, it keeps in `syntax-covered.json` in the run folder each pack whose `coversSyntaxCheck`
+  check ran with its shipped command, or reused a pass from any step on the same tree (§11.1, "Static checks on the
+  same tree"), or was skipped because a covering check ran (§11.1, "Checks that cover other checks"). A replaced
+  command or a script does not cover. A covering check that covers a `coversSyntaxCheck` check also covers the pack's
+  `syntaxCheck`. Each pack entry records the command that ran and covered it as `coveredBy`. Every `static-checks`
+  check removes the record first.
 - The record holds the binary, the run base, and a digest of the changed files with their bytes and modes. For each
-  pack, it holds the `syntaxCheck` and the covering command. Mutation skips the baseline `syntaxCheck` of a pack only
-  when all of these are the same now. Anything else, such as an added test, runs it as before.
+  pack, it holds the `syntaxCheck` and the `coveredBy` command. Mutation skips the baseline `syntaxCheck` of a pack
+  only when the binary, base, tree and `syntaxCheck` are the same now and `coveredBy` equals the command that covers
+  the pack's `syntaxCheck` now, from the run's config at its config commit. That command is the shipped command of the
+  pack's `coversSyntaxCheck` check, or the command of a repository check whose `covers` names that check, directly or
+  through other checks. A replaced pack command does not count, and neither does a coverer that is no longer in the
+  config. Anything else, such as an added test, runs it as before.
 - `result.json` saves `"syntaxFromStaticChecks": true` when a covered pack skipped its check, and `"syntaxPassed":
   true` as when the check passed. So later calls of the key skip it too.
 - The per-mutant `syntaxCheck` still runs for each mutant that it classifies.
@@ -6047,30 +6140,39 @@ same way.
 **The copy.** The core makes a private copy of the source in the `src` folder of the **switched folder**. The copy is
 no part of the checkout. The switched folder also holds the build and the folder of each switch name.
 
-- The switched folder is the `switched` folder of the mutation state, unless a part of the state's path names a Git
-  folder, such as `.git` or `repo.git`. A run's state is in the Git folder (§13). The write guard and some test runners
-  treat every path under a Git folder as Git's own, so a test of the copy that writes in the temporary folder of its
-  build would be refused there.
-- In that case, the switched folder is in the system temporary folder. Its name is `adlc-next-switched-` and 16
-  hexadecimal characters from the path of the mutation state folder, at the real place of the system temporary
-  folder. Only the owner can enter it. The core refuses, and never uses, a folder that is a link or that another user
-  owns. Then the switched build is not used.
-- The folder holds `owner.json`, with the checkout (`top`) and the mutation state folder (`state`) of its run. The run
-  folder records the folder in `switched-folder.json`. When the core cannot write either file, the switched build is
-  not used.
-- Before a build uses the folder, the core checks that it is its own: `owner.json` and the record name it, and only
-  the owner can enter it. Otherwise the core removes the folder and makes it again, empty. So nothing that another
-  program put there first, such as a planted build, is used. When the saved stages had a copy there, the switched
-  build is not used under that cache key.
-- The write guard denies an agent's write into a switched folder whose `owner.json` names the checkout that it guards
-  ("Writes outside the worktree"). So no agent changes the copy or its build between two `done` calls. A switched
-  folder of another checkout keeps the rules of any path outside the worktree. So the guard's own tests pass in a copy.
-- The core removes the switched folder when the mutation step passes, and after it saves the run as stopped or
-  finished. At the start of each mutation call, it removes each switched folder in the system temporary folder whose
-  run folder is gone, such as after the run folder was removed. A folder without a readable `owner.json`, or whose run
-  folder the core cannot check, stays.
-- The pinning rows are in `the_copy_holds_the_tracked_settings_and_no_run_data` in
-  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
+- For a run whose state is in a Git folder, the switched folder is `switched` in the checkout's kept build folder on
+  Unix hosts. The kept folder is `adlc-next-kept-<hash>` in the real system temporary folder, where `<hash>` is 16
+  lower-case hexadecimal characters from the SHA-256 digest of the checkout's canonical path. It holds `owner.json`
+  with `{"top": "<checkout path>"}`, a `lock` file, and the folders kept across calls. The run folder records the
+  switched folder in `switched-folder.json`.
+- One mutation call of the checkout holds the kept folder's lock. A concurrent call of the same checkout, while the
+  lock is busy or the folder cannot be claimed, gets a cold folder of its own for that call. The cold folder is
+  `adlc-next-switched-` and 16 hexadecimal characters from the mutation state path, at the real place of the system
+  temporary folder. It has `owner.json` with the checkout and state, as before. In both kinds of folder, only the
+  owner can enter, and the core refuses and never uses a link or a folder of another user. A state outside a Git
+  folder, such as one of a local test, stays in `state/switched`.
+- Only the owner can enter the kept folder. A root that is a link, belongs to another user, has another owner or is
+  not private is never used as it is. The core removes a link or file at the root without following it and makes the
+  folder private. Under the lock, it clears a kept folder that is not its own, sets it private (`0700` on Unix) and
+  writes `owner.json` again. So nothing that another program put there first, such as a planted build, is used. When
+  the core rebuilt the folder, saved stages of the cache key are not used and the copy builds again.
+- The kept folder holds `switched/src`, its build folder and the copy's own cache folders. When the mutation step
+  passes, or after the core saves the run as stopped or finished, it removes only the run-scoped switch-name folders
+  whose names start with `ADLC_SWITCH_` and the run's `switched-folder.json`. The source copy, its build and its cache
+  folders stay for a later call or run of the checkout. So the TypeScript copy's own `node_modules/.cache`,
+  `.vite` and `.vitest` folders persist in `switched/src`. A cold folder is removed whole. The pack's `copies` block
+  (`copies.env` and `copies.keep`) applies to base-proof (§6, "`base-proof`"); the switch form's `env` sets the build
+  folder of this copy with `{dir}`.
+- At the start of each mutation call, the core removes each kept folder of this user in the system temporary folder
+  whose checkout is gone. A folder without a readable `owner.json`, whose checkout cannot be checked, or that is not
+  private stays. It also removes each cold switched folder whose run folder is gone.
+- The write guard denies an agent's write into a kept build folder or switched folder whose `owner.json` names the
+  checkout that it guards ("Writes outside the worktree"). So no agent changes the copy or its build between two `done`
+  calls. A folder of another checkout keeps the rules of any path outside the worktree. So the guard's own tests pass
+  in a copy.
+- The pinning rows are in `the_copy_holds_the_tracked_settings_and_no_run_data` and the kept-folder tests in
+  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), the kept-folder tests in
+  [`kept_folder.rs`](../crates/adlc-packs/src/kept_folder.rs), and
   `stops_preserves_progress_and_waiting_clears_questions_and_logs` in [`stop.rs`](../crates/adlc-next/tests/it/stop.rs).
 
 - The copy holds every file that Git lists in the checkout, tracked or not, without ignored files. In `.adlc/` it holds
@@ -6097,7 +6199,7 @@ no part of the checkout. The switched folder also holds the build and the folder
 - A file that already holds the same bytes is not written again. So a later build does not start over.
 - The installed folders that the pack's `mutation.parallel.shared` names, such as `node_modules`, are folders of links
   to the builder's folders, as in a worker copy (see "Mutation: parallel workers"). Each of their cache folders is the
-  copy's own, and empty.
+  copy's own. It starts empty in a cold copy. A kept switched copy keeps its own cache folders across calls.
 - When the copy cannot be made, the switched build is not used. This holds also when Git does not list a mutated
   file, or when the path of the state folder holds a quote, a backslash, a brace, `$` or a control character. Such a
   character cannot stand in the text of a switch.
@@ -6329,6 +6431,22 @@ Each attempted mutant of a file with a switch form records `path`, the path that
 | `switch-whole` | The whole full command, on the switched build. |
 | `classic` | The mutant in the source and the full command, as without a switched build. |
 
+Each decided mutant that took the classic path also records `classicReason`, from this closed set. A pending or invalid
+mutant, a carried mutant without a saved reason, and a mutant that a switched path decided, has none. A mutant whose
+command has no switch form records the reason without a `path`.
+
+| `classicReason` | Meaning |
+|---|---|
+| `no-switch-form` | The mutated file has no switch form for the selected command. |
+| `kept-selection-no-full-command` | The mutated file has no switch form, and the kept related selection gives it no full command. |
+| `no-template` | The mutant's rule has no switch template. |
+| `outside-code` | The node that a switch would wrap is not in executable code. |
+| `noswitch` | The node that a switch would wrap is inside a `@noswitch` capture. |
+| `does-not-parse` | A switch makes the file fail to parse, or its nodes cannot nest. |
+| `dropped-by-syntax-check` | The switched copy's syntax check dropped the mutant's switch. |
+| `build-not-used` | The switched build was not ready or has a note. |
+| `verdict-undecided` | A ready switched build did not decide the mutant, so the full command runs. |
+
 A mutant with a switch in a ready build also records `reach`:
 
 | Field | Meaning |
@@ -6343,7 +6461,9 @@ The mutant's own `command` and `tests` stay those of its full command, whatever 
 mutant.
 
 The step summary names how many mutants each path decided, how many of them ran only single tests, the time of the
-stages and, when the switched build is not used, the reason from `note`.
+stages and, when the switched build is not used, the reason from `note`. When any mutant has a `classicReason`, the
+step summary adds `Classic path: <n> mutants (<reason>: <count>, ...).` The result, its saved totals and a one-off
+reply also hold `classicReasons`, a map of each reason code to its count. The map is empty when no mutant has a reason.
 
 The mutants of a switched build never run in worker copies. Workers of the switched build share its copy and its
 build instead (see "Mutation: parallel workers").
@@ -6936,7 +7056,9 @@ Each worker gets its own copy:
 - Each installed folder that `mutation.parallel.shared` names becomes a folder of symbolic links to the shared entries.
   The core looks for `dir` at the top of the tree and next to each listed `nextTo` file. Each entry in `ownDirs` is an
   empty folder of the worker's own, because test runners write caches there. The TypeScript pack names `node_modules`
-  next to `package.json`, with the cache folders `.cache`, `.vite` and `.vitest`.
+  next to `package.json`, with the cache folders `.cache`, `.vite` and `.vitest`. The kept switched copy keeps its own
+  cache folders across calls, and the pack's `copies.keep` names the same folders for the base-proof kept export
+  (§6, "`base-proof`").
 - Each worker writes its mutants in its copy, with its own restore journal (see "Mutation: restoring the source"). The
   core never writes a mutant into the builder's tree on this path.
 
@@ -7264,6 +7386,10 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `skipped` | The files and the style-only mutants skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
 
+The result, its saved totals and a one-off reply also hold `classicReasons`, the count of each classic-path reason
+code among the mutants (§11.1, "Mutation: switched build"). A saved totals file from an older core may hold no
+`classicReasons`; a reader takes it as empty.
+
 The evidence record also has `explained` when a survivor passed on an explanation (see "Mutation: explained
 survivors"). The summary and `status` (`mutation`) do not carry it.
 
@@ -7288,6 +7414,7 @@ A line holds counts, times and digests only. It holds no source text, no file na
 | `schema` | `adlc.mutation-telemetry/1` |
 | `attempt` | 1 for the first line of the file, then one more for each line |
 | `paths` | The mutants of the result by `path`: `switch`, `switch-whole` or `classic` |
+| `classicReasons` | The mutants of the result by `classicReason`, the classic-path reason codes; empty `{}` when none has one |
 | `tests` | The mutants of the result by `tests` kind, such as `selected`, `related` or `checks` |
 | `stages` | The times of the attempt, in milliseconds (see below) |
 | `outcomes` | The mutants of the result by outcome, `pending` included |
@@ -7354,7 +7481,8 @@ digest:
 `status` and the finished packet show `mutationTelemetry` when the file has a line. It holds these fields:
 
 - `attempts`, the number of lines,
-- `last`, the `paths`, `tests`, `stages` and `outcomes` of the last line,
+- `last`, the `paths`, `classicReasons`, `tests`, `stages` and `outcomes` of the last line. `classicReasons` is `{}`
+  for an older line without it,
 - `transitions`, the sum of each transition over all lines.
 
 The checks are `each_earlier_survivor_gets_one_transition`,
@@ -10099,7 +10227,8 @@ own environment sets `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR` to a nonempt
 … Fix: unset <name>, then restart OpenCode` after the `cargo-test-wrapper` line.
 
 - The shared folder makes runs wait for each other and rebuild each other's changes.
-- Base proof runs in an exported tree with its own target folder, so the warning is not about them.
+- Base proof runs in an exported tree whose Cargo target folder is outside the export, in the kept build folder, so
+  the warning is not about it.
 - The line does not fail doctor.
 
 **Roles.** Doctor lists each supported role and each configured reviewer. Each line shows the model, the strength or
@@ -10263,6 +10392,19 @@ worktrees of §7.1 ("New work in a worktree").
 - The size counts the regular files under each worktree folder, without following links, in binary units.
 - Doctor never removes a worktree. The line does not fail doctor. `adlc-next update` removes idle ones (§7.1, "Update the core").
 
+**Kept build folders.** In a repository, doctor prints one `kept-builds:` line for each kept build folder of this user
+after the `worktrees:` line (§6, "`base-proof`").
+
+| Line | When |
+|---|---|
+| `kept-builds: none` | No kept build folder of this user exists. |
+| `kept-builds: <checkout>: switched <size>, base <size>` | A kept build folder exists for `<checkout>`. `<size>` counts the regular files under `switched/` and `base/` without following links, in binary units. |
+| `kept-builds: <checkout>: switched <size>, base <size>; checkout gone, removed at next mutation call` | The checkout folder of `<checkout>` is gone. A mutation call removes the kept folder. |
+
+- Doctor lists each kept folder of this user that it can read. It leaves out a folder that is not private or has no
+  readable owner.
+- Doctor never removes a kept build folder. The lines do not fail doctor.
+
 **Static checks.** For the same detected packs, doctor prints `static-check <pack>/<id>: <command>`. The source of the
 command follows:
 
@@ -10279,6 +10421,16 @@ configures"). The `pack-tools` line does not look for the program of such a chec
 - Doctor uses the resolution rule in §11.1, with `HEAD` in place of the run base.
 - When the package manager settings changed, the default line says so.
 - Doctor reads the script definition. It never runs the script without `--run-static-checks`.
+- For each `covers` relation among the running checks (pack checks of detected packs and repository checks), doctor
+  prints `covers: <check> covers <covered>`.
+- Doctor warns for a pack check that has `compilesLike` and a running repository check that compiles the same code
+  when neither covers the other:
+  `covers: warning: <pack check> and <repository check> both compile the code; neither covers the other. Fix: add "covers": ["<pack key>"] to <repository check> in .adlc/config.json.`
+  The repository check's command words must start with one of the pack check's `compilesLike` lists. The warning is
+  not printed when the command is narrowed after that prefix: a word `-p`, `--package`, `--manifest-path` or a word
+  that names a path. Two repository checks do not warn. Transitive covers suppress the warning. The suggestion is
+  the pack check key.
+- The covers lines do not fail doctor.
 
 **Static check dry run.** `adlc-next doctor --run-static-checks` also runs each static check command that comes from
 `.adlc/config.json` or a `package.json` script. It runs each one once, in the working checkout. A command without `{files}` gets no file
@@ -11597,7 +11749,8 @@ repository's runs. It also shows how long each step takes and how often it repea
 It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git common dir>/adlc-next/runs/` and
 `<git common dir>/adlc-next/archive/`. A line with a `check` field counts for that check. Other lines count in no row.
 It also reads `premortem.json` and the copy of the premortem cover record (§6, "The premortem cover record") in each
-run folder. It does not follow a link.
+run folder. For the classic path it reads `mutation/telemetry.jsonl` of each run folder that has one (§6, "Mutation:
+telemetry"). It does not follow a link.
 
 | Column | Value |
 |---|---|
@@ -11651,6 +11804,8 @@ sorted by id.
 | `visits` | All visits of the step |
 | `wall_p50`, `wall_p90` | The median and the 90th percentile of the step's total wall time per run. The total of a run is the sum of its visits |
 | `core` | The total core time: the sum of `ms` of the step's lines, without the `machine-wait` phase. Only logs of older cores hold that phase. A `+` marks a lower bound: some lines have no `ms` |
+| `build` | The sum of `buildMs` of the step's test and baseline commands: the time before the line that starts the tests |
+| `test` | The sum of `testMs` of the step's test and baseline commands: the rest of their `ms` |
 | `refused` | The refused calls while the step was open |
 | `top causes` | The 3 most frequent refusal causes, with their counts. `unknown` counts the refusals whose line names no cause |
 
@@ -11670,11 +11825,33 @@ sorted by id.
   opens a new window. The time between a finish and that reply counts in no window.
 - The run line counts a finished run as unknown when a line that opens or closes a window has no `ts`, or when a
   window opens without a `start` or a finish before it. It counts in no percentile.
-- `--json` adds `steps` and `runTime`. Each step has `step`, `runs`, `visits`, `wallP50Ms`, `wallP90Ms`,
-  `wallUnknown`, `coreMs`, `coreComplete`, `refused`, `causes` (each cause and its count) and `causesUnknown`.
-  `runTime` has `runs`, `finished`, `stopped`, `open`, `p50Ms`, `p90Ms`, `unknown`, `startCoreMs` and
-  `startCoreComplete`. A percentile
-  without a known value is `null`, not 0.
+- `--json` adds `steps`, `runTime`, `repeats` and `classicPath`. Each step has `step`, `runs`, `visits`,
+  `wallP50Ms`, `wallP90Ms`, `wallUnknown`, `coreMs`, `coreComplete`, `buildMs`, `testMs`, `refused`, `causes` (each
+  cause and its count) and `causesUnknown`. `runTime` has `runs`, `finished`, `stopped`, `open`, `p50Ms`, `p90Ms`,
+  `unknown`, `startCoreMs` and `startCoreComplete`. A percentile without a known value is `null`, not 0.
+
+##### Repeats and the classic path
+
+`stats` lists the commands that ran more than once on the same tree in one run and counts how many mutants took the
+classic path.
+
+- A **repeat** is a command of kind `static`, `check`, `syntax` or `test` with a key and a tree label that has the
+  same `kind`, `key` and `tree` more than once in one run. Commands with `rerun: true`, commands with no `exit` value
+  and commands without a key or tree label do not count. The count includes the first run. `steps` lists the distinct
+  step ids in order of first appearance.
+- Each repeat has `run` (the run label, `runs/<name>` or `archive/<name>`), `kind`, `key`, `tree`, `count` and
+  `steps`.
+- With no repeat, the text is `repeats: none`. Otherwise each repeat is one line:
+  `repeats: <kind> <key> on tree <tree> ran <count> times in run <run> (steps: <steps>)`. These lines come after the
+  step table and run line, before the review raises lines.
+- `classicPath` counts the last valid telemetry line of each run. Each line holds the cumulative outcomes of its call.
+  Its outcomes other than `pending` count as mutants; each count in its `classicReasons` counts in `classic` and in
+  that reason. It has `mutants`, `classic` and `reasons`.
+- With no mutants and no classic count, the text is `classic path: no mutation telemetry`. Otherwise it is
+  `classic path: <classic> of <mutants> mutants used the classic path (<reason>: <count>, ...)` with the reasons that
+  have a count above 0. The line comes after the review raises lines and before the recurring findings.
+- The [stats vectors](../conformance/vectors/run-state/stats.jsonl) whose ids start with `stats.repeats` and
+  `stats.classic-path` pin the repeats and the classic path count.
 
 | Field | Value |
 |---|---|
@@ -11722,7 +11899,8 @@ Refusals exit 1:
 
 - A line that is not a valid spend line refuses `stats-bad-spend`. The message names the file and the line.
 - A link, or a folder or file that cannot be read, refuses `stats-unreadable` and names the path. This includes a
-  `log.jsonl`.
+  `log.jsonl` and `mutation/telemetry.jsonl`. A missing `mutation/telemetry.jsonl` adds nothing. A telemetry line
+  that is not a JSON object counts as no line.
 
 A bad flag exits 2. The [stats vectors](../conformance/vectors/run-state/stats.jsonl) pin the rows and the refusals.
 
@@ -11752,6 +11930,7 @@ Each row has these fields:
 | `runs` | See the table above |
 | `rounds` | The rounds of the step or steps. `null` for a model |
 | `wallMs`, `ownerWaitMs`, `coreMs` | The sums, in milliseconds. `null` for a model |
+| `buildMs`, `testMs` | The sums of the steps' `buildMs` and `testMs`, in milliseconds. A step without the field adds 0. `null` for a model |
 | `timeComplete` | False when a sum holds an unknown value. `null` for a model |
 | `refusals` | The refusals, summed over all causes. `null` for a model |
 | `inputTokens`, `outputTokens` | Input includes input, cache-read and cache-write tokens. Output includes output and reasoning tokens. |
@@ -11777,9 +11956,13 @@ it. A part that no section holds has `runs: 0`.
 | `feedbackRounds` | `runs`: the runs with a round. `rounds`, `items` by kind and `adopted`: the sums. `wallMs` and `timeComplete`: the sum of the rounds' step times, and false when one is unknown. `costUsd` and `costComplete`: the sum of the known round costs, and false when a round's cost is partial or left out |
 | `coreChanges` | `runs`: the runs whose `cores` lists more than one build. `changes`: the builds that took over. `steps`: the changes by step. `afterRefusal`: the changes after a refusal, by code. `afterStop`: the changes after a stop |
 | `findings` | One row for each step and reviewer id, in the order of the step table and then by id. `runs`: the runs with the reviewer. `raised`, `confirmed`, `dismissed`, `notFixed`, `disputed` and `followUps`: the sums |
+| `classicPath` | The `mutants`, `classic` and `reasons` sums over the newest `stats` section of each run that holds a `classic` count object. Absent when no section holds one |
 
 - The text form gives one line under the table for each part with runs, and a table of `findings` with the columns
   `review_step`, `reviewer`, `runs`, `raised`, `confirmed`, `dismissed`, `not_fixed`, `disputed` and `follow_ups`.
+  When `classicPath` is present, its text line comes after the feedback rounds line and before the core changes line.
+- Adding `buildMs`, `testMs` or `repeats` to a record changes no row or total text. They leave the token and cost
+  fields and their text as they are.
 - The [record totals vectors](../conformance/vectors/run-state/record-totals.jsonl) pin `totals` and its text.
 - A bad flag exits 2. A clone that git cannot read refuses with its git refusal and exits 1.
 
@@ -15926,14 +16109,17 @@ Run stats:
 builds it from the run folder, with the code that `status` uses for `timing` and `usage` (§7.1). It holds no session id
 and no person's name.
 
-The core leaves out each field that has its default value, so the section stays short. The formatted record writes
-each step on one line.
+The core leaves out each field that has its default value, so the section stays short, except the additive fields
+`buildMs`, `testMs`, `repeats` and `classic`, which it always writes. The formatted record writes each step on one
+line.
 
 ```json
 "stats": {
   "steps": [
-    {"step":"plan","phase":1,"startedAt":1797352639529,"wallMs":377139,"coreMs":24441,"refusals":{"plan-rules":1},"usage":[{"role":"planner","model":"team/frontier","costUsd":1.51,"tokens":{"input":48,"output":7733,"reasoning":4796,"cacheRead":2486398,"cacheWrite":152879}}]}
+    {"step":"plan","phase":1,"startedAt":1797352639529,"wallMs":377139,"coreMs":24441,"buildMs":0,"testMs":0,"refusals":{"plan-rules":1},"usage":[{"role":"planner","model":"team/frontier","costUsd":1.51,"tokens":{"input":48,"output":7733,"reasoning":4796,"cacheRead":2486398,"cacheWrite":152879}}]}
   ],
+  "repeats": [],
+  "classic": {"mutants": 0, "classic": 0, "reasons": {}},
   "cores": [
     {"version":"0.3.0","build":"0.3.0+commit.<sha>"},
     {"version":"0.3.1","build":"0.3.1+commit.<sha>","step":"build","after":{"refusal":"not-ready","cause":"test-failed"}}
@@ -15988,8 +16174,13 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
 - `steps` covers the steps from the start of the run to the moment of the first finish. A step that is open at the finish
   runs to that moment. The `pull-request` step and the steps of a later feedback round are not in it. Only steps of P1
   to P5 are listed, in the order of their first round. `steps` reads the log up to its first `feedback-round` line.
-- Each step has `step`, its `phase`, `wallMs`, `coreMs` and `usage`, and the fields of the table when they are not
-  their default.
+- `repeats` is the list of repeated commands of the run, as `stats` finds them in the log (§7.1, "Repeats and the
+  classic path"). It is `[]` when there is none. It is read again at each later finish.
+- `classic` is the classic-path count of the run, from its `mutation/telemetry.jsonl`: `mutants`, `classic` and
+  `reasons` (§7.1, "Repeats and the classic path"). It is all zeros when the run has no telemetry. Older sections
+  without these additive fields read as `buildMs: 0`, `testMs: 0`, `repeats: []` and `classic` all zeros.
+- Each step has `step`, its `phase`, `wallMs`, `coreMs`, `buildMs`, `testMs` and `usage`, and the fields of the table
+  when they are not their default.
   - `wallMs` is the sum of the step's rounds. A round starts at the first accepted packet that names the step. It ends
     at the first accepted reply that names another step, or that finishes or stops the run. `wallMs` includes the owner
     wait and the core time. `null` means that a round has no known length.
@@ -15997,6 +16188,8 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
     that waits for the owner, and ends at the first later accepted reply that waits for the agent, or that stops the
     run. The wait counts for the step that the first reply names.
   - `coreMs` is the core time of the step, as in "`status`: timing". `null` means that a log line has no `ms`.
+  - `buildMs` and `testMs` are the sums of the step's test and baseline command times before and after the line that
+    starts the tests. They are 0 when no command records them.
   - `refusals` counts the refusals while the step was open, by cause. `unknown` counts the refusals whose line names no
     cause.
   - `rounds` lists each round of a step that the run repeats, with `startedAt` in Unix milliseconds and its `wallMs`.
@@ -16090,8 +16283,8 @@ How the core takes the section:
 
 - The core takes `stats` once, in the `done` that finishes the run, before it writes the record. After a feedback round
   finishes the run again, the record keeps the first section: it covers the steps up to the first finish. Only
-  `feedbackRounds` and `cores` change: each finish reads them again from the log, and keeps each round that has its
-  usage. When
+  `feedbackRounds`, `cores` and `repeats` change: each finish reads them again from the log, and keeps each round that
+  has its usage. When
   the core takes a record commit back (see "When the core writes the record"), the next finish takes the section
   again, including a section that held a partial round cost.
 - A stop does not take `stats`. A stopped run that finished earlier keeps its section.
@@ -21880,9 +22073,11 @@ records, not the work that the person asks for in the chat that started it.
 
 - A part of the path that names `.git` denies the write, as written and at its real place on disk. So the `.git`
   folder of another repository stays closed ("The `.git` folder").
-- A path in the switched folder of this checkout's mutation runs is denied, as written and at its real place on disk.
-  That folder is in the system temporary folder, and its `owner.json` names this checkout (§6, "Mutation: switched
-  build"). The denial names the switched copy. The checks are in
+- A path in the switched folder or kept build folder of this checkout's runs is denied, as written and at its real
+  place on disk. Those folders are in the system temporary folder, their names start with `adlc-next-switched-` or
+  `adlc-next-kept-`, and their `owner.json` names this checkout. The denial covers the kept folder and every folder
+  below it, including the base-proof export and caches. A folder of another checkout, or one without a readable
+  `owner.json`, stays an ordinary outside path. The denial names the switched copy. The checks are in
   [`switched_copy.rs`](../crates/adlc-paths/tests/it/switched_copy.rs).
 - A write whose real place on disk is inside the repository gets the repository's rules. So does a path that a link
   leads back into the repository.
@@ -27079,8 +27274,9 @@ The manifest:
   "ignorePatternConfigs": ["**/.oxfmtrc.json", "**/.oxlintrc.json", "**/.eslintrc.json"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": null, "runners": { "prefixes": […], "forms": […] } },
+  "copies": { "keep": [{ "dir": "node_modules/.cache", "nextTo": ["package.json"] }] },
   "staticChecks": [
-    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected", "typecheck"], "besideTests": true, "coversSyntaxCheck": true },
+    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected", "typecheck"], "compilesLike": [["tsc"], ["vue-tsc"]], "besideTests": true, "coversSyntaxCheck": true },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "…",
@@ -27108,6 +27304,14 @@ The manifest:
 - `localCaches` is an optional list of folder names, such as `node_modules`. A name has no `/` or `\` and is not `.`
   or `..`. The repeat guards of `done` leave folders with these names out of the
   [local ignored files](#local-ignored-files).
+- `copies` is optional. Its `env` list holds `{name, value}` entries: `name` starts with an ASCII letter or `_` and
+  uses letters, digits and `_`; `value` is a nonempty string on one line without NUL. Base-proof sets these
+  variables for its commands, with `{build}` as the pack's build folder outside the export and `{dir}` as the export
+  path. Its `keep` list holds `{dir, nextTo}` entries: `dir` is a plain relative path with `/` and no empty, `.` or
+  `..` part; `nextTo` is a nonempty list of plain file names. Base-proof keeps each untracked `dir` next to each base
+  file named in `nextTo` in the kept build folder, and moves it in and out of each export (§6, "`base-proof`"). The
+  Rust pack sets `CARGO_TARGET_DIR` to `{build}`. The TypeScript pack keeps `node_modules/.cache`,
+  `node_modules/.vite` and `node_modules/.vitest` next to `package.json`.
 - `ignoreLists` and `ignorePatternConfigs` are optional lists of globs. `ignoreLists` names formatter and linter ignore
   files. `ignorePatternConfigs` names JSON configs whose top-level `ignorePatterns` list names skipped paths. The
   signal rules read the lists of the built-in packs (§5, "Paths that change no behavior").
@@ -28943,17 +29147,23 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 
 - A static check names exactly one of `command` and `lint`.
 - A command check may set `"kind": "format"`. A lint check cannot.
-- A command check may set `"besideTests": true`. See "Static checks beside build's tests". A lint check cannot.
-- A command check that is not a format check may set `"coversSyntaxCheck": true`. Then a pass of its shipped
-  command, run once for the project, means that the pack's `syntaxCheck` passes on the same tree. See "Mutation: the
-  static checks as the baseline syntax check". The Rust pack sets it on `check`, and the TypeScript pack on
-  `typecheck`.
+- A command check may set `"besideTests": true`. See "Static checks on the same tree". A lint check cannot.
+- A command check may set `covers`: a nonempty list of check keys that it also covers. See "Checks that cover other
+  checks". A check cannot cover a lint check.
+- A pack command check may set `compilesLike`: a nonempty list of nonempty word lists, such as
+  `[["cargo", "check"], ["cargo", "clippy"]]`. Each word uses ASCII letters, digits, `-`, `_`, `.` or `/`. Doctor
+  uses the lists to warn when two checks compile the same code and neither covers the other (§7.1, "Static checks").
+- A command check that is not a format check may set `"coversSyntaxCheck": true`. Then a pass of its command, run
+  once for the project or covered by a covering check, means that the pack's `syntaxCheck` passes on the same tree.
+  See "Mutation: the static checks as the baseline syntax check". The Rust pack sets it on `check`, and the TypeScript
+  pack on `typecheck`.
 - The core runs a `lint` check itself, with the pack's embedded rule data and grammars. A repository can replace it
   like any check. Its command label is `adlc-lint <file>`.
 - Static commands run without a shell. They split their words as checks do (§4).
 - An unquoted standalone `{files}` argument expands to the changed files of the pack that still exist. Each path is
   one argument. Without `{files}`, the command runs once for the project.
-- Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. The core refuses
+- Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. An override replaces
+  only the command: the check keeps its key, format kind, `covers` relations and `coversSyntaxCheck`. The core refuses
   unknown keys. It also refuses a retired built-in check key (`rust/format`, `rust/clippy`, `ruby/rubocop`,
   `python/ruff-format`, `python/ruff-check`) with a message that names the `repositoryChecks` entry and its `kind`.
   `rust/clippy` moves without `kind`: Clippy compiles the code, so at `test-first` it would refuse a test that calls
@@ -28981,7 +29191,7 @@ marker is at the repository root at the run base.
   cannot turn a check on or off for its own run. A base that the core cannot read counts as configured, and the
   check runs.
 - A `.adlc/config.json` `staticChecks` override always runs. It is configuration of its own.
-- A check without a marker runs nowhere: not at `test-first`, not beside build's tests, not at `static-checks` and
+- A check without a marker runs nowhere: not at `test-first`, not during `build`'s tests, not at `static-checks` and
   not in mutation. The instruction sentence of "Package scripts" names it: `<pack>/<id> does not run (the run base has
   no <markers>; set staticChecks <pack>/<id> in .adlc/config.json to run it)`.
 - A lint check cannot set `configuredBy`.
@@ -29040,9 +29250,14 @@ cannot add, remove or change its own checks.
 | `command` | Required. A nonempty command. It runs without a shell, as the static commands do. |
 | `paths` | Optional. A nonempty list of relative path globs, as in `test.scopes`. |
 | `kind` | Optional. `"format"` makes the entry a format check. `"lint"` makes it a lint check. Any other value is refused. |
+| `covers` | Optional. A nonempty list of check keys that this check covers. See "Checks that cover other checks". |
 
 - The core refuses an unknown field, a wrong type, a repeated name, a bad glob and a command that the runner refuses.
   The plan step and `init` check the file in the working tree in the same way.
+- A `covers` key must name a check of a built-in pack (`rust`, `typescript`, `python` or `ruby`) or a repository
+  check. A format check can cover only a format check, whether pack or repository; a non-format check can cover only
+  a non-format check. A repository check cannot cover an in-process `adlc-lint` check. The core refuses a self cover,
+  a repeated key, an unknown check and a cover cycle.
 - A check runs at `static-checks` when a changed path matches one of its `paths`. Without `paths`, it runs for every
   change. Run data never counts as a changed path.
 - An unquoted standalone `{files}` argument expands to the matching changed paths that still exist.
@@ -29052,8 +29267,9 @@ cannot add, remove or change its own checks.
   tail. A check that also fails on the run base goes to the owner (§6, "Static checks that failed on the base").
 - A missing program is a setup error. The core does not preflight the tools of a repository check.
 - A format check also runs at `test-first` (§6, "`test-first`: format checks"). A lint check also runs at
-  `test-first`, after the pack static checks (§6, "`test-first`: static checks"). Other repository checks do not run
-  at `test-first`. No repository check runs beside build's tests or in mutation.
+  `test-first`, after the pack static checks (§6, "`test-first`: static checks"), and is judged as each covered pack
+  check when it covers one. Other repository checks do not run at `test-first`. No repository check runs during
+  `build`'s tests or in mutation.
 
 The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` and
 `a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_matches` in
@@ -29063,6 +29279,49 @@ The pinning tests are `repository_checks_run_for_matching_paths_and_base_failure
 Ruff refuses, `check_refuses_static_check_overrides_the_runner_refuses` and
 `retired_static_check_keys_name_the_move_to_repository_checks` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs).
+
+#### Checks that cover other checks
+
+A static check can name other checks that it also covers. For example, a repository Clippy check that compiles and
+lints the same code can cover `rust/check`. The covered check is then skipped when both checks run in the same step.
+
+- A pack static check's `covers` names checks of its own pack, as `pack/<id>`. The target must exist in the pack and
+  must not be a lint check. The target cannot be the check itself. Each key appears once. The pack loader refuses a
+  bad key, a missing target, a lint target, a self cover, a repeated key and a cover cycle. A format check can cover
+  only a format check, and a non-format check can cover only a non-format check.
+- A repository check's `covers` names checks of the built-in packs or of `repositoryChecks`, as `pack/<id>` or
+  `repository/<name>`. The config reader refuses a bad key, a missing target, a lint target, a self cover, a repeated
+  key and a cycle among repository checks. A format repository check can cover only a format check, pack or
+  repository. A non-format repository check can cover only a non-format pack check or repository check.
+- The core validates a repository check's `covers` against the built-in packs when it reads the config for a run or
+  for `doctor`. An unknown pack, an unknown pack check or a pack lint check is refused.
+- A check is skipped only when its covering check runs in the same step. A covering check that runs in another step
+  does not skip it. One exception: a `besideTests` pack check at `build` is skipped when a repository check that
+  matches the changed paths uses `covers` to cover it, because that repository check runs at `static-checks`.
+- The covering check must check every file that the covered check would check. A covering command that uses `{files}`
+  must also cover a command that uses `{files}`; it cannot cover a root command without `{files}`.
+- At `test-first`, a non-format covering check must judge at least as strictly as the covered check. Its `allow` list
+  must hold no prefix outside the covered `allow` list, and its `refuse` list must hold every substring of the
+  covered `refuse` list. An empty covering `allow` list allows nothing, so it is always strict enough.
+- A repository lint check that covers a pack check at `test-first` is judged with the covered pack check's
+  `testFirst.allow` and `testFirst.refuse` lists. Its own files that no covered pack check owns are judged with empty
+  lists. A failure line that names a changed test file is refused with the covering check's key and command.
+- A skipped check does not run, is not a failure and has no base comparison. A failure of the covering check belongs
+  to the covering check: if it fails in the same way on the run base, the owner decides as usual.
+- Covering works through a chain of covers. When several checks cover a check, every check that no other check covers
+  runs. A check is skipped when any covering check covers it in that step.
+
+`doctor` prints one `covers:` line for each covers relation among the checks that run, and warns when two checks
+compile the same code and neither covers the other (§7.1, "Static checks").
+
+The tests are `static_check_covers_names_another_non_lint_check_of_the_pack`,
+`static_check_compiles_like_lists_plain_command_words` and the cover rows of `manifest.rs` in
+[`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs), the `covers` rows of
+`check_refuses_static_check_overrides_the_runner_refuses` in
+[`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs), and the cover rows of
+`repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` and
+`a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_matches` in
+[`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs).
 
 #### Repository check proposals
 
@@ -29155,60 +29414,90 @@ Otherwise the core runs `command` from the root.
 The final `static-checks` step always runs `command`. A change in one package can break another package that uses
 it, and only the whole project shows that.
 
-#### Static checks beside build's tests
+#### Static checks on the same tree
 
-The core runs some shipped static commands during `build`, at the same time as the test command and the done-when
-checks. Then `static-checks` does not run a command that passed again.
+The core keeps each static command that passed in `static-overlap.json` in the run's state folder, never in the
+work tree. The file holds the passes of the whole run. No step clears it. Each step clears the separate
+`static-checks-reused.json` at the start, so each statement names only the passes that its step reused.
+
+`static-overlap.json` has schema `adlc.static-overlap/2`. It holds `passes`, a list of at most 64 passes. A pass with
+the same key replaces the earlier pass, and the oldest passes are dropped above 64. Each pass has these fields:
+
+| Field | Value |
+| --- | --- |
+| `check` | The check key, such as `rust/check` or `repository/lint` |
+| `id` | The command id, which also names its log under `output/static-checks/` |
+| `command` | The exact command that ran |
+| `files` | The files that `{files}` expanded to, or `[]` for a command without `{files}` |
+| `cwd` | `.`, the repository root |
+| `ms` | The time of the passing run, in milliseconds |
+| `step` | The step that ran the command: `test-first`, `build`, `static-checks` or `mutation` |
+| `binaryVersion` | The version of the core that ran it |
+| `base` | The run base |
+| `snapshot` | The SHA-256 digest of the change snapshot: every Git-visible file with its bytes and mode |
+| `configDigest` | The SHA-256 digest of `.adlc/config.json`, or `none` |
+| `key` | The SHA-256 digest of these inputs: `base`, `binaryVersion`, `command`, `configDigest`, `cwd`, `files` and `snapshot` |
+
+The core records a pass only when its command passed and the tree did not change while it ran. A failed command, a
+timeout and a stop by a signal are never kept. Each step compares the tree before and after its commands, as its rules
+say, and records no passes when the tree moved.
+
+A later step reuses a pass only when the stored inputs equal its own: `check` key, `command`, `files`, `cwd`,
+`binaryVersion`, run base, snapshot digest and config digest. This means the same changed files and contents, the
+same config, the same binary and the same command for the same files. Every pass of the run can skip its command in
+any later step on the same tree:
+
+- `test-first` reuses passes for the pack checks and repository format and lint checks that it runs.
+- `build` reuses passes for the shipped pack checks marked `"besideTests": true` that it runs during `build`.
+- `static-checks` reuses passes for the pack checks and repository checks that it would run.
+- `mutation` reuses passes for the changed-file static checks that it would run.
+- Feedback rounds reuse the same cache when their `build` or `static-checks` call runs on the same tree.
+
+The file is a cache. It never makes a check pass or refuse. A missing file, a link or another file that is not a
+regular file, bytes that do not parse, an unknown schema or an unreadable `.adlc/config.json` reuse nothing, and the
+step runs every command. A failed write keeps nothing new.
+
+When `test-first`, `build`, `static-checks` or `mutation` reuses a pass, its statement carries one
+`reused-static-checks` evidence entry with these fields:
+
+| Field | Value |
+| --- | --- |
+| `schema` | `adlc.static-overlap/2` |
+| `step` | The step that ran the commands |
+| `tree` | The Git tree of the reusing check, as the statement's tree |
+| `configDigest` | The SHA-256 digest of `.adlc/config.json`, or `none` |
+| `checks` | For each reused check: `check`, `command`, `ms` (its time in milliseconds) and `step` (the step that ran it) |
+
+A statement that reuses no pass has no entry, so its bytes stay the same. The statement notice names the step that
+reused the checks and each step that ran one or more reused checks. An older single-object record is still read for statements from older
+cores. The statement's evidence entry is saved only when the reusing check's tree equals the tree in the record.
+
+During `build`, some shipped static commands run at the same time as the test command and the done-when checks:
 
 - A pack marks such a check with `"besideTests": true`. The check must run no project code and write nothing. No
   built-in pack has a format check. The TypeScript pack marks `typecheck`.
 - The Rust `check` is not marked. It compiles the project and runs its build scripts, which can change files, and it
   shares cargo's build folder with the test command.
-- Only the shipped command runs beside the tests. A `.adlc/config.json` override and a package script can change
-  files, so they run only in `static-checks`, as usual. Lint checks and rule-pack checks also run only there.
-- Only the `build` step runs them. When `static-checks` runs build's checks again because the tree moved, it then runs
-  its own checks in sequence.
-- The core waits for every static command before `build` replies. A failed static command does not refuse `build`.
+- Only the shipped command runs during `build`. A `.adlc/config.json` override and a package script can change files,
+  so they run only in `static-checks`, as usual. Lint checks and rule-pack checks also run only there.
+- Only the `build` step runs them this way. When `static-checks` runs build's checks again because the tree moved, it
+  then runs its own checks in sequence, with the pass cache.
+- The core waits for every static command before `build` replies. A failed static command does not refuse `build`; a
+  later step runs it again.
 - The static commands use the time budget of `build`. Each one keeps its normal command limit.
 
-When `build` passes, the core keeps each static command that passed in `static-overlap.json` in the run's state folder,
-never in the work tree. The file holds the check, its command, the changed files that it covered and its time. Each new
-`build` check removes the file first.
+The core reads the work tree, untracked files that are not ignored included, before the static commands start. It
+reads it again after the test commands and the static commands end. It keeps the passes only when the two reads are
+equal. A test can write files, such as snapshots or a lock file. The `build` log line lists each static command in
+`commands` with kind `static` (§13, "Timing in the log").
 
-- The core reads the work tree, untracked files that are not ignored included, before the static commands start. It
-  reads it again after the test commands and the static commands end. It keeps the passes only when the two reads are
-  equal. A test can write files, such as snapshots or a lock file.
-- A failed static command is not kept. A timeout or a stop by a signal counts as a failure.
+The `build` and `static-checks` failure rules also use this cache (§6, "Build failure: static checks in the same
+refusal").
 
-`static-checks` reuses a kept pass only when all of these are true:
-
-- The changed files and their contents are the same as when `build` passed.
-- `.adlc/config.json` is the same.
-- The check runs the same command for the same files.
-
-Otherwise `static-checks` runs the command as usual. It always runs the other checks, the lint checks and the tree
-check.
-
-The file is a cache. It never makes a check pass or refuse. A missing file, a link or another file that is not a regular
-file, bytes that do not parse, an unknown schema or an unreadable `.adlc/config.json` reuse nothing, and
-`static-checks` runs every command. A failed write keeps nothing.
-
-When `static-checks` reuses a pass, its statement carries one `reused-static-checks` evidence entry with these fields:
-
-| Field | Value |
-| --- | --- |
-| `schema` | `adlc.static-overlap/1` |
-| `step` | `build`, the step that ran the commands |
-| `tree` | The tree the commands ran on |
-| `configDigest` | The SHA-256 digest of `.adlc/config.json`, or `none` |
-| `checks` | For each reused check: `check`, `command` and `ms`, its time in milliseconds |
-
-A `static-checks` statement that reuses no pass has no entry, so its bytes stay the same. The `build` log line lists
-each static command in `commands` with kind `static` (§13, "Timing in the log").
 These tests pin the rules:
 
-- [`static_overlap.rs`](../crates/adlc-packs/tests/it/static_overlap.rs) pins the overlap, the reuse, a timeout and a
-  damaged cache.
+- [`static_overlap.rs`](../crates/adlc-packs/tests/it/static_overlap.rs) pins the key inputs, the reuse across steps,
+  the 64-pass bound, a timeout, a damaged cache and the reused evidence.
 - `build_keeps_a_static_pass_when_the_tree_did_not_change` and
   `build_keeps_no_static_pass_when_the_tree_changed_while_it_ran` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs)
   pin the two reads of the work tree.
@@ -29216,8 +29505,11 @@ These tests pin the rules:
   pins the marked checks.
 - `static_checks_retest_code_changed_by_a_static_command` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pins
   that a build script that a static check runs is still reported by `static-checks`.
-- `static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time` in
-  [`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs) pins the evidence entry.
+- `a_test_first_pass_carries_to_build_and_static_checks_on_the_same_tree` and the `reused-static-checks` row of
+  `static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time` in
+  [`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs) pin the evidence entry.
+- `tree_label_is_stable_and_changes_with_content_base_and_config` in
+  [`static_overlap.rs`](../crates/adlc-packs/tests/it/static_overlap.rs) pins the tree label.
 
 #### Version checks
 
@@ -33302,6 +33594,17 @@ A `done` line has these fields:
 - `commands`: one `{step, id, kind, ms, exit}` for each command that its check started or refused.
   - A command that ran also has `key`: the first 12 hex digits of the 64-bit FNV-1a hash of its text after the secret
     scrub. [`key`](../crates/adlc-packs/src/command/running.rs) computes it. It tells texts apart and holds no text.
+  - Each command that runs on the builder's checkout tree has `tree`: the 12-hex tree label of the run's inputs. The
+    label is the first 12 hex digits of the SHA-256 digest of the run base, `binaryVersion`, the config digest and
+    the change snapshot digest (`static_overlap::tree_label`). The same inputs give the same label. Commands that run
+    off that tree have no `tree`: base-proof export runs, the head precheck, base-failure reruns, mutant commands,
+    syntax checks and switched-copy commands.
+  - A `test` or `baseline` command has `buildMs` and `testMs` when its output printed a line that starts the tests
+    (§11.1, "Mutation: telemetry"). `buildMs` is the time before that line, such as a rebuild, and `testMs` is the
+    rest of its `ms`.
+  - A command that the contract requires the core to run again carries `rerun: true`. This includes a flaky rerun, a
+    failed test command's named-tests rerun, a mutation recheck and a switch-off rerun. `stats` leaves out a command
+    with `rerun: true` when it counts repeats.
   - `commands` holds at most 1000 entries. Above that, the line has `commandsDropped`.
   - `kind` is `test`, `check`, `static`, `format`, `baseline`, `mutant`, `syntax` or `other`.
   - `exit` is a code, `"signal"`, `"timeout"` or `"not-run"`.
@@ -33361,11 +33664,13 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 `built.json` is a cache, not authority:
 
 - Replacing a build cache cannot skip build checks for a different tree.
-- `static-overlap.json` is a cache of the same kind. A kept pass can skip a static command only for the same files
-  and config (§11.1, "Static checks beside build's tests").
+- `static-overlap.json` (schema `adlc.static-overlap/2`) is a run-scoped cache of the same kind. No step clears it.
+  A kept pass can skip a static command only for the same binary, run base, snapshot digest, config digest, command,
+  files and cwd (§11.1, "Static checks on the same tree"). Each step clears `static-checks-reused.json` at its start;
+  that file records which passes the step reused for its statement evidence.
 - `syntax-covered.json` is a cache of the same kind. A covered pack can skip the baseline `syntaxCheck` only for the
-  same binary, run base, tree, `syntaxCheck` and covering command ("Mutation: the static checks as the baseline
-  syntax check").
+  same binary, run base, tree, `syntaxCheck` and the covering command that the run's config gives now ("Mutation: the
+  static checks as the baseline syntax check").
 - `build-baseline.json` is a cache of the same kind. A kept test run can stand in for the classic mutation baseline
   only for the same binary, run base, tree and command ("Mutation: the build's test run as the classic baseline").
 
