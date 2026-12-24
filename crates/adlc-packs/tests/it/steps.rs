@@ -571,6 +571,16 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
         assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{name}");
         let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
         assert_eq!(args.trim_end(), expected, "{name}");
+        // The review quick rerun has the same limit as build.
+        let review = steps::review_selected(
+            &s.ctx(),
+            &["tests/new.rs".to_string()],
+            adlc_packs::config::At::Run(&s.state),
+        )
+        .unwrap()
+        .unwrap();
+        let expected_command = format!("./cargo {expected}");
+        assert_eq!(review.commands(), [expected_command.as_str()], "{name}");
     }
     selected_build_cases();
     selected_result_certainty_cases();

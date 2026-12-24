@@ -689,7 +689,9 @@ fn selected_for_build(
 }
 
 /// The review quick-rerun selection, with the same function as build (contract §11.1,
-/// "Quick test rerun after a fix").
+/// "Quick test rerun after a fix"). With `test.broadTests: "ci"`, it limits each selected
+/// command to the tests of the fix diff, the tests of test-first and the affected tests of
+/// the plan, as `build` does.
 pub fn review_selected(
     ctx: &Ctx,
     changed: &[String],
@@ -697,7 +699,7 @@ pub fn review_selected(
 ) -> Result<Option<config::SelectedTest>, PackError> {
     let frozen = Record::at(ctx)?.existing_paths(ctx.top);
     let affected = affected_test_paths(ctx);
-    config::select_shared(
+    let Some(selected) = config::select_shared(
         ctx.top,
         at,
         &config::TestSelectionInput {
@@ -705,7 +707,31 @@ pub fn review_selected(
             frozen: &frozen,
             affected: &affected,
         },
-    )
+    )?
+    else {
+        return Ok(None);
+    };
+    if config::ci_checks(ctx.top, at)?.is_none() {
+        return Ok(Some(selected));
+    }
+    let packs = manifest::builtin()?;
+    let data = test_data_at_run_base(ctx)?;
+    let mut tests: Vec<String> = changed
+        .iter()
+        .filter(|path| {
+            ctx.top.join(path).is_file() && crate::test_data::is_test_or_data(packs, &data, path)
+        })
+        .cloned()
+        .collect();
+    for path in frozen.iter().chain(&affected) {
+        if !tests.contains(path) {
+            tests.push(path.clone());
+        }
+    }
+    tests.sort();
+    Ok(Some(crate::test_targets::for_changed_tests(
+        ctx.top, &selected, &tests,
+    )))
 }
 
 /// Sets the tree label of this request's command entries from the current run tree.

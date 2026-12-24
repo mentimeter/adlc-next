@@ -29258,7 +29258,9 @@ own rules.
 **Review reruns.** With `"related"` or `"auto"`, the quick test rerun after a review fix runs the kept selection by
 the table above, and never a scope or whole command. The `review-test-scope` log entry names the `selection`, the
 commands and `"broadTests": "ci"`. Without a kept selection, the rerun keeps the rules of "Scoped test commands", and
-the log entry names the reason in `selectionUnavailable`.
+the log entry names the reason in `selectionUnavailable`. With `test.broadTests: "ci"` and no kept selection, it
+limits each selected command as `build` does: the changed test and test data files of the fix diff, the tests of
+test-first and the affected tests of the plan.
 
 **The record.** Mutation and each review rerun keep a step-tests record, schema `adlc.step-tests/1`. When the step
 passes, the run record keeps it in `relatedTests` (§7.2, "The run record"). It names the step, its tree, the tree that
@@ -29295,8 +29297,10 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
 - `build` still runs every done-when check. `test-first` narrows Cargo, Vitest and Jest commands to changed test files
   in both modes.
 - The limit holds for each `build` run: the first one, the scoped build after review, and the build checks that
-  `static-checks` runs on a moved tree. The base proof runs its commands as configured. Mutation follows "Scoped
-  test commands", or the kept selection of "One selection per tree".
+  `static-checks` runs on a moved tree. It holds for the quick test rerun after a review or second-opinion fix when
+  the rerun has no kept selection: the changed tests of the fix diff, the tests of test-first and the affected tests
+  of the plan. The base proof runs its commands as configured. Mutation follows "Scoped test commands", or the kept
+  selection of "One selection per tree".
 - Mutation with `ci` selects the chain of its scope commands in place of `test.command`, when it has scope commands
   and the change has no uncovered code file ("Scoped test commands"). So its classic baseline runs the same package
   commands as the mutants, and a file whose scope baseline fails runs the selected command. When an uncovered code
