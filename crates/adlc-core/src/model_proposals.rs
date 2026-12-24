@@ -150,10 +150,10 @@ pub fn proposals(config: &Value, text: &str) -> Proposals {
             .filter(|model| valid.iter().any(|family| family == model.family()))
             .map(ModelId::as_str)
             .collect();
-        if !wanted.iter().any(|model| ids.contains(*model)) {
+        if !wanted.first().is_some_and(|model| ids.contains(*model)) {
             let name = strength.as_str();
             result.lines.push(refused_file(&format!(
-                "no model of the {name} strength is in both the families and available. The {name} strength lists {} for these families.",
+                "the first model of the {name} strength for these families is not in available, and roles resolve to that model. The {name} strength lists {} for these families.",
                 if wanted.is_empty() {
                     "no model".to_string()
                 } else {

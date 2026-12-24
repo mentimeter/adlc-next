@@ -29726,7 +29726,8 @@ The agent writes `{"available": [...], "families": [...]}` to a file and runs `a
 The harness adapters only forward the line and the answer. The core checks:
 
 - Each family is a nonempty name without `/` or white space, listed once, and has at least one model in `available`.
-- Each strength (`cheap`, `mid`, `frontier`) lists a model that is in the families and in `available`.
+- For each strength (`cheap`, `mid`, `frontier`), the first listed model that is in the families is in `available`. Roles
+  resolve to that first model.
 - The families do not conflict with the `models` section: a role that the repository pins outside the families is an
   error (§12, "Models").
 

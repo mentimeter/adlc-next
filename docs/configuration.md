@@ -517,7 +517,8 @@ the models, so the repository follows each new release of the built-in defaults.
 `models.families`, `init` prints one `agent: models` line. The agent lists the models that it can reach and the
 families that you want, writes them to a file as `{"available": [...], "families": [...]}`, and runs
 `adlc-next init --agent-models <file>`. The core checks the answer and proposes `models.families`.
-`adlc-next init --apply-proposals` writes it.
+`adlc-next init --agent-models <file> --apply-proposals` writes it. The core accepts the families only when the first
+model of each strength for them is in `available`, because roles resolve to that model.
 
 `adlc-next doctor` prints the allowed families. It also notes a `models` section that equals an earlier copy of the
 built-in defaults. Remove such a section, or replace it with `families`.

@@ -2065,6 +2065,22 @@ fn agent_model_proposals_refuse_unreachable_families() {
         );
     }
     assert_eq!(models_of(&r.config()), None);
+    // A reachable model that roles do not resolve to does not satisfy a strength.
+    let r = Repo::new();
+    let answer = serde_json::json!({
+        "available": ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5", "openai/gpt-6.1-terra"],
+        "families": ["anthropic", "openai"],
+    });
+    let (first, applied) = proposed_then_applied(&r, &answer.to_string());
+    for text in [&first, &applied] {
+        assert!(model_proposals(text).is_empty(), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("refused:") && line.contains("cheap")),
+            "{text}"
+        );
+    }
+    assert_eq!(models_of(&r.config()), None);
 }
 
 const GATEWAY_STRENGTHS: &str = r#""virtualFamilies":["gw"],"strengths":{"cheap":["gw/a","gw/b"],"mid":["gw/a","gw/b"],"frontier":["gw/a","gw/b"]}"#;
