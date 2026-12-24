@@ -439,6 +439,29 @@ fn adopt(round: &mut Value, head: &str, adopted: &[Value]) {
     }
 }
 
+/// The covered plan digest and the Appendix checks hash at `commit`, when both plan files are
+/// readable there.
+fn plan_digests(top: &Path, folder: &str, commit: &str) -> Option<(String, String)> {
+    let read = crate::retroactive::local::read;
+    let spec_text = read(
+        top,
+        &["show", &format!("{commit}:.adlc/changes/{folder}/spec.md")],
+    )
+    .ok()?;
+    let spec = adlc_ticket::spec::parse(&spec_text).ok()?;
+    let ticket_text = read(
+        top,
+        &[
+            "show",
+            &format!("{commit}:.adlc/changes/{folder}/ticket.json"),
+        ],
+    )
+    .ok()?;
+    let ticket: Value = serde_json::from_str(&ticket_text).ok()?;
+    let covered = adlc_ticket::approval::covered_ticket(&spec, &ticket);
+    Some((covered.hash(), adlc_ticket::approval::checks_hash(&spec)))
+}
+
 /// Characters that a terminal can hide, or that reorder text, shown as escapes.
 fn visible(text: &str) -> String {
     text.chars()
@@ -766,6 +789,16 @@ pub(crate) fn reopen_from(
         &items,
     );
     adopt(&mut round, &checked_head, &adopted);
+    // Adopted commits that change the approved plan start a plan revision: the owner signs the
+    // revised plan before the builder starts (contract §6, "Plan revision in a feedback round").
+    if !adopted.is_empty() {
+        let folder = st.folder();
+        let before = plan_digests(&repo.top, folder, &certified_commit);
+        let after = plan_digests(&repo.top, folder, &checked_head);
+        if (before.is_some() || after.is_some()) && before != after {
+            round["planRevision"] = json!({"cause": "adopted-commits"});
+        }
+    }
     // A pull request that was ready at the reopen keeps the owner's choice for these design
     // changes and changed checks (contract §6, "Review: design changes").
     if let Some(draft) = draft {
@@ -897,15 +930,18 @@ pub(crate) fn finish(
     resume: bool,
 ) -> Result<(Vec<Value>, Vec<String>), Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let build = st.open;
     let resolution = round.get("resolution").is_some();
+    let plan = round.get("planRevision").is_some();
     let queued = if resume {
-        crate::signals::resume_feedback_round(repo, st, table, resolution)?
+        crate::signals::resume_feedback_round(repo, st, table, resolution, plan)?
     } else if resolution {
         crate::signals::schedule_resolution_round(repo, st, table)?
+    } else if plan {
+        crate::signals::schedule_feedback_round_with_plan(repo, st, table)?
     } else {
         crate::signals::schedule_feedback_round(repo, st, table)?
     };
+    let build = st.open + queued.iter().position(|step| step == "build").unwrap_or(0);
     round["build"] = json!(build);
     move_reviews(repo, st, &dir, round)?;
     resolution_checks(&dir, round, resolution)?;

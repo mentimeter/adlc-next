@@ -182,6 +182,9 @@ pub(crate) struct Checked {
     /// The "Reviews" section, the missing capabilities and the vacuous mutation line
     /// (contract §10, "Reviews and missing capabilities"). Notices; they never fail.
     pub reviews: Vec<String>,
+    /// One line for each feedback round: the scope that the gate derives from the round
+    /// record and the statement chain (contract §10, "Feedback round scope at the gate").
+    pub rounds: Vec<String>,
     /// Practices of the base pack that apply and that `measure.gate` leaves to a notice.
     pub practices: Vec<String>,
     /// The plan approval predates `approved-checks`, so the gate did not
@@ -1887,6 +1890,19 @@ pub(crate) fn check(
         mutation_error_valid == Some(true),
         mutation_off_valid == Some(true),
     );
+    let rounds = crate::round_scope::check(
+        reader,
+        top,
+        id,
+        folder,
+        &statements,
+        &entries,
+        &report.signatures,
+        policy,
+        &is_test,
+        secret,
+        &mut findings,
+    );
     let summary = if existing {
         crate::retroactive::check(view, id, ticket, &mut findings, secret)?
     } else {
@@ -1986,6 +2002,7 @@ pub(crate) fn check(
         flaky,
         unproven,
         reviews,
+        rounds,
         practices,
         checks_not_frozen,
         waived,
@@ -3468,7 +3485,7 @@ struct ConfigProofEvidence {
 /// The paths that the `fix-review` evidence of each passing `review` or `second-opinion`
 /// statement with the `fix-review` mark lists. Evidence that is missing or not readable
 /// lists none, so the gate then reports every changed test as before.
-fn fixed_paths(
+pub(crate) fn fixed_paths(
     reader: &dyn git::GitRead,
     top: &Path,
     run: &str,
