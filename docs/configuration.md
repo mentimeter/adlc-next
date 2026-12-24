@@ -92,7 +92,9 @@ Commit the file before you start a run.
     change cannot reach. When the change reaches every member, the whole command runs.
   - Otherwise an agent reads the change and returns a plan of test commands, each with a reason. This asks you
     nothing and spends no try.
-  - `build` never falls back to the whole test suite. A failed selected test is a real failure, with no rerun.
+  - `build` never falls back to the whole test suite, except that pytest runs the whole configured command when every
+    workspace member can reach the change or the core cannot read the members. A failed selected test is a real
+    failure, with no rerun.
   - The statement and the run record keep each selected command with its reason. The run report says how many
     commands the core could not verify and how many ran zero tests.
   - The run reads the setting from the base branch only. `test-first`, mutation and the review reruns keep their own
@@ -122,7 +124,8 @@ fetch, and the run's next check uses it, with no question and no new approval. I
 ### Static checks
 
 Each language pack has default type-check or compile commands, and its security lint when it has one. The packs name
-no formatter and no linter. You can replace a pack static check:
+no formatter and no linter. The Python pack's `python/mypy` check also runs at `test-first` on its configured scope;
+see the [Python pack](../packs/python/README.md#static-checks). You can replace a pack static check:
 
 ```json
 { "staticChecks": { "typescript/typecheck": "pnpm run typecheck:affected" } }

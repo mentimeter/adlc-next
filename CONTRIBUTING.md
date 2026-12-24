@@ -209,7 +209,7 @@ Do not set `RUSTC_WRAPPER` in [`.cargo/config.toml`](.cargo/config.toml). Contri
 A failure of one of these on `main` makes `main` red and blocks merges:
 
 - An Ubuntu job, the secret scan, the scripts job or a broken workflow file.
-- A macOS job, when the macOS suite runs. It runs only on request.
+- A macOS job: `python (macos-latest)` in CI, and the macOS suite when it runs on request.
 - An unknown failed job. Treat it as required until you understand it.
 
 A Windows-only failure gets the `main-windows` label instead. It is a signal, not a block.

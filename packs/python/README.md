@@ -11,11 +11,11 @@ Python run.
 
 | Part | Supported |
 | --- | --- |
-| Python | Python 3. CI tests with the Python 3 of the Linux runner. |
+| Python | Python 3. CI tests with the Python 3 of the Linux and macOS runners. |
 | Test runner | pytest. A unittest suite runs through pytest. |
 | Environment | The project's own environment: `uv`, Poetry, PDM or an activated virtual environment. |
 | Layouts | One project, a `src/` layout, nested packages and a `uv` workspace with several members. |
-| Platforms | Linux. The Python tests also run on macOS and Windows on request. See [test it](#test-it). |
+| Platforms | Linux and macOS. CI runs the Python tests on macOS when a run tests `adlc-packs` or the whole workspace. Windows is not supported. See [test it](#test-it). |
 
 ## Set up a repository
 
@@ -106,22 +106,30 @@ The pack has one static check. It runs only when the repository configures mypy 
 ([contract 11.1](../../docs/contract.md#checks-that-the-repository-configures)). Not every Python project uses mypy, so
 the pack never assumes it.
 
-| Check | Command | Runs when the root holds |
-| --- | --- | --- |
-| `python/mypy` | `mypy` | `files` in the `[mypy]` section of `mypy.ini`, `.mypy.ini` or `setup.cfg`, or in the `[tool.mypy]` table of `pyproject.toml` |
+| Check | Command | Runs when the root holds | Runs at `test-first` |
+| --- | --- | --- | --- |
+| `python/mypy` | `mypy` | `files` in the `[mypy]` section of `mypy.ini`, `.mypy.ini` or `setup.cfg`, or in the `[tool.mypy]` table of `pyproject.toml` | Yes, on its configured scope. |
 
 - mypy writes no source file. It keeps its cache in `.mypy_cache`, which holds its own `.gitignore`. The core refuses
   a check that changes the tree.
 - mypy checks the whole scope that its `files` setting names, not only the changed files.
 - A check without its marker does not run. The `static-checks` instruction names it, and so do `doctor` and `init`.
-  A change that adds the configuration turns the check on from the next run, because the core reads the run base.
+  A change that adds the configuration turns the check on from the next run, because the core reads the run base. A
+  change that adds a marker does not turn the check on for its own run, at `test-first` or at `static-checks`.
+- At `test-first`, mypy checks the new test files that its `files` scope or its override holds. It gets no file
+  arguments, so a new test outside that scope gets no mypy check. mypy allows these errors on new test files, for code
+  that does not exist yet: a missing module, a missing module attribute, a missing attribute on a type (other
+  diagnostics that start with a quoted type name also pass), and a call with wrong arguments. A typo in an import of
+  another package or in an attribute of an existing type can pass `test-first`. `static-checks` catches it. See
+  [contract 6](../../docs/contract.md#test-first-static-checks).
 - A `.adlc/config.json` `staticChecks` entry always wins, also for a check without its marker. Use it for separate
   targets, for example `"python/mypy": "uv run --locked mypy packages/billing/src packages/shipping/src"`.
 - When mypy is missing, `static-checks` refuses as `setup` with the next action, and `doctor` reports
   `pack-tools python: missing: mypy on PATH`. A missing tool is never a pass.
 
 The pack has no format check and no linter check. Add your formatter and linter, such as Ruff, as repository checks with
-`"kind": "format"` and `"kind": "lint"`. Both also run at `test-first`. See
+`"kind": "format"` and `"kind": "lint"`. Both also run at `test-first`. A new test file that the configured Ruff check
+refuses is refused at `test-first`. See
 [repository checks](../../docs/configuration.md#repository-checks). For example:
 
 ```json
@@ -274,15 +282,19 @@ To update the grammar:
 
 - **mypy only for type checking.** The pack runs no formatter or linter. Add Ruff or another tool, such as Black,
   Flake8 or Pyright, in `repositoryChecks` ([contract 11.1](../../docs/contract.md#repository-checks)).
-- **No pack checks at `test-first`.** The pack's mypy check runs at `static-checks`. Repository format and lint checks
-  run at `test-first` on the changed test files ([contract](../../docs/contract.md#test-first-static-checks)).
+- **mypy at `test-first` checks only its configured scope.** mypy runs at `test-first` when the run base configures
+  it or an override sets it, and it checks the new test file only when its `files` scope or override holds that file.
+  Its allow list lets code that does not exist yet pass, and `static-checks` catches typos later.
 - **No switched build or parallel workers.** Mutation runs one mutant at a time, with the related command or the
   selected command.
 - **Whole members at `build`.** pytest cannot list the tests that a changed source file reaches. With
   `test.selection: "related"`, `build` narrows a pytest command to the changed test files only, such as
   `python3 -m pytest ./tests/test_refund.py` ([contract](../../docs/contract.md#related-test-selection)). A change to
-  code runs the command with one `--ignore=<member>` for each workspace member that the change cannot reach. When
-  the change reaches every member, the whole command runs.
+  code runs the command with one `--ignore=<member>` for each workspace member that the change cannot reach. pytest
+  writes JUnit results for that command, so `build` proves the tests of test-first from them. When the change reaches
+  every member, or the core cannot read the members, the whole configured command runs.
+- **Windows is not supported.** The step tests run only on Unix, and the related pytest command builds member paths
+  with `/`. The on-request Windows suite still runs the Python cases that do not need Unix.
 - **pytest only.** Another runner, such as `python -m unittest`, keeps the exit code at `build`, and `test-first` does
   not read its output.
 - **Bytecode caches.** pytest writes `__pycache__/` folders when it runs the tests. Ignore them in `.gitignore`, or set
@@ -302,16 +314,16 @@ The synthetic repositories are in [`conformance/packs/python`](../../conformance
   leaves survivors, and the strong test kills every mutant. `zones.py` raises while it loads when some of its mutants
   run, so the vectors show that an import error is no kill.
 
-The tests need Python 3 with pytest and mypy. [`scripts/python-tools.sh`](../../scripts/python-tools.sh) installs the tools that
+The tests need Python 3 with pytest, Ruff and mypy. [`scripts/python-tools.sh`](../../scripts/python-tools.sh) installs the tools that
 CI uses into a new virtual environment. Then run:
 
 ```sh
 cargo nextest run -p adlc-packs --test it python
 ```
 
-On a pull request, the `ci:mac` and `ci:windows` labels run the Python tests on macOS and on Windows, as the
-`on request / python` jobs of [`platforms.yml`](../../.github/workflows/platforms.yml). A manual run of that workflow
-runs them too. Pull request CI runs Linux only.
+CI runs the Python tests on Linux, and on macOS in the `python (macos-latest)` job of
+[`ci.yml`](../../.github/workflows/ci.yml) when a pull request tests `adlc-packs` or the whole workspace. A push to
+`main` runs every job. The on-request `ci:mac` macOS suite also runs the Python tests. Windows is not supported.
 
 The mutation vectors are in [`python-test-repo.jsonl`](../../conformance/vectors/mutator/python-test-repo.jsonl). In
 the test repository, run:

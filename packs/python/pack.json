@@ -68,6 +68,19 @@
     {
       "id": "mypy",
       "command": "mypy",
+      "testFirst": {
+        "allow": [
+          "error: Cannot find implementation or library stub for module named \"",
+          "error: Module \"",
+          "error: Module has no attribute \"",
+          "error: \"",
+          "error: Too many arguments",
+          "error: Too few arguments",
+          "error: Missing positional argument",
+          "error: Missing named argument",
+          "error: Unexpected keyword argument \""
+        ]
+      },
       "configuredBy": [
         { "file": "mypy.ini", "table": "mypy", "key": "files" },
         { "file": ".mypy.ini", "table": "mypy", "key": "files" },

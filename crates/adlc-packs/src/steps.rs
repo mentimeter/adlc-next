@@ -1761,7 +1761,7 @@ fn compiler_error(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    line.match_indices("error ").find_map(|(at, _)| {
+    if let Some(found) = line.match_indices("error ").find_map(|(at, _)| {
         let (location, diagnostic) = line.split_at(at);
         let (path, row, col) = if let Some(location) = location.strip_suffix("): ") {
             let (path, coordinates) = location.rsplit_once('(')?;
@@ -1774,7 +1774,25 @@ fn compiler_error(line: &str) -> Option<(&str, &str)> {
             (parts.next()?, row, col)
         };
         (number(row) && number(col)).then_some((path, diagnostic))
-    })
+    }) {
+        return Some(found);
+    }
+    // `path:row: error: …` and `path:row:col: error: …`, as mypy prints them.
+    let at = line.find(": error: ")?;
+    let (location, rest) = line.split_at(at);
+    let diagnostic = rest.strip_prefix(": ")?;
+    let mut path = location;
+    let mut numbers = 0;
+    while numbers < 4 {
+        match path.rsplit_once(':') {
+            Some((head, part)) if number(part) => {
+                path = head;
+                numbers += 1;
+            }
+            _ => break,
+        }
+    }
+    (numbers > 0 && !path.is_empty()).then_some((path, diagnostic))
 }
 
 /// The check of a run that needs no failing test: its ticket says why.
@@ -5473,7 +5491,18 @@ fn narrow_commands_only(
                     ctx.deadline,
                 )
             });
+        // A left-out package plan runs the whole configured command when every package can
+        // reach a changed file or the core cannot read the packages (contract §11.1,
+        // "Left-out packages").
+        let whole_left_out = core
+            && (command.reason == crate::related_build::LEFT_OUT_REASON
+                || command.reason == crate::mutation::leave_out::EVERY_PACKAGE
+                || command.reason == crate::mutation::leave_out::NO_PACKAGES)
+            && configured
+                .iter()
+                .any(|base| command_identity(base).as_ref() == Some(&words));
         if !packages
+            && !whole_left_out
             && (configured
                 .iter()
                 .any(|base| command_identity(base).as_ref() == Some(&words))

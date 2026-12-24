@@ -33,4 +33,4 @@ known-first-party = ["billing", "shipping"]
 [tool.mypy]
 strict = true
 mypy_path = ["packages/billing/src", "packages/shipping/src"]
-files = ["packages/billing/src", "packages/shipping/src"]
+files = ["packages/billing/src", "packages/shipping/src", "packages/billing/tests", "packages/shipping/tests", "tests"]

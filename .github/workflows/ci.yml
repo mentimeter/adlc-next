@@ -71,8 +71,8 @@ jobs:
         run: node .github/scripts/ci-changes.ts
 
   # Only the Linux result job uses the required name rust (ubuntu-latest); secret-scan
-  # is also required. macOS and Windows run only on request, in platforms.yml.
-  # The macOS and Windows suites take much longer than Linux, so pull request CI stays fast without them.
+  # is also required. Other systems run only in the Python job below, when the plan tests
+  # adlc-packs or the whole workspace, or on request in platforms.yml.
   # Lint and binary conformance run in separate jobs, at the same time as the test build,
   # so neither waits for the other.
   rust-lint:
@@ -367,6 +367,43 @@ jobs:
         env:
           SHARDS: ${{ needs.rust-tests.outputs.shards }}
         run: node .github/scripts/shard-coverage.ts shard-artifacts "$SHARDS"
+
+  # The tests of the Python pack on a second system, when the plan tests adlc-packs or the
+  # whole workspace. It is not a required check. A failure on main makes main red.
+  python-macos:
+    name: python (macos-latest)
+    needs: changes
+    if: >-
+      needs.changes.outputs.rust == 'true' &&
+      (needs.changes.outputs.packages == '--workspace' || contains(needs.changes.outputs.packages, '-p adlc-packs'))
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      PACKAGES: ${{ needs.changes.outputs.packages }}
+      SELECT_FILTER: ${{ needs.changes.outputs.filter }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-key: python
+
+      # A test must not read the runner's personal settings file. Every version of adlc-next
+      # refuses this file, so any test that reads the personal settings file fails.
+      - name: Hostile personal settings
+        run: bash scripts/hostile-personal-settings.sh "$HOME"
+
+      # Only the tests of the Python pack: real pytest, Ruff and mypy, the related pytest
+      # command and the Python vectors.
+      - name: cargo nextest
+        # The guard test fails, not skips, when the git-isolation setup script did not run.
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
+        run: |
+          # shellcheck disable=SC2086 # PACKAGES is a list of separate arguments.
+          cargo nextest run --locked $PACKAGES --profile ci --no-tests=pass -E "test(/python/) & ($SELECT_FILTER)"
 
   # Each push to main saves the test times of its run, and later runs split their shards by them.
   # A failure here only leaves older timings in the cache, so it never fails the run.

@@ -955,6 +955,10 @@ fn located_diagnostics_are_file_and_location_errors_only() {
         "src/a.ts:3:7 - error TS2304: Cannot find name 'x'.",
         "\x1b[96msrc/a.ts\x1b[0m:\x1b[93m3\x1b[0m:\x1b[93m7\x1b[0m - \x1b[91merror\x1b[0m TS2304: x",
         "error[E0425]: cannot find value `x`\n  --> src/lib.rs:3:7\n   |",
+        "packages/billing/tests/test_refund.py:5: error: Cannot find implementation or library stub for module named \"billing.refund\"  [import-not-found]",
+        "tests/test_a.py:3:5: error: Incompatible types in assignment  [assignment]",
+        "C:\\repo\\tests\\test_a.py:3: error: Name \"x\" is not defined  [name-defined]",
+        "tests/test_a.py:3:5:3:9: error: x  [misc]",
     ] {
         assert!(has_located_diagnostic(located), "{located}");
     }
@@ -963,6 +967,10 @@ fn located_diagnostics_are_file_and_location_errors_only() {
         "usage: git [-v | --version] [-h | --help]",
         "error TS5083: Cannot read file 'tsconfig.json'.",
         "error: failed to parse manifest at `Cargo.toml`",
+        "tests/test_a.py:5: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports",
+        "mypy: error: Missing target module, package, files, or command.",
+        "Found 1 error in 1 file (checked 3 source files)",
+        "usage: mypy [-h] [-v] [-V]",
         "",
     ] {
         assert!(!has_located_diagnostic(unlocated), "{unlocated}");

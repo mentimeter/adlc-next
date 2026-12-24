@@ -3701,8 +3701,26 @@ E0432 and E0433 can still hide a typo in an external crate path. E0599 and E0609
 A refusal shows the error block, subject to the diagnostic output limit. The final `static-checks` step does not apply
 these exceptions.
 
-A **located error** is an error that names its file and location: a `path(row,col): error` or `path:row:col - error`
-line, or a grouped error with a `--> path:row:col` line. The repository sets a check's command with a `staticChecks`
+The Python pack runs `mypy` as configured, on the `files` scope of its configuration or on the command of its
+`staticChecks` override. It gets no file arguments. So it checks a new test file only when that scope holds the file.
+On changed test files, the Python pack allows errors whose diagnostic text starts with:
+
+- `error: Cannot find implementation or library stub for module named "`,
+- `error: Module "` or `error: Module has no attribute "`,
+- `error: "`,
+- `error: Too many arguments`, `error: Too few arguments`, `error: Missing positional argument`,
+  `error: Missing named argument` or `error: Unexpected keyword argument "`.
+
+The first three allow code that does not exist yet. The last allows a call whose arguments do not exist yet. The
+`error: "` prefix also allows other errors that start with a quoted type name, such as `"int" not callable`. A typo in
+an import of another package, or in an attribute of an existing type, can pass `test-first`. `static-checks` still
+refuses it. This is an accepted trade-off.
+
+When the run base configures no mypy marker and `.adlc/config.json` sets no override, mypy does not run at `test-first`.
+
+A **located error** is an error that names its file and location: a `path(row,col): error`, `path:row:col - error`,
+`path:row: error:` or `path:row:col: error:` line, or a grouped error with a `--> path:row:col` line. The repository sets
+a check's command with a `staticChecks`
 entry or a `package.json` script (§11.1). When such a non-lint check fails with no located error, the command is
 usually broken, for example a `tsc` override that prints its usage text. The check refuses `test-first`, because
 `.adlc/config.json` can still change:
@@ -3713,8 +3731,9 @@ usually broken, for example a `tsc` override that prints its usage text. The che
 - A pack default command that fails with no located error passes through. `static-checks` reads its missing tools as
   setup.
 - `adlc-next doctor --run-static-checks` finds the same failure before a run starts.
-- The conformance checks are `test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract` in
-  [`typescript_pack.rs`](../crates/adlc-packs/tests/it/typescript_pack.rs) and
+- The conformance checks are `test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract` and
+  `located_diagnostics_are_file_and_location_errors_only` in
+  [`typescript_pack.rs`](../crates/adlc-packs/tests/it/typescript_pack.rs), and
   `doctor_run_static_checks_dry_runs_overrides_and_names_a_broken_one_contract` in
   [`doctor_pack_tools.rs`](../crates/adlc-core/src/doctor_pack_tools_tests.rs).
 
@@ -27635,11 +27654,13 @@ Repository `test.selection` sets how `build` picks its test commands. The value 
 `"related"`.
 
 - `"configured"`: `build` runs the selected test commands of "Scoped test commands".
-- `"related"`: `build` runs only the tests that relate to the change. It never falls back to a broad command. For a
-  change to Rust files, the related tests are whole packages ("Rust changes"). For a change to TypeScript files, they
-  are the tests that the runner relates to the files ("Runner-related changes"). For a change to Python files, they
-  are the tests of the workspace packages that the change can reach ("Left-out packages"). When every package can
-  reach it, or the core cannot read the packages, those are all the tests of the command.
+- `"related"`: `build` runs only the tests that relate to the change. It never falls back to a broad command, except
+  that a Left-out packages plan runs the whole configured command when every package can reach a change or the core
+  cannot read the packages. For a change to Rust files, the related tests are whole packages ("Rust changes"). For a
+  change to TypeScript files, they are the tests that the runner relates to the files ("Runner-related changes"). For a
+  change to Python files, they are the tests of the workspace packages that the change can reach ("Left-out
+  packages"). When every package can reach it, or the core cannot read the packages, those are all the tests of the
+  command.
 
 The run reads the key from `.adlc/config.json` at the run base only. A `test.command` that the owner adds later at
 `test-first` does not change it ([`related_selection`](../crates/adlc-packs/src/config.rs)). Another value refuses
@@ -27795,8 +27816,14 @@ them`. The whole selected command runs in these cases, with the reason that says
   of the changed files, so the whole command runs`.
 
 The Python pack has this form. A source change in one member of a `uv` workspace runs pytest with one `--ignore=<member>`
-for each member that it cannot reach. The commands are `verified: false`. The
-[left-out build vectors](../conformance/vectors/packs/left-out-build.jsonl) pin the commands and the reasons.
+for each member that it cannot reach. The commands are `verified: false`. pytest writes JUnit results for the selected
+command, so `build` proves the tests of test-first from them
+([runner results at `build`](#runner-results-at-build)). A member that imports another member without listing it in
+its manifest can still be left out. The
+[left-out build vectors](../conformance/vectors/packs/left-out-build.jsonl) pin the commands and the reasons. The
+real-pytest row in `related_build_narrows_a_pytest_command_to_the_changed_tests` in
+[`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) checks that no test of test-first stays unproven,
+also for the whole command that runs when every member can reach the change.
 
 **Other changes.** Otherwise, before any done-when check or test command runs, the core asks an agent for a plan:
 
@@ -27929,7 +27956,8 @@ Before the first command runs, the check refuses a plan when:
   filterset or name filter, and `npx vitest run`, with no file and no name pattern. A command of "Rust changes" that
   the core selected is not broad when a configured command tests each package that it names by its own words: a `-p`
   name, any package with `--workspace`, or the package of the root `Cargo.toml` when it names no package
-  ([`package_subset`](../crates/adlc-packs/src/mutation/related.rs));
+  ([`package_subset`](../crates/adlc-packs/src/mutation/related.rs)). A whole configured command that the core
+  selected for Left-out packages is not broad;
 - a file of test-first that the record does not mark deleted is in no command's `tests`;
 - the `package.json` script that a command runs differs from the run base, by the rule of "Package scripts".
 
@@ -28156,10 +28184,13 @@ own rules.
 - Before a step runs a kept command, the core checks it again with the rules of a fresh reply: no shell characters, no
   refused program, no broad command and no edited package script ("Related test selection"). A command that fails
   these rules gives no kept selection. So the file authorizes no command that a reply could not.
-- The one exception is a package command of "Rust changes" in a record with the source `deterministic`. It passes when
-  it runs only packages that a configured command tests, as for the plan of `build`. So the file authorizes no test
-  that the configured commands do not run. To check a kept command, the core does not make it again: the record is a
-  run file, so `source` is trusted no further than this check.
+- The first exception is a package command of "Rust changes" in a record with the source `deterministic`. It passes
+  when it runs only packages that a configured command tests, as for the plan of `build`. So the file authorizes no
+  test that the configured commands do not run. To check a kept command, the core does not make it again: the record
+  is a run file, so `source` is trusted no further than this check.
+- The second exception is the whole configured command of a Left-out packages plan in a record with the source
+  `deterministic`. A plan with every package reached or unreadable packages runs that command. The file authorizes
+  only a command that the repository configures.
 - A configured `cargo test` command tests the packages that it names with `-p` or `--package`, or every package with
   `--workspace`. With neither, it tests the packages that its tested packages listing prints ("Mutation: related
   tests"). That listing honours a virtual workspace and `default-members` as `cargo test` does
@@ -28523,7 +28554,8 @@ marker is at the repository root at the run base.
 - The Python pack sets `configuredBy` on its `mypy` check.
 
 The test `python_static_checks_run_only_when_the_run_base_configures_their_tool` in
-[`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) pins these rules on the Python workspace.
+[`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs) pins these rules on the Python workspace at
+`test-first` and at `static-checks`, with real Ruff repository checks and mypy.
 `configured_by_names_root_files_tables_and_keys_of_a_command_check` in
 [`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs) pins the markers that the loader takes.
 
@@ -28592,7 +28624,9 @@ cannot add, remove or change its own checks.
 The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` and
 `a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_matches` in
 [`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs),
-`check_refuses_static_check_overrides_the_runner_refuses` and
+`python_static_checks_run_only_when_the_run_base_configures_their_tool` in
+[`python_step.rs`](../crates/adlc-packs/tests/support/python_step.rs), which refuses a new Python test file that real
+Ruff refuses, `check_refuses_static_check_overrides_the_runner_refuses` and
 `retired_static_check_keys_name_the_move_to_repository_checks` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs).
 
