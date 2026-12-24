@@ -4,6 +4,7 @@
 //! the diff from the run base, its certificate chain and its review and mutation records. It
 //! links the spec and copies none of it. No model writes any of it.
 //! Every value is scrubbed and escaped, and the page loads nothing from outside.
+use adlc_review::findings::Severity;
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -665,10 +666,25 @@ impl Report {
     /// and the stats.
     fn render_summary(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         if let Some(first) = self.follow_ups.first() {
+            let severities: Vec<Severity> = self
+                .follow_ups
+                .iter()
+                .filter_map(|row| {
+                    // The severity reads `<emoji> <word>`; the word is the last part.
+                    match row.severity.rsplit(' ').next().unwrap_or_default() {
+                        "critical" => Some(Severity::Critical),
+                        "high" => Some(Severity::High),
+                        "medium" => Some(Severity::Medium),
+                        "low" => Some(Severity::Low),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let counts = super::follow_ups::kind_counts(&severities, false);
             let _ = write!(
                 out,
                 "<section><h2>Follow-ups ({})</h2><p class=\"muted\">To act on a follow-up, ask your agent to \"fix {}\".</p>",
-                number(self.follow_ups.len() as u64),
+                e(&counts),
                 e(&first.id)
             );
             findings_list(out, e, &self.follow_ups, "Reason");
@@ -1462,7 +1478,10 @@ mod tests {
         assert!(!html.contains("<h3>P1 Plan</h3>"), "{html}");
         // One follow-ups list, highest severity first, with the hint for its first id. Each
         // entry nests its text and reason, and its link shows the file name.
-        assert!(html.contains("<h2>Follow-ups (2)</h2>"), "{html}");
+        assert!(
+            html.contains("<h2>Follow-ups (defects: 1 high · suggestions: 1 low)</h2>"),
+            "{html}"
+        );
         assert!(html.contains("ask your agent to \"fix R1\"."), "{html}");
         assert!(
             html.contains("<li><strong>R1</strong> (🔴 high): <a href=\"https://github.com/example/project/blob/c/src/deep/Chart.tsx#L102\">Chart.tsx:102</a><ul><li>Retry the call. <span class=\"muted\">Reason: needs-owner: The plan has no retry setting.</span></li></ul></li>"),

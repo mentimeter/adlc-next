@@ -50,6 +50,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Certificate ref or branch mirror | `cargo test -p adlc-gate --test it publication::publication_source_vectors_pass` |
 | Feedback round certificate at the gate | `cargo test -p adlc-gate --test it gate::feedback_round_vectors_pass` |
 | Review eval of a team rule change | `cargo test -p adlc-gate --test it gate::review_eval_vectors_pass` |
+| Review calibration set | `cargo test -p adlc-review --test it duplicates::calibration_vectors_pass` |
 | Check lines | `cargo test -p adlc-next --test it run_hygiene_vectors::check_line_vectors` |
 | Step table | `cargo test -p adlc-next --test it step_table_vectors::` |
 | Spend lines | `cargo test -p adlc-next --test it premortem::spend_line_vectors_pass` |
@@ -105,7 +106,7 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | Folder | What it holds | Contract |
 |---|---|---|
 | [`vectors/lint/`](vectors/lint) | Pack and common lint rules, changed lines and reasoned ignores | 11.3 |
-| [`vectors/review/`](vectors/review) | Reviewer choice by path and size, base settings and validation | 5, 12 |
+| [`vectors/review/`](vectors/review) | Reviewer choice by path and size, base settings, validation and calibration sets | 5, 11.2, 12 |
 | [`vectors/signals/`](vectors/signals) | Signal rules, practice signals of external packs, their steps, `why` replies, optional pull-request tail order | 5, 6, 7.2 |
 | [`vectors/retroactive/`](vectors/retroactive) | Entry, owner, intent, config-only and base-proof decisions | 6, 7.2 |
 | [`vectors/feedback/`](vectors/feedback) | Which pull request feedback is listed, its order, groups and reply drafts, and feedback round recovery | 6 |
