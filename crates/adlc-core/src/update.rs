@@ -242,7 +242,8 @@ fn run(target: Target, yes: bool) -> Result<i32, Failure> {
                 return install_release(&installed, newest, terminal);
             }
             let shown = &releases[..releases.len().min(PICKER_RELEASES)];
-            match pick(shown, &installed)? {
+            let warning = newest_release_warning(newest);
+            match pick(shown, &installed, warning.as_deref())? {
                 Pick::Release(index) => install_release(&installed, &shown[index], terminal),
                 Pick::Branch(branch) => install_branch(&installed, &branch, terminal, false),
                 Pick::Cancel => {
@@ -424,12 +425,11 @@ fn install_release(
             return Ok(0);
         }
     }
-    let new = crate::writer::Writer {
-        version: version.to_owned(),
-        build: version.to_owned(),
-        commit_time: None,
-    };
-    refuse_older(
+    let own = crate::writer::Writer::current();
+    let time = release_commit_time_for(&own, release);
+    let new = release_writer(release, time);
+    refuse_older_with(
+        &own,
         &new,
         terminal,
         &format!("Release {}", release.tag),
@@ -447,6 +447,53 @@ fn install_release(
     code
 }
 
+/// The writer of a release, with its tag's commit time when the update read it.
+fn release_writer(release: &Release, commit_time: Option<i64>) -> crate::writer::Writer {
+    crate::writer::Writer {
+        version: release.version.clone(),
+        build: release.version.clone(),
+        commit_time,
+    }
+}
+
+/// The commit time of a release's tag through `gh`, when this build can be ordered with it:
+/// the running writer has a commit time and the release has the same version. Otherwise
+/// there is no read.
+fn release_commit_time_for(own: &crate::writer::Writer, release: &Release) -> Option<i64> {
+    if own.commit_time.is_none()
+        || compare_versions(&release.version, &own.version) != Some(Ordering::Equal)
+    {
+        return None;
+    }
+    let path = format!("repos/{REPOSITORY}/commits/{}", release.tag);
+    let bytes = gh(&["api", &path]).ok()?;
+    commit_from_json(&bytes).map(|(_, time)| time)
+}
+
+/// Whether the release is older than the running build. A release without a commit time is
+/// older only when its version is lower.
+fn release_older(own: &crate::writer::Writer, release: &Release, commit_time: Option<i64>) -> bool {
+    own.newer_than(&release_writer(release, commit_time))
+}
+
+/// The picker warning when the newest release is older than the running build.
+fn newest_release_warning(release: &Release) -> Option<String> {
+    let own = crate::writer::Writer::current();
+    let time = release_commit_time_for(&own, release);
+    release_older(&own, release, time).then(|| {
+        format!(
+            "The newest release, {}, is older than this build. Press Enter on the branch field below to build main instead.",
+            release.tag
+        )
+    })
+}
+
+/// Whether `refuses_older` refuses a target, by the order of the run's writer (§13) and the
+/// terminal's answer.
+fn refuses_older(own: &crate::writer::Writer, new: &crate::writer::Writer, terminal: bool) -> bool {
+    !terminal && own.newer_than(new)
+}
+
 /// Without a terminal, nobody confirms a step back, so update refuses a core older than the running one with
 /// `update-older`. "Older" follows the order of the run's writer (§13). The guard lets tool calls through, with
 /// a warning, for runs that a newer core saved, so a silent step back would turn that on. This is defense in
@@ -459,8 +506,25 @@ fn refuse_older(
     command: &str,
     argument: &str,
 ) -> Result<(), Failure> {
-    let own = crate::writer::Writer::current();
-    if terminal || !own.newer_than(new) {
+    refuse_older_with(
+        &crate::writer::Writer::current(),
+        new,
+        terminal,
+        what,
+        command,
+        argument,
+    )
+}
+
+fn refuse_older_with(
+    own: &crate::writer::Writer,
+    new: &crate::writer::Writer,
+    terminal: bool,
+    what: &str,
+    command: &str,
+    argument: &str,
+) -> Result<(), Failure> {
+    if !refuses_older(own, new, terminal) {
         return Ok(());
     }
     let running = build_info::version_line(
@@ -1173,6 +1237,16 @@ impl Picker {
         }
     }
 
+    /// A picker that starts on the branch field with `branch` typed in.
+    pub(crate) fn offering(releases: usize, branch: &str) -> Self {
+        Self {
+            index: releases,
+            releases,
+            branch: branch.to_owned(),
+            hint: "",
+        }
+    }
+
     pub(crate) fn on_branch(&self) -> bool {
         self.index == self.releases
     }
@@ -1223,6 +1297,7 @@ impl Picker {
 pub(crate) fn picker_rows(
     releases: &[Release],
     installed: Option<&str>,
+    warning: Option<&str>,
     picker: &Picker,
     zone: &jiff::tz::TimeZone,
 ) -> Vec<String> {
@@ -1249,6 +1324,9 @@ pub(crate) fn picker_rows(
             format!("{marker} {:width$}  {kind:<11}  {date}{mark}", release.tag)
         })
         .collect();
+    if let Some(warning) = warning {
+        rows.push(warning.to_owned());
+    }
     rows.push(String::new());
     let (marker, cursor) = if picker.on_branch() {
         (">", "_")
@@ -1264,7 +1342,11 @@ pub(crate) fn picker_rows(
 }
 
 #[cfg(unix)]
-fn pick(releases: &[Release], installed: &Installed) -> Result<Pick, Failure> {
+fn pick(
+    releases: &[Release],
+    installed: &Installed,
+    warning: Option<&str>,
+) -> Result<Pick, Failure> {
     use crate::dashboard::keys::Decoder;
     use std::io::Read;
     let failure = |error: io::Error| {
@@ -1276,10 +1358,13 @@ fn pick(releases: &[Release], installed: &Installed) -> Result<Pick, Failure> {
     let raw = RawTerminal::enter().map_err(failure)?;
     let zone = build_info::local_zone();
     let installed = installed.release.then_some(installed.version);
-    let mut picker = Picker::new(releases.len());
+    let mut picker = match warning {
+        Some(_) => Picker::offering(releases.len(), "main"),
+        None => Picker::new(releases.len()),
+    };
     let mut out = io::stdout().lock();
     let draw = |out: &mut io::StdoutLock<'_>, picker: &Picker, again: bool| -> io::Result<()> {
-        let rows = picker_rows(releases, installed, picker, &zone);
+        let rows = picker_rows(releases, installed, warning, picker, &zone);
         if again {
             write!(out, "\x1b[{}A", rows.len())?;
         }
@@ -1326,7 +1411,11 @@ fn pick(releases: &[Release], installed: &Installed) -> Result<Pick, Failure> {
 }
 
 #[cfg(not(unix))]
-fn pick(_releases: &[Release], _installed: &Installed) -> Result<Pick, Failure> {
+fn pick(
+    _releases: &[Release],
+    _installed: &Installed,
+    _warning: Option<&str>,
+) -> Result<Pick, Failure> {
     Err(Failure::new(
         "The release picker needs a Unix terminal.",
         "Run adlc-next update v<version> to install a named release instead.",
@@ -1945,6 +2034,83 @@ mod tests {
     }
 
     #[test]
+    fn a_release_older_than_a_branch_build_refuses_without_a_terminal() {
+        use crate::writer::Writer;
+        let writer = |version: &str, commit_time| Writer {
+            version: version.into(),
+            build: version.into(),
+            commit_time,
+        };
+        let release = |version: &str| Release {
+            tag: format!("v{version}"),
+            version: version.into(),
+            prerelease: false,
+            published: None,
+            assets: vec![],
+        };
+        // (own version, own commit time, release version, release commit time, terminal, refused)
+        let rows = [
+            (
+                "0.1.0-alpha.6",
+                Some(200),
+                "0.1.0-alpha.6",
+                Some(100),
+                false,
+                true,
+            ),
+            (
+                "0.1.0-alpha.6",
+                Some(200),
+                "0.1.0-alpha.6",
+                Some(100),
+                true,
+                false,
+            ),
+            (
+                "0.1.0-alpha.6",
+                Some(200),
+                "0.1.0-alpha.6",
+                Some(300),
+                false,
+                false,
+            ),
+            (
+                "0.1.0-alpha.6",
+                Some(200),
+                "0.1.0-alpha.6",
+                None,
+                false,
+                false,
+            ),
+            (
+                "0.1.0-alpha.6",
+                Some(200),
+                "0.1.0-alpha.5",
+                Some(900),
+                false,
+                true,
+            ),
+            (
+                "0.1.0-alpha.6",
+                Some(200),
+                "0.1.0-alpha.7",
+                Some(1),
+                false,
+                false,
+            ),
+        ];
+        for (own_version, own_time, release_version, release_time, terminal, refused) in rows {
+            let own = writer(own_version, own_time);
+            let new = release_writer(&release(release_version), release_time);
+            assert_eq!(
+                refuses_older(&own, &new, terminal),
+                refused,
+                "{own_version} {own_time:?} {release_version} {release_time:?} {terminal}"
+            );
+        }
+    }
+
+    #[test]
     fn yes_and_no_count_in_any_case_and_enter_means_yes() {
         for (input, expected) in [
             ("y\n", true),
@@ -2039,6 +2205,7 @@ mod tests {
         let rows = picker_rows(
             &releases,
             Some("0.1.0-alpha.6"),
+            None,
             &picker,
             &jiff::tz::TimeZone::UTC,
         );
@@ -2056,9 +2223,29 @@ mod tests {
         for c in "main".chars() {
             picker.handle(Key::Char(c));
         }
-        let rows = picker_rows(&releases, None, &picker, &jiff::tz::TimeZone::UTC);
+        let rows = picker_rows(&releases, None, None, &picker, &jiff::tz::TimeZone::UTC);
         assert_eq!(rows[0], "  v0.2.0          stable       2026-11-22");
         assert_eq!(rows[3], "> Build from a branch: main_");
+        let warning = "The newest release, v0.2.0, is older than this build. Press Enter to build main instead.";
+        let picker = Picker::offering(2, "main");
+        let rows = picker_rows(
+            &releases,
+            Some("0.1.0-alpha.6"),
+            Some(warning),
+            &picker,
+            &jiff::tz::TimeZone::UTC,
+        );
+        assert_eq!(
+            rows,
+            [
+                "  v0.2.0          stable       2026-11-22",
+                "  v0.1.0-alpha.6  pre-release  2026-11-21  (installed)",
+                warning,
+                "",
+                "> Build from a branch: main_",
+                "",
+            ]
+        );
     }
 
     #[test]

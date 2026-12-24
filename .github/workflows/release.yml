@@ -157,6 +157,8 @@ jobs:
           echo "CC_${lower}=musl-gcc" >> "$GITHUB_ENV"
       - name: Build and prove this target
         run: |
+          # A release bakes the commit time of its tag, so the writer order covers it.
+          export ADLC_BUILD_COMMIT_TIME="$(git log -1 --format=%ct)"
           cargo build --locked --release -p adlc-next --bin adlc-next --target "$T"
           BIN="$PWD/target/$T/release/adlc-next"
           if [[ "$RUNNER_OS" == Linux ]]; then

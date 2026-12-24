@@ -10508,8 +10508,9 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   core. A release or another branch that is older still refuses `update-older` with `--yes`, so a step back there
   stays a person's yes on a terminal.
 - Without a terminal, a core older than the running one refuses `update-older`, and nothing changes. A release is
-  older when its version is lower. A branch build is older by the order of the run's writer (§13, "The run's
-  writer"), after the build and before the replacement. The next action asks the owner to type
+  older when its version is lower, or when its version is the same and the commit time of its tag is older than the
+  running build's commit time (§13, "The run's writer"). A branch build is older by the same order, after the build
+  and before the replacement. The next action asks the owner to type
   `/adlc-next-update release <tag>` (or `main`, or `branch <name>`), or to run the same command in a terminal.
 - The refusal exists because the guard lets tool calls through, with a warning, for runs that a newer core saved
   (§8, "A core older than the run"). It is defense in depth, not a boundary: removing or replacing the core falls
@@ -10530,6 +10531,9 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - The picker starts with `Pick a release:`. Each release row shows the tag, `stable` or `pre-release`, the publish
   date and an `(installed)` mark. Up and down move. Enter installs. Escape, or `q` on a release row, cancels, and
   nothing changes.
+- When the newest release is older than the running branch build, the picker adds a warning line that names the
+  release and says to press Enter on the branch field to build `main`. The picker starts on the branch field with
+  `main` filled in, so Enter continues as `adlc-next update main`, with its question.
 - Below the releases, the `Build from a branch:` field takes a branch name. Down from the last release, or typing a
   branch character on a release row, moves to it. Enter with a valid name continues as `adlc-next update <branch>`,
   with its question. Enter with an empty or invalid name shows a hint and stays.
@@ -10544,7 +10548,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   A build without build info, such as a local `cargo build`, looks like the release of its version, so a person can
   replace it with the release.
 - A release older than the running core installs on a terminal, after the yes. Without a terminal it refuses
-  `update-older` (above).
+  `update-older` (above). A release has a commit time: a release build bakes the commit time of its tag, so the
+  order of the run's writer (§13, "The run's writer") covers a release and a branch build of the same version.
 
 **Branches.**
 
@@ -32411,7 +32416,8 @@ Each save of `state.json` records the core build that wrote it, in `writer`:
 - `build`: the build identity. It is the version plus the build commit (`+commit.<sha>`), or plus a fingerprint of the
   binary (`+binary.<hash>`) when the build has no commit. The mutation cache key uses the same identity
   ([`binary_version`](../crates/adlc-packs/src/lib.rs)).
-- `commitTime`: the build commit time in Unix seconds. Only a branch build has it.
+- `commitTime`: the build commit time in Unix seconds. A branch build and a release build have it. A release
+  build bakes the commit time of its tag; its version line still prints `adlc-next <version>`.
 
 Before the core uses a run for a request, it compares `writer` with its own build
 ([`writer.rs`](../crates/adlc-core/src/writer.rs)):

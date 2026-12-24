@@ -21,7 +21,7 @@ pub struct Writer {
     /// The build identity: the version plus the build commit, or plus a
     /// fingerprint of the binary when the build has no commit.
     pub build: String,
-    /// The build commit time in Unix seconds, for a branch build.
+    /// The build commit time in Unix seconds, for a branch build or a release build.
     pub commit_time: Option<i64>,
 }
 
@@ -31,7 +31,7 @@ impl Writer {
         Self {
             version: crate::version().into(),
             build: adlc_packs::binary_version().into(),
-            commit_time: crate::build_info::Build::current().and_then(|build| build.time),
+            commit_time: crate::build_info::commit_time(),
         }
     }
 

@@ -43,6 +43,13 @@ impl Build {
     }
 }
 
+/// The commit time that the build bakes in, in Unix seconds. A branch build bakes the commit
+/// and its time. A release build bakes only the commit time of its tag, so its version line
+/// stays `adlc-next <version>`.
+pub(crate) fn commit_time() -> Option<i64> {
+    option_env!("ADLC_BUILD_COMMIT_TIME").and_then(|time| time.trim().parse().ok())
+}
+
 /// A branch name that `update` accepts and that is safe to print: no leading `-`, no `..`, and only
 /// letters, digits and `._/-`.
 pub(crate) fn valid_branch(branch: &str) -> bool {
