@@ -57,6 +57,23 @@ Test: `crates/adlc-next/tests/support/builder_session.rs`
 
 - Unchanged: a run on a fixed step table never joins, so its title stays `P3 Test`.
   - `crates/adlc-next/tests/it/lifecycle.rs`
+- Unchanged: they name `build_steps` only as a fixed step table or module path, and check no main session title of a one-agent run.
+  - `crates/adlc-next/tests/cli/adapter_ops.rs`
+  - `crates/adlc-next/tests/it/build_steps.rs`
+  - `crates/adlc-next/tests/it/main.rs`
+  - `crates/adlc-next/tests/it/no_checkout.rs`
+  - `crates/adlc-next/tests/it/step_table_vectors.rs`
+  - `crates/adlc-next/tests/it/test_command.rs`
+  - `crates/adlc-next/tests/it/test_first_packs.rs`
+- Unchanged: they test review packets, which this change does not touch.
+  - `crates/adlc-next/tests/it/review.rs`
+  - `crates/adlc-review/tests/it/binary_files.rs`
+  - `crates/adlc-review/tests/it/external_packs.rs`
+  - `crates/adlc-review/tests/it/harness.rs`
+  - `crates/adlc-review/tests/it/round.rs`
+  - `crates/adlc-review/tests/it/scrub.rs`
+  - `crates/adlc-review/tests/it/team_rules.rs`
+  - `crates/adlc-review/tests/support/lint_packet.rs`
 
 ### Checks
 
