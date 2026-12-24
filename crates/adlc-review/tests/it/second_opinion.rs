@@ -39,7 +39,13 @@ fn confirm(repo: &Repo, verdict: &str) {
         .unwrap()
         .iter()
         .flat_map(|r| r["findings"].as_array().unwrap())
-        .map(|f| json!({"id":f["id"],"verdict":verdict,"reason":"Checked synthetic behavior","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}}))
+        .map(|f| {
+            let mut entry = json!({"id":f["id"],"verdict":verdict,"reason":"Checked synthetic behavior","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}});
+            if f.get("tag").is_some_and(|tag| !tag.is_null()) {
+                entry["tagVerdict"] = json!({"verdict":"confirmed","reason":"Confirmed the synthetic tag."});
+            }
+            entry
+        })
         .collect::<Vec<_>>();
     repo.write(
         &format!(".adlc/changes/{RUN}/second-opinion-verdicts.json"),

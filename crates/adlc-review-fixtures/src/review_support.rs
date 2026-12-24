@@ -147,7 +147,13 @@ pub fn confirm(repo: &Repo, verdict: &str) {
         .unwrap()
         .iter()
         .flat_map(|r| r["findings"].as_array().unwrap())
-        .map(|f| json!({"id":f["id"],"verdict":verdict,"reason":"Checked the synthetic behavior.","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}}))
+        .map(|f| {
+            let mut entry = json!({"id":f["id"],"verdict":verdict,"reason":"Checked the synthetic behavior.","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}});
+            if f.get("tag").is_some_and(|tag| !tag.is_null()) {
+                entry["tagVerdict"] = json!({"verdict":"confirmed","reason":"Confirmed the synthetic tag."});
+            }
+            entry
+        })
         .collect::<Vec<_>>();
     std::fs::write(
         repo.top
@@ -162,6 +168,26 @@ impl Provider for FixedReply {
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
         Ok(ModelReply {
             answer: dismissal_checks(request, true).unwrap_or_else(|| self.0.clone()),
+            usage: Usage {
+                tokens_in: 1,
+                tokens_out: 1,
+                cost_usd: Some(0.0),
+            },
+            model: request.model.as_str().into(),
+            id: None,
+        })
+    }
+}
+
+/// A fixed reviewer and verifier reply whose dismissal check answers `upheld`.
+pub struct FixedReplyCheck {
+    pub reply: Value,
+    pub upheld: bool,
+}
+impl Provider for FixedReplyCheck {
+    fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+        Ok(ModelReply {
+            answer: dismissal_checks(request, self.upheld).unwrap_or_else(|| self.reply.clone()),
             usage: Usage {
                 tokens_in: 1,
                 tokens_out: 1,

@@ -55,8 +55,8 @@ pub struct Finding {
     /// key as one item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<String>,
-    /// A reviewer-proposed reason for raising the change's level. A verifier must confirm it.
-    /// The `tests` reviewer gives none. The verifier confirms the finding, not the tag.
+    /// A reviewer-proposed reason for raising the change's level. The `tests` reviewer gives
+    /// none. The verifier confirms the finding and, in a separate tag verdict, its tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<adlc_evidence::review_tags::ReviewTag>,
     /// The other reviewers' findings that make the same claim. Their ids and

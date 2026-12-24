@@ -903,6 +903,158 @@ fn design_change_vectors_pass() {
     }
 }
 
+/// Contract §6, "Review: findings that raise the level": the verifier confirms a finding's
+/// tag in a separate tag verdict. A tag is recorded only when the verifier confirmed both the
+/// finding and the tag. Each row of `tag-verdicts.jsonl` runs at `review` and at
+/// `second-opinion`.
+#[test]
+fn tag_verdict_vectors_pass() {
+    use serde_json::json;
+    let vectors = include_str!("../../../../conformance/vectors/review/tag-verdicts.jsonl");
+    for line in vectors.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let id = v["id"].as_str().unwrap();
+        let path = v["path"].as_str().unwrap();
+        let tag = v.get("tag").and_then(|tag| tag.as_str());
+        let fixer = v["expect"]["fixer"].as_u64().unwrap() as usize;
+        let recorded = v["expect"]["recorded"].as_str();
+        let saved = match v["expect"]["saved"].as_str().unwrap() {
+            "confirmed" => Some(adlc_review::verify::TagCheck::Confirmed),
+            "not-confirmed" => Some(adlc_review::verify::TagCheck::NotConfirmed),
+            "none" => None,
+            other => panic!("{id}: unknown saved tag verdict {other}"),
+        };
+        let upheld = v
+            .get("upheld")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true);
+        for kind in [step::Kind::Review, step::Kind::SecondOpinion] {
+            let repo = Repo::default();
+            repo.write(path, "first change\n");
+            let mut finding =
+                json!({"severity":"medium","path":path,"line":1,"text":"Synthetic bug"});
+            if let Some(tag) = tag {
+                finding["tag"] = json!(tag);
+            }
+            let provider = support::FixedReplyCheck {
+                reply: json!({"findings":[finding]}),
+                upheld,
+            };
+            let production = |p: &str| support::production(p);
+            let advance = || {
+                step::advance_with_tests(
+                    &Context {
+                        top: &repo.top,
+                        run_dir: &repo.dir,
+                        run: RUN,
+                        folder: RUN,
+                        base: &repo.base,
+                        reviewers: vec!["correctness".into()],
+                        may_write: vec!["src/**".into()],
+                        frozen: vec![],
+                        changed_checks: vec![],
+                        plan_warnings: vec![],
+                        deferred_checks: vec![],
+                        signals: vec![],
+                        config: &ModelsConfig::builtin(),
+                        provider: Some(&provider),
+                        autofix: Default::default(),
+                        covered: None,
+                        production: Some(&production),
+                    },
+                    kind,
+                    true,
+                    &|_, _| Ok(()),
+                )
+            };
+            assert_eq!(advance(), Ok(Action::Continue), "{id} {kind:?}");
+            let state = adlc_review::state::load_kind(&repo.dir, kind)
+                .unwrap()
+                .unwrap();
+            let ids: Vec<String> = state
+                .verifier_findings()
+                .into_iter()
+                .map(|finding| finding.id)
+                .collect();
+            assert_eq!(ids.len(), 1, "{id} {kind:?}");
+            let mut entry = json!({
+                "id": ids[0].clone(),
+                "reason": "Checked the synthetic behavior.",
+                "checked": {"paths":[path],"commands":[]}
+            });
+            entry["verdict"] = v["verdict"].clone();
+            if let Some(tag_verdict) = v.get("tagVerdict") {
+                entry["tagVerdict"] = tag_verdict.clone();
+            }
+            repo.write(
+                &format!(".adlc/changes/{RUN}/{}", kind.file("-verdicts.json")),
+                &json!({"verdicts":[entry]}).to_string(),
+            );
+            let result = advance();
+            if fixer > 0 {
+                assert_eq!(result, Ok(Action::Continue), "{id} {kind:?}");
+                assert_eq!(
+                    step::dispatch_kind(&repo.dir, kind).unwrap().unwrap().role,
+                    "fixer",
+                    "{id} {kind:?}"
+                );
+                repo.write(path, "fixed change\n");
+                assert_eq!(advance(), Ok(Action::Pass), "{id} {kind:?}");
+            } else {
+                assert_eq!(result, Ok(Action::Pass), "{id} {kind:?}");
+            }
+            let state = adlc_review::state::load_kind(&repo.dir, kind)
+                .unwrap()
+                .unwrap();
+            let decision = state
+                .verdicts
+                .iter()
+                .find(|decision| decision.id == ids[0])
+                .unwrap_or_else(|| panic!("{id} {kind:?}: no saved decision"));
+            assert_eq!(
+                decision.tag_verdict.as_ref().map(|verdict| verdict.verdict),
+                saved,
+                "{id} {kind:?}"
+            );
+            if let Some(count) = v["expect"].get("tagReasonChars").and_then(|n| n.as_u64()) {
+                let reason = &decision
+                    .tag_verdict
+                    .as_ref()
+                    .expect("saved tag verdict")
+                    .reason;
+                assert_eq!(reason.chars().count() as u64, count, "{id} {kind:?}");
+                assert!(
+                    !reason.contains('\n') && !reason.contains('\r'),
+                    "{id} {kind:?}"
+                );
+            }
+            let terminal = step::terminal_kind(&repo.dir, kind).unwrap().unwrap();
+            let evidence: Vec<_> = terminal
+                .evidence
+                .iter()
+                .filter(|entry| entry.name == "review-tags")
+                .collect();
+            match recorded {
+                Some(tag) => {
+                    assert_eq!(evidence.len(), 1, "{id} {kind:?}");
+                    let bytes = adlc_evidence::read_evidence(&repo.top, RUN, evidence[0])
+                        .unwrap()
+                        .unwrap();
+                    let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(
+                        record,
+                        json!({"schema":"adlc.review-tags/1","findings":[{
+                            "id": ids[0].clone(), "tag": tag, "reason": "Synthetic bug"
+                        }]}),
+                        "{id} {kind:?}"
+                    );
+                }
+                None => assert!(evidence.is_empty(), "{id} {kind:?}"),
+            }
+        }
+    }
+}
+
 /// Contract §6, "Review: large files that grow". Each row of `large-files.jsonl` is one file.
 /// The packet case then reads the marks and the limit from a run base in git.
 #[test]
