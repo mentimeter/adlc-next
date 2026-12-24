@@ -7487,6 +7487,12 @@ A finding on a document or process file with no runtime effect is `low`, never `
 finding, not its tier, and does not change the severity. The reviewer brief also tells the reviewer not to report an
 issue that a `lint.advice` entry already reports at the same path and line (§11.3, "Lint in the review packet").
 
+A `medium`, `high` or `critical` finding is a **defect**: it names a problem that blocks a correct change. A `low`
+finding is a **suggestion**: the change is correct without its fix. The follow-ups summary and the run report count
+defects apart from suggestions, so a reader sees which findings block a correct change and which are advisory.
+
+The labelled calibration set measures how well reviewers apply this rubric (§11.2, "Review calibration set").
+
 #### Review: suggested fixes
 
 A finding has no separate fix field. Its text can propose a fix. A reviewer proposes a fix only when the cited code
@@ -8636,6 +8642,9 @@ first, then in id order. Each entry is a list item with a nested line for its te
 
 - The summary counts only the findings of its list or section. It omits zero counts and orders the others critical,
   high, medium, low.
+- The follow-ups summary splits its counts into `defects: <counts>` and `suggestions: <counts>`, joined by ` · `, and
+  leaves out an empty part, such as `ADLC follow-ups (defects: 🟠 1 medium · suggestions: 🟡 4 low)`. The
+  design-change and disputed summaries count by severity only.
 - The severity has its label from "Review: findings the run does not fix".
 - The link label is the file name and the line. The link is a permalink at the certified commit. The path in it is
   percent-encoded: every byte except a letter, a digit, `-`, `.`, `_`, `~` and `/` is written as `%XX`.
@@ -8733,7 +8742,7 @@ report for the rest (see "`pull-request`: artifacts"):
 ```markdown
 ## 🧭 ADLC
 
-- 🟡 [ADLC follow-ups (5 low)](https://github.com/example/project/pull/7/artifacts/2)
+- 🟡 [ADLC follow-ups (suggestions: 5 low)](https://github.com/example/project/pull/7/artifacts/2)
 
 - 🏁 **Run**: light ●●○○
 
@@ -8780,9 +8789,9 @@ depends on whether the run report is published for the certified commit:
 
 | Run report | Follow-ups | The line |
 |---|---|---|
-| Published | Yes | A list item: `- `, the emoji of the highest severity, then a link to the report: `- 🟠 [ADLC follow-ups (2 medium, 6 low)](<url>)`. The counts hold the follow-ups and the other not-fixed findings. |
+| Published | Yes | A list item: `- `, the emoji of the highest severity, then a link to the report: `- 🟠 [ADLC follow-ups (defects: 2 medium · suggestions: 6 low)](<url>)`. The counts hold the follow-ups and the other not-fixed findings. |
 | Published | No | The list item `- 📋 [ADLC run report](<url>)`. |
-| Not published | Yes | A folded block. Its summary is `ADLC follow-ups (🟠 2 medium, 🟡 6 low)`. It holds the hint, then the follow-ups list of "`pull-request`: the follow-up sections". |
+| Not published | Yes | A folded block. Its summary is `ADLC follow-ups (defects: 🟠 2 medium · suggestions: 🟡 6 low)`. It holds the hint, then the follow-ups list of "`pull-request`: the follow-up sections". |
 | Not published | No | No line. |
 
 The duration line is a list item, `- ⏱️ Duration: …`. It sums the wall time and the owner wait of every step of the section, the feedback rounds included.
@@ -8996,7 +9005,7 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 | Summary part | Source |
 |---|---|
 | Run level, with its meter of four dots, such as `full ●●●○` | The core's current run level |
-| Follow-ups (n): the hint, then the follow-ups list, as nested lists | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
+| Follow-ups (counts): the hint, then the follow-ups list, as nested lists. The heading counts defects and suggestions as the follow-ups summary does, such as `Follow-ups (defects: 1 high · suggestions: 1 low)` | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
 | Disputed (n severity): a folded list of each disputed finding as the follow-ups list shows it, with `Verifier reason:` and the reason. The summary names the counts by severity, such as `Disputed (1 medium)` | The review records |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
@@ -30407,6 +30416,59 @@ Uncached trials run through the harness, in batches:
 
 The case is `an_eval_in_a_run_runs_uncached_trials_through_the_harness` in
 [`review_eval.rs`](../crates/adlc-review/tests/it/review_eval.rs).
+
+#### Review calibration set
+
+A **calibration set** is a labelled list of review findings. It measures how well a reviewer scores and deduplicates
+findings against labels that a person gave. Each row of
+[`calibration.jsonl`](../conformance/vectors/review/calibration.jsonl) is one vector.
+
+A person labels the findings of recorded reviewer answers to make a real calibration set. A set holds `cases`. Each
+case has these fields:
+
+| Field | Content |
+| --- | --- |
+| `id` | The name of the case. |
+| `issues` | An object that maps each issue key to the severity tier that its label expects: `low`, `medium`, `high` or `critical`. |
+| `lintAdvice` | Optional entries `{"path", "line", "rule"}` that the lint already reports on the same change. |
+| `before` | Findings from the review before the change, as `{"reviewer", "severity", "path", "line", "text", "label"}`. |
+| `after` | Findings from the review after the change, in the same form. |
+
+- `label` is a key of `issues`, or `null` for a false positive. Any other label refuses the set with
+  `Calibration case <id>: finding <n> names label <x>, which is not in issues. Add it to issues or set label to null.`
+- A finding's label names the issue that it reports, not its tier. A reviewer can report a real issue at the wrong
+  severity.
+
+The scorer runs the same steps on `before` and on `after`:
+
+1. It merges findings with [`merge_duplicates`](../crates/adlc-review/src/findings.rs) (§6, "Review: duplicate
+   findings"). The merged finding keeps the highest severity of its sources. The number after the merge is the
+   delivered count.
+2. It walks the delivered findings in order. Each finding falls in one class:
+   - A **lint repeat** has a `lintAdvice` entry with the same path and line. It counts as a duplicate.
+   - A **false positive** has label `null`.
+   - A **duplicate** reports an issue key that an earlier delivered finding already reported.
+   - A **first finding** reports an issue key for the first time. Its severity is right when it equals the tier of
+     that issue, and it is too high when it is above the tier. Its defect class is right when both its severity and
+     the issue tier are defects, or both are suggestions (§6, "Review: finding severity").
+
+The report has these counts, and its line shows each before and after value:
+
+| Metric | Formula |
+| --- | --- |
+| `raw` | Findings before the merge. |
+| `delivered` | Findings after the merge. |
+| `severity` | First findings with the right severity ÷ first findings. |
+| `defectClass` | First findings with the right defect class ÷ first findings. |
+| `inflated` | First findings above their tier. |
+| `duplicates` | Lint repeats and repeated issues ÷ delivered findings. |
+| `falsePositives` | False positives ÷ delivered findings. |
+| `found` | Issue keys reported by a first finding ÷ issue keys in `issues`. |
+
+The scorer in [`calibration.rs`](../crates/adlc-review/src/calibration.rs) calls no model and reads no file. The
+pinning test is `calibration_vectors_pass` in [`duplicates.rs`](../crates/adlc-review/tests/it/duplicates.rs). The
+line reads `severity right a/b → c/d · defect or suggestion right a/b → c/d · severity too high a → c · duplicates
+a/b → c/d · false positives a/b → c/d · issues found a/b → c/d`.
 
 ### 11.3 Lint rules
 

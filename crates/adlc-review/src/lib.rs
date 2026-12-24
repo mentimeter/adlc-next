@@ -1,4 +1,5 @@
 //! Checked packet-only reviews and fresh harness handoffs.
+pub mod calibration;
 pub mod choose;
 pub mod config;
 pub mod controls;

@@ -502,3 +502,28 @@ fn a_reported_risk_becomes_a_short_risk_kind() {
         );
     }
 }
+
+/// Contract §11.2, "Review calibration set": each row of `calibration.jsonl` scores labelled
+/// findings before and after a change.
+#[test]
+fn calibration_vectors_pass() {
+    let vectors = include_str!("../../../../conformance/vectors/review/calibration.jsonl");
+    for line in vectors.lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        let id = v["id"].as_str().unwrap();
+        let cases: Vec<adlc_review::calibration::Case> =
+            serde_json::from_value(v["cases"].clone()).unwrap();
+        let report = adlc_review::calibration::score(&cases);
+        if let Some(error) = v["expect"].get("error").and_then(Value::as_str) {
+            assert_eq!(report.unwrap_err(), error, "{id}");
+            continue;
+        }
+        let report = report.unwrap_or_else(|error| panic!("{id}: {error}"));
+        let before: adlc_review::calibration::Score =
+            serde_json::from_value(v["expect"]["before"].clone()).unwrap();
+        let after: adlc_review::calibration::Score =
+            serde_json::from_value(v["expect"]["after"].clone()).unwrap();
+        assert_eq!((&report.before, &report.after), (&before, &after), "{id}");
+        assert_eq!(report.line(), v["expect"]["line"].as_str().unwrap(), "{id}");
+    }
+}

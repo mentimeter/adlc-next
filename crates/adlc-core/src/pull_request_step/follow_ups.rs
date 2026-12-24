@@ -505,9 +505,17 @@ fn decision_lines(entry: &Unfixed) -> String {
 /// choices (contract §4, "Appendix checks at build").
 const CHECK_HINT: &str = "To keep a changed check as it is now, mark the pull request ready. To make it part of the plan, approve a revised plan. To build with the approved checks, start a new run.";
 
+/// The severities of `entries`, in list order.
+fn entry_severities(entries: &Entries) -> Vec<Severity> {
+    entries
+        .iter()
+        .map(|(_, entry)| entry.finding.severity)
+        .collect()
+}
+
 /// The counts of a summary, such as `🔴 1 high, 🟡 2 low`.
 fn summary_counts(entries: &Entries) -> Vec<String> {
-    severity_counts(entries)
+    severity_counts(&entry_severities(entries))
         .into_iter()
         .map(|(emoji, count, name)| format!("{emoji} {count} {name}"))
         .collect()
@@ -597,15 +605,15 @@ pub(crate) fn sections(
     sections.join("\n")
 }
 
-/// The count of each severity of `entries`, highest first, as `(emoji, count, name)`, such as
-/// `("🟡", 5, "low")`. Severities with no entry are left out.
-fn severity_counts(entries: &Entries) -> Vec<(String, usize, String)> {
+/// The count of each severity of `severities`, highest first, as `(emoji, count, name)`, such
+/// as `("🟡", 5, "low")`. Severities with no entry are left out.
+fn severity_counts(severities: &[Severity]) -> Vec<(String, usize, String)> {
     SUMMARY_ORDER
         .into_iter()
         .filter_map(|severity| {
-            let count = entries
+            let count = severities
                 .iter()
-                .filter(|(_, entry)| entry.finding.severity == severity)
+                .filter(|entry| **entry == severity)
                 .count();
             if count == 0 {
                 return None;
@@ -617,6 +625,38 @@ fn severity_counts(entries: &Entries) -> Vec<(String, usize, String)> {
         .collect()
 }
 
+/// The counts of `severities` for a follow-ups summary, defects first and suggestions second,
+/// each by severity. A part with no finding is left out, and parts are joined by ` · `. With
+/// `with_emoji`, each count starts with its severity's emoji. Such as `defects: 🔴 1 high ·
+/// suggestions: 🟡 4 low`.
+pub(crate) fn kind_counts(severities: &[Severity], with_emoji: bool) -> String {
+    let part = |defect: bool| {
+        let selected: Vec<Severity> = severities
+            .iter()
+            .copied()
+            .filter(|severity| severity.is_defect() == defect)
+            .collect();
+        let counts = severity_counts(&selected);
+        if counts.is_empty() {
+            return None;
+        }
+        let shown: Vec<String> = counts
+            .into_iter()
+            .map(|(icon, count, name)| {
+                if with_emoji {
+                    format!("{icon} {count} {name}")
+                } else {
+                    format!("{count} {name}")
+                }
+            })
+            .collect();
+        let label = if defect { "defects" } else { "suggestions" };
+        Some(format!("{label}: {}", shown.join(", ")))
+    };
+    let parts: Vec<String> = [part(true), part(false)].into_iter().flatten().collect();
+    parts.join(" · ")
+}
+
 /// The label of the link to the run report when the run has no follow-up.
 pub(crate) const REPORT_LINK: &str = "ADLC run report";
 
@@ -625,8 +665,8 @@ pub(crate) const REPORT_LINK: &str = "ADLC run report";
 /// [`follow_up_entries`]).
 ///
 /// - With the published run report at `report`: one list item that links it, such as
-///   `- 🟠 [ADLC follow-ups (2 medium, 6 low)](url)`, or `- 📋 [ADLC run report](url)` without
-///   follow-ups.
+///   `- 🟠 [ADLC follow-ups (defects: 2 medium · suggestions: 6 low)](url)`, or
+///   `- 📋 [ADLC run report](url)` without follow-ups.
 /// - Without it: the list folded under its title, with the hint for its first id. `compact`
 ///   drops the nested line of low entries and uses the shortened texts.
 ///
@@ -639,15 +679,15 @@ pub(crate) fn follow_ups_part(
     report: Option<&str>,
 ) -> String {
     let entries = follow_up_entries(groups);
-    let counts = severity_counts(&entries);
+    let severities = entry_severities(&entries);
+    let counts = severity_counts(&severities);
     let title = title(Group::FollowUp);
     match (report, counts.first()) {
         (Some(url), Some((emoji, _, _))) => {
-            let plain_counts: Vec<String> = counts
-                .iter()
-                .map(|(_, count, name)| format!("{count} {name}"))
-                .collect();
-            return format!("- {emoji} [{title} ({})]({url})", plain_counts.join(", "));
+            return format!(
+                "- {emoji} [{title} ({})]({url})",
+                kind_counts(&severities, false)
+            );
         }
         (Some(url), None) => return format!("- 📋 [{REPORT_LINK}]({url})"),
         (None, None) => return String::new(),
@@ -659,7 +699,7 @@ pub(crate) fn follow_ups_part(
         .unwrap_or_default();
     format!(
         "<details><summary>{title} ({})</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>\n\n{}\n</details>",
-        summary_counts(&entries).join(", "),
+        kind_counts(&severities, true),
         list(top, certified, &entries, compact, "Reason"),
     )
 }
@@ -1014,7 +1054,7 @@ mod tests {
         // severity first, then in id order: folded until the run report is published, then
         // one line that links it.
         let part = format!(
-            "<details><summary>ADLC follow-ups (🔴 1 high, 🟠 1 medium, 🟡 4 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R7\".</small>\n\n\
+            "<details><summary>ADLC follow-ups (defects: 🔴 1 high, 🟠 1 medium · suggestions: 🟡 4 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R7\".</small>\n\n\
 - **R7** (🔴 high): src/gone.rs:4 (not in the certified commit)\n    - Retry the call. Reason: needs-owner: The fix needs a retry setting that the plan does not cover.\n\
 - **R3** (🟠 medium): [b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since)\n    - Leak. Reason: The tests failed.\n\
 - **R1** (🟡 low): [a.rs:10]({base}/src/a.rs#L10)\n    - Name the \\*limit\\*.\n\
@@ -1027,7 +1067,9 @@ mod tests {
             (None, part.clone()),
             (
                 Some(report),
-                format!("- 🔴 [ADLC follow-ups (1 high, 1 medium, 4 low)]({report})"),
+                format!(
+                    "- 🔴 [ADLC follow-ups (defects: 1 high, 1 medium · suggestions: 4 low)]({report})"
+                ),
             ),
         ] {
             assert_eq!(
@@ -1228,6 +1270,10 @@ mod tests {
             follow_ups_part(Path::new("."), &groups, None, None, None)
         );
         assert!(footer.contains("<summary>ADLC: disputed (🔴 2 critical, 🔴 1 high, 🟠 1 medium, 🟡 1 low)</summary>"), "{footer}");
+        assert!(
+            footer.contains("<summary>ADLC follow-ups (defects: 🔴 1 high)</summary>"),
+            "{footer}"
+        );
         assert_eq!(footer.matches(&expected_text).count(), 6);
         assert_eq!(
             footer

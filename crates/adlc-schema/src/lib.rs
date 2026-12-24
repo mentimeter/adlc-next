@@ -2879,6 +2879,129 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/calibration.jsonl",
+        id_prefix: "calibration.",
+        fields: &[req("cases", Ty::List), req("expect", Ty::Obj)],
+        check: |v| {
+            let finding = |finding: &Value, what: &str| -> Result<(), String> {
+                check_fields(
+                    finding,
+                    &[
+                        req("reviewer", Ty::NonEmptyStr),
+                        req("severity", SEVERITY),
+                        req("path", Ty::NonEmptyStr),
+                        req("line", Ty::Count),
+                        req("text", Ty::NonEmptyStr),
+                        req("label", Ty::NonEmptyStrOrNull),
+                    ],
+                    what,
+                )?;
+                if finding["line"].as_u64() == Some(0) {
+                    return Err(format!("{what}.line counts from 1"));
+                }
+                Ok(())
+            };
+            let score = |score: &Value, what: &str| -> Result<(), String> {
+                check_fields(
+                    score,
+                    &[
+                        req("raw", Ty::Count),
+                        req("delivered", Ty::Count),
+                        req("severity", Ty::List),
+                        req("defectClass", Ty::List),
+                        req("inflated", Ty::Count),
+                        req("duplicates", Ty::List),
+                        req("falsePositives", Ty::List),
+                        req("found", Ty::List),
+                    ],
+                    what,
+                )?;
+                for key in [
+                    "severity",
+                    "defectClass",
+                    "duplicates",
+                    "falsePositives",
+                    "found",
+                ] {
+                    let pair = score[key].as_array().unwrap();
+                    if pair.len() != 2 || pair.iter().any(|n| n.as_u64().is_none()) {
+                        return Err(format!("{what}.{key} must be two counts"));
+                    }
+                }
+                Ok(())
+            };
+            for (i, case) in v["cases"].as_array().unwrap().iter().enumerate() {
+                let what = format!("cases[{i}]");
+                check_fields(
+                    case,
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("issues", Ty::Obj),
+                        opt("lintAdvice", Ty::List),
+                        req("before", Ty::List),
+                        req("after", Ty::List),
+                    ],
+                    &what,
+                )?;
+                for (issue, tier) in case["issues"].as_object().unwrap() {
+                    if issue.is_empty() {
+                        return Err(format!("{what}.issues: an issue key is empty"));
+                    }
+                    check_type(tier, SEVERITY)
+                        .map_err(|e| format!("{what}.issues.{issue}: {e}"))?;
+                }
+                for (j, advice) in case
+                    .get("lintAdvice")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let what = format!("{what}.lintAdvice[{j}]");
+                    check_fields(
+                        advice,
+                        &[
+                            req("path", Ty::NonEmptyStr),
+                            req("line", Ty::Count),
+                            req("rule", Ty::NonEmptyStr),
+                        ],
+                        &what,
+                    )?;
+                    if advice["line"].as_u64() == Some(0) {
+                        return Err(format!("{what}.line counts from 1"));
+                    }
+                }
+                for side in ["before", "after"] {
+                    for (j, item) in case[side].as_array().unwrap().iter().enumerate() {
+                        finding(item, &format!("{what}.{side}[{j}]"))?;
+                    }
+                }
+            }
+            let error = v["expect"].get("error").is_some();
+            let scores = ["before", "after", "line"]
+                .iter()
+                .all(|key| v["expect"].get(*key).is_some());
+            if error == scores {
+                return Err("expect: give error, or before, after and line, never both".into());
+            }
+            if error {
+                return check_fields(&v["expect"], &[req("error", Ty::NonEmptyStr)], "expect");
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    req("before", Ty::Obj),
+                    req("after", Ty::Obj),
+                    req("line", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            score(&v["expect"]["before"], "expect.before")?;
+            score(&v["expect"]["after"], "expect.after")?;
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/large-files.jsonl",
         id_prefix: "large-files.",
         fields: &[

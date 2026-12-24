@@ -10,6 +10,14 @@ pub enum Severity {
     High,
     Critical,
 }
+impl Severity {
+    /// Whether the severity names a defect: `medium` or higher. A `low` finding is a
+    /// suggestion: the change is correct without its fix (contract §6, "Review: finding
+    /// severity").
+    pub fn is_defect(self) -> bool {
+        self >= Severity::Medium
+    }
+}
 pub const DELETION_RULE: &str = "For a deletion-only +N,0 hunk cite max(N,1) as its anchor line; for a deleted file, or a file whose diff shows no hunk, cite line 1.";
 pub const EARLIER_RULE: &str = "In a later round, `earlier` lists the paths this run changed before the new change. It holds the earlier diff of the files in `files` that the run had already changed; its line numbers are from before the new change. An earlier round reviewed them. Raise findings only on `files`, and do not report as missing a test or code that `earlier` holds.";
 pub use crate::finding_rules::{FIX_RULE, LINT_ADVICE_RULE, SEVERITY_RULE};
