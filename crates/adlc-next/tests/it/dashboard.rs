@@ -1433,44 +1433,70 @@ fn relative_repo_override_is_resolved_when_read() {
 
 #[cfg(unix)]
 #[test]
-fn delete_archives_finished_runs_and_refuses_open_or_stopped_ones() {
-    for (status, refusal) in [
-        (RunStatus::Finished, None),
-        (RunStatus::Stopped, Some("run-stopped")),
-        (RunStatus::Open, Some("run-open")),
-    ] {
-        let (path, common, mut st) = fixture("dashboard-archive");
-        st.status = status;
-        save(&common, &st, NOW - 60_000);
-        let view = snapshot(&path, true);
-        let result = dashboard::archive_finished(&view.runs[0]);
-        assert_eq!(
-            result.as_ref().err().map(|refusal| refusal.code),
-            refusal,
-            "{status:?}"
-        );
-        let archived = common.join("adlc-next/archive").join(RUN).join("state");
-        assert_eq!(
-            archived.join("state.json").exists(),
-            refusal.is_none(),
-            "{status:?}"
-        );
-        assert_eq!(
-            state::run_dir(&common, RUN).exists(),
-            refusal.is_some(),
-            "{status:?}"
-        );
-        if refusal.is_none() {
-            // The run's log says that the owner archived it from the dashboard.
-            let log = std::fs::read_to_string(archived.join("log.jsonl")).unwrap();
-            let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-            assert_eq!(
-                last["request"],
-                json!({"op":"confirm","kind":"archive","source":"dashboard"})
-            );
-            assert!(snapshot(&path, true).runs.is_empty());
-        }
-    }
+fn delete_run_removes_worktree_branch_and_state_folder() {
+    let (path, common, mut st) = fixture("dashboard-delete-run");
+    let git = |args: &[&str]| {
+        let out = adlc_conformance::test_env::git()
+            .current_dir(&path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    git(&["commit", "--allow-empty", "-qm", "Synthetic base"]);
+    let worktree = path.join("linked");
+    git(&[
+        "worktree",
+        "add",
+        "-qb",
+        "topic",
+        worktree.to_str().unwrap(),
+    ]);
+    let worktree = worktree.canonicalize().unwrap();
+    st.branch = Some("topic".into());
+    st.status = RunStatus::Stopped;
+    save(&common, &st, NOW - 60_000);
+    let view = dashboard::collect(&worktree, None, true, NOW).unwrap();
+    let row = view.runs.iter().find(|row| row.run == RUN).unwrap();
+    assert_eq!(row.folder.as_deref(), Some(worktree.as_path()));
+    assert!(state::run_dir(&common, RUN).exists());
+    dashboard::delete_run(row).unwrap();
+    assert!(!worktree.exists());
+    assert!(!state::run_dir(&common, RUN).exists());
+    assert!(!git(&["branch", "--list", "topic"]).contains("topic"));
+    assert!(
+        dashboard::collect(&path, None, true, NOW)
+            .unwrap()
+            .runs
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_run_keeps_the_main_checkout_and_its_branch() {
+    let (path, common, mut st) = fixture("dashboard-delete-main");
+    adlc_conformance::test_env::git()
+        .current_dir(&path)
+        .args(["commit", "--allow-empty", "-qm", "Synthetic base"])
+        .output()
+        .unwrap();
+    let branch = git::discover(&path).unwrap().branch.unwrap();
+    st.branch = Some(branch.clone());
+    st.status = RunStatus::Stopped;
+    save(&common, &st, NOW - 60_000);
+    let view = dashboard::collect(&path, None, true, NOW).unwrap();
+    let row = view.runs.iter().find(|row| row.run == RUN).unwrap();
+    dashboard::delete_run(row).unwrap();
+    assert!(path.join(".git").exists());
+    assert!(!state::run_dir(&common, RUN).exists());
+    let branches = adlc_conformance::test_env::git()
+        .current_dir(&path)
+        .args(["branch", "--list", &branch])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).contains(&branch));
 }
 
 #[cfg(unix)]
