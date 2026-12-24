@@ -53,5 +53,25 @@
     "options": [],
     "recommended": "I mean stop and resume: keep the keys as they are, and answer how `r` and the stop record work together.",
     "reason": "Without a checkpoint feature in the code, the stop record and `r` are the only match, and no key change is needed."
+  },
+  {
+    "id": "D5",
+    "text": "Your change says `a` expands running and idle runs only, and failed or stopped runs only when the cursor is on their section (crates/adlc-core/src/dashboard/view.rs, the `a` key). Today `a` expands every visible row. A stalled run sits in the Stalled and failed section, and a waiting run in Waiting for you. Which runs should `a` still expand?",
+    "options": [
+      {
+        "label": "Your list, by section",
+        "effect": "`a` expands the Working and idle section. It expands Stalled and failed, or Stopped, only when the cursor is in that section. Runs in Waiting for you, Done and Abandoned no longer open with `a`. Right, `e` and Enter still open them."
+      },
+      {
+        "label": "Every section but those two",
+        "effect": "`a` expands every run as today, except Stalled and failed and Stopped runs. Those open only when the cursor is in their section. Waiting for you runs still open with `a`."
+      },
+      {
+        "label": "Any section from its own",
+        "effect": "`a` expands the Working and idle section. Every other section, Waiting for you included, opens only when the cursor is in it."
+      }
+    ],
+    "recommended": "Your list, by section",
+    "reason": "It follows your wording: running and idle runs, and failed or stopped runs from their own section."
   }
 ]
