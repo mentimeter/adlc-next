@@ -919,13 +919,13 @@ enum EdgeKind {
 /// included file to its including files.
 struct IncludeGraph {
     edges: BTreeMap<String, Vec<(String, EdgeKind)>>,
-    scans: BTreeMap<String, RustScan>,
+    scans: BTreeMap<String, FileScan>,
     unknown: bool,
 }
 
 /// A parsed Rust file's top-level `mod` declarations and `include!` paths.
 #[derive(Clone, Default)]
-struct RustScan {
+struct FileScan {
     mods: Vec<ScannedMod>,
     includes: Vec<String>,
     unknown: bool,
@@ -1387,9 +1387,9 @@ fn contains_word(text: &str, word: &str) -> bool {
 
 /// The top-level `mod` declarations and `include!` paths of a Rust file, and whether it
 /// has a path attribute or include that the narrowing cannot resolve.
-fn scan_rust(text: &str) -> RustScan {
+fn scan_rust(text: &str) -> FileScan {
     let code = crate::test_imports::code_only(text);
-    let mut scan = RustScan::default();
+    let mut scan = FileScan::default();
     let mut depth = 0i32;
     let mut attrs: Vec<(String, String)> = Vec::new();
     for (code_line, original_line) in code.split_inclusive('\n').zip(text.split_inclusive('\n')) {
@@ -1496,7 +1496,7 @@ fn scan_rust(text: &str) -> RustScan {
     scan
 }
 
-fn scan_includes(code: &str, text: &str, scan: &mut RustScan) {
+fn scan_includes(code: &str, text: &str, scan: &mut FileScan) {
     let bytes = code.as_bytes();
     let mut at = 0usize;
     while let Some(found) = code[at..].find("include") {
