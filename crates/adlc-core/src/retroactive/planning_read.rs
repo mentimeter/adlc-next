@@ -16,6 +16,9 @@ const PARAGRAPH_CHARS: usize = 600;
 
 /// The run field that holds the asked `D1` text. It stays out of the ticket and the evidence.
 pub(crate) const QUESTION_FIELD: &str = "intentQuestion";
+/// The run field that holds the login of the user of the core's GitHub token. It stays out
+/// of the ticket and the evidence.
+pub(crate) const RUNNER_FIELD: &str = "runner";
 
 /// A stopped run that made some of the commits that `D1` asks about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +190,7 @@ fn io_error(error: impl std::fmt::Display) -> Refusal {
         "Make the run folder writable, then call done again.",
     )
 }
-fn read_host(repo: &Repo, head: &str, branch: &str) -> (Value, String, String) {
+fn read_host(repo: &Repo, head: &str, branch: &str) -> (Value, String, String, Option<String>) {
     let host = match GitHubPullRequests::for_retroactive(&repo.top) {
         Ok(host) => host,
         Err(reason) => {
@@ -195,6 +198,7 @@ fn read_host(repo: &Repo, head: &str, branch: &str) -> (Value, String, String) {
                 json!({"status":reason, "token":reason != "no-token", "githubOrigin":reason != "no-github-origin"}),
                 String::new(),
                 String::new(),
+                None,
             );
         }
     };
@@ -205,7 +209,7 @@ pub fn read_host_with(
     repository: &str,
     head: &str,
     branch: &str,
-) -> (Value, String, String) {
+) -> (Value, String, String, Option<String>) {
     let mut facts = json!({"status":"ok","token":true,"githubOrigin":true,"repository":repository,"pullRequests":[],"reviews":[],"reviewPages":[]});
     let pulls = match host.planning_for_commit(head) {
         Ok(pulls) => pulls,
@@ -215,7 +219,7 @@ pub fn read_host_with(
             } else {
                 "error"
             });
-            return (facts, String::new(), String::new());
+            return (facts, String::new(), String::new(), None);
         }
     };
     let matching: Vec<_> = pulls
@@ -230,6 +234,7 @@ pub fn read_host_with(
         .collect();
     let mut title = String::new();
     let mut body = String::new();
+    let mut runner = None;
     if let [pr] = matching.as_slice() {
         title = pr["title"].as_str().unwrap_or_default().into();
         body = pr["body"].as_str().unwrap_or_default().into();
@@ -252,9 +257,13 @@ pub fn read_host_with(
                 }
             }
         }
+        runner = host
+            .viewer_login()
+            .ok()
+            .filter(|login| owner::login_valid(login));
     }
     facts["pullRequests"] = json!(pulls);
-    (facts, title, body)
+    (facts, title, body, runner)
 }
 
 /// Read the first 50 messages from the pinned range, oldest first.
@@ -334,26 +343,50 @@ pub(crate) fn start_context(
     Ok(intent::start_file(&title, &body, &commits))
 }
 
-/// Reads the owner of `head` from the host: the record, the pull request title and its body.
-fn read_owner(repo: &Repo, head: &str, branch: &str, patch_id: &Value) -> (Value, String, String) {
-    let (mut facts, title, body) = read_host(repo, head, branch);
+/// Reads the owner of `head` from the host: the record, the pull request title and its body,
+/// and the login of the user of the core's GitHub token when the host names one.
+fn read_owner(
+    repo: &Repo,
+    head: &str,
+    branch: &str,
+    patch_id: &Value,
+) -> (Value, String, String, Option<String>) {
+    let (mut facts, title, body, runner) = read_host(repo, head, branch);
     facts["samePatch"] = json!(same_patch(&repo.top, &facts, head, patch_id));
     let owner = owner::decide(&facts, head, branch, &adlc_evidence::timestamp());
-    (owner, title, body)
+    (owner, title, body, runner)
+}
+
+/// Sets or clears the saved login of the user of the core's GitHub token.
+fn set_runner(work: &mut Value, runner: Option<String>) {
+    match runner {
+        Some(login) => work[RUNNER_FIELD] = json!(login),
+        None => {
+            if let Some(fields) = work.as_object_mut() {
+                fields.remove(RUNNER_FIELD);
+            }
+        }
+    }
 }
 
 /// Reads the owner again after the core moved the run's commits, when it read the owner before.
 /// Intent stays as it was read.
 pub(crate) fn reread_owner(repo: &Repo, st: &mut RunState) {
     let branch = st.branch.clone().unwrap_or_default();
-    let Some(work) = st.retroactive.as_mut() else {
+    let Some(work) = st.retroactive.as_ref() else {
         return;
     };
     if work.get("owner").is_none() {
         return;
     }
     let head = work["head"].as_str().unwrap_or_default().to_owned();
-    work["owner"] = read_owner(repo, &head, &branch, &work["patchId"]).0;
+    let patch_id = work["patchId"].clone();
+    let (owner, _, _, runner) = read_owner(repo, &head, &branch, &patch_id);
+    let Some(work) = st.retroactive.as_mut() else {
+        return;
+    };
+    work["owner"] = owner;
+    set_runner(work, runner);
 }
 
 /// The approved commits other than `head` whose own work has the run's patch id. A commit
@@ -412,7 +445,7 @@ pub(crate) fn first_done(
     let base = work["base"].as_str().unwrap();
     before_read();
     let branch = st.branch.as_deref().unwrap_or_default();
-    let (owner, title, body) = read_owner(repo, head, branch, &work["patchId"]);
+    let (owner, title, body, runner) = read_owner(repo, head, branch, &work["patchId"]);
     let commits = read_commits(repo, base, head, false)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let has_request = work["intent"]["source"] == "request";
@@ -464,6 +497,7 @@ pub(crate) fn first_done(
     let work = st.retroactive.as_mut().unwrap();
     work["owner"] = owner;
     work["intent"] = json!({"source":source});
+    set_runner(work, runner);
     if let Some(text) = text {
         // The ticket's `Intent` decision holds the text that the owner saw.
         work[QUESTION_FIELD] = json!(text);

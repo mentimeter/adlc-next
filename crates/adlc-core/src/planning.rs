@@ -1527,11 +1527,19 @@ fn approval_reply_text(ctx: &CheckCtx, body: &str, notices: &str) -> String {
         .map(|title| title.trim().to_string())
         .filter(|title| !title.is_empty())
         .map_or(String::new(), |title| format!("# {title}\n\n"));
+    let push = crate::state::load_from_dir(ctx.state_dir, ctx.run)
+        .ok()
+        .and_then(|st| {
+            let work = st.retroactive.as_ref()?;
+            crate::retroactive::owner::push_line(&work["owner"], work["runner"].as_str())
+        })
+        .map(|line| format!("\n\n{line}"))
+        .unwrap_or_default();
     let spec = ctx
         .top
         .join(format!(".adlc/changes/{}/spec.md", ctx.folder));
     format!(
-        "{heading}{body}{notices}\n\n{NO_BUTTONS_LINE}\n\n{}",
+        "{heading}{body}{push}{notices}\n\n{NO_BUTTONS_LINE}\n\n{}",
         crate::approve::link("See full spec", &spec)
     )
 }

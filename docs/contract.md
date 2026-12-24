@@ -806,7 +806,8 @@ timestamps, review counts and subjects are not in this added part.
 
 The approval prompt for a retroactive run also shows the base, head, commit count, owner and intent source. A
 retroactive run shows it only when the pull request author cannot settle the approval (§6, "`plan-approval`: GitHub
-approval of a retroactive run").
+approval of a retroactive run"). When the open pull request's author is not the user of the core's GitHub token, the
+approval question adds the line `This run pushes commits to the branch of <author>'s pull request.`
 
 #### Tests in the approval
 
@@ -16831,6 +16832,11 @@ With one matching pull request, the record keeps its author's login in `pullRequ
 bot author is left out. The author settles the run's plan approval (§6, "`plan-approval`: GitHub approval of a
 retroactive run").
 
+With one matching pull request, the core also reads the login of the user of its GitHub token through `GET /user`.
+It keeps that login as `runner` in the run state only, never in the ticket or the evidence. A failed read, a missing
+login or a login without GitHub's login shape leaves it out. The approval question uses it to say when the run pushes
+to another author's pull request (§6, "`plan-approval`: GitHub approval of a retroactive run").
+
 The owner record claims only what this machine read at `readAt`: those logins had approving reviews of `H`, or of a
 commit with the same patch id, and that login opened the pull request.
 
@@ -17570,8 +17576,11 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
      because the owner signs this plan.
   4. `### Added by the planning agent, not in your request` and each outcome that ends with `(added by the planning agent)` (§4,
      "Outcomes the planner adds"), without the mark. Only when the plan has one. These outcomes are not in part 3.
-  5. `### Scope`, only when part 6 or part 7 shows. Parts 6 and 7 follow it.
-  6. One scope line for the ticket's `scope`. Only when the scope has an entry. The line has a fixed shape, so its
+  5. `This run pushes commits to the branch of <author>'s pull request.` Only for a retroactive run whose open pull
+     request author is not the user of the core's GitHub token (§6, "`plan-approval`: GitHub approval of a retroactive
+     run").
+  6. `### Scope`, only when part 7 or part 8 shows. Parts 7 and 8 follow it.
+  7. One scope line for the ticket's `scope`. Only when the scope has an entry. The line has a fixed shape, so its
      length does not grow with the scope, and it has no links.
      - Each entry gets the first non-critical kind that it matches, in this order: test (the packs' test files or
        paths with common test names), story (`.stories.` or `.story.` in the name, or a `stories` folder), snapshot
@@ -17592,12 +17601,12 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
      - A glob of a non-critical kind reads `its <kinds>` when its folder is the one folder of the main glob. One other
        folder reads ``any <kind> under `<folder>` ``. Two or more other folders read `any <kind> under <n> folders`.
      - The entry `.` gives `Can change any file in the repository.` and nothing else.
-  7. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
+  8. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
      records one. It names the planned files and says what each is, such as
      ``This plan edits `.github/CODEOWNERS`, a CODEOWNERS file. Approving covers that.`` It leaves out trust-root
      paths: the approval still covers them, but the line does not name them. It lists at most three files for a
      signal, then counts the rest.
-  8. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
+  9. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
 - The question of a repeat approval has a heading, a plain paragraph, bullets and links. It starts with
   `## Why the approval reopened`. The paragraph starts with `The plan did not change.` when the covered digest equals
   the digest of the latest passing plan approval, or `The plan changed since the last approval.`, then one sentence
@@ -17692,11 +17701,14 @@ prompt. It is Markdown, in this order:
    - In the list of changes, a changed decision names its question after its id.
 3. The note that names what the text does not show: whether the change needs a failing test first, and the Appendix.
    It says that the approval does not cover the Appendix.
-4. The notices, each once: every raise of the run's level (§5, "Run levels"), `Test command: \`…\`` when the core
+4. For a retroactive run whose open pull request author is not the user of the core's GitHub token, the push line
+   `This run pushes commits to the branch of <author>'s pull request.` (§6, "`plan-approval`: GitHub approval of a
+   retroactive run").
+5. The notices, each once: every raise of the run's level (§5, "Run levels"), `Test command: \`…\`` when the core
    asked and the run has a committed answer, then the answers by others than the owner, the late signals, a lapsed
    gate and why a person decides. Each notice has its heading once. The notices are outside the approval digest.
-5. `If no buttons show, reply \`approve\` here or say what to change.`
-6. `[See full spec](<path>)`, with the absolute path of the run's `spec.md`.
+6. `If no buttons show, reply \`approve\` here or say what to change.`
+7. `[See full spec](<path>)`, with the absolute path of the run's `spec.md`.
 
 The text holds no approval id, digest, nonce or run id.
 
@@ -32704,8 +32716,9 @@ For a retroactive run, `state.json` stores `retroactive`.
 
 - Before the first `done` of `plan`, `retroactive` holds only the local binding and the commit list. That `done`
   adds the owner and the intent.
-- State also keeps the starting `tree`, and `intentQuestion`, the asked `D1` text. The core does not copy these two
-  fields to the ticket or to retroactive evidence.
+- State also keeps the starting `tree`, `intentQuestion`, the asked `D1` text, and `runner`, the login of the user
+  of the core's GitHub token when the owner read named one pull request. The core does not copy these three fields to
+  the ticket or to retroactive evidence.
 - `intent.txt` holds the capped, quoted source text (§7.2).
 - `base-proof.json` holds structured proof evidence, not output.
 

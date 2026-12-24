@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-fn login_valid(login: &str) -> bool {
+pub(crate) fn login_valid(login: &str) -> bool {
     !login.is_empty()
         && login.len() <= 39
         && !login.starts_with('-')
@@ -10,6 +10,19 @@ fn login_valid(login: &str) -> bool {
         && login
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The line that says the run pushes commits to another author's pull request. `owner` is
+/// the owner record of the retroactive state; `runner` is the login of the user of the
+/// core's GitHub token. `None` when the run has no open pull request, when either login is
+/// unknown or malformed, or when the pull request author is the runner.
+pub fn push_line(owner: &Value, runner: Option<&str>) -> Option<String> {
+    let author = owner["pullRequest"]["author"]
+        .as_str()
+        .filter(|login| login_valid(login))?;
+    let runner = runner.filter(|login| login_valid(login))?;
+    (!author.eq_ignore_ascii_case(runner))
+        .then(|| format!("This run pushes commits to the branch of {author}'s pull request."))
 }
 
 /// Decides only from read facts. Network and response parsing are outside this function.
