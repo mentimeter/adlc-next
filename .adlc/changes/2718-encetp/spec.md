@@ -2,7 +2,7 @@
 
 ## Intent
 
-`init` copies exact model ids into each repository, so they stop following new releases. The owner should choose model families (providers), and the core should pick the models. See [issue #2718](https://github.com/mentimeter/adlc-next/issues/2718).
+`init` copies exact model ids into each repository, so repositories miss new defaults. The owner should choose model families (providers); the core picks the models. See [issue #2718](https://github.com/mentimeter/adlc-next/issues/2718).
 
 ## Done when
 
@@ -15,13 +15,15 @@
 7. With two families, reviewers still move to the family that did not write the change.
 8. A role pinned outside the allowed families is a config error that names the fix.
 9. Each built-in strength resolves for each supported family.
-10. A one-family proposal and `doctor` both say that reviews share that family and a person decides approvals. `doctor` shows the allowed families.
+10. `doctor` shows the allowed families. With one family, the proposal and `doctor` say that reviews share it and a person decides approvals.
 11. `doctor` notes a section that equals an earlier built-in set, and does not note a changed section.
 12. Help and shell completion show `--agent-models`.
 
 ## Behavior choices
 
-- A section that sets only `families` keeps the built-in role choices. A section that sets roles or strengths still owns them.
+- A section with only `families` keeps the built-in role choices. Sections with roles or strengths still own them.
+- Strengths fill missing families with model ids from today's defaults.
+- `doctor` recognizes every earlier set of the defaults.
 - `init` refuses a families proposal that conflicts with a pinned role.
 
 ## Out of scope
@@ -29,7 +31,6 @@
 - Model ids without a version.
 - A models list from the Claude Code adapter.
 - Comparing the defaults with provider catalogs.
-- A test of the contract text: docs are not tested; the contract changes with the tests above.
 
 ## Changed tests
 
@@ -38,7 +39,7 @@
 
 ## Outside states
 
-- Harness models list — has a model of each named family: one proposal. Test: `crates/adlc-next/tests/cli/init.rs`
+- Harness models list — has each named family: one proposal. Test: `crates/adlc-next/tests/cli/init.rs`
 - Harness models list — lacks a named family: that family is refused. Test: `crates/adlc-next/tests/cli/init.rs`
 - Harness models list — empty: each family is refused. Test: `crates/adlc-next/tests/cli/init.rs`
 

@@ -1,5 +1,27 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Keep built-in role choices",
+      "by": "owner",
+      "id": "D1",
+      "question": "Today any `models` section drops every built-in role choice. When a section sets only `families`, should the built-in role choices still apply?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Reuse ids in the defaults",
+      "by": "owner",
+      "id": "D2",
+      "question": "The cheap strength lists only an OpenAI model, and the frontier strength only an Anthropic one. Which model ids fill the missing families?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Every earlier set",
+      "by": "owner",
+      "id": "D3",
+      "question": "Which earlier copies of the defaults should `doctor` recognize and note?",
+      "specSection": "Behavior choices"
+    }
+  ],
   "id": "T-01MAMACRTCN2HPNW3F3WENCETP",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/2718",
