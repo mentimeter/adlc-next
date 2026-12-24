@@ -1752,6 +1752,154 @@ fn every_request_and_answer_is_logged() {
     assert!(exchanges.iter().all(|e| e["ts"].is_number()));
 }
 
+/// A GitHub stand-in for the old-core start notice: it answers the release list from a file
+/// and logs each call.
+#[cfg(unix)]
+struct OldCoreTools {
+    _tools: adlc_conformance::fixture::Scratch,
+    gh: std::path::PathBuf,
+    wrapper: std::path::PathBuf,
+    releases: std::path::PathBuf,
+    log: std::path::PathBuf,
+    state: std::path::PathBuf,
+    repos: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl OldCoreTools {
+    fn new(label: &str) -> Self {
+        let tools = support::tool_dir(label);
+        let gh = tools.path.join("gh");
+        let wrapper = tools.path.join("serve-core");
+        let releases = tools.path.join("releases.json");
+        let log = tools.path.join("gh.log");
+        let version = env!("CARGO_PKG_VERSION");
+        let list = format!(
+            r#"[{{"tag_name":"v0.2.0","draft":false,"prerelease":true,"published_at":"2026-12-21T00:00:00Z","assets":[]}},{{"tag_name":"v{version}","draft":false,"prerelease":true,"published_at":"2026-12-18T00:00:00Z","assets":[]}}]"#
+        );
+        std::fs::write(&releases, format!("{list}\n")).unwrap();
+        support::write_executable(
+            &gh,
+            "#!/bin/sh\nif [ \"$1\" != api ]; then exit 1; fi\nprintf '%s\\n' \"$2\" >> \"$FAKE_GH_LOG\"\ncase \"$2\" in\n  repos/mentimeter/adlc-next/releases*)\n    IFS= read -r body < \"$FAKE_GH_RELEASES\"\n    printf '%s\\n' \"$body\" ;;\n  *) exit 1 ;;\nesac\n",
+            0o755,
+        );
+        support::write_executable(
+            &wrapper,
+            &format!(
+                "#!/bin/sh\nunset CARGO_MANIFEST_DIR\nexec '{}' \"$@\"\n",
+                support::BIN
+            ),
+            0o755,
+        );
+        Self {
+            state: tools.path.join("state"),
+            repos: tools.path.join("repos.json"),
+            _tools: tools,
+            gh,
+            wrapper,
+            releases,
+            log,
+        }
+    }
+
+    fn serve(&self, repo: &run_documents_fixture::Repo) -> adlc_conformance::core::Serve {
+        let repo_text = repo.0.to_string_lossy().into_owned();
+        let env = [
+            ("ADLC_NEXT_STEP_TABLE", "stubs".to_string()),
+            ("HOME", repo_text.clone()),
+            (
+                "XDG_CONFIG_HOME",
+                repo.0.join("home-config").to_string_lossy().into_owned(),
+            ),
+            ("XDG_STATE_HOME", self.state.to_string_lossy().into_owned()),
+            ("ADLC_NEXT_REPOS", self.repos.to_string_lossy().into_owned()),
+            ("ADLC_NEXT_GH", self.gh.to_string_lossy().into_owned()),
+            ("GH_TOKEN", "synthetic-read-value".to_string()),
+            (
+                "FAKE_GH_RELEASES",
+                self.releases.to_string_lossy().into_owned(),
+            ),
+            ("FAKE_GH_LOG", self.log.to_string_lossy().into_owned()),
+            (
+                "GIT_CONFIG_GLOBAL",
+                repo.0.join("absent-global").to_string_lossy().into_owned(),
+            ),
+            ("GIT_CONFIG_NOSYSTEM", "1".to_string()),
+            ("GIT_CONFIG_COUNT", "0".to_string()),
+        ];
+        let env: Vec<(&str, &str)> = env
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        adlc_conformance::core::Serve::start_with_env(&self.wrapper, &repo.0, &env).unwrap()
+    }
+}
+
+#[cfg(unix)]
+fn old_core_start(serve: &mut adlc_conformance::core::Serve) -> Value {
+    serve
+        .ask(
+            &json!({"id":"start","session":"old-core","op":"start","request":"Keep line breaks"})
+                .to_string(),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn start_shows_when_the_core_is_behind_main() {
+    let tools = OldCoreTools::new("old-core-behind");
+    let repo = run_documents_fixture::Repo::new("old-core-behind-repo");
+    let mut serve = tools.serve(&repo);
+    let reply = old_core_start(&mut serve);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let notice = reply["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains(
+            "This core is from Dec 18; v0.2.0 is from Dec 21. Run adlc-next update v0.2.0 --yes in the shell."
+        ),
+        "{reply}"
+    );
+    let calls = std::fs::read_to_string(&tools.log).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+    assert!(
+        calls.contains("repos/mentimeter/adlc-next/releases?per_page=20"),
+        "{calls}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fresh_update_check_makes_no_network_read() {
+    let tools = OldCoreTools::new("old-core-cache");
+    let first_repo = run_documents_fixture::Repo::new("old-core-cache-first");
+    let mut serve = tools.serve(&first_repo);
+    let first = old_core_start(&mut serve);
+    assert!(
+        first["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("This core is from Dec 18"),
+        "{first}"
+    );
+    assert!(tools.log.exists());
+    std::fs::remove_file(&tools.log).unwrap();
+    let second_repo = run_documents_fixture::Repo::new("old-core-cache-second");
+    let mut serve = tools.serve(&second_repo);
+    let second = old_core_start(&mut serve);
+    let notice = second["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("This core is from Dec 18; v0.2.0 is from Dec 21."),
+        "{second}"
+    );
+    assert!(
+        !tools.log.exists(),
+        "the fresh update check read GitHub again: {}",
+        std::fs::read_to_string(&tools.log).unwrap_or_default()
+    );
+}
+
 #[test]
 fn blocked_resume_does_not_adopt_a_closed_run() {
     let mut model = Model::new("lifecycle-blocked-closed");
