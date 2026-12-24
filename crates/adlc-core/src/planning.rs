@@ -483,6 +483,9 @@ pub(crate) fn plan_commit_command(paths: &[String]) -> String {
     format!("git add -- {words} && git commit -m \"chore(plan): update plan files\" -- {words}")
 }
 
+/// The subject of the commit that [`commit_run_fields`] makes.
+pub(crate) const RUN_FIELDS_SUBJECT: &str = "chore(plan): update run fields";
+
 /// Commit `ticket.json` when the core's own run-field write is the only change under the run
 /// folder, so a clean plan needs no second `done`. It commits with the repository's own Git
 /// config, so signing follows the person's settings. It returns whether the folder is now
@@ -506,7 +509,7 @@ pub(crate) fn commit_run_fields(repo: &crate::git::Repo, step: &str, folder: &st
         "commit",
         "--no-verify",
         "-m",
-        "chore(plan): update run fields",
+        RUN_FIELDS_SUBJECT,
         "--",
         &ticket,
     ]);

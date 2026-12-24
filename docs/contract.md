@@ -4976,10 +4976,11 @@ added lines in the tests of the run base.
   that is a symlink, or that `built.json` names when the checked tree is unknown. The message names the first 20 such
   files.
 - The core's own record commits do not count (§7.2, "Folded run files"). Before it compares, mutation reads the
-  commits at the top of `HEAD` that have the shape of a record commit: one parent, the run's `run-record.json` added or
-  changed as a regular file, and only deleted run files that a record folds besides it. It stops at the first commit
-  of another shape. A path of those commits takes its state at `HEAD` only when `built.json` holds its state before one
-  of them. Any other path counts.
+  commits from `HEAD` back to the run base that have the shape of a record commit: one parent, the run's
+  `run-record.json` added or changed as a regular file, and only deleted run files that a record folds besides it. It
+  also reads them under later commits of another shape, such as the agent's test commit, up to 32 record commits among
+  the last 256 commits. A path of those commits takes its state at `HEAD` only when `built.json` holds its state before
+  one of them, and no later commit changed it after the newest of them that changed it. Any other path counts.
 - A changed test is linted as a new test (see "Mutation: new-test lint") and runs every mutant again (see "Mutation:
   carry-over").
 
@@ -9094,9 +9095,13 @@ line and a `Commit subject rule:` line, when they are set.
 
 Before the check of each `done`, the core reads the commits from the run base to HEAD. It leaves out merge commits and
 the commits that already left the machine or that a statement covers: the subject commit of each statement, the pushed
-run branch, the early draft and origin's remote-tracking refs. When the subject of a commit left does not match the
-pattern, `done` refuses `commit-subject` and names each such commit. The core then pushes nothing. The agent rewords
-the commits, for example with `git commit --amend`, and calls `done` again.
+run branch, the early draft and origin's remote-tracking refs. It also leaves out each commit that the core wrote
+itself, one commit at a time: a commit with the subject `chore(adlc): record the run` or
+`chore(adlc): restore the run record` and the shape of a record commit (§7.2, "Folded run files"), and a commit with
+the subject `chore(plan): update run fields` that changes only the run's `ticket.json`. It never leaves out the commits
+under such a commit. A commit with one of these subjects and any other change still counts. When the subject of a
+commit left does not match the pattern, `done` refuses `commit-subject` and names each such commit. The core then
+pushes nothing. The agent rewords the commits, for example with `git commit --amend`, and calls `done` again.
 `done_refuses_only_unpushed_run_commits_that_break_the_pattern` in
 [`commit_subjects.rs`](../crates/adlc-core/src/commit_subjects.rs) pins the rule.
 
@@ -16085,9 +16090,13 @@ run file, so the branch has this shape from the start (see "When the core writes
   [`run_record.rs`](../crates/adlc-core/src/run_record.rs) pins the commit.
 - So a run that stops or is abandoned after any step leaves no other run file on the branch.
 - A later check never counts the record commit as a change of the run's step. `mutation` applies it to `built.json`
-  before it compares (§5, "Mutation"). `the_record_commit_after_static_checks_does_not_stop_mutation` in
+  before it compares (§5, "Mutation"). `mutation_never_counts_the_record_commit_and_still_counts_the_agent` in
   [mutation_step.rs](../crates/adlc-next/tests/it/mutation_step.rs) pins the sequence from `static-checks` through the
-  record commit to `mutation`.
+  record commit to `mutation`, with and without an agent commit after it, and a folded file that the agent brings back.
+- The repository's `commit.subjectPattern` does not apply to the record commit (§6, "`pull-request`: the title and
+  commit subjects").
+- No step refuses a path or a commit that the core wrote. `no_step_refuses_what_adlc_wrote` in
+  [step_walk.rs](../crates/adlc-next/tests/it/step_walk.rs) walks each step table with a stub agent and pins it.
 - When the checkout's copy of a folded file, in the working tree or the index, differs from the branch tip, the core
   makes no commit. A finish refuses `run-record-write`, and the next action commits or restores the file.
 - `runFiles` joins the record as one more optional key, and the version stays 2.
@@ -31710,7 +31719,7 @@ request title (§6, "`pull-request`: the title and commit subjects").
 - one line of 1 to 200 characters, in the syntax of the Rust `regex` crate;
 - the core reads it from the config of the run base only;
 - when it is set, `done` refuses a run commit whose subject it does not match, before the commit leaves the machine
-  (§6, "`pull-request`: the title and commit subjects");
+  (§6, "`pull-request`: the title and commit subjects"), except the core's own commits;
 - it wins over the owner's personal `commit.subjectRule`;
 - a value that is not text, too long, on more than one line or not a valid expression, or a key under `commit` other
   than `subjectPattern`, refuses `config` with its fix.

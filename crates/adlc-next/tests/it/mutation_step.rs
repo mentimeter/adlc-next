@@ -880,25 +880,13 @@ fn changed_code_without_mutants_continues_without_asking() {
     }
 }
 
-/// After `static-checks` passes, the core folds the committed run files into the run record
-/// and deletes them in its own commit. Mutation reads that commit as the core's, not as a
-/// change of the step, and runs (contract §7.2, "Folded run files").
-#[test]
-fn the_record_commit_after_static_checks_does_not_stop_mutation() {
-    let mut s = building("mutation-after-record-commit");
-    let file = s.top.join("src/lib.rs");
-    let source = std::fs::read_to_string(&file).unwrap().replace(
-        "    if weight_kg > 30 {",
-        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
-    );
-    std::fs::write(file, source).unwrap();
-    assert_eq!(s.done()["step"], "static-checks");
-    let folder = adlc_evidence::run_folder::name(&s.run, None);
-    std::fs::write(
-        s.top.join(format!(".adlc/changes/{folder}/premortem.json")),
-        r#"{"risks":[{"text":"A synthetic risk."}]}"#,
-    )
-    .unwrap();
+/// Writes `files` and commits everything as the agent does, from the repository root.
+fn commit_files(top: &std::path::Path, message: &str, files: &[(String, &str)]) {
+    for (path, text) in files {
+        let target = top.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, text).unwrap();
+    }
     for args in [
         vec!["add", "--all"],
         vec![
@@ -910,33 +898,95 @@ fn the_record_commit_after_static_checks_does_not_stop_mutation() {
             "--quiet",
             "--no-gpg-sign",
             "-m",
-            "work",
+            message,
         ],
     ] {
         assert!(
             adlc_conformance::test_env::git()
                 .args(args)
-                .current_dir(&s.top)
+                .current_dir(top)
                 .status()
                 .unwrap()
                 .success()
         );
     }
-    assert_eq!(s.done()["step"], "mutation");
-    let log = std::fs::read_to_string(s.state().join("log.jsonl")).unwrap();
-    assert!(
-        log.lines().any(|line| {
-            let event: Value = serde_json::from_str(line).unwrap();
-            event["event"] == "run-record"
-                && event["step"] == "static-checks"
-                && event["outcome"] == "written"
-        }),
-        "{log}"
-    );
-    // Mutation ran when it saved its totals. A refusal before the run saves none.
-    let reply = s.done();
-    assert!(
-        s.state().join("mutation/totals.json").is_file(),
-        "mutation must run: {reply}"
-    );
+}
+
+/// After `static-checks` passes, the core folds the committed run files into the run record
+/// and deletes them in its own commit. Mutation reads that commit as the core's, not as a
+/// change of the step, also under a later commit of the agent, such as a test for a survivor.
+/// A folded file that the agent brings back still counts (contract §7.2, "Folded run files").
+#[test]
+fn mutation_never_counts_the_record_commit_and_still_counts_the_agent() {
+    // A row: what the agent commits during `mutation`, before `done`, and whether mutation
+    // runs (`None`) or refuses `not-ready` with a reply that names the path (`Some`).
+    type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], Option<&'a str>);
+    let premortem = r#"{"risks":[{"text":"A synthetic risk."}]}"#;
+    // The same file with other text: the same text would match the snapshot of `built.json`.
+    let changed = r#"{"risks":[{"text":"Another synthetic risk."}]}"#;
+    let more_tests = "use shipping::shipping_fee;\n\n#[test]\nfn one_kg_costs() {\n    assert!(shipping_fee(1, false) > 0);\n}\n";
+    let rows: &[Row] = &[
+        ("record commit at the top", &[], None),
+        (
+            "a test commit on top of the record commit",
+            &[("tests/more.rs", more_tests)],
+            None,
+        ),
+        (
+            "the folded file comes back",
+            &[("{folder}/premortem.json", changed)],
+            Some("premortem.json"),
+        ),
+    ];
+    for (at, (name, files, refused)) in rows.iter().enumerate() {
+        let mut s = building(&format!("mutation-after-record-{at}"));
+        let file = s.top.join("src/lib.rs");
+        let source = std::fs::read_to_string(&file).unwrap().replace(
+            "    if weight_kg > 30 {",
+            "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+        );
+        std::fs::write(file, source).unwrap();
+        assert_eq!(s.done()["step"], "static-checks", "{name}");
+        let folder = format!(
+            ".adlc/changes/{}",
+            adlc_evidence::run_folder::name(&s.run, None)
+        );
+        commit_files(
+            &s.top,
+            "work",
+            &[(format!("{folder}/premortem.json"), premortem)],
+        );
+        assert_eq!(s.done()["step"], "mutation", "{name}");
+        let log = std::fs::read_to_string(s.state().join("log.jsonl")).unwrap();
+        assert!(
+            log.lines().any(|line| {
+                let event: Value = serde_json::from_str(line).unwrap();
+                event["event"] == "run-record"
+                    && event["step"] == "static-checks"
+                    && event["outcome"] == "written"
+            }),
+            "{name}: {log}"
+        );
+        let files: Vec<(String, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.replace("{folder}", &folder), *text))
+            .collect();
+        if !files.is_empty() {
+            commit_files(&s.top, "agent change", &files);
+        }
+        let reply = s.done();
+        match refused {
+            None => assert!(
+                s.state().join("mutation/totals.json").is_file(),
+                "{name}: mutation must run: {reply}"
+            ),
+            Some(path) => {
+                // The agent's file counts. The record commit's own paths do not.
+                assert_refusal(&reply, "not-ready");
+                let text = reply.to_string();
+                assert!(text.contains(path), "{name}: {text}");
+                assert!(!text.contains("run-record.json"), "{name}: {text}");
+            }
+        }
+    }
 }
