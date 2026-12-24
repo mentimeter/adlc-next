@@ -1996,6 +1996,12 @@ fn agent_model_proposals_refuse_unreachable_families() {
 #[test]
 fn one_family_effect_is_named_by_init_and_doctor() {
     support::opencode_beside_binary();
+    // Doctor finds the repository through git, so git stays on the PATH.
+    let mut paths = vec![Path::new(BIN).parent().unwrap().to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path = std::env::join_paths(paths).unwrap();
     for (models, line, effect) in [
         (None, None, false),
         (
@@ -2016,7 +2022,7 @@ fn one_family_effect_is_named_by_init_and_doctor() {
         let output = r
             .command(BIN)
             .arg("doctor")
-            .env("PATH", Path::new(BIN).parent().unwrap())
+            .env("PATH", &path)
             .env("XDG_CONFIG_HOME", r.0.join("config"))
             .env("ADLC_NEXT_SETTINGS", &settings)
             .env_remove("OPENCODE_CONFIG_DIR")

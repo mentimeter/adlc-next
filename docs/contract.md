@@ -9892,9 +9892,10 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 
 #### Set up a repository: `adlc-next init`
 
-`adlc-next init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals] [--agent-checks <file>]` adds missing
-repository settings (§12). It reads the root manifests and git identity. It also proposes signal settings, repository
-checks (§11.1, "Repository check proposals") and the `storybook` practice.
+`adlc-next init [--learn-ci [--unsigned]] [--verify-ci] [--apply-proposals] [--agent-checks <file>] [--agent-models <file>]`
+adds missing repository settings (§12). It reads the root manifests and git identity. It also proposes signal settings,
+repository checks (§11.1, "Repository check proposals"), model families (§11.1, "Agent proposals") and the `storybook`
+practice.
 
 - It reports the packs it detects.
 - Without `--apply-proposals`, it shows the proposals without applying them. After review, the owner can run
@@ -9902,6 +9903,10 @@ checks (§11.1, "Repository check proposals") and the `storybook` practice.
   to the source files and tracked paths before applying.
 - With `--agent-checks <file>`, it checks the agent's repository check proposals in the file (§11.1, "Repository check
   proposals"). A file that it cannot read refuses `init-config`.
+- With `--agent-models <file>`, it checks the agent's model families in the file (§11.1, "Agent proposals"). A file that
+  it cannot read refuses `init-config`.
+- It writes no `models` section. A new config follows the built-in models of the installed release. An existing
+  `models` section stays as it is: `init` prints `models: kept`.
 - Outside a git working tree, it refuses `no-repo` and names the next action.
 - Any other argument is a usage error.
 - With `--learn-ci`, it also adds the learn job workflow. With `--unsigned` as well, the workflow has no signing job.
@@ -10245,6 +10250,15 @@ say `models.roles sets every tier`.
   independence assumed.
 - For each listed prefix that no configured model uses, doctor prints a `models: note:` line before the role
   lines.
+- Doctor prints one `models: families:` line before the role lines. It lists `models.families`, or says that every
+  family is allowed. With one allowed family, doctor also prints one `models: note:` line: reviewers stay in the
+  builder's family and each review statement records `reviewer-other-family` as missing, and the approver has no other
+  family, so a person decides each approval (§7.4).
+- When the `models` section of the repository equals an earlier built-in set, doctor prints one `models: note:` line.
+  The fix tells the owner to remove the section or to replace it with `models.families`. A changed section gets no
+  note, because the core does not guess the owner's intent. The earlier sets live next to the built-in defaults in
+  [`defaults.rs`](../crates/adlc-models/src/defaults.rs). The current set joins that list each time the defaults
+  change.
 
 - Doctor reads only the configuration. It makes no network call for the role lines.
 - Outside a repository, doctor uses the built-in models.
@@ -29396,6 +29410,31 @@ workflow file, the job and the step, and asks the agent for `repositoryChecks` e
 - A file that is not an object with only a `repositoryChecks` list gives one `agent proposals: refused:` line.
 - An entry that passes gives a proposal line `(from the agent; …)`. `--apply-proposals` writes it.
 
+**Model family proposal.** When `models.families` is absent, `init` prints one line that starts with `agent: models`. It
+asks the agent for two things:
+
+- `available`: the model ids that the agent can reach, as `family/name` ids, taken from the harness `models` list or its
+  gateway and never from the agent's own memory.
+- `families`: the families that the owner wants or can use. The agent asks the owner when it cannot tell.
+
+The agent writes `{"available": [...], "families": [...]}` to a file and runs `adlc-next init --agent-models <file>`.
+The harness adapters only forward the line and the answer. The core checks:
+
+- Each family is a nonempty name without `/` or white space, listed once, and has at least one model in `available`.
+- Each strength (`cheap`, `mid`, `frontier`) lists a model that is in the families and in `available`.
+- The families do not conflict with the `models` section: a role that the repository pins outside the families is an
+  error (§12, "Models").
+
+A refused family gives `agent proposal <index>: refused: <why> Fix: <next action>`, where the index counts into
+`families`. A file that is not an object with only `available` and `families`, or that holds a bad id, gives one
+`agent proposals: refused:` line. A refusal gives no proposal.
+
+A valid answer gives one line `proposal: models.families = <list> (from the agent's models file; review and apply; not
+written)`. With one family, the line also names the effects on review and approval (§7.4): reviewers stay in the
+builder's family and each review statement records `reviewer-other-family` as missing, and a person decides each
+approval. `--apply-proposals` writes `models.families` and no other model key, and never an exact model id. The proposal
+replaces a present `families` list. A list that the config already has gives no proposal.
+
 **doctor.** For each CI step of a pull-request job that the rules sort as a format or lint check and that no check
 covers, `doctor` prints one `repository-checks: note:` line. The fix asks the owner to run `init` and apply its
 proposal. `doctor` does not run the format check test.
@@ -31499,7 +31538,8 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 
 #### `init`
 
-`init` fills missing `test`, `signing`, `models` and `packs` settings. It can also propose repository signal settings.
+`init` fills missing `test`, `signing` and `packs` settings. It writes no `models` section. It can also propose
+repository signal settings and `models.families`.
 
 - It keeps present test, signing and model settings. It keeps present pack and signal settings unless the owner applies
   a proposal with `--apply-proposals`.
@@ -32971,14 +33011,33 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
 - `models.virtualFamilies` lists model id prefixes for gateway aliases. Each entry is a nonempty string without `/`,
   white space or control characters. A model under a listed prefix is its own family, named by its full id (§7.4). So
   two aliases are two families, and one alias is one family. A prefix that no model uses is allowed.
-- `init` writes `"virtualFamilies": []`. The built-in setting is an empty list.
+- The built-in `virtualFamilies` setting is an empty list.
+- `models.families` lists the families that roles can resolve to. It is optional, and an absent list allows every
+  family. Each entry is a nonempty string without `/`, white space or control characters, and no entry repeats. A name
+  matches the text before the first `/` of a model id. `models.virtualFamilies` does not count toward `families`.
 - Every step runs through the harness. The core makes no direct model call.
 - `review` and `second-opinion` read the `models` settings from `.adlc/config.json` at the run base, not from the
   working tree. So a change cannot pick its own reviewer models or families.
 
-The built-in model settings equal the settings that `init` writes. Both use one shared default list. An existing
-`models` section keeps its own roles and strengths; new built-in role pins do not override it. The built-in settings
-set no `reviewer.fix`, so the fix review takes the strength of its tier for each fix.
+The core holds the built-in model settings, and `init` does not copy them into a repository. A repository without a
+`models` section follows the built-in models of the installed release. An existing `models` section keeps its own roles
+and strengths; new built-in role pins do not override it. A section that sets only `families` (and `virtualFamilies`)
+keeps the built-in role choices. The built-in settings set no `reviewer.fix`, so the fix review takes the strength of
+its tier for each fix.
+
+**Families.** With `models.families`, the core limits every model choice to the listed families:
+
+- A built-in role whose model is outside `families` resolves from its strength instead. A built-in reviewer pin whose
+  fallback is outside `families` resolves from its strength too, so that the reviewer can still move to another allowed
+  family. Any other built-in fallback outside `families` is dropped.
+- Each strength list keeps only the models of the allowed families. Each built-in strength lists at least one model for
+  each supported family, so it resolves for any allowed family. A strength that has no model left is a config error
+  that names the strength.
+- A role, or a role's fallback, that the repository pins outside `families` is a config error. The error names the
+  role and says to add its family to `models.families` or to pin a model of an allowed family.
+- The family rules of §7.4 do not change. With two or more families, reviewers still move to a family other than the
+  builder's. With one family, reviewers stay in the builder's family and each review statement records
+  `reviewer-other-family` as missing. The approver has no other family, so a person decides each approval.
 
 The built-in settings and new configurations use `deepseek/deepseek-v4.1-flash-1214` for the `correctness` and `contract`
 reviewers and the `verifier`. Each reviewer has `openai/gpt-6.2-sol` as its named fallback. The family and fallback

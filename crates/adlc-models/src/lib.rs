@@ -13,7 +13,7 @@ pub mod usage;
 
 pub use call::{JudgeAnswer, call_judge, call_role};
 pub use config::{ConfigError, ModelsConfig};
-pub use defaults::DEFAULT_MODELS;
+pub use defaults::{DEFAULT_MODELS, EARLIER_DEFAULT_MODELS, is_earlier_default};
 pub use harness::{Harness, harness_dispatch};
 pub use provider::{ModelReply, ModelRequest, Provider, ProviderError, ScriptedProvider, Usage};
 pub use resolve::{

@@ -53,6 +53,8 @@ pub struct ModelsConfig {
     pub(crate) effort: BTreeMap<Strength, String>,
     /// Id prefixes of gateway aliases. Each model under one is its own family.
     pub(crate) virtual_families: BTreeSet<String>,
+    /// `models.families`: the families that roles can resolve to. Absent allows every family.
+    pub(crate) allowed_families: Option<BTreeSet<String>>,
 }
 
 impl ModelsConfig {
@@ -84,27 +86,64 @@ impl ModelsConfig {
             roles: BTreeMap::new(),
             effort: BTreeMap::new(),
             virtual_families: BTreeSet::new(),
+            allowed_families: None,
         };
         let root: Value = match text {
             Some(text) => serde_json::from_str(text).map_err(|_| error("$", "use valid JSON."))?,
             None => serde_json::json!({}),
         };
         let root = object(&root, "$")?;
-        // An existing models section owns its roles and strengths. Do not add new pins
-        // behind a team's existing configuration.
+        // An existing models section owns its roles and strengths, unless it sets only
+        // `families` (and `virtualFamilies`): then the built-in role choices still apply.
+        // Do not add new pins behind a team's existing configuration.
         let models = object(root.get("models").unwrap_or(&defaults), "models")?;
         keys(
             models,
             "models",
-            &["strengths", "roles", "effort", "virtualFamilies"],
+            &[
+                "strengths",
+                "roles",
+                "effort",
+                "virtualFamilies",
+                "families",
+            ],
         )?;
         if let Some(prefixes) = models.get("virtualFamilies") {
             config.virtual_families = virtual_families(prefixes)?;
         }
+        if let Some(list) = models.get("families") {
+            config.allowed_families = Some(families(list)?);
+        }
         if let Some(strengths) = models.get("strengths") {
             config.strengths.extend(self::strengths(strengths)?);
         }
+        if let Some(allowed) = &config.allowed_families {
+            for (strength, list) in &mut config.strengths {
+                list.retain(|model| allowed.contains(model.family()));
+                if list.is_empty() {
+                    let name = strength.as_str();
+                    return Err(error(
+                        &format!("models.strengths.{name}"),
+                        &format!(
+                            "add a model of an allowed family to models.strengths.{name}, or add its family to models.families."
+                        ),
+                    ));
+                }
+            }
+        }
+        let allowed = config.allowed_families.clone();
+        let mut role_sources: Vec<(&Value, Origin)> = Vec::new();
+        if allowed.is_some()
+            && !["roles", "strengths", "effort"]
+                .iter()
+                .any(|key| models.contains_key(*key))
+        {
+            role_sources.push((&defaults["roles"], Origin::BuiltIn));
+        }
         if let Some(roles) = models.get("roles") {
+            role_sources.push((roles, Origin::Repository));
+        }
+        for (roles, origin) in role_sources {
             for (name, value) in object(roles, "models.roles")? {
                 let path = format!("models.roles.{name}");
                 let canonical = if name != "reviewer" {
@@ -178,6 +217,15 @@ impl ModelsConfig {
                         ));
                     }
                 };
+                let setting = match &allowed {
+                    Some(allowed) => {
+                        match limit_to_families(setting, name, allowed, origin, &path)? {
+                            Some(setting) => setting,
+                            None => continue,
+                        }
+                    }
+                    None => setting,
+                };
                 config
                     .roles
                     .insert(canonical.unwrap_or_else(|| name.clone()), setting);
@@ -245,6 +293,16 @@ impl ModelsConfig {
         self.models().map(|m| self.family(m)).collect()
     }
 
+    /// `models.families`: the families that roles can resolve to. `None` allows every family.
+    pub fn allowed_families(&self) -> Option<&BTreeSet<String>> {
+        self.allowed_families.as_ref()
+    }
+
+    /// The models of one strength, in order. With `models.families`, only allowed ones.
+    pub fn strength_models(&self, strength: Strength) -> &[ModelId] {
+        &self.strengths[&strength]
+    }
+
     pub fn reviewer_ids(&self) -> impl Iterator<Item = &str> {
         self.roles
             .keys()
@@ -280,6 +338,83 @@ fn strengths(value: &Value) -> Result<BTreeMap<Strength, Vec<ModelId>>, ConfigEr
             Ok((strength, models))
         })
         .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// A role of the built-in defaults: outside `families`, it steps aside.
+    BuiltIn,
+    /// A role that the repository sets: outside `families`, it is an error.
+    Repository,
+}
+
+/// Applies `models.families` to one role. `None` drops a built-in role that the families
+/// leave without a usable model.
+fn limit_to_families(
+    mut setting: RoleSetting,
+    name: &str,
+    allowed: &BTreeSet<String>,
+    origin: Origin,
+    path: &str,
+) -> Result<Option<RoleSetting>, ConfigError> {
+    let fix = "add its family to models.families, or pin a model of an allowed family.";
+    if let Choice::Model(model) = &setting.choice
+        && !allowed.contains(model.family())
+    {
+        return match origin {
+            Origin::BuiltIn => Ok(None),
+            Origin::Repository => Err(error(path, fix)),
+        };
+    }
+    if let RoleFallback::Model(model) = &setting.fallback
+        && !allowed.contains(model.family())
+    {
+        match origin {
+            Origin::Repository => return Err(error(&format!("{path}.fallback"), fix)),
+            Origin::BuiltIn => {
+                // A reviewer that lost its other-family fallback could not follow the review
+                // family rule from a pin, so it resolves from its strength instead. With one
+                // family there is no other family to move to.
+                let reviewer = name == "reviewer" || name.starts_with("reviewer.");
+                if reviewer && allowed.len() > 1 {
+                    return Ok(None);
+                }
+                setting.fallback = RoleFallback::Strength;
+            }
+        }
+    }
+    Ok(Some(setting))
+}
+
+fn families(value: &Value) -> Result<BTreeSet<String>, ConfigError> {
+    let path = "models.families";
+    let list = value
+        .as_array()
+        .filter(|list| !list.is_empty())
+        .ok_or_else(|| {
+            error(
+                path,
+                "give a nonempty list of families, such as [\"anthropic\"], without a slash.",
+            )
+        })?;
+    let mut found = BTreeSet::new();
+    for (i, value) in list.iter().enumerate() {
+        let path = format!("{path}[{i}]");
+        let family = string(value, &path)?;
+        if family
+            .chars()
+            .any(|c| c == '/' || c.is_whitespace() || c.is_control())
+        {
+            return Err(error(
+                &path,
+                "use a family name without a slash or spaces, such as anthropic.",
+            ));
+        }
+        if !found.insert(family.to_string()) {
+            return Err(error(&path, "remove the duplicate family."));
+        }
+    }
+    Ok(found)
 }
 
 fn virtual_families(value: &Value) -> Result<BTreeSet<String>, ConfigError> {

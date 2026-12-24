@@ -74,6 +74,7 @@ pub mod manual_checks;
 pub mod measure_replay;
 mod measure_step;
 pub mod measure_verb;
+pub mod model_proposals;
 mod models;
 pub mod move_page;
 mod mutant_leftover;

@@ -280,7 +280,7 @@ Then add the `adlc-next` settings:
 adlc-next init
 ```
 
-Init writes `.adlc/config.json`. It finds your test command, signing settings and model settings.
+Init writes `.adlc/config.json`. It finds your test command and signing settings. It writes no model settings: the built-in models apply, and you can choose model families with `models.families`.
 It adds only the settings that are missing, and it never commits anything.
 
 Open `.adlc/config.json` and check it:
