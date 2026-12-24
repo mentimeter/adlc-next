@@ -2,7 +2,7 @@
 
 ## Intent
 
-The live dashboard has layout faults and a wrong In step time for quiet runs. This change fixes both and adds a Status line. It also drops the Tokens row, narrows `a`, aligns details and names the harness on the Session id row.
+The live dashboard has layout faults and a wrong In step time for quiet runs. This change fixes both and adds a Status line. It also drops the Tokens row, narrows `a`, aligns details, names the harness on the Session id row and keeps the Chat age width steady.
 
 ## Done when
 
@@ -17,6 +17,7 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 9. Details of an expanded run start in the Session column and line up. The label `Request` reads `Session`.
 10. The line of an expanded run shows no session value.
 11. The Session id row shows the coloured harness name after the id, such as `8dcd… (Claude)`.
+12. In Chat, the age after each message, such as `12m ago`, keeps one width across seconds, minutes and one or two digits. Long ages such as `1h 20m` may stay wider.
 
 ## Behavior choices
 
@@ -33,6 +34,7 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 - The Run time column and the JSON.
 - Item 6, the checkpoint question. The owner chose to ignore it for now.
 - A new key.
+- The width of the speaker name in Chat.
 
 ## Changed tests
 
@@ -67,6 +69,8 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 - [`crates/adlc-next/tests/it/dashboard_live.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-next/tests/it/dashboard_live.rs#L2022-L2058): changed. The Chat test expects the old indent.
 - [`crates/adlc-next/tests/it/dashboard_live.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-next/tests/it/dashboard_live.rs#L1674-L1856): changed. The expanded sections test gains the Status line.
 - [`crates/adlc-next/tests/it/dashboard_render.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-next/tests/it/dashboard_render.rs#L27-L125): changed. The shared fixture.
+- [`crates/adlc-core/src/dashboard/render.rs`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/crates/adlc-core/src/dashboard/render.rs#L363-L387): changed. `chat_lines` sets the width of the age column.
+- [`docs/contract.md`](https://github.com/mentimeter/adlc-next/blob/44d21889806e207b877f8cca5c924fd62227590c/docs/contract.md?plain=1#L12637-L12638): changed. The age rule of the Chat section.
 
 ### Changes
 
@@ -76,7 +80,8 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 - `crates/adlc-core/src/dashboard/render.rs`: the `Session id` row adds ` (` and the harness name after the id, from the row's harness. The name uses the existing colour helper, so `NO_COLOR` and plain terminals show no colour. Check 11.
 - `crates/adlc-core/src/dashboard/view.rs`: the two key lines are built together. Each column takes the wider width of its two keys, and the names drop for both lines at once. `count_text` drops the older-hidden hint. Check 1, Check 3.
 - `crates/adlc-core/src/dashboard/view.rs`: the `a` key expands the Working and idle runs, and the runs of the cursor's section when it is Stalled and failed or Stopped. The key label uses the same runs. Check 8.
-- `docs/contract.md`: the count line, key lines, Expanded rows, the harness name, the `a` key and In step rules match the code. No check: docs.
+- `crates/adlc-core/src/dashboard/render.rs`: `chat_lines` pads each age to at least the width of `59m ago`, in place of the widest age shown. A longer age widens the column for that frame only. Check 12.
+- `docs/contract.md`: the count line, key lines, Expanded rows, the harness name, the `a` key, the Chat age width and In step rules match the code. No check: docs.
 
 ### Implementation choices
 
@@ -91,10 +96,12 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 - The harness name follows the full id: `Claude` for `claude-code`, `OpenCode` for `opencode`. The id wraps as before, and the name goes after its last piece, on its own line when it does not fit.
 - Only the name is coloured: magenta for `Claude`, cyan for `OpenCode`, in basic 16-colour codes. The id stays plain. A run with no known harness shows the id alone. Yellow and red stay free, as they mean quiet in In step. The label stays `Session id`, as the owner chose.
 - The `stopped` text that stands in for the phase stays in the row line. The Session line below shows the request, and Title shows the full name.
+- The minimum age width is 7 cells, the width of `59m ago`. It applies only when a message shows an age. Messages with no time add no gap. The speaker name and the `v` page header keep their widths.
 
 ### Test plan
 
 Test: `crates/adlc-next/tests/it/dashboard_live.rs`
+- New `chat_ages_keep_a_steady_width`: a table over ages of 5s, 59s, 1m, 9m, 12m and 59m, one or two messages, with and without emoji. The text starts in the same column in every case. A `1h 20m` age and a message with no time are rows too. The existing Chat test keeps its expected text, as its ages are already 7 cells wide.
 - New `key_lines_put_each_key_in_the_column_of_the_key_above`: a table over plain, emoji with cursor moves, and a narrow width, with and without selected runs. Each key of the ADLC line starts in the column of the View key above it.
 - New `an_expanded_run_is_followed_by_a_blank_line_inside_its_group`: a table over an expanded run that is first, middle or last in its group, and a collapsed run. Only a run with a successor gets the blank line.
 - New `the_count_line_shows_counts_and_no_older_hidden_hint`: a snapshot with 96 hidden runs, with a filter and with selected runs. The count, `selected` and `Esc clears` stay, and `A hides older runs` stays while all runs show.
@@ -140,3 +147,4 @@ Check 8: `cargo test --offline -p adlc-next --test it dashboard_live::a_expands_
 Check 9: `cargo test --offline -p adlc-next --test it dashboard_live::an_expanded_run_starts_its_details_in_the_session_column`
 Check 10: `cargo test --offline -p adlc-next --test it dashboard_live::an_expanded_run_leaves_its_session_cell_empty`
 Check 11: `cargo test --offline -p adlc-next --test it dashboard_live::the_session_id_row_names_the_harness_and_colours_only_its_name`
+Check 12: `cargo test --offline -p adlc-next --test it dashboard_live::chat_ages_keep_a_steady_width`
