@@ -1713,6 +1713,13 @@ fn incomplete_answers(problems: &[Problem]) -> String {
         problems.len()
     )
 }
+fn read_answer_file(top: &Path, path: &str) -> std::io::Result<Vec<u8>> {
+    let file = std::fs::File::open(top.join(path))?;
+    let mut bytes = Vec::new();
+    file.take((MAX_ANSWER_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
 fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Vec<Finding>> {
     let path = answer_path(ctx.folder, round, id);
     let cannot_read = || {
@@ -1720,11 +1727,7 @@ fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Resul
             "reviewer.{id} answer cannot be read. Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."
         )
     };
-    let file = std::fs::File::open(ctx.top.join(&path)).map_err(|_| cannot_read())?;
-    let mut bytes = Vec::new();
-    file.take((MAX_ANSWER_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| cannot_read())?;
+    let bytes = read_answer_file(ctx.top, &path).map_err(|_| cannot_read())?;
     check_answer(&path, packet, id, &bytes)
 }
 /// The findings of the answer of reviewer `id` to `packet`, after every check of
@@ -2616,8 +2619,11 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             return Ok(Action::Pass);
         }
     };
-    let bytes = std::fs::read(ctx.top.join(&path))
-        .map_err(|_| format!("reviewer.fix answer cannot be read. Dispatch reviewer.fix again to rewrite {path}, commit it, then call done."))?;
+    let bytes = read_answer_file(ctx.top, &path).map_err(|_| {
+        format!(
+            "reviewer.fix answer cannot be read. Dispatch reviewer.fix again to rewrite {path}, commit it, then call done."
+        )
+    })?;
     let findings = check_answer(&path, &the_packet, crate::fix_review::ROLE, &bytes)?;
     let findings = crate::fix_review::name_findings(findings, state.round, check.pass);
     let model = harness_model(ctx.run_dir, state.round, &id)?.unwrap_or_else(|| "unknown".into());
