@@ -69,6 +69,8 @@ fn advance(repo: &Repo, provider: &TwoReviewers) -> adlc_review::Result<Action> 
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(provider),

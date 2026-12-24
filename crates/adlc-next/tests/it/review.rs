@@ -1634,8 +1634,8 @@ fn a_review_with_honest_waits_passes_without_the_owner() {
             "round {round}"
         );
     }
-    // A fix that is still bad for a reviewer passes: no reviewer reads the fix.
-    repo.write("src/a.rs", "still bad\n");
+    // A non-minimal fix passes after the fix review reads only its diff and finds it good.
+    repo.write("src/a.rs", "good\n");
     commit(&repo);
     let reply = ask(&engine, "done");
     // The step passed: the one-step run finished with no owner question.
@@ -1671,7 +1671,7 @@ fn a_confirmed_medium_finding_gets_one_fix_and_passes_without_an_owner_question(
     if adlc_conformance::test_env::in_git_isolated_child() {
         return;
     }
-    let (repo, _engine, run, reply) = review_with_a_fix(medium_until_good, "still bad\n");
+    let (repo, _engine, run, reply) = review_with_a_fix(medium_until_good, "good\n");
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
     assert!(reply["questions"].is_null(), "{reply}");
@@ -1686,11 +1686,18 @@ fn a_confirmed_medium_finding_gets_one_fix_and_passes_without_an_owner_question(
         .find(|s| s.predicate.step == "review")
         .unwrap();
     assert!(
-        statement
+        !statement
             .predicate
             .missing_capabilities
             .iter()
             .any(|value| value == adlc_review::step::FIX_REVIEW)
+    );
+    assert!(
+        statement
+            .predicate
+            .reviewers
+            .iter()
+            .any(|reviewer| reviewer.id == adlc_review::fix_review::ROLE)
     );
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let state = adlc_review::state::load(&dir).unwrap().unwrap();

@@ -171,6 +171,7 @@ fn doctor_lists_all_roles() {
         "model reviewer.security: openai/gpt-6.2-sol",
         "model reviewer.tests: google/gemini-4-argon",
         "model reviewer.dismissal: openai/gpt-6.2-sol",
+        "model reviewer.fix: openai/gpt-6.2-sol",
         "model premortem: openai/gpt-6.1-terra",
         "model approver: openai/gpt-6.2-sol",
     ] {

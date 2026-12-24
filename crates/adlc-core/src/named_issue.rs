@@ -520,9 +520,29 @@ pub(crate) fn gh_api(
     path: &str,
     deadline: Instant,
 ) -> Result<Vec<u8>, String> {
+    gh_api_args(top, explicit, &["api", path], deadline)
+}
+
+/// `gh api <path> --jq <filter>`, for a read that returns only the selected fields.
+pub(crate) fn gh_api_jq(
+    top: &std::path::Path,
+    explicit: Option<&std::path::Path>,
+    path: &str,
+    jq: &str,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    gh_api_args(top, explicit, &["api", path, "--jq", jq], deadline)
+}
+
+fn gh_api_args(
+    top: &std::path::Path,
+    explicit: Option<&std::path::Path>,
+    args: &[&str],
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
     let mut child = adlc_evidence::gh_read_command(top, explicit)
         .map_err(lookup_reason)?
-        .args(["api", path])
+        .args(args)
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())

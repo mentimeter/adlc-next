@@ -2770,6 +2770,7 @@ fn approval_refresh_keeps_the_handover_until_the_owner_answers() {
         step: "plan-approval".into(),
         message: "The plan cannot be read.".into(),
         next: "Restore the plan.".into(),
+        code: None,
         fingerprint,
         facts: None,
     });

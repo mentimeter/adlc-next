@@ -18,6 +18,8 @@ fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec!["behavior-change".into()],
         config,
         provider: None,
@@ -710,7 +712,11 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_the_fix_passes() {
             .cloned();
         assert_eq!(before_fix.is_some(), recorded.is_some());
         repo.write(path, "fixed change\n");
-        // No reviewer is dispatched for the fix.
+        // The fix review reads only the fix diff and answers clean.
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        let handoff = step::dispatch(&repo.dir).unwrap().unwrap();
+        assert_eq!(handoff.role, "reviewer.fix");
+        support::answer_fix(&repo, 1, 1, json!([]));
         assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
         assert!(step::dispatch(&repo.dir).unwrap().is_none());
         let terminal = step::terminal(&repo.dir).unwrap().unwrap();
@@ -733,10 +739,12 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_the_fix_passes() {
             let retry = step::terminal(&repo.dir).unwrap().unwrap();
             assert!(retry.evidence.contains(&reference));
         }
-        // The mark comes last, after the family and proof values.
-        assert_eq!(
-            terminal.missing_capabilities.last().map(String::as_str),
-            Some(step::FIX_REVIEW)
+        // The fix review read the fix, so there is no fix-review mark.
+        assert!(
+            !terminal
+                .missing_capabilities
+                .iter()
+                .any(|value| value == step::FIX_REVIEW)
         );
         assert_eq!(
             terminal

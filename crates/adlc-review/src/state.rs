@@ -9,6 +9,8 @@ pub enum Phase {
     Answering,
     Verifying,
     Fixing,
+    /// A fix changed code that is not minimal. Wait for `reviewer.fix` to read its diff.
+    FixReviewing,
     Owner,
     Passed,
     NotRun,
@@ -70,11 +72,11 @@ pub struct State {
     /// Read old run files only: the owner no longer grants another round.
     #[serde(default, skip_serializing)]
     pub granted_rounds: u8,
-    /// A fixer changed code after the last reviewer round, and no reviewer read that fix.
+    /// A fixer changed code after the last reviewer round, and no fix review read that fix.
     /// The deterministic checks prove it. The statement records `fix-review`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unreviewed_fix: bool,
-    /// Each path outside run data that such a fix changed. The statement's `fix-review`
+    /// Each path outside run data that a fix changed. The statement's `fix-paths`
     /// evidence lists them, so the gate does not report them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixed_paths: Vec<String>,
@@ -147,6 +149,44 @@ pub struct State {
     /// The finding ids of this round that go against an item in `round_items`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
+    /// The fix review that waits for the answer of `reviewer.fix`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_check: Option<FixCheck>,
+    /// The count of fix reviews that ran in this round.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fix_passes: u8,
+    /// The confirmed findings came from a fix review whose findings were all Low. The next
+    /// fix ends the loop.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub final_fix: bool,
+    /// One record for each fix of this step, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<FixRecord>,
+    /// The tree before the fix of the fix review whose findings the verifier judges now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_review_from: Option<String>,
+}
+/// The fix review that waits for an answer: the tree before the fix, the findings that the
+/// fix is for, and the pass number.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixCheck {
+    pub from: String,
+    pub fixed: Vec<Finding>,
+    pub pass: u8,
+}
+/// What the core did with one fix of a review or second-opinion step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixRecord {
+    /// The size of the fix diff: `quick`, `light`, `full` or `deep`.
+    pub size: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<String>,
+    /// `skipped` for a minimal fix, `ran`, `unavailable` or `final-low`.
+    pub review: String,
 }
 /// An item that the owner picked for a feedback round: a comment or a change from the
 /// owner's feedback. A design-change witness can quote its text.
@@ -183,9 +223,12 @@ pub struct PendingFix {
     /// `unreviewed_fix` before the fix.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unreviewed_fix: bool,
-    /// The `fix-review` evidence before the fix, if any.
+    /// The fix path evidence before the fix, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_evidence: Option<adlc_evidence::EvidenceRef>,
+    /// `fixes` before the fix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<FixRecord>,
 }
 /// A fix that the core reverted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,8 +244,8 @@ pub struct RevertedFix {
 fn is_false(value: &bool) -> bool {
     !*value
 }
-fn is_zero(value: &u32) -> bool {
-    *value == 0
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 /// The group of a finding that the run does not fix (contract §6, "Review: findings the
 /// run does not fix").
@@ -351,11 +394,11 @@ impl State {
         )
     }
     /// The findings the verifier judges this round: the merged findings at or above the
-    /// run's autofix level.
+    /// run's autofix level. A final fix review sends all its Low findings.
     pub fn verifier_findings(&self) -> Vec<Finding> {
         self.round_findings()
             .into_iter()
-            .filter(|f| self.autofix.covers(f.severity))
+            .filter(|f| self.final_fix || self.autofix.covers(f.severity))
             .collect()
     }
 }

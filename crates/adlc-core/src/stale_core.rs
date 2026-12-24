@@ -338,21 +338,34 @@ const CHECK_EVERY: i64 = 3600;
 /// How long the run-start check waits for GitHub.
 const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// The schema of the cached update check file.
+const CHECK_SCHEMA: &str = "adlc.update-check/2";
+/// The most changed files that the compare read keeps, and the count that GitHub returns
+/// when it cuts the list.
+const MAX_COMPARE_FILES: usize = 300;
+
 /// The notice that this core is older than the newest build of its own source. `core_time` is the
 /// core's build time in Unix seconds. `newest` is the update target of the same source, `main` for a
 /// branch core or the tag of the newest release for a release core, with that build's time. Any newer
-/// build gives the notice. Without either time there is none.
+/// build gives the notice. Without either time there is none. `behind` is the count of newer commits
+/// on that target, when GitHub gave it.
 pub(crate) fn old_core_notice(
     core_time: Option<i64>,
     newest: Option<(&str, i64)>,
+    behind: Option<u64>,
 ) -> Option<String> {
     let core = core_time?;
     let (target, time) = newest?;
     if time <= core {
         return None;
     }
+    let count = match behind {
+        Some(1) => " and has 1 more commit".to_string(),
+        Some(n) if n > 0 => format!(" and has {n} more commits"),
+        _ => String::new(),
+    };
     Some(format!(
-        "This core is from {}; {target} is from {}. Run adlc-next update {target} --yes in the shell.",
+        "This core is from {}; {target} is from {}{count}. Run adlc-next update {target} --yes in the shell.",
         short_day(core)?,
         short_day(time)?
     ))
@@ -368,14 +381,8 @@ fn short_day(seconds: i64) -> Option<String> {
     )
 }
 
-/// The `start` notice when a newer build of this core's own source exists. The run still starts.
-/// GitHub is asked at most once an hour on this computer; any failure gives no notice. An eval run,
-/// a core with an empty `ADLC_NEXT_REPOS` and a core that runs under cargo, such as a test, never
-/// ask.
-pub(crate) fn old_core_start_notice(
-    repo: &crate::git::Repo,
-    st: &crate::state::RunState,
-) -> Option<String> {
+/// The update check that the start notice and the blocker handover use.
+fn check(repo: &crate::git::Repo, st: &crate::state::RunState) -> Option<Dates> {
     // An empty `ADLC_NEXT_REPOS` turns the personal state folder off, as test harnesses and
     // adapter drivers do, so the check neither writes its file nor asks GitHub.
     let state_off = std::env::var_os("ADLC_NEXT_REPOS").is_some_and(|path| path.is_empty());
@@ -385,31 +392,76 @@ pub(crate) fn old_core_start_notice(
     let core = adlc_packs::binary_version();
     let now = jiff::Timestamp::now().as_second();
     let file = crate::dashboard::repos::state_folder()?.join("update-check.json");
-    let dates = match read_check(&file, core, now) {
+    Some(match read_check(&file, core, now) {
         Some(dates) => dates,
         None => {
             let dates = fetch_dates(&repo.top);
             write_check(&file, core, now, &dates);
             dates
         }
-    };
+    })
+}
+
+/// The `start` notice when a newer build of this core's own source exists. The run still starts.
+/// GitHub is asked at most once an hour on this computer; any failure gives no notice. An eval run,
+/// a core with an empty `ADLC_NEXT_REPOS` and a core that runs under cargo, such as a test, never
+/// ask.
+pub(crate) fn old_core_start_notice(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+) -> Option<String> {
+    let dates = check(repo, st)?;
     old_core_notice(
         dates.core_time,
         dates
             .newest
             .as_ref()
             .map(|(target, time)| (target.as_str(), *time)),
+        dates.behind,
     )
 }
 
-/// The dates that the check compares.
+/// The notice that a blocker handover adds when this core is behind its own source. It also
+/// names a newer commit that changes the module that refused, when the cached compare read
+/// knows the changed files. Only the blocker report handover shows this notice.
+pub(crate) fn old_core_blocker_notice(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+    step: &str,
+    code: Option<&str>,
+) -> Option<String> {
+    let dates = check(repo, st)?;
+    let notice = old_core_notice(
+        dates.core_time,
+        dates
+            .newest
+            .as_ref()
+            .map(|(target, time)| (target.as_str(), *time)),
+        dates.behind,
+    )?;
+    Some(
+        match changed_module_line(step, code, dates.files.as_deref()) {
+            Some(line) => format!("{notice} {line}"),
+            None => notice,
+        },
+    )
+}
+
+/// The dates that the check compares, and the compare read of the commits behind.
 struct Dates {
     core_time: Option<i64>,
     newest: Option<(String, i64)>,
+    behind: Option<u64>,
+    /// The files that the newer commits changed. `None` when the read failed or the list was
+    /// cut, so the core cannot say which module changed.
+    files: Option<Vec<String>>,
 }
 
 fn read_check(file: &Path, core: &str, now: i64) -> Option<Dates> {
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    if value["schema"].as_str()? != CHECK_SCHEMA {
+        return None;
+    }
     let checked = value["checkedAt"].as_i64()?;
     if value["core"].as_str()? != core || !(0..CHECK_EVERY).contains(&(now - checked)) {
         return None;
@@ -418,25 +470,91 @@ fn read_check(file: &Path, core: &str, now: i64) -> Option<Dates> {
         (Some(target), Some(time)) => Some((target.to_owned(), time)),
         _ => None,
     };
+    let files = value["files"].as_array().map(|list| {
+        list.iter()
+            .filter_map(|file| file.as_str().map(str::to_owned))
+            .collect()
+    });
     Some(Dates {
         core_time: value["coreTime"].as_i64(),
         newest,
+        behind: value["behind"].as_u64(),
+        files,
     })
 }
 
 fn write_check(file: &Path, core: &str, now: i64, dates: &Dates) {
     let value = serde_json::json!({
+        "schema": CHECK_SCHEMA,
         "core": core,
         "checkedAt": now,
         "coreTime": dates.core_time,
         "target": dates.newest.as_ref().map(|(target, _)| target),
         "newest": dates.newest.as_ref().map(|(_, time)| time),
+        "behind": dates.behind,
+        "files": dates.files,
     });
     if let Some(folder) = file.parent()
         && std::fs::create_dir_all(folder).is_ok()
     {
         let _ = adlc_evidence::write_atomic(file, value.to_string().as_bytes());
     }
+}
+
+/// The answer of the compare read: the count of newer commits and the files that they changed.
+#[derive(serde::Deserialize)]
+struct Compare {
+    ahead_by: Option<u64>,
+    total_commits: Option<u64>,
+    files: Option<Vec<serde_json::Value>>,
+}
+
+/// Read the commits between `base` and `head`, and the files that they change. Any failure
+/// returns no count and no files.
+fn compare_commits(
+    top: &Path,
+    explicit: Option<&Path>,
+    repository: &str,
+    base: &str,
+    head: &str,
+    deadline: std::time::Instant,
+) -> (Option<u64>, Option<Vec<String>>) {
+    let path = format!("repos/{repository}/compare/{base}...{head}");
+    let filter = "{behind: .ahead_by, total: .total_commits, files: [.files[]?.filename]}";
+    let Some(bytes) = crate::named_issue::gh_api_jq(top, explicit, &path, filter, deadline).ok()
+    else {
+        return (None, None);
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return (None, None);
+    };
+    // The filter returns an object with the three fields; read the same names.
+    let compare = Compare {
+        ahead_by: value["behind"].as_u64(),
+        total_commits: value["total"].as_u64(),
+        files: value["files"].as_array().cloned(),
+    };
+    let behind = compare.ahead_by.filter(|n| *n > 0);
+    let files = compare.files.and_then(|list| {
+        if list.len() >= MAX_COMPARE_FILES
+            || compare
+                .total_commits
+                .is_some_and(|total| total > behind.unwrap_or(0))
+        {
+            return None;
+        }
+        let files: Vec<String> = list
+            .into_iter()
+            .filter_map(|file| file.as_str().map(str::to_owned))
+            .filter(|file| {
+                !file.is_empty()
+                    && file.len() <= 400
+                    && !file.chars().any(|c| c.is_control() || c == '`')
+            })
+            .collect();
+        (!files.is_empty()).then_some(files)
+    });
+    (behind, files)
 }
 
 /// Ask GitHub for the newest build of the core's own source, and for the core's own date when the
@@ -446,6 +564,8 @@ fn fetch_dates(top: &Path) -> Dates {
     let none = Dates {
         core_time: None,
         newest: None,
+        behind: None,
+        files: None,
     };
     let Ok(explicit) = crate::github_token::explicit_gh() else {
         return none;
@@ -468,9 +588,22 @@ fn fetch_dates(top: &Path) -> Dates {
                         .ok()
                 })
                 .map(|time| ("main".to_owned(), time.as_second()));
+            let (behind, files) = match &newest {
+                Some((target, time)) if *time > core_time => compare_commits(
+                    top,
+                    explicit.as_deref(),
+                    repository,
+                    &build.commit,
+                    target,
+                    deadline,
+                ),
+                _ => (None, None),
+            };
             Dates {
                 core_time: Some(core_time),
                 newest,
+                behind,
+                files,
             }
         }
         None => {
@@ -478,17 +611,196 @@ fn fetch_dates(top: &Path) -> Dates {
                 .and_then(|bytes| crate::update::releases_from_json(&bytes))
                 .unwrap_or_default();
             let tag = format!("v{VERSION}");
+            let core_time = releases
+                .iter()
+                .find(|release| release.tag == tag)
+                .and_then(|release| release.published);
+            let newest = releases
+                .first()
+                .and_then(|release| Some((release.tag.clone(), release.published?)));
+            let (behind, files) = match (&newest, core_time) {
+                (Some((target, time)), Some(core)) if *time > core => {
+                    compare_commits(top, explicit.as_deref(), repository, &tag, target, deadline)
+                }
+                _ => (None, None),
+            };
             Dates {
-                core_time: releases
-                    .iter()
-                    .find(|release| release.tag == tag)
-                    .and_then(|release| release.published),
-                newest: releases
-                    .first()
-                    .and_then(|release| Some((release.tag.clone(), release.published?))),
+                core_time,
+                newest,
+                behind,
+                files,
             }
         }
     }
+}
+
+/// The step or refusal code paths of the adlc-next source tree. A newer commit in one of
+/// them can change the module that refused.
+const STEP_SOURCES: &[(&str, &[&str])] = &[
+    (
+        "plan",
+        &[
+            "crates/adlc-core/src/planning.rs",
+            "crates/adlc-core/src/plan_",
+            "crates/adlc-ticket/",
+        ],
+    ),
+    (
+        "questions",
+        &[
+            "crates/adlc-core/src/planning.rs",
+            "crates/adlc-core/src/plan_",
+            "crates/adlc-ticket/",
+        ],
+    ),
+    (
+        "plan-approval",
+        &[
+            "crates/adlc-core/src/planning.rs",
+            "crates/adlc-core/src/plan_",
+            "crates/adlc-ticket/",
+        ],
+    ),
+    (
+        "premortem",
+        &[
+            "crates/adlc-core/src/premortem_step.rs",
+            "crates/adlc-core/src/premortem",
+        ],
+    ),
+    (
+        "test-first",
+        &[
+            "crates/adlc-core/src/build_steps.rs",
+            "crates/adlc-core/src/test_report.rs",
+            "crates/adlc-packs/",
+        ],
+    ),
+    (
+        "build",
+        &[
+            "crates/adlc-core/src/build_steps.rs",
+            "crates/adlc-core/src/test_report.rs",
+            "crates/adlc-packs/",
+        ],
+    ),
+    (
+        "static-checks",
+        &[
+            "crates/adlc-core/src/build_steps.rs",
+            "crates/adlc-core/src/test_report.rs",
+            "crates/adlc-packs/",
+            "crates/adlc-lint/",
+        ],
+    ),
+    (
+        "removal-check",
+        &["crates/adlc-core/src/removal_step", "crates/adlc-signals/"],
+    ),
+    (
+        "advisory-check",
+        &[
+            "crates/adlc-core/src/advisory_step.rs",
+            "crates/adlc-core/src/advisories/",
+        ],
+    ),
+    (
+        "mutation",
+        &[
+            "crates/adlc-core/src/build_steps.rs",
+            "crates/adlc-packs/src/mutation",
+            "crates/adlc-mutator/",
+        ],
+    ),
+    (
+        "review",
+        &[
+            "crates/adlc-review/",
+            "crates/adlc-core/src/review_step.rs",
+            "crates/adlc-core/src/review_revert.rs",
+        ],
+    ),
+    (
+        "second-opinion",
+        &[
+            "crates/adlc-review/",
+            "crates/adlc-core/src/second_opinion_step.rs",
+        ],
+    ),
+    (
+        "pull-request",
+        &[
+            "crates/adlc-core/src/pull_request_step",
+            "crates/adlc-gate/",
+        ],
+    ),
+];
+
+/// The refusal code prefix paths. The table key `p` matches the code `p` or a code that
+/// starts with `p-`.
+const CODE_SOURCES: &[(&str, &[&str])] = &[
+    (
+        "evidence",
+        &[
+            "crates/adlc-evidence/",
+            "crates/adlc-core/src/statements.rs",
+        ],
+    ),
+    ("run-record", &["crates/adlc-core/src/run_record.rs"]),
+    ("review-state", &["crates/adlc-review/"]),
+    (
+        "signals",
+        &["crates/adlc-signals/", "crates/adlc-core/src/signals"],
+    ),
+    ("signing", &["crates/adlc-core/src/signing.rs"]),
+    (
+        "mutant-leftover",
+        &["crates/adlc-core/src/mutant_leftover.rs"],
+    ),
+    ("test-command", &["crates/adlc-core/src/test_command.rs"]),
+    (
+        "config",
+        &["crates/adlc-gate/src/policy.rs", "crates/adlc-models/"],
+    ),
+];
+
+/// The line that the blocker handover adds when a newer commit changes the module that
+/// refused. `None` when the step and the refusal code are unknown, when the compare read is
+/// missing or cut, or when no changed file matches the module.
+pub(crate) fn changed_module_line(
+    step: &str,
+    code: Option<&str>,
+    files: Option<&[String]>,
+) -> Option<String> {
+    let files = files?;
+    let code_paths = code.and_then(|code| {
+        CODE_SOURCES.iter().find_map(|(prefix, paths)| {
+            (*prefix == code || code.starts_with(&format!("{prefix}-"))).then_some(*paths)
+        })
+    });
+    let step_paths = STEP_SOURCES
+        .iter()
+        .find_map(|(id, paths)| (*id == step).then_some(*paths));
+    let (prefixes, by_code) = match (code_paths, step_paths) {
+        (Some(paths), _) => (paths, true),
+        (None, Some(paths)) => (paths, false),
+        (None, None) => return None,
+    };
+    let mut changed: Vec<&str> = files
+        .iter()
+        .filter(|file| prefixes.iter().any(|prefix| file.starts_with(prefix)))
+        .map(String::as_str)
+        .collect();
+    changed.sort();
+    let file = changed.first()?;
+    let what = if by_code {
+        "this refusal".to_owned()
+    } else {
+        format!("step `{step}`")
+    };
+    Some(format!(
+        "A newer commit changes `{file}`, which handles {what}. The update may remove this blocker."
+    ))
 }
 
 /// Doctor's `core` line when the checkout proves that this core is older.
@@ -669,41 +981,62 @@ mod tests {
     const DEC_18: i64 = 1_797_595_200;
     const DEC_21: i64 = 1_797_854_400;
 
+    type NoticeCase = (i64, (&'static str, i64), Option<u64>, Words);
+
     #[test]
     fn old_core_notice_names_dates_and_route() {
-        // (core time, newest target and time, words of the notice or no notice)
-        let cases: [(i64, (&str, i64), Words); 6] = [
+        // (core time, newest target and time, count behind, words of the notice or no notice)
+        let cases: [NoticeCase; 8] = [
             (
                 DEC_18,
                 ("main", DEC_21),
+                Some(12),
                 Some(&[
                     "This core is from Dec 18",
-                    "main is from Dec 21",
+                    "main is from Dec 21 and has 12 more commits",
                     "adlc-next update main --yes",
                 ]),
             ),
             (
                 DEC_18,
                 ("v0.2.0", DEC_21),
+                Some(1),
                 Some(&[
                     "This core is from Dec 18",
-                    "v0.2.0 is from Dec 21",
+                    "v0.2.0 is from Dec 21 and has 1 more commit",
                     "adlc-next update v0.2.0 --yes",
                 ]),
+            ),
+            (
+                DEC_18,
+                ("v0.2.0", DEC_21),
+                None,
+                Some(&[
+                    "This core is from Dec 18",
+                    "v0.2.0 is from Dec 21.",
+                    "adlc-next update v0.2.0 --yes",
+                ]),
+            ),
+            (
+                DEC_18,
+                ("main", DEC_21),
+                Some(0),
+                Some(&["main is from Dec 21."]),
             ),
             // Any newer build counts, however small the margin.
             (
                 DEC_21,
                 ("main", DEC_21 + 1),
+                None,
                 Some(&["This core is from Dec 21", "main is from Dec 21"]),
             ),
-            (DEC_21, ("main", DEC_21), None),
-            (DEC_21, ("v0.2.0", DEC_21), None),
+            (DEC_21, ("main", DEC_21), None, None),
+            (DEC_21, ("v0.2.0", DEC_21), None, None),
             // A core from after the newest build of its source is not old.
-            (DEC_21, ("main", DEC_18), None),
+            (DEC_21, ("main", DEC_18), None, None),
         ];
-        for (core, (target, newest), words) in cases {
-            let got = old_core_notice(Some(core), Some((target, newest)));
+        for (core, (target, newest), behind, words) in cases {
+            let got = old_core_notice(Some(core), Some((target, newest)), behind);
             match words {
                 Some(words) => {
                     let notice = got.unwrap_or_else(|| panic!("{core} {target} {newest}"));
@@ -729,7 +1062,59 @@ mod tests {
             (None, None),
         ];
         for (core, newest) in cases {
-            assert_eq!(old_core_notice(core, newest), None, "{core:?} {newest:?}");
+            assert_eq!(
+                old_core_notice(core, newest, None),
+                None,
+                "{core:?} {newest:?}"
+            );
+        }
+    }
+
+    /// The changed-module line: a matching file gives a line, an unknown step or code, a
+    /// truncated file list and a non-matching file give none.
+    #[test]
+    fn changed_module_line_matches_the_step_or_refusal_code() {
+        let files = vec![
+            "crates/adlc-review/src/step.rs".to_string(),
+            "crates/adlc-core/src/run_record.rs".to_string(),
+            "README.md".to_string(),
+        ];
+        let other = vec!["README.md".to_string()];
+        type ModuleCase<'a> = (
+            &'a str,
+            &'a str,
+            Option<&'a str>,
+            Option<&'a [String]>,
+            bool,
+        );
+        let rows: [ModuleCase; 5] = [
+            ("review step", "review", None, Some(files.as_slice()), true),
+            (
+                "run-record code",
+                "review",
+                Some("run-record-forged"),
+                Some(files.as_slice()),
+                true,
+            ),
+            (
+                "unknown step and code",
+                "stub-one",
+                Some("not-ready"),
+                Some(files.as_slice()),
+                false,
+            ),
+            ("truncated files", "review", None, None, false),
+            (
+                "no matching file",
+                "review",
+                None,
+                Some(other.as_slice()),
+                false,
+            ),
+        ];
+        for (name, step, code, files, expected) in rows {
+            let got = changed_module_line(step, code, files);
+            assert_eq!(got.is_some(), expected, "{name}: {got:?}");
         }
     }
 }

@@ -55,7 +55,17 @@ use adlc_review::{
     packet::Packet,
     step::{self, Action, Context},
 };
+use serde_json::json;
 use support::{RUN, Repo, StandIn};
+
+/// A fix delta that skips the fix review, for tests of other review rules.
+fn minimal_fix_size(_from: &str, _to: &str) -> adlc_review::fix_review::FixDelta {
+    adlc_review::fix_review::FixDelta {
+        size: "quick".into(),
+        carried: vec![],
+        full: None,
+    }
+}
 
 fn advance(repo: &Repo, provider: &StandIn) -> Action {
     try_advance(repo, provider).unwrap()
@@ -73,6 +83,8 @@ fn try_advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> adlc_review
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
@@ -96,6 +108,8 @@ fn reopen(repo: &Repo, provider: &StandIn) -> Action {
             changed_checks: vec![],
             plan_warnings: vec![],
             deferred_checks: vec![],
+            fix_size: None,
+            eval: false,
             signals: vec!["behavior-change".into()],
             config: &ModelsConfig::builtin(),
             provider: Some(provider),
@@ -177,6 +191,8 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: None,
@@ -222,8 +238,11 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
     assert_eq!(dispatch(), "fixer");
     assert_eq!(calls.get(), 0);
 
-    // The fix gets the scoped rerun and no reviewer round.
+    // The fix gets the scoped rerun and the fix review reads only its diff.
     write_test(&repo, "checks_sum");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    assert_eq!(dispatch(), "reviewer.fix");
+    support::answer_fix(&repo, 1, 1, json!([]));
     assert_eq!(advance().unwrap(), Action::Pass);
     assert_eq!(calls.get(), 1);
     // A later change to the listed test reopens one round, with the tests reviewer.
@@ -257,7 +276,8 @@ fn fixer_brief_puts_tests_in_scope() {
         "Do not change review verdicts or run state",
         "Do not run the test command or the test scopes yourself",
         "the core reruns the test scopes that cover the changed files",
-        "No reviewer reads the fix",
+        "one reviewer reads only its diff against these findings",
+        "plan the whole fix first",
     ] {
         assert!(brief.contains(required), "missing {required}: {brief}");
     }
@@ -316,6 +336,8 @@ fn rereview_with_frozen(
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec!["behavior-change".into()],
         config: &config,
         provider: Some(&provider),
@@ -450,7 +472,7 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
             "a confirmed finding with a fix",
             true,
             Some("src/a.rs"),
-            true,
+            false,
         ),
         (
             "a fix of run data only",
@@ -481,6 +503,8 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
                     changed_checks: vec![],
                     plan_warnings: vec![],
                     deferred_checks: vec![],
+                    fix_size: None,
+                    eval: false,
                     signals: vec!["behavior-change".into()],
                     config: &ModelsConfig::builtin(),
                     provider: Some(&provider),
@@ -506,9 +530,10 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
             repo.write(path, "fixed change\n");
         }
         assert_eq!(advance(), Action::Pass, "{name}");
-        // One reviewer round: each chosen reviewer ran once, and no reviewer read the fix.
+        // One reviewer round: each chosen reviewer ran once. A code fix adds one fix review.
         let requests = provider.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2, "{name}");
+        let code_fix = fix == Some("src/a.rs");
+        assert_eq!(requests.len(), 2 + usize::from(code_fix), "{name}");
         // The fix got the quick test rerun on its own diff.
         let expected = fix.map(|path| (1, vec![path.to_string()]));
         assert_eq!(reruns.borrow().first().cloned(), expected, "{name}");
@@ -533,10 +558,10 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
             marked,
             "{name}"
         );
-        // The mark's evidence names the fix's paths, so the gate does not report them again.
+        // The evidence of the fix names its paths, so the gate does not report them again.
         assert_eq!(
             state.fixed_paths,
-            if marked {
+            if code_fix {
                 vec!["src/a.rs".to_string()]
             } else {
                 vec![]
@@ -547,9 +572,9 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
             statement
                 .evidence
                 .iter()
-                .filter(|e| e.name == adlc_evidence::FIX_REVIEW_EVIDENCE)
+                .filter(|e| e.name == adlc_evidence::FIX_PATHS_EVIDENCE)
                 .count(),
-            usize::from(marked),
+            usize::from(code_fix),
             "{name}"
         );
     }
@@ -562,6 +587,157 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
         .to_string();
     assert!(!manifest.contains("diff --git"));
 }
+/// Contract §6, "Review: the fix review": a minimal fix skips `reviewer.fix` and keeps its
+/// paths as non-caveat evidence; a larger fix runs the reviewer; an unavailable reviewer keeps
+/// the old caveat.
+#[test]
+fn fix_review_vectors_pass() {
+    use adlc_review::fix_review::FixDelta;
+    // (name, size, carried, provider route, review action, fix-review mark)
+    let cases = [
+        (
+            "minimal fix skips reviewer.fix",
+            "quick",
+            vec![],
+            true,
+            "skipped",
+            false,
+        ),
+        (
+            "a larger fix runs reviewer.fix",
+            "light",
+            vec![],
+            true,
+            "ran",
+            false,
+        ),
+        (
+            "a quick fix with a carried risk runs reviewer.fix",
+            "quick",
+            vec!["frozen-test"],
+            true,
+            "ran",
+            false,
+        ),
+        (
+            "an unavailable reviewer keeps the caveat",
+            "light",
+            vec![],
+            false,
+            "unavailable",
+            true,
+        ),
+    ];
+    for (name, size, carried, provider_route, expected_review, marked) in cases {
+        let repo = Repo::default();
+        repo.write("src/a.rs", "first change\n");
+        repo.write("src/b.rs", "unrelated initial change\n");
+        let provider = StandIn {
+            finding: true,
+            ..Default::default()
+        };
+        let delta = FixDelta {
+            size: size.into(),
+            carried: carried.iter().map(|s| s.to_string()).collect(),
+            full: None,
+        };
+        let sizer = |_from: &str, _to: &str| delta.clone();
+        let ctx = Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            folder: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into(), "tests".into()],
+            may_write: vec!["src/**".into(), "src/b.rs".into(), "tests/**".into()],
+            frozen: vec![],
+            changed_checks: vec![],
+            plan_warnings: vec![],
+            deferred_checks: vec![],
+            fix_size: Some(&sizer),
+            eval: false,
+            signals: vec!["behavior-change".into()],
+            config: &ModelsConfig::builtin(),
+            provider: provider_route.then_some(&provider as &dyn adlc_models::Provider),
+            autofix: Default::default(),
+            covered: None,
+            production: None,
+        };
+        let advance = || {
+            if provider_route {
+                step::advance_with_tests(&ctx, step::Kind::Review, true, &|_, _| Ok(()))
+            } else {
+                step::advance_with_dispatch_proof(
+                    &ctx,
+                    step::Kind::Review,
+                    None,
+                    true,
+                    &|_, _| Ok(()),
+                    step::Harness {
+                        dispatch_proof: false,
+                        subagents: false,
+                    },
+                )
+            }
+        };
+        if provider_route {
+            assert_eq!(advance().unwrap(), Action::Continue, "{name}");
+            support::confirm(&repo, "confirmed");
+            assert_eq!(advance().unwrap(), Action::Continue, "{name}");
+        } else {
+            assert_eq!(advance().unwrap(), Action::Continue, "{name}");
+            support::answer_findings(
+                &repo,
+                1,
+                "correctness",
+                json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
+            );
+            support::answer_findings(&repo, 1, "tests", json!({"findings":[]}));
+            assert_eq!(advance().unwrap(), Action::Continue, "{name}");
+            support::confirm(&repo, "confirmed");
+            assert_eq!(advance().unwrap(), Action::Continue, "{name}");
+        }
+        assert_eq!(
+            step::dispatch(&repo.dir).unwrap().unwrap().role,
+            "fixer",
+            "{name}"
+        );
+        repo.write("src/a.rs", "fixed change\n");
+        assert_eq!(advance().unwrap(), Action::Pass, "{name}");
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        assert_eq!(
+            state.fixes.last().map(|fix| fix.review.as_str()),
+            Some(expected_review),
+            "{name}"
+        );
+        let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+        assert_eq!(
+            terminal
+                .missing_capabilities
+                .iter()
+                .any(|value| value == step::FIX_REVIEW),
+            marked,
+            "{name}"
+        );
+        assert!(
+            terminal
+                .evidence
+                .iter()
+                .any(|e| e.name == adlc_evidence::FIX_PATHS_EVIDENCE),
+            "{name}"
+        );
+        if expected_review == "ran" {
+            assert!(
+                terminal
+                    .reviewers
+                    .iter()
+                    .any(|r| r.id == adlc_review::fix_review::ROLE),
+                "{name}"
+            );
+        }
+    }
+}
+
 /// Contract §6, "Review: fixes": the fixer fixes only what a finding needs, inside the plan.
 /// Its reply leaves a finding for the owner with the reason `needs-owner`, and the finding
 /// becomes not fixed with that reason. Each row of `fixer-replies.jsonl` is one case.
@@ -591,6 +767,8 @@ fn fixer_reply_vectors_pass() {
                     changed_checks: vec![],
                     plan_warnings: vec![],
                     deferred_checks: vec![],
+                    fix_size: None,
+                    eval: false,
                     signals: vec!["behavior-change".into()],
                     config: &ModelsConfig::builtin(),
                     provider: Some(&provider),
@@ -721,6 +899,8 @@ fn design_change_vectors_pass() {
                     changed_checks: vec![],
                     plan_warnings: vec![],
                     deferred_checks: vec![],
+                    fix_size: Some(&minimal_fix_size),
+                    eval: false,
                     signals: vec![],
                     config: &ModelsConfig::builtin(),
                     provider: Some(&provider),
@@ -874,6 +1054,8 @@ fn design_change_vectors_pass() {
             changed_checks: vec![],
             plan_warnings: vec![],
             deferred_checks: vec![],
+            fix_size: None,
+            eval: false,
             signals: vec!["sensitive-code".into()],
             config: &ModelsConfig::builtin(),
             provider: Some(&clean),
@@ -958,6 +1140,8 @@ fn tag_verdict_vectors_pass() {
                         changed_checks: vec![],
                         plan_warnings: vec![],
                         deferred_checks: vec![],
+                        fix_size: Some(&minimal_fix_size),
+                        eval: false,
                         signals: vec![],
                         config: &ModelsConfig::builtin(),
                         provider: Some(&provider),
@@ -1212,6 +1396,8 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
                     changed_checks: vec![],
                     plan_warnings: vec![],
                     deferred_checks: vec![],
+                    fix_size: Some(&minimal_fix_size),
+                    eval: false,
                     signals: vec![],
                     config: &ModelsConfig::builtin(),
                     provider: Some(&provider),
@@ -1365,6 +1551,8 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
                     changed_checks: vec![],
                     plan_warnings: vec![],
                     deferred_checks: vec![],
+                    fix_size: Some(&minimal_fix_size),
+                    eval: false,
                     signals: vec![],
                     config: &ModelsConfig::builtin(),
                     provider: Some(provider),
@@ -1604,6 +1792,8 @@ fn clean_fix_review_passes_and_evidence_never_contains_diff_copies() {
             changed_checks: vec![],
             plan_warnings: vec![],
             deferred_checks: vec![],
+            fix_size: None,
+            eval: false,
             signals: vec!["behavior-change".into()],
             config: &config,
             provider: Some(provider),
@@ -1624,8 +1814,12 @@ fn clean_fix_review_passes_and_evidence_never_contains_diff_copies() {
     repo.write("src/a.rs", "fixed\n");
     let clean = StandIn::default();
     assert_eq!(advance(&repo, &clean), Action::Pass);
-    // No reviewer reads the fix. The round's reviewers used the configured family.
-    assert!(clean.requests.lock().unwrap().is_empty());
+    // The fix review reads only the fix diff. The round's reviewers used the configured family.
+    {
+        let requests = clean.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].system.contains("reviewer.fix"));
+    }
     assert_eq!(
         provider.requests.lock().unwrap()[0].model.family(),
         "openai"
@@ -1687,6 +1881,8 @@ fn verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict() {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
@@ -1807,6 +2003,8 @@ fn reviewers_overlap_and_no_partial_state_is_visible_before_join() {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
@@ -1884,6 +2082,8 @@ fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&low),
@@ -1918,6 +2118,8 @@ fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
             changed_checks: vec![],
             plan_warnings: vec![],
             deferred_checks: vec![],
+            fix_size: None,
+            eval: false,
             signals: vec![],
             config: &ModelsConfig::builtin(),
             provider: Some(&provider),
@@ -1959,6 +2161,8 @@ fn a_change_during_or_after_review_cannot_get_a_pass() {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
@@ -1990,6 +2194,8 @@ fn a_change_during_or_after_review_cannot_get_a_pass() {
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
+        fix_size: None,
+        eval: false,
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&clean),

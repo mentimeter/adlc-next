@@ -214,7 +214,7 @@ pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec
         if f.text.trim().is_empty() || !packet.files.iter().any(|file| file.path == f.path && file.changed_lines.contains(&f.line)) {
             return Err("A finding does not cite a changed line or deletion anchor. Retry this reviewer with changed paths and their listed lines only.".into());
         }
-        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), risk: f.risk.as_deref().and_then(risk_kind), tag: f.tag.filter(|_| reviewer != UNTAGGED_REVIEWER), merged: vec![] })
+        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), risk: f.risk.as_deref().and_then(risk_kind), tag: f.tag.filter(|_| reviewer != UNTAGGED_REVIEWER && reviewer != crate::fix_review::ROLE), merged: vec![] })
     }).collect()
 }
 pub fn schema() -> Value {

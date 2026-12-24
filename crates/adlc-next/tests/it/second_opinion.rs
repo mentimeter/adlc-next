@@ -197,8 +197,8 @@ fn second_opinion_fixes_once_and_passes_without_an_owner_question() {
     assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
     verdict(&repo, &run, "confirmed");
     assert_eq!(done(&engine)["dispatch"]["role"], "fixer");
-    // The reviewer would still find a bug, but no reviewer reads the fix.
-    repo.write("src/a.rs", "still bad\n");
+    // A non-minimal fix then gets the fix review, which reads only its diff and finds it good.
+    repo.write("src/a.rs", "good\n");
     commit(&repo);
     let reply = done(&engine);
     assert_eq!(reply["ok"], true, "{reply}");
@@ -209,11 +209,18 @@ fn second_opinion_fixes_once_and_passes_without_an_owner_question() {
     let statement = statement(&repo, &run);
     assert_eq!(statement.predicate.result, adlc_evidence::StepResult::Pass);
     assert!(
-        statement
+        !statement
             .predicate
             .missing_capabilities
             .iter()
             .any(|value| value == adlc_review::step::FIX_REVIEW)
+    );
+    assert!(
+        statement
+            .predicate
+            .reviewers
+            .iter()
+            .any(|reviewer| reviewer.id == adlc_review::fix_review::ROLE)
     );
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let state = adlc_core::second_opinion_step::load(&dir, "second-opinion")

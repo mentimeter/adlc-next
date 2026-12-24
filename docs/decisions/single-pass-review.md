@@ -195,3 +195,21 @@ already passed every check, and hands the finding to one human review of the pul
   reviewed tree, and the review step passes once more to record the revert.
 - The agent commits the restore with the exact commit line from the refusal. The core does not commit for it, so the
   clone's own signing and hooks still apply.
+
+## Decision: one reviewer reads a fix that is not minimal
+
+A fix can itself add a bug, weaken a test or miss part of a finding. The deterministic checks catch some of these,
+but not all. Yet another full reviewer round on every fix repeats the false-positive problem above.
+
+- The core sizes each fix diff with the same level rules as a request or a feedback round, including carried risks.
+- A minimal fix diff (`quick` size, no carried risk) skips the fix review. The core records its paths in the
+  `fix-paths` evidence with no caveat.
+- A larger fix diff, or one with a carried risk, gets one cheap reviewer of only the fix diff against the confirmed
+  findings. Its findings go through the verifier and the fixer, and another fix review follows each code-changing
+  fix.
+- A final pass whose findings are only Low goes to the fixer, which fixes only the Low findings it believes and
+  leaves the rest. The loop then ends.
+- When the reviewer cannot run, the step passes with the old `fix-review` caveat and the `fix-paths` evidence.
+- `reviewer.fix` has mid strength by default and `models.roles` can override it.
+
+The exact rules are in [the contract](../contract.md#review-the-fix-review).

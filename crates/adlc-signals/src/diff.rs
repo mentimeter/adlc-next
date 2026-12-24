@@ -21,6 +21,11 @@ pub fn diff_between_renames(top: &Path, base: &str, head: &str) -> io::Result<Di
     diff_between_with(top, base, head, |_| true, true)
 }
 
+/// Like [`diff_between_renames`], but both sides are trees, as the review snapshots are.
+pub fn diff_between_trees_renames(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
+    diff_between_with_head(top, base, head, |_| true, true, true)
+}
+
 /// One git read of committed objects for [`diff_between_matching`].
 fn read_committed(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     if let ["rev-parse", "--verify", "--end-of-options", name] = args
@@ -66,6 +71,17 @@ fn diff_between_with(
     include: impl Fn(&str) -> bool,
     renames: bool,
 ) -> io::Result<Diff> {
+    diff_between_with_head(top, base, head, include, renames, false)
+}
+
+fn diff_between_with_head(
+    top: &Path,
+    base: &str,
+    head: &str,
+    include: impl Fn(&str) -> bool,
+    renames: bool,
+    head_tree: bool,
+) -> io::Result<Diff> {
     let top = absolute_top(top)?;
     let top = top.as_path();
     // Each read names objects by full id once `base` and `head` are full ids,
@@ -84,7 +100,7 @@ fn diff_between_with(
         "rev-parse",
         "--verify",
         "--end-of-options",
-        &format!("{head}^{{commit}}"),
+        &format!("{head}^{}", if head_tree { "{tree}" } else { "{commit}" }),
     ])?)
     .map_err(io::Error::other)?;
     let args = [

@@ -57,6 +57,7 @@ fn builtin_equals_default_models() {
         Role::Reviewer("security".into()),
         Role::Reviewer("tests".into()),
         Role::Reviewer("dismissal".into()),
+        Role::Reviewer("fix".into()),
     ] {
         let actual = resolve(&builtin, &role);
         let expected = resolve(&initialized, &role);

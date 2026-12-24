@@ -7427,8 +7427,8 @@ These tests pin the limits:
 #### Review: rounds
 
 Review runs one round of reviewers on a diff. The verifier judges each finding at or above the run's autofix level.
-The fixer fixes the confirmed findings once. No reviewer reads the fix: the core's checks prove it (see "Review:
-fixes").
+The fixer fixes the confirmed findings once. A fix that is not minimal then gets a fix review (see "Review: the fix
+review").
 
 - Each chosen reviewer runs once in the round.
 - Findings below the autofix level become follow-ups. The verifier does not check them and the fixer does not fix
@@ -7465,10 +7465,11 @@ The pinning tests are `autofix_level_decides_what_is_verified_fixed_or_kept_as_a
 [`settings.rs`](../crates/adlc-next/tests/cli/settings.rs).
 
 The step passes when the round has no confirmed finding, or when the fix passes the quick test rerun (§11, "Quick
-test rerun after a fix"). A fix that changes a path outside run data (§5) marks the passing statement with
-`missingCapabilities` value `fix-review` (§9.2). A step that ran no fix has no mark. A fix that still fails its
-checks after the last try is reverted (see "Review: a fix that fails its checks"). These rules hold for `review` and
-`second-opinion`.
+test rerun after a fix") and its fix review (§6, "Review: the fix review"). A fix that changes a path outside run data
+(§5) records the paths in the `fix-paths` evidence (§9.2). A fix that the fix review did not read keeps the old
+`missingCapabilities` value `fix-review` (§9.2). A step that ran no fix has no mark and no `fix-paths` evidence. A fix
+that still fails its checks after the last try is reverted (see "Review: a fix that fails its checks"). These rules
+hold for `review` and `second-opinion`.
 
 There is no rounds limit and no owner question at the end of a round. `review.rounds` stays a valid key in
 `.adlc/config.json`, but it does not change a run. An answer of `another round` refuses `not-an-answer`, because no
@@ -8151,6 +8152,7 @@ them. The core cannot see who wrote a file. It applies these rules:
 | Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. Each reviewer role needs its own call. Parallel calls count the same as serial calls. |
 | Finished answer | Every harness-route reviewer answer | `done` takes a reviewer answer only when it holds `"complete": true`. An empty findings list alone is not a review. |
 | Dismissal check | The harness reports `subagents` (§7.4) | A `reviewer.dismissal` subagent checks each dismissal. A dismissal stands only when the check upholds it. |
+| Fix review | A fix review runs (§6, "Review: the fix review") | A `reviewer.fix` subagent reads only the diff of the fix and its packet. Its answer file is run data. |
 | Owner | Never | A dismissal that stands does not hand over to the owner. The finding is disputed, and the pull request lists it with the verifier's reason. |
 
 **Subagent call.** The core keeps the call for the round, apart from the wait record
@@ -8201,6 +8203,8 @@ that the review finished:
   whole packet.
 - The dismissal check reads the diff and the verifier's reason. It does not read the repository or run code. The
   core does not ask for its subagent call.
+- The fix review reads the diff of the fix and the confirmed findings. It does not read the repository or run code.
+  The core does not ask for its subagent call.
 - The verifier does not check findings below the autofix level. They are follow-ups for the owner.
 - On a harness without `subagents`, no one checks a dismissal before the human review of the pull request.
 - A `confirmed` verdict has no check. A wrong confirmation costs a fix and hides nothing.
@@ -8218,8 +8222,9 @@ The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/it/proven
 
 The fixer fixes the confirmed findings once. Then the core runs the quick test rerun on the diff of the fix (§11,
 "Quick test rerun after a fix"). A failing rerun counts as a `not-ready` try and keeps the fixer open. A passing rerun
-passes the step on the fixed tree, with no reviewer round on the fix. A rerun that fails only in tests that fail the
-same way on the run base counts as no failure of the fix (§6, "Tests that fail the same way on the run base").
+sizes the fix and, when the fix is not minimal, runs the fix review (see "Review: the fix review"). A rerun that fails
+only in tests that fail the same way on the run base counts as no failure of the fix (§6, "Tests that fail the same way
+on the run base").
 
 After a code-changing review fix, build reopens with the full `test.command`. Then the scheduled static checks and
 mutation run again on the fix's lines before certification. These checks are the proof of the fix. The reopened build
@@ -8230,9 +8235,9 @@ after a quick test rerun that ran it. See "Build after the quick test rerun".
 Review reopens only for code that changes after the step passed, such as a feedback round. It reviews only that new
 diff, once, by the same rules. A change after the review passed stays on the same pull request.
 
-No reviewer reads a fix, so a fix stays inside the finding. The fixer brief
-([fix.rs](../crates/adlc-review/src/fix.rs)) tells the fixer to fix only what each finding needs, inside the approved
-plan. A fix that needs behavior that the plan does not cover goes to the owner:
+The fixer brief ([fix.rs](../crates/adlc-review/src/fix.rs)) tells the fixer to plan the whole fix first, fix only
+what each finding needs inside the approved plan, and keep the code around it correct. A fix that needs behavior that
+the plan does not cover goes to the owner:
 
 - The fixer does not make that fix. It writes `review-fixes.json` (`second-opinion-fixes.json` for `second-opinion`)
   in the run folder: `{"notFixed":[{"id":"<finding id>","reason":"needs-owner","detail":"<what the fix needs>"}]}`.
@@ -8248,6 +8253,63 @@ plan. A fix that needs behavior that the plan does not cover goes to the owner:
 
 The cases are the vectors in [`fixer-replies.jsonl`](../conformance/vectors/review/fixer-replies.jsonl), run by
 `fixer_reply_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+
+#### Review: the fix review
+
+After a fix changes code, the core sizes the fix diff with the same size rules as a feedback round (§6, "Round
+scope"): `quick`, `light`, `full` or `deep`, and the carried risks. The fix review does not apply the level floors
+of a request.
+
+- The fix diff runs from the reviewed tree before the fix to the tree after it, without run data (§5).
+- A path that is a test file carries `frozen-test`. A path that an earlier fix of the run changed carries
+  `review-fix`. The carried risks are the same for `review` and `second-opinion`.
+- A manifest or lock file, a config path, undecided signals or an unreadable diff or rule set counts as `full`. A
+  diff that the core cannot size counts as `full`.
+
+The core acts on the size:
+
+| Fix diff | `reviewer.fix` | `fix-review` mark |
+|---|---|---|
+| Minimal: `quick` size, no carried risk | Does not run. `FixRecord.review` is `skipped` | Absent |
+| Larger, or any carried risk, on a harness with `subagents` | Runs | Absent after a clean final pass |
+| Larger, or any carried risk, when the reviewer cannot run | Does not run. The old caveat stays | Present |
+| Run data only | Does not run | Absent |
+
+- A fix review runs only when the harness reports `subagents` (§7.4) or the injected provider route exists. It never
+  runs in an eval run.
+- When the reviewer cannot run, the step passes and keeps the old `fix-review` mark and caveat. The fixed paths are
+  still in the `fix-paths` evidence.
+
+A fix review has one reporter, `reviewer.fix`, at mid strength unless `models.roles` sets it. It reads only its
+packet: the confirmed findings that the fix is for, the changed paths and lines of the fix diff, and the diff of
+those files. It does not read the repository or run code.
+
+- The harness subagent writes a findings reply with `"complete": true` to
+  `.adlc/changes/<run>/review-r<round>-<kind>-fix<pass>.json`, where `<kind>` is `review` or `second-opinion`
+  and `<pass>` is 1, 2, and so on. The file is run data (§9.2).
+- The provider route asks the same prompt and reads the same findings reply.
+- The answer follows the reviewer findings schema and line rules. It is refused like a reviewer answer when it is
+  invalid, copied, too large or not finished.
+- Each finding gets the id `R<round>-fix<pass>-<n>`. It has `reviewer: "fix"` and no tag.
+- The step records the result as a reviewer result named `fix`, with `fixPass` in its answer evidence.
+
+The findings of a fix review go through the verifier and the fixer like other findings, and another fix review follows
+each fix that changes code:
+
+- A clean fix review passes the step with no `fix-review` mark.
+- Findings below the autofix level become follow-ups, and a pass with no other findings ends the loop.
+- A pass whose findings are all `low` is the final loop. The verifier and the fixer get the Low findings, the
+  fixer fixes only the ones it believes are real and leaves the rest, and the next fix ends the loop with no further
+  fix review. The fixer brief says this. A confirmed Low finding whose path that fix did not change becomes a
+  follow-up, and a dismissed Low finding in this final pass is a follow-up too.
+- The first fixer brief tells the fixer to plan the whole fix first, so the loop does not repeat.
+- The loop has no round limit. The final Low pass, or a clean pass, ends it. A pass number that would exceed 255
+  cannot be named in run data, so the fix review does not run, the statement keeps the `fix-review` mark, and the step
+  passes.
+
+The core records one `FixRecord` for each fix of the step: `size`, `carried`, `full` when it is not `None`, and
+`review` (`skipped`, `ran`, `unavailable` or `final-low`). The statement's `fix-paths` evidence lists the sorted paths
+of every fix outside run data and these records (§9.2). A reverted fix restores the earlier records and paths.
 
 #### Review: large files that grow
 
@@ -8308,7 +8370,8 @@ The revert:
 4. Each confirmed finding of the fix becomes not fixed, with the failing check as its reason (see "Review: findings
    the run does not fix"). This holds at every autofix level: a reverted finding never becomes a follow-up.
 5. The step passes on the restored tree. A review step that passed with the fix passes once more, before the run
-   goes on, so its statement records `fix-reverted` (§9.2). The `fix-review` mark and paths of the reverted fix go.
+   goes on, so its statement records `fix-reverted` (§9.2). The `fix-paths` entry, the `FixRecord` and the paths of
+   the reverted fix go, and the `fix-review` mark goes when the reverted fix had it.
 
 The core cannot restore in these cases:
 
@@ -10752,12 +10815,20 @@ starts.
 - A release core compares its release's date with the newest release. A branch core compares its build commit's time
   with the newest commit of main. A newer build of that source gives the notice.
 - The notice says "This core is from <day>; <target> is from <day>. Run adlc-next update <target> --yes in the shell."
-  `<target>` is `main` or the newest release's tag. The days are in UTC, such as `Dec 18`.
+  `<target>` is `main` or the newest release's tag. The days are in UTC, such as `Dec 18`. When GitHub gives the
+  count, the notice also says " and has <n> more commit(s)" after the target's day.
 - A core without a known date, such as a local build, and a failed or unavailable answer from GitHub give no notice.
   An eval run gives none. A core with an empty `ADLC_NEXT_REPOS` gives none: it neither asks GitHub nor writes the
   file below, because that value turns the personal state folder off.
+- When the newest build is newer, the core also reads the compare of the core's own build or release tag with that
+  target. It keeps the count of newer commits and the changed file names. The changed files are unknown when the
+  compare fails or the list is cut at 300 files.
 - The core asks GitHub, through `gh`, with a time limit of 3 seconds. It keeps the answer, or its failure, for one hour
   in a file in the personal state folder, so a run start asks at most once an hour on a computer.
+- A blocker report handover at any step also shows this notice, and no other handover does (§7.2, "Refusals"). When a
+  newer commit changes the module of the step or of the saved refusal code, the handover adds one line that names
+  the changed file. The module map uses path prefixes of the adlc-next source tree. There is no line when the step
+  and code are unknown, when the compare is missing or cut, or when no changed file matches the module.
 
 #### Report a problem: `adlc-next report`
 
@@ -18048,6 +18119,9 @@ A **refusal** always names the next action and its audience:
   the report that it puts in the question. It opens `handover-<step>` with `retry` and `stop`; no human gate policy
   answers it or stops the run. It runs no step check, advances no step, spends no try, and does not publish the branch
   or open a draft.
+- The blocker handover question also shows the old-core notice of §7.1, "A core older than the newest build of its
+  source", when the core is behind its own source. It adds the changed-module line when a newer commit changes the
+  module of the open step or of the saved refusal's code. No other handover shows this notice.
 - A subagent returns to the main agent without asking the question. The question keeps the reporting builder's session.
   Its report releases only a dispatch bound to that session; an unbound or different dispatch stays. `retry` repeats the
   release if it failed and never clears a different builder. The main agent relays the question word for word.
@@ -19438,6 +19512,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `reviewer.<id>` | Fresh-context subagents in parallel | mid, from a model family other than the builder's, unless its model is pinned | The harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `reviewer.dismissal` | Subagent, fresh context, only when the harness reports `subagents` | mid, from a model family other than the builder's, unless its model is pinned | The harness | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
+| `reviewer.fix` | Subagent, fresh context, only for a fix review when the harness reports `subagents` and the run is not an eval | mid, or the model that `models.roles` sets | The harness | Reading only the diff of a fix against its confirmed findings (§6, "Review: the fix review") |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Subagent, fresh context, as `reviewer.second-opinion`, only when the harness reports `subagents` | frontier, from a third family where one is available | The harness | A whole-change review, by signal |
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
@@ -24182,7 +24257,7 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - `result` is `pass`, `fail`, `needs-attention` or `not-run`.
 - Only a `not-run` statement carries `reason`. The reason must contain non-whitespace text.
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
-  ran, it has six entries.
+  ran, it has six entries. A fix review adds an entry with id `fix`.
 - Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier, and
   `followUps` for findings below the autofix level (§6, "Review: rounds"). `needsPerson` counts the design changes
   with an accepted witness: the owner decides them on the pull request, after the run (§6, "Review: design changes").
@@ -24215,7 +24290,7 @@ A `review` or `second-opinion` statement can also hold `fix-review`, last:
 
 | Value | When |
 |---|---|
-| `fix-review` | A fixer changed a path outside run data after the last reviewer round. No reviewer read the fix. Build, the static checks and mutation prove it (§6, "Review: fixes") |
+| `fix-review` | A fixer changed code after the last reviewer round. No reviewer read the fix. Build, the static checks and mutation prove it (§6, "Review: the fix review") |
 
 A `second-opinion` statement on a feedback round can also hold `round-scoped`:
 
@@ -24223,9 +24298,12 @@ A `second-opinion` statement on a feedback round can also hold `round-scoped`:
 |---|---|
 | `round-scoped` | The round's change was not deep and carried no risk, so the second opinion did not run a model (§6, "Round scope"). An earlier second opinion read the pull request |
 
-A statement with `fix-review` has one evidence entry named `fix-review`: `{"schema": "adlc.fix-review/1", "paths":
-[...]}`. `paths` lists, sorted, each path outside run data that a fix of the step changed. The gate reads it (§10,
-"Tests of test-first at the gate").
+A statement whose step had a fix outside run data has one `fix-paths` evidence entry: `{"schema":
+"adlc.fix-paths/1", "paths": [...], "fixes": [...]}`. `paths` lists, sorted, each path outside run data that a fix of
+the step changed. `fixes` lists one record for each fix: `size`, `carried`, `full` when present, and `review`
+(`skipped`, `ran`, `unavailable` or `final-low`). The gate reads it (§10, "Tests of test-first at the gate"). A
+statement from an older core with the `fix-review` mark keeps its `fix-review` evidence entry:
+`{"schema":"adlc.fix-review/1","paths":[...]}`.
 
 A `review` or `second-opinion` statement whose verifier confirmed a finding also has one evidence entry named
 `confirmed-findings`: `{"schema": "adlc.confirmed-findings/1", "paths": [...]}`. `paths` lists, sorted, each path of a
@@ -24407,6 +24485,8 @@ digits and hyphens only. Two or more folders for the run leave out nothing. `<fi
   - `<id>` is `accessibility`, `contract`, `correctness`, `security`, `spec-diff`, `tests`, `second-opinion` or
     `dismissal`. `dismissal` is the answer of the dismissal check (§6, "Review: proof of reviewer answers and
     verdicts").
+    Or `<id>` is `review-fix<pass>` or `second-opinion-fix<pass>`, the answer of a fix review of pass `<pass>` (§6,
+    "Review: the fix review"). `<pass>` is 1 through 255 in canonical decimal.
     Or `<id>` is the id of a practice reviewer, `<pack id>.<practice id>` (§11.2, "The `review` section"): exactly one
     `.`, and each part is 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter.
 - `review-eval-<n>.json`, a review eval answer (§11.2, "Review eval in a run"). `<n>` is 1 through 65535, in
@@ -26692,10 +26772,11 @@ tests of test-first"). At `test-first`, a file whose inline test modules `F` cha
   or edited at `test-first`, a built-in pack names it as a test, and the latest passing `mutation` tree holds the same entry as
   the head. Every later commit that touches it holds a regular file with the mode at `F` whose bytes equal the bytes at
   `F` or only add lines to them. The [growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule.
-- The line also leaves out each path that a review fix changed. A passing `review` or `second-opinion` statement with
-  the `fix-review` mark lists these paths in its `fix-review` evidence (§9.2). The mark already names them, so the gate
-  shows no second note for them. Evidence that is missing or not readable leaves the line as it is. The table row is in
-  `a_test_edit_after_test_first_passes_and_the_comment_names_it` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
+- The line also leaves out each path that a review fix changed. A passing `review` or `second-opinion` statement lists
+  these paths in its `fix-paths` evidence, with no caveat (§9.2). A statement from an older core lists them in its
+  `fix-review` evidence when it has the `fix-review` mark. Evidence that is missing or not readable leaves the line as
+  it is. The table rows are in `a_test_edit_after_test_first_passes_and_the_comment_names_it` in
+  [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 - A chain from an older run can hold a second passing `test-first`, with or without the evidence entry that an older
   version wrote for it. It still passes, and the gate adds no line for that evidence.
 

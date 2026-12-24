@@ -73,7 +73,7 @@ pub(crate) fn handover(id: &str, text: String) -> Outcome {
 pub fn step() -> Step {
     Step {
         id: "second-opinion",
-        instruction: "Call done for an independent whole-change second opinion. Dispatch the verifier or fresh-context fixer exactly as given. Commit second-opinion-verdicts.json and any fix before calling done. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must.",
+        instruction: "Call done for an independent whole-change second opinion. Dispatch the verifier, the fix reviewer or fresh-context fixer exactly as given. Commit second-opinion-verdicts.json and any fix before calling done. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must.",
         may_write: &[],
         why: "A model of another family checks sensitive changes once; confirmed findings are fixed and the core's checks prove the fix.",
         check,
@@ -118,6 +118,9 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         // A tag raises the level only on production code. When the rules cannot be read, every
         // path counts, so the run keeps the raise.
         let production = crate::signals::production_check(ctx.top, ctx.state_dir, &base).ok();
+        let fix_size = |from: &str, to: &str| {
+            crate::fix_delta::size(ctx.top, ctx.state_dir, &base, ctx.folder, from, to)
+        };
         crate::review_step::advance(
             ctx,
             &Context {
@@ -140,6 +143,8 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 production: production
                     .as_ref()
                     .map(|check| check as &dyn Fn(&str) -> bool),
+                fix_size: Some(&fix_size),
+                eval: ctx.eval.is_some(),
             },
             Kind::SecondOpinion,
             signals.as_ref(),

@@ -93,6 +93,8 @@ pub struct StandIn {
     pub panic_tests: bool,
     /// The provider's check does not uphold the verifier's dismissals.
     pub overturn_dismissals: bool,
+    /// The findings of each fix review, in order. Empty after the list ends.
+    pub fix_replies: Mutex<Vec<Value>>,
 }
 /// The provider's answer to a check of the verifier's dismissals, or `None` for any other
 /// request. It gives one check for each finding in the request.
@@ -119,6 +121,14 @@ impl Provider for StandIn {
         }
         let answer = if let Some(checks) = dismissal_checks(request, !self.overturn_dismissals) {
             checks
+        } else if request.system.contains("reviewer.fix") {
+            let mut replies = self.fix_replies.lock().unwrap();
+            let findings = if replies.is_empty() {
+                json!([])
+            } else {
+                replies.remove(0)
+            };
+            json!({"findings": findings})
         } else if self.finding
             && (request.system.contains("reviewer.correctness")
                 || request.system.contains("reviewer.sample.layers"))
@@ -138,6 +148,20 @@ impl Provider for StandIn {
             id: None,
         })
     }
+}
+/// Write a finished reviewer answer for `id` in `round`.
+pub fn answer_findings(repo: &Repo, round: u8, id: &str, value: Value) {
+    repo.write(
+        &format!(".adlc/changes/{RUN}/review-r{round}-{id}.json"),
+        &finished(value).to_string(),
+    );
+}
+/// Write the answer of fix review `pass` of `round`: a finished findings reply.
+pub fn answer_fix(repo: &Repo, round: u8, pass: u8, findings: Value) {
+    repo.write(
+        &format!(".adlc/changes/{RUN}/review-r{round}-review-fix{pass}.json"),
+        &json!({"findings": findings, "complete": true}).to_string(),
+    );
 }
 pub fn confirm(repo: &Repo, verdict: &str) {
     let state: Value =

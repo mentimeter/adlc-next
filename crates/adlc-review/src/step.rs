@@ -56,12 +56,29 @@ mod run_data_tests {
                 );
             }
         }
+        for id in [
+            "review-fix1",
+            "review-fix255",
+            "second-opinion-fix1",
+            "second-opinion-fix2",
+        ] {
+            let path = answer_path("T-1", 1, id);
+            assert!(
+                adlc_evidence::run_data::listed(path.rsplit('/').next().unwrap()),
+                "{path}"
+            );
+        }
         for name in [
             "review-r0-security.json",
             "review-r256-security.json",
             "review-r06-security.json",
             "review-r+6-security.json",
             "review-r 6-security.json",
+            "review-r1-review-fix0.json",
+            "review-r1-review-fix01.json",
+            "review-r1-review-fix.json",
+            "review-r1-review-fix1x.json",
+            "review-r1-fix1.json",
         ] {
             assert!(!adlc_evidence::run_data::listed(name), "{name}");
         }
@@ -177,7 +194,14 @@ pub struct Context<'a> {
     /// Only a confirmed tag on a production path raises the level. `None` counts every path as
     /// production code.
     pub production: Option<PathCheck<'a>>,
+    /// Sizes the diff of a fix from the tree before it to the tree after it. `None` counts the
+    /// diff as full, so `reviewer.fix` runs.
+    pub fix_size: Option<FixSizer<'a>>,
+    /// The run is an eval run. A fix review never runs in an eval.
+    pub eval: bool,
 }
+/// See [`Context::fix_size`].
+pub type FixSizer<'a> = &'a dyn Fn(&str, &str) -> crate::fix_review::FixDelta;
 /// See [`Context::covered`]. The step calls it only when the verifier has work.
 pub type PlanReader<'a> =
     &'a dyn Fn() -> std::result::Result<Option<adlc_ticket::approval::Covered>, String>;
@@ -252,9 +276,33 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
             model: None,
         }));
     }
+    if state.phase == Phase::FixReviewing {
+        let check = state.fix_check.as_ref().ok_or_else(|| {
+            "The saved fix review has no diff to review. Restore the saved run state, then call done."
+                .to_string()
+        })?;
+        let file = dir.join(packet_file(crate::fix_review::ROLE));
+        let id = crate::fix_review::answer_id(kind.id(), check.pass);
+        let brief = crate::fix_review::HARNESS_BRIEF
+            .replace("{packet}", &file.display().to_string())
+            .replace("{round}", &state.round.to_string())
+            .replace("{id}", &id);
+        return Ok(Some(Handoff {
+            role: format!("reviewer.{}", crate::fix_review::ROLE),
+            brief,
+            file,
+            model: None,
+        }));
+    }
     let (role, brief) = match state.phase {
         Phase::Verifying => ("verifier", verify::brief(state.design_changes)),
-        Phase::Fixing => ("fixer", crate::fix::BRIEF.to_string()),
+        Phase::Fixing => {
+            let mut brief = crate::fix::BRIEF.to_string();
+            if state.final_fix {
+                brief.push_str(FINAL_FIX_RULE);
+            }
+            ("fixer", brief)
+        }
         _ => return Ok(None),
     };
     let brief = brief
@@ -291,6 +339,10 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         model: None,
     }))
 }
+/// The sentence that the fixer brief adds for the final loop of a fix review whose findings
+/// are only Low.
+const FINAL_FIX_RULE: &str = " This is the final fix of the fix review loop. For a Low finding, fix it only if you believe it is a real problem. Leave the others as they are; the core ends the loop after this fix.";
+
 /// Whether the step waits for the answers of an open review eval batch.
 pub fn eval_waits(dir: &Path, kind: Kind) -> Result<bool> {
     Ok(match state::load_kind(dir, kind)? {
@@ -362,6 +414,17 @@ pub fn may_write_kind(dir: &Path, folder: &str, kind: Kind) -> Result<Vec<String
         Some(state) if state.phase == Phase::Fixing => {
             with_fix_reply(state.may_write, fix_reply_path(folder, kind))
         }
+        Some(state) if state.phase == Phase::FixReviewing => state
+            .fix_check
+            .as_ref()
+            .map(|check| {
+                vec![answer_path(
+                    folder,
+                    state.round,
+                    &crate::fix_review::answer_id(kind.id(), check.pass),
+                )]
+            })
+            .unwrap_or_default(),
         Some(state) if state.phase == Phase::Dismissing => {
             vec![answer_path(folder, state.round, crate::dismissal::ROLE)]
         }
@@ -451,10 +514,17 @@ pub fn record_harness_model(dir: &Path, kind: Kind, id: &str, model: Option<&str
                     || (kind == Kind::SecondOpinion && id == "second-opinion"))
         }
         Phase::Dismissing => id == crate::dismissal::ROLE,
+        Phase::FixReviewing => id == crate::fix_review::ROLE,
         _ => false,
     };
     if due {
-        state::write(dir, &model_file(state.round, id), &model)?;
+        let key = if state.phase == Phase::FixReviewing {
+            let pass = state.fix_check.as_ref().map_or(1, |check| check.pass);
+            crate::fix_review::answer_id(kind.id(), pass)
+        } else {
+            id.to_owned()
+        };
+        state::write(dir, &model_file(state.round, &key), &model)?;
     }
     Ok(())
 }
@@ -784,6 +854,7 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
         Phase::Verifying => verify(ctx, &mut state)?,
         Phase::Dismissing => dismiss(ctx, &mut state)?,
         Phase::Fixing => fix(ctx, &mut state)?,
+        Phase::FixReviewing => fix_review_answer(ctx, &mut state)?,
     };
     let action = if action == Action::Pass {
         review_eval(ctx, &mut state)?
@@ -871,6 +942,11 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         round_items: vec![],
         round_items_round: None,
         conflicts: vec![],
+        fix_check: None,
+        fix_passes: 0,
+        final_fix: false,
+        fixes: vec![],
+        fix_review_from: None,
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -1219,7 +1295,7 @@ fn reviewer_families(ctx: &StepContext, review: Option<&State>) -> Vec<String> {
         s.history
             .iter()
             .chain(&s.results)
-            .filter(|r| r.model.contains('/'))
+            .filter(|r| r.id != crate::fix_review::ROLE && r.model.contains('/'))
             .map(|r| ctx.config.family_of(&r.model))
             .collect::<Vec<_>>()
     });
@@ -1705,7 +1781,14 @@ fn check_answer(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<V
 fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     // Persist normalized, scrubbed answers only. Never archive arbitrary reply data
     // that could echo the packet's diff (including invalid replies).
-    let answer = json!({"round":state.round,"reviewers":state.results});
+    let fix_pass = state
+        .results
+        .iter()
+        .any(|result| result.id == crate::fix_review::ROLE);
+    let mut answer = json!({"round":state.round,"reviewers":state.results});
+    if fix_pass {
+        answer["fixPass"] = json!(state.fix_passes);
+    }
     add_evidence(
         state,
         adlc_evidence::put_evidence(
@@ -1739,11 +1822,21 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
             entry.fixed_in = None;
         }
     }
+    // A fix review whose findings are all Low is the final loop of the fix review: the
+    // verifier and the fixer get the Low findings, and the next fix ends the loop.
+    let final_low = fix_pass && crate::fix_review::low_only(&findings);
+    if final_low {
+        state.final_fix = true;
+    }
     // Findings below the run's autofix level become follow-ups. The verifier and the fixer
     // see only the others.
-    let (findings, below): (Vec<_>, Vec<_>) = findings
-        .into_iter()
-        .partition(|f| state.autofix.covers(f.severity));
+    let (findings, below): (Vec<_>, Vec<_>) = if final_low {
+        (findings, Vec::new())
+    } else {
+        findings
+            .into_iter()
+            .partition(|f| state.autofix.covers(f.severity))
+    };
     for finding in below {
         // A claim that an earlier round left as a follow-up keeps that entry and its id. The
         // entry takes this round's finding, so its line and tree point at the current text.
@@ -1855,7 +1948,11 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .map(|d| d.id.clone())
         .collect();
     // With a provider, a dismissal stands only when the provider upholds it. A dismissal
-    // that it does not uphold counts as confirmed.
+    // that it does not uphold counts as confirmed. The final loop of a fix review skips the
+    // check and records each dismissed Low finding as a follow-up.
+    if state.final_fix {
+        return settle(ctx, state, &findings, decisions, after);
+    }
     if let Some(provider) = ctx.provider {
         let dismissed: Vec<(&Finding, &verify::Decision)> = decisions
             .iter()
@@ -1865,10 +1962,14 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 (finding, d)
             })
             .collect();
+        let from = state
+            .fix_review_from
+            .clone()
+            .unwrap_or_else(|| state.from.clone());
         let packet = Packet::between(
             ctx.top,
             ctx.base,
-            &state.from,
+            &from,
             &state.to,
             (ctx.run, ctx.folder),
             state.round,
@@ -1924,10 +2025,14 @@ fn start_dismissal(
             (finding, d)
         })
         .collect();
+    let from = state
+        .fix_review_from
+        .clone()
+        .unwrap_or_else(|| state.from.clone());
     let packet = Packet::between(
         ctx.top,
         ctx.base,
-        &state.from,
+        &from,
         &state.to,
         (ctx.run, ctx.folder),
         state.round,
@@ -2038,18 +2143,26 @@ fn settle(
         state.name_decision(ctx.kind, finding, Some(reason), decision.witness.clone());
     }
     // A dismissal that stands never waits for a person. The finding is disputed, with the
-    // verifier's reason, for the human review of the pull request.
+    // verifier's reason, for the human review of the pull request. In the final loop of a
+    // fix review, a dismissed Low finding is a follow-up.
     for decision in decisions.iter().filter(|d| d.verdict == Verdict::Dismissed) {
         let finding = findings
             .iter()
             .find(|f| f.id == decision.id)
             .expect("checked id");
-        state.name_unfixed(
-            ctx.kind,
-            state::Group::Disputed,
-            finding,
-            Some(decision.reason.clone()),
-        );
+        if state.final_fix {
+            state.name_unfixed(ctx.kind, state::Group::FollowUp, finding, None);
+            if !state.follow_ups.iter().any(|f| f.id == finding.id) {
+                state.follow_ups.push(finding.clone());
+            }
+        } else {
+            state.name_unfixed(
+                ctx.kind,
+                state::Group::Disputed,
+                finding,
+                Some(decision.reason.clone()),
+            );
+        }
     }
     record_review_tags(ctx, state, findings, &decisions)?;
     // Record the verdict for each merged source too, so each reviewer's own
@@ -2086,6 +2199,7 @@ fn settle(
         return owner(ctx, state, &conflict_message(state));
     }
     if state.confirmed.is_empty() {
+        state.final_fix = false;
         state.phase = Phase::Passed;
         pin_snapshot(ctx, state, &after)?;
         return Ok(Action::Pass);
@@ -2200,16 +2314,46 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
     )?;
     const NO_CHANGE: &str = "The fixer made no change. Fix the confirmed findings inside mayWrite, or leave a finding for the owner in its reply, then call done.";
     if after == state.to {
+        if state.final_fix {
+            // The fixer applied none of the Low findings of the final loop. They become
+            // follow-ups, and the loop ends.
+            let confirmed = state.confirmed.clone();
+            for finding in &confirmed {
+                state.name_unfixed(ctx.kind, state::Group::FollowUp, finding, None);
+                if !state.follow_ups.iter().any(|f| f.id == finding.id) {
+                    state.follow_ups.push(finding.clone());
+                }
+            }
+            state.final_fix = false;
+            state.phase = Phase::Passed;
+            return Ok(Action::Pass);
+        }
         return Err(NO_CHANGE.into());
     }
     let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
     let left = left_for_owner(ctx, state, &changed)?;
-    let fixed: Vec<Finding> = state
+    let mut fixed: Vec<Finding> = state
         .confirmed
         .iter()
         .filter(|finding| !left.iter().any(|l| l.id == finding.id))
         .cloned()
         .collect();
+    // In the final Low loop, a confirmed Low finding whose path the fix does not change is
+    // one that the fixer left out. It becomes a follow-up.
+    if state.final_fix {
+        let left_low: Vec<Finding> = fixed
+            .iter()
+            .filter(|finding| !changed.contains(&finding.path))
+            .cloned()
+            .collect();
+        for finding in &left_low {
+            state.name_unfixed(ctx.kind, state::Group::FollowUp, finding, None);
+            if !state.follow_ups.iter().any(|f| f.id == finding.id) {
+                state.follow_ups.push(finding.clone());
+            }
+        }
+        fixed.retain(|finding| !left_low.iter().any(|l| l.id == finding.id));
+    }
     if changed.iter().all(|path| *path == reply) {
         // A reply with no fix must leave every confirmed finding for the owner.
         if !fixed.is_empty() {
@@ -2218,6 +2362,7 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         leave_for_owner(ctx.kind, state, &left);
         state.to = after.clone();
         pin_snapshot(ctx, state, &after)?;
+        state.final_fix = false;
         state.phase = Phase::Passed;
         return Ok(Action::Pass);
     }
@@ -2237,54 +2382,262 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
     mark_fixed_follow_ups(ctx, state, &after);
     // Until the core's checks prove the fix, the core can revert it to the reviewed tree.
     // A revert makes only the findings of the fix not fixed.
+    let fixes_before = state.fixes.clone();
     state.pending_fix = state
         .snapshot_commit
         .clone()
         .map(|snapshot| state::PendingFix {
             reviewed: state.to.clone(),
             snapshot,
-            findings: fixed,
+            findings: fixed.clone(),
             fixed_paths: state.fixed_paths.clone(),
             unreviewed_fix: state.unreviewed_fix,
             fix_evidence: state
                 .evidence
                 .iter()
-                .find(|e| e.name == adlc_evidence::FIX_REVIEW_EVIDENCE)
+                .find(|e| {
+                    e.name == adlc_evidence::FIX_PATHS_EVIDENCE
+                        || e.name == adlc_evidence::FIX_REVIEW_EVIDENCE
+                })
                 .cloned(),
+            fixes: fixes_before,
         });
-    // No reviewer reads the fix. Build, the static checks and mutation prove it later, on
-    // the final tree. A fix that changed only run data leaves no mark.
+    // A fix that changed only run data leaves no mark and no review.
     if adlc_evidence::run_data::trees_differ(ctx.top, ctx.run, &state.to, &after)
         .map_err(|e| format!("{} {}", e.message, e.next))?
     {
-        state.unreviewed_fix = true;
+        let before = state.to.clone();
         let run_data = format!(".adlc/changes/{}/", ctx.folder);
-        for path in crate::snapshot::paths(ctx.top, &state.to, &after)? {
+        let delta = ctx
+            .fix_size
+            .map_or_else(crate::fix_review::FixDelta::not_sized, |size| {
+                size(&before, &after)
+            });
+        for path in crate::snapshot::paths(ctx.top, &before, &after)? {
             if !path.starts_with(&run_data) && !state.fixed_paths.contains(&path) {
                 state.fixed_paths.push(path);
             }
         }
         state.fixed_paths.sort();
-        let record =
-            json!({"schema": adlc_evidence::FIX_REVIEW_SCHEMA, "paths": state.fixed_paths});
-        let mut evidence = adlc_evidence::put_evidence(
-            ctx.top,
-            ctx.run,
-            adlc_evidence::EvidenceKind::TestOutput,
-            record.to_string().as_bytes(),
-        )
-        .map_err(|e| e.to_string())?;
-        evidence.name = adlc_evidence::FIX_REVIEW_EVIDENCE.into();
-        // One record per statement: the paths of every fix so far.
-        state
-            .evidence
-            .retain(|e| e.name != adlc_evidence::FIX_REVIEW_EVIDENCE);
-        add_evidence(state, evidence);
+        let last = std::mem::take(&mut state.final_fix);
+        let can_run = !ctx.eval && (ctx.provider.is_some() || ctx.subagents);
+        let review = if last {
+            "final-low"
+        } else if fixed.is_empty() {
+            "unavailable"
+        } else if delta.minimal() {
+            "skipped"
+        } else if can_run {
+            "ran"
+        } else {
+            "unavailable"
+        };
+        state.fixes.push(state::FixRecord {
+            size: delta.size,
+            carried: delta.carried,
+            full: delta.full,
+            review: review.into(),
+        });
+        state.to = after.clone();
+        pin_snapshot(ctx, state, &after)?;
+        write_fix_paths(ctx, state)?;
+        if review == "ran" {
+            return start_fix_review(ctx, state, &before, &fixed);
+        }
+        if review == "unavailable" {
+            state.unreviewed_fix = true;
+        }
+        state.phase = Phase::Passed;
+        return Ok(Action::Pass);
     }
     state.to = after.clone();
     pin_snapshot(ctx, state, &after)?;
+    state.final_fix = false;
     state.phase = Phase::Passed;
     Ok(Action::Pass)
+}
+/// The evidence of the paths of every fix of the step, and one record for each fix.
+fn write_fix_paths(ctx: &StepContext, state: &mut State) -> Result<()> {
+    let record = json!({
+        "schema": adlc_evidence::FIX_PATHS_SCHEMA,
+        "paths": state.fixed_paths,
+        "fixes": state.fixes,
+    });
+    let mut evidence = adlc_evidence::put_evidence(
+        ctx.top,
+        ctx.run,
+        adlc_evidence::EvidenceKind::TestOutput,
+        record.to_string().as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    evidence.name = adlc_evidence::FIX_PATHS_EVIDENCE.into();
+    state.evidence.retain(|entry| {
+        entry.name != adlc_evidence::FIX_PATHS_EVIDENCE
+            && entry.name != adlc_evidence::FIX_REVIEW_EVIDENCE
+    });
+    add_evidence(state, evidence);
+    Ok(())
+}
+/// The packet of the fix review: only the diff of the fix, without run data, with the
+/// confirmed findings that the fix is for.
+fn fix_review_packet(
+    ctx: &StepContext,
+    state: &State,
+    from: &str,
+    fixed: &[Finding],
+) -> Result<Packet> {
+    let to = state.to.clone();
+    let mut packet = Packet::between(
+        ctx.top,
+        ctx.base,
+        from,
+        &to,
+        (ctx.run, ctx.folder),
+        state.round,
+        &state.documents_from,
+    )?;
+    let run_data = format!(".adlc/changes/{}/", ctx.folder);
+    packet
+        .files
+        .retain(|file| !file.path.starts_with(&run_data));
+    // The data check in the harness packet also bounds the size.
+    let _ = fixed;
+    Ok(packet)
+}
+/// Start the fix review of the fix from `from` to the current tree, for `fixed`.
+fn start_fix_review(
+    ctx: &StepContext,
+    state: &mut State,
+    from: &str,
+    fixed: &[Finding],
+) -> Result<Action> {
+    // A fix review that cannot be prepared keeps the old caveat and passes.
+    let unavailable = |ctx: &StepContext, state: &mut State| -> Result<Action> {
+        if let Some(last) = state.fixes.last_mut() {
+            last.review = "unavailable".into();
+        }
+        state.unreviewed_fix = true;
+        state.phase = Phase::Passed;
+        write_fix_paths(ctx, state)?;
+        Ok(Action::Pass)
+    };
+    let packet = match fix_review_packet(ctx, state, from, fixed) {
+        Ok(packet) => packet,
+        Err(_) => return unavailable(ctx, state),
+    };
+    let Some(pass) = state.fix_passes.checked_add(1) else {
+        return unavailable(ctx, state);
+    };
+    // This review is a new result for the round; the round's earlier results stay in history.
+    state.history.append(&mut state.results);
+    state.fix_review_from = Some(from.to_owned());
+    if let Some(provider) = ctx.provider {
+        let (findings, model) = crate::fix_review::check(
+            provider,
+            ctx.config,
+            ctx.run_dir,
+            ctx.kind.id(),
+            &packet,
+            fixed,
+        )?;
+        let findings = crate::fix_review::name_findings(findings, state.round, pass);
+        state.results.push(run::ReviewResult {
+            id: crate::fix_review::ROLE.into(),
+            model,
+            same_family: false,
+            assumed_family: false,
+            status: Status::Passed,
+            findings,
+            error: None,
+            harness: false,
+        });
+        state.fix_passes = pass;
+        state.fix_check = None;
+        return conclude(ctx, state);
+    }
+    let id = crate::fix_review::answer_id(ctx.kind.id(), pass);
+    let answer = answer_path(ctx.folder, state.round, &id);
+    let text = match crate::fix_review::harness_packet(&packet, fixed, &answer) {
+        Ok(text) => text,
+        Err(_) => return unavailable(ctx, state),
+    };
+    std::fs::write(ctx.run_dir.join(packet_file(crate::fix_review::ROLE)), text).map_err(|_| {
+        "Cannot write the fix review packet. Make the run folder writable and retry done."
+            .to_string()
+    })?;
+    state.fix_check = Some(state::FixCheck {
+        from: from.to_owned(),
+        fixed: fixed.to_vec(),
+        pass,
+    });
+    state.phase = Phase::FixReviewing;
+    Ok(Action::Continue)
+}
+/// Take the answer of `reviewer.fix`, then verify its findings like other findings.
+fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
+    let check = state.fix_check.clone().ok_or_else(|| {
+        "The saved fix review has no diff to review. Restore the saved run state, then call done."
+            .to_string()
+    })?;
+    let id = crate::fix_review::answer_id(ctx.kind.id(), check.pass);
+    let path = answer_path(ctx.folder, state.round, &id);
+    let after = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;
+    let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
+    let outside: Vec<String> = changed
+        .iter()
+        .filter(|changed| **changed != path)
+        .cloned()
+        .collect();
+    if !outside.is_empty() {
+        return Err(format!(
+            "Files changed outside the fix review answer: {}. Restore them and write only {path}, then call done.",
+            outside.join(", ")
+        ));
+    }
+    if !changed.contains(&path) {
+        let next = format!("Dispatch reviewer.fix as given, commit {path}, then call done.");
+        return Ok(Action::WaitingForReviewers {
+            message: format!("reviewer.fix has not answered. {next}"),
+            next,
+        });
+    }
+    let the_packet = match fix_review_packet(ctx, state, &check.from, &check.fixed) {
+        Ok(packet) => packet,
+        Err(_) => {
+            if let Some(last) = state.fixes.last_mut() {
+                last.review = "unavailable".into();
+            }
+            state.unreviewed_fix = true;
+            state.fix_check = None;
+            state.to = after.clone();
+            pin_snapshot(ctx, state, &after)?;
+            state.phase = Phase::Passed;
+            write_fix_paths(ctx, state)?;
+            return Ok(Action::Pass);
+        }
+    };
+    let bytes = std::fs::read(ctx.top.join(&path))
+        .map_err(|_| format!("reviewer.fix answer cannot be read. Dispatch reviewer.fix again to rewrite {path}, commit it, then call done."))?;
+    let findings = check_answer(&path, &the_packet, crate::fix_review::ROLE, &bytes)?;
+    let findings = crate::fix_review::name_findings(findings, state.round, check.pass);
+    let model = harness_model(ctx.run_dir, state.round, &id)?.unwrap_or_else(|| "unknown".into());
+    state.results.push(run::ReviewResult {
+        id: crate::fix_review::ROLE.into(),
+        model,
+        same_family: false,
+        assumed_family: false,
+        status: Status::Passed,
+        findings,
+        error: None,
+        harness: true,
+    });
+    state.fix_passes = check.pass;
+    state.fix_check = None;
+    state.fix_review_from = Some(check.from);
+    state.to = after;
+    let tree = state.to.clone();
+    pin_snapshot(ctx, state, &tree)?;
+    conclude(ctx, state)
 }
 /// Marks each follow-up whose cited line this fix changes as fixed in the reviewed tree. Only a
 /// follow-up whose file is the same in its own tree and in the reviewed tree counts, so its line
@@ -2431,6 +2784,10 @@ pub fn set_round_scope(
 
 fn start_round(state: &mut State, tree: String, reviewers: Vec<String>) {
     state.pending_fix = None;
+    state.fix_check = None;
+    state.fix_passes = 0;
+    state.final_fix = false;
+    state.fix_review_from = None;
     state.from = std::mem::replace(&mut state.to, tree);
     state.round += 1;
     state.reviewers = reviewers;

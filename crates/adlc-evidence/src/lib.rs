@@ -162,9 +162,14 @@ pub use signer::{
 pub use statement::*;
 pub use unproven::{UNPROVEN_EVIDENCE, UNPROVEN_SCHEMA, UnprovenTests};
 pub use update_merge::{clean_merge_with_base, is_update_merge};
-/// The evidence of a `review` or `second-opinion` statement that carries the `fix-review`
-/// mark: `{"schema": FIX_REVIEW_SCHEMA, "paths": [...]}`, each repository path that a fix
-/// changed after the last reviewer round.
+/// The evidence of a `review` or `second-opinion` statement that lists the paths of its
+/// fixes: `{"schema": FIX_PATHS_SCHEMA, "paths": [...], "fixes": [...]}`, each repository path
+/// outside run data that a fix of the step changed, and one record for each fix.
+pub const FIX_PATHS_EVIDENCE: &str = "fix-paths";
+/// The schema of [`FIX_PATHS_EVIDENCE`].
+pub const FIX_PATHS_SCHEMA: &str = "adlc.fix-paths/1";
+/// The evidence that an older core wrote with the `fix-review` mark: `{"schema":
+/// FIX_REVIEW_SCHEMA, "paths": [...]}`.
 pub const FIX_REVIEW_EVIDENCE: &str = "fix-review";
 /// The schema of [`FIX_REVIEW_EVIDENCE`].
 pub const FIX_REVIEW_SCHEMA: &str = "adlc.fix-review/1";
