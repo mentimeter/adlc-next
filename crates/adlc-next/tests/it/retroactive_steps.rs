@@ -765,25 +765,23 @@ fn base_proof_handover_shows_the_uncommitted_refusal() {
         assert!(reply["nudge"].to_string().contains("base-proof"), "{reply}");
     }
     let reply = run.call(&["turn-ended"]);
+    let nudge = reply["nudge"].as_str().unwrap_or_default();
     assert!(
-        reply["nudge"].to_string().contains("handover-base-proof"),
+        nudge.contains("ADLC gave the agent 3 more reminders"),
         "{reply}"
     );
+    assert!(nudge.contains("tests/extra.rs"), "{reply}");
+    assert!(!nudge.contains("without calling done"), "{reply}");
     let state = run.state();
-    let text = state["questions"][0]["text"].as_str().unwrap();
     assert!(
-        text.starts_with("The agent called done at step `base-proof`, and the core refused it before counting a try."),
-        "{text}"
+        state["questions"].as_array().is_none_or(Vec::is_empty),
+        "{state}"
     );
-    assert!(text.contains("tests/extra.rs"), "{text}");
-    assert!(!text.contains("without calling done"), "{text}");
     assert!(state["flail"].get("base-proof").is_none(), "{state}");
     git(&run.repo.0, &["add", "--", "tests/extra.rs"]);
     git(
         &run.repo.0,
         &["commit", "--quiet", "--no-gpg-sign", "-m", "Extra test"],
     );
-    let answer = run.call_answer("handover-base-proof", "retry");
-    assert_eq!(answer["ok"], true, "{answer}");
     run.prove();
 }

@@ -34,36 +34,36 @@ fn add_judge_reply(request: &mut Value, value: &str) -> Result<(), Usage> {
     const MAX_REPLIES: usize = 16;
     let (id, path) = value
         .split_once('=')
-        .ok_or_else(|| usage("Use --judge-reply ID=PATH, where PATH holds the agent's reply."))?;
+        .ok_or_else(|| usage("Use --triage-reply ID=PATH, where PATH holds the agent's reply."))?;
     if id.is_empty()
         || id.len() > 128
         || !id.bytes().all(|b| b.is_ascii_hexdigit())
         || path.is_empty()
     {
         return Err(usage(
-            "Use a hexadecimal packet ID and a nonempty path in --judge-reply ID=PATH.",
+            "Use a hexadecimal packet ID and a nonempty path in --triage-reply ID=PATH.",
         ));
     }
-    if request.get("judgeReplies").is_none() {
-        request["judgeReplies"] = json!({});
+    if request.get("triageReplies").is_none() {
+        request["triageReplies"] = json!({});
     }
-    let replies = request["judgeReplies"]
+    let replies = request["triageReplies"]
         .as_object_mut()
         .expect("reply object");
     if replies.len() >= MAX_REPLIES || replies.contains_key(id) {
-        return Err(usage("Use at most 16 distinct --judge-reply IDs."));
+        return Err(usage("Use at most 16 distinct --triage-reply IDs."));
     }
     let file =
-        std::fs::File::open(path).map_err(|_| usage("Cannot read the --judge-reply file."))?;
+        std::fs::File::open(path).map_err(|_| usage("Cannot read the --triage-reply file."))?;
     let mut bytes = Vec::new();
     file.take((LIMIT + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|_| usage("Cannot read the --judge-reply file."))?;
+        .map_err(|_| usage("Cannot read the --triage-reply file."))?;
     if bytes.len() > LIMIT {
-        return Err(usage("A --judge-reply file must be at most 256 KiB."));
+        return Err(usage("A --triage-reply file must be at most 256 KiB."));
     }
     let text =
-        String::from_utf8(bytes).map_err(|_| usage("A --judge-reply file must be UTF-8."))?;
+        String::from_utf8(bytes).map_err(|_| usage("A --triage-reply file must be UTF-8."))?;
     replies.insert(id.into(), json!(text));
     Ok(())
 }
@@ -1376,7 +1376,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         "done" => {
             let mut rest = rest.as_slice();
             while let [flag, value, more @ ..] = rest {
-                if flag == "--judge-reply" {
+                if flag == "--triage-reply" || flag == crate::verbs::OLD_JUDGE_REPLY_FLAG {
                     add_judge_reply(&mut request, value)?;
                     rest = more;
                     continue;
@@ -1397,7 +1397,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             if !rest.is_empty() {
                 return Err(usage(
-                    "done takes `--step ID`, repeatable `--judge-reply ID=PATH`, and one of `--test-report <report>` and `--description <text>`.",
+                    "done takes `--step ID`, repeatable `--triage-reply ID=PATH`, and one of `--test-report <report>` and `--description <text>`.",
                 ));
             }
         }

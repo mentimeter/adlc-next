@@ -564,6 +564,30 @@ pub fn review_raises(logs: &[Vec<Value>]) -> ReviewRaises {
     out
 }
 
+/// The owner messages that the run logs record, and how many of them ADLC filled only in
+/// part.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OwnerMessages {
+    pub total: u64,
+    pub partial: u64,
+}
+
+/// Counts the `owner-message` log events across the runs.
+pub fn owner_messages(logs: &[Vec<Value>]) -> OwnerMessages {
+    let mut out = OwnerMessages::default();
+    for entries in logs {
+        for entry in entries {
+            if entry["event"] == "owner-message" {
+                out.total += 1;
+                if entry["structure"] != "full" {
+                    out.partial += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The `stats` reply: one row per check, one row per step, the run line, the number of run
 /// folders read, and the counts of `learn report`.
 pub fn stats(cwd: &Path) -> Result<Value, Refusal> {
@@ -572,6 +596,7 @@ pub fn stats(cwd: &Path) -> Result<Value, Refusal> {
     let rows = tally(&spends)?;
     let logs = read_logs(&repo.common_dir)?;
     let (steps, run_time) = step_times(&logs);
+    let owner = owner_messages(&logs);
     Ok(json!({
         "ok": true,
         "runsRead": spends.len(),
@@ -579,6 +604,7 @@ pub fn stats(cwd: &Path) -> Result<Value, Refusal> {
         "steps": steps.iter().map(StepRow::to_json).collect::<Vec<_>>(),
         "runTime": run_time.to_json(),
         "reviewRaises": review_raises(&logs).to_json(),
+        "ownerMessages": {"total": owner.total, "partial": owner.partial},
         "findings": crate::learn::learned::stats_findings(&repo.top),
     }))
 }
@@ -647,6 +673,13 @@ pub fn render(reply: &Value) -> String {
     }
     render_steps(reply, &mut out);
     render_review_raises(&reply["reviewRaises"], &mut out);
+    if let Some(owner) = reply.get("ownerMessages") {
+        out.push_str(&format!(
+            "owner messages: {}, {} partial\n",
+            owner["total"].as_u64().unwrap_or(0),
+            owner["partial"].as_u64().unwrap_or(0)
+        ));
+    }
     let findings = &reply["findings"];
     if let Some(code) = findings["unavailable"].as_str() {
         out.push_str(&format!(

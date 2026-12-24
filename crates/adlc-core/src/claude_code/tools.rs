@@ -129,8 +129,11 @@ pub fn mcp_artifacts_denial(
         })
 }
 
-/// The one field of the `adlc_next` MCP tool that is not text: the judge subagents' replies,
-/// an object of packet ids to reply text (contract §5, "The judge through the harness").
+/// The field of the `adlc_next` MCP tool that carries the triage subagents' replies,
+/// an object of packet ids to reply text (contract §5, "The triage subagent through the
+/// harness").
+pub const MCP_TRIAGE_REPLIES: &str = "triageReplies";
+/// The old name of [`MCP_TRIAGE_REPLIES`]; ADLC still reads it.
 pub const MCP_JUDGE_REPLIES: &str = "judgeReplies";
 
 /// The other field of the `adlc_next` MCP tool that is not text: the owner's answers to
@@ -213,6 +216,7 @@ pub fn mcp_field_list() -> String {
     MCP_FIELDS
         .iter()
         .chain([
+            &MCP_TRIAGE_REPLIES,
             &MCP_JUDGE_REPLIES,
             &MCP_ANSWERS,
             &MCP_OVERRIDES,
@@ -267,26 +271,31 @@ pub fn mcp_judge_replies_denial(
     verb: &str,
     object: &serde_json::Map<String, Value>,
 ) -> Option<(String, String)> {
-    let value = object.get(MCP_JUDGE_REPLIES)?;
-    if !takes_judge_replies(verb) {
-        return Some((
-            format!(
-                "The adlc_next action `{verb}` has no field `{MCP_JUDGE_REPLIES}`. Only `start` and `done` take the judge's replies."
-            ),
-            format!("Call adlc_next with action `{verb}` without `{MCP_JUDGE_REPLIES}`."),
-        ));
+    for field in [MCP_TRIAGE_REPLIES, MCP_JUDGE_REPLIES] {
+        let Some(value) = object.get(field) else {
+            continue;
+        };
+        if !takes_judge_replies(verb) {
+            return Some((
+                format!(
+                    "The adlc_next action `{verb}` has no field `{field}`. Only `start` and `done` take the triage subagent's replies."
+                ),
+                format!("Call adlc_next with action `{verb}` without `{field}`."),
+            ));
+        }
+        let valid = value
+            .as_object()
+            .is_some_and(|replies| replies.values().all(Value::is_string));
+        if !valid {
+            return Some((
+                format!("The adlc_next field `{field}` is not an object of text."),
+                format!(
+                    "Pass `{field}` as an object that maps each triage packet id to the subagent's reply text."
+                ),
+            ));
+        }
     }
-    let valid = value
-        .as_object()
-        .is_some_and(|replies| replies.values().all(Value::is_string));
-    (!valid).then(|| {
-        (
-            format!("The adlc_next field `{MCP_JUDGE_REPLIES}` is not an object of text."),
-            format!(
-                "Pass `{MCP_JUDGE_REPLIES}` as an object that maps each judge packet id to the subagent's reply text."
-            ),
-        )
-    })
+    None
 }
 
 /// The action of the `adlc_next` MCP tool that takes `reply` for a planner question: the
@@ -409,6 +418,7 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
     };
     if let Some(key) = object.keys().find(|key| {
         !MCP_FIELDS.contains(&key.as_str())
+            && *key != MCP_TRIAGE_REPLIES
             && *key != MCP_JUDGE_REPLIES
             && *key != MCP_ANSWERS
             && *key != MCP_OVERRIDES

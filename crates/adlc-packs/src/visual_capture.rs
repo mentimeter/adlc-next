@@ -148,6 +148,8 @@ pub fn capture(
                 timeout: CAPTURE_TIMEOUT,
                 tail_bytes: 4096,
                 log: None,
+
+                git_config: Default::default(),
             };
             let ran = match command::run_with_env(&dir, command, &limits, &env) {
                 Ok(ran) => ran,

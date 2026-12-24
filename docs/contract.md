@@ -1802,9 +1802,11 @@ The cases are in [`practices.jsonl`](../conformance/vectors/signals/practices.js
 `practice_vectors_pass` in [`vectors.rs`](../crates/adlc-signals/tests/it/vectors.rs) and the run tests that start
 with `a_practice_` in [`signals.rs`](../crates/adlc-next/tests/it/signals.rs).
 
-#### The judge through the harness
+<a id="the-judge-through-the-harness"></a>
+#### The triage subagent through the harness
 
-A harness judge answers a judgment when the adapter reports `judgeDispatch` (§8). It is the only judge for the signal
+A triage subagent answers a judgment when the adapter reports `triageDispatch`, or its old name `judgeDispatch`
+(§8). It is the only triage subagent for the signal
 judgments and for the retroactive relation (§7.1, "Retroactive mode: selecting it"). It answers at two points:
 
 | Point | Judgments | The call that the agent repeats | Dispatch title |
@@ -1927,7 +1929,9 @@ A signal reason names the cause when no judge answered:
 
 The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "harness"` pin the reply check.
 
-#### No judge at `start`
+The core still reads the old names `judgeDispatch`, `judgeReplies`, `--judge-reply` and `models.roles.judge`.
+
+#### No triage subagent at `start`
 
 When `signals.json` records `judge: "unavailable"`, the `start` reply has a `notice`. The notice says:
 
@@ -4337,6 +4341,14 @@ The pinning tests are `a_build_that_fails_only_in_tests_that_failed_at_test_firs
 `a_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
 [`engine.rs`](../crates/adlc-core/src/engine.rs).
 
+##### The base verdict
+
+The core writes `base-verdict.json` (schema `adlc.base-verdict/1`) after each failed build check. It holds the tree,
+the command, the verdict, the reason and the named tests. The verdict is `passes-on-base`, `same-complete`,
+`same-narrow`, `differs` or `no-verdict`. When no complete report exists, the core runs only the failed tests on the
+base. A test passes on the base only when its output shows that it ran and passed. The narrow run shares the step
+budget. Its log is `output/build/<id>-base-narrow.log`. When no budget is left, the verdict is `no-verdict`.
+
 #### Tests that fail the same way on the run base
 
 A test outside the change can already fail on the run base. The builder cannot fix such a test, and a retry fails the
@@ -4347,8 +4359,8 @@ base"). Mutation keeps a failing statement ("Mutation: a baseline that fails on 
 The core verifies a failed test command itself
 ([`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs)). It runs the same command once more on an export of
 the run base commit. The export is the one that `base-proof` uses, with the checkout's installed dependencies (see
-"`base-proof`"). The base run has its own Cargo build folder, uses no Git config of the checkout, and shares the step
-budget. Its log is `output/<step>/<id>-base.log`, such as `output/build/test-base.log`.
+"`base-proof`"). The base run has its own Cargo build folder, uses the Git config that `test.gitConfig` selects (see §11, "The git
+config of test commands"), and shares the step budget. Its log is `output/<step>/<id>-base.log`, such as `output/build/test-base.log`.
 
 The core reads a **complete report** from each run, or none ([`report`](../crates/adlc-packs/src/base_failures.rs)):
 
@@ -4489,6 +4501,9 @@ The rule applies when all of these hold:
 
 - A counted refusal at `build` reaches a round limit (§7.2, "Rules for `done`: an unresolved end"). Only a cause that
   gets automatic rounds counts. A handover that always waits for the owner still waits.
+- At `build`, a time limit (`test-command-timed-out`, `budget-exhausted`, `environment-timed-out` or
+  `test-timed-out`) also goes on recorded. The message says which command stopped at which limit. A time limit at
+  `test-first` still asks the owner.
 - The run is signal-driven and has steps after `build`.
 - It is no eval run, and no human gate policy settles the handover.
 
@@ -11556,6 +11571,7 @@ A missing flag, a repeated flag or any other argument exits 2.
 #### Check yield: `adlc-next stats`
 
 `adlc-next stats [--json]` shows the cost and the yield of each judgment check, such as `premortem`, in this
+clone. It also shows the number of owner messages and how many of them are partial.
 repository's runs. It also shows how long each step takes and how often it repeats, and how often review raises a
 `light` run. It writes nothing, calls no model and sends nothing off the machine.
 
@@ -18175,6 +18191,11 @@ before counts as usual, so a planner that ignores the hint still reaches the han
 
 #### Rules for `done`: the handover text
 
+After plan approval, an owner message has five parts in this order: a headline, why ADLC stopped, what ADLC tried, the
+choices, and the details. ADLC writes the first four parts. The details quote the check output as it is. An empty part
+gets a short default, and the run log gets an `owner-message` event with `structure: "full"` or `"partial"`. The event
+names each part. At planning steps, the text keeps its old form.
+
 The question text for a handover is for the owner. It holds no instructions for the agent, no word counts and no
 internal names of the code, such as an enum name:
 
@@ -18251,9 +18272,10 @@ One function decides each stop: [`stop_point.rs`](../crates/adlc-core/src/stop_p
 - A round clears the try count and gives the agent 3 more tries, as the owner's `retry` does. It opens no question
   and keeps the run with the agent.
 - The refusal's next action ends with a sentence that tells the agent about the new tries.
-- The run log gets `auto-retry` with `by: "core"`, `step`, `code`, `cause` and `tries`. It is an action of the core,
-  not of a person. The core writes no answer and no statement for it. If the log cannot be written, the core refuses
-  with code `state-io`.
+- The run log gets `auto-retry` with `by: "core"`, `step`, `code`, `cause`, `tries` and `path`. It is an action of
+  the core, not of a person. The core writes no answer and no statement for it. If the log cannot be written, the core
+  refuses with code `state-io`. The `path` is `report`, `unchanged-repeat`, `setup`, `time-limit`, `spent-reminders`
+  or `tries`. A `setup` path gets one round.
 - The core keeps the saved counted refusal. So a `done` on an unchanged checkout still hands over at once ("an
   unchanged repeat" below).
 - Run state counts the rounds in `rounds`, keyed by `<step>:<cause>`. When the tries run out at a round limit, the
@@ -18279,10 +18301,10 @@ These handovers always wait for the owner:
 - a handover for a cause that waits for an owner decision (§8, "Turn ended and nudges"): `rebase-too-late`,
   `rebase-approved`, `base-proof-base-red`, `move-step` or `rebase-rules-changed`. For example, a red base at
   `test-first` after a `minimal` start;
-- an unchanged repeat, and a repeat after a retry;
-- a `done` with the builder's report that a test outside the change fails (`--test-report`);
-- a handover after 3 `setup` refusals;
-- a handover after spent reminders;
+- a repeat after a retry;
+- a `done` with the builder's report that a test outside the change fails when ADLC cannot go on recorded
+  (`--test-report`);
+- a handover after 3 `setup` refusals, after its one round;
 - a counted refusal with an owner fix, such as a failed evidence push, a missing test command or changes outside the
   commit scope;
 - every handover in `plan`, `questions` and `plan-approval`.
@@ -18397,9 +18419,9 @@ Some causes depend only on the checkout: `test-command-timed-out`, `budget-exhau
 `check-failed`. The core saves the checkout, the cause and the time with each counted refusal. The checkout is HEAD,
 the Git-visible working tree and the [local ignored files](#local-ignored-files).
 
-- A later `done` at the same step on the same checkout runs no check. It adds no try. The core opens
-  `handover-<step>` at once. Its text starts with "Nothing changed since the last try". It names the cause and the
-  time of the last try, then the default-branch commit and the move sentence of "a repeat after a retry" below.
+- A later `done` at the same step on the same checkout runs no check. The repeat counts as a try with the saved
+  refusal, through the same counting path as any refusal. Then the normal stop decision applies: tries, rounds, and
+  at the limit `go on recorded` at `build` or an unresolved end. A cause in `NO_AUTO_RETRY` gets no round.
 - A `done` on a changed checkout runs the checks as usual.
 - A `test-failed` refusal at `build` never repeats: its `done` runs the checks again. A failed test can be a flake or
   fail on the run base too, so only the rerun rules of §6, "`build`: a failed test command", can tell. A failure after
@@ -18527,8 +18549,10 @@ Refreshing plan approval with `next` or `done` does not clear a handover.
 
 #### Rules for `done`: turn end with spent nudges
 
-When the holder ends a turn at a step whose three nudges are spent, the core opens `handover-<step>`. Its options are
-`retry` and `stop`. The core nudges the agent to call `next`.
+When the holder ends a turn at a step whose three nudges are spent, the core opens `handover-<step>`, except after
+planning: there the stop decision gives a round that states the saved refusal again, then an unresolved end. A
+review-like step, an eval run, a human gate policy and an expired dispatch keep the handover. Its options are `retry`
+and `stop`. The core nudges the agent to call `next`.
 
 The question text says what happened:
 
@@ -27872,6 +27896,13 @@ Limits:
   assertion name that another file defines and a glob import brings in.
 - The core does not expand macros. It does not see what an attribute macro on an item around the module does, or
   what a macro call outside the module, such as `include!`, writes.
+
+#### The git config of test commands
+
+Repository `test.gitConfig` is `isolated` (the default) or `user`. It applies to all test commands of the repository,
+also to each `test.scopes` command. With `isolated`, each test command runs without the Git config of the user and of
+the system. With `user`, each test command reads the Git config of the user. The head run and the base run use the same
+value. The run reads it from its config commit. An unknown value is refused with a message that names the two values.
 
 #### Scoped test commands
 

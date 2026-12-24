@@ -107,13 +107,27 @@ impl ModelsConfig {
         if let Some(roles) = models.get("roles") {
             for (name, value) in object(roles, "models.roles")? {
                 let path = format!("models.roles.{name}");
-                if name != "reviewer" {
-                    Role::parse(name).map_err(|_| {
-                        error(
-                            &path,
-                            "use a supported role; reviewers need reviewer.<id>. Remove advisor.",
-                        )
-                    })?;
+                let canonical = if name != "reviewer" {
+                    Some(
+                        Role::parse(name)
+                            .map_err(|_| {
+                                error(
+                                    &path,
+                                    "use a supported role; reviewers need reviewer.<id>. Remove advisor.",
+                                )
+                            })?
+                            .as_str(),
+                    )
+                } else {
+                    None
+                };
+                if let Some(canonical) = canonical.as_ref()
+                    && config.roles.contains_key(canonical)
+                {
+                    return Err(error(
+                        &path,
+                        "set only one of models.roles.triage and models.roles.judge; remove models.roles.judge.",
+                    ));
                 }
                 let setting = match value {
                     Value::String(text) => RoleSetting {
@@ -164,7 +178,9 @@ impl ModelsConfig {
                         ));
                     }
                 };
-                config.roles.insert(name.clone(), setting);
+                config
+                    .roles
+                    .insert(canonical.unwrap_or_else(|| name.clone()), setting);
             }
         }
         if let Some(efforts) = models.get("effort") {

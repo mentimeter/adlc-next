@@ -240,7 +240,7 @@ fn failed_tests_on_head(top: &Path, run_dir: &Path, step: &str) -> Vec<String> {
 }
 
 /// A command or name that fits in backticks on one line.
-fn plain(text: &str) -> bool {
+pub(crate) fn plain(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 300
         && !text.contains('`')

@@ -1278,11 +1278,13 @@ impl Engine {
         {
             // The owner decides at once, and the refusal adds no try.
             st.nudges.remove(step);
-            let (id, text) =
-                Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Decision);
-            if let Some(open) = st.questions.iter_mut().find(|q| q.id == id) {
-                open.options = vec![crate::tool_ignore::ACCEPT.into(), "stop".into()];
-            }
+            let (id, text) = Self::open_handover_with(
+                st,
+                step,
+                text,
+                vec![crate::tool_ignore::ACCEPT.into(), "stop".into()],
+                Need::Decision,
+            );
             let next = if Self::is_subagent_holder(st) {
                 crate::build_steps::HAND_BACK.into()
             } else {
@@ -1326,6 +1328,33 @@ impl Engine {
                 Some(immediate.owner_fix.into()),
                 now_millis(),
             );
+            // At `build`, a time limit can go on recorded when later safe steps exist
+            // (contract §6, "Build failure: the core goes on").
+            let can_continue_build = step == "build"
+                && crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
+            if step == "build"
+                && timed_out
+                && can_continue_build
+                && self.eval.is_none()
+                && !st.eval
+                && !crate::human_gates::retries_handover(
+                    repo,
+                    st,
+                    &format!("{HANDOVER_PREFIX}{step}"),
+                )
+            {
+                st.counted_refusal = Some(state::CountedRefusal {
+                    step: step.into(),
+                    message: message.clone(),
+                    next: next.clone(),
+                    fingerprint: facts.tree.clone(),
+                    facts: Some(facts.clone()),
+                });
+                let why = Self::build_limit_why(&facts, adlc_packs::steps::TIMED_OUT_CAUSE);
+                if let Some(next) = self.go_on_at_build(st, repo, None, &why) {
+                    return Refusal::new(code, message, next);
+                }
+            }
             let (text, options) = immediate.text(&message, &facts);
             let (id, text) = if step == "build" && (before_change || timed_out) {
                 let can_continue =
@@ -1462,7 +1491,13 @@ impl Engine {
             }
             Counted::Saved => next,
             Counted::AutoRetried => {
-                if let Err(error) = Self::log_auto_retry(&run_dir, step, code, cause.as_deref()) {
+                if let Err(error) = Self::log_auto_retry(
+                    &run_dir,
+                    step,
+                    code,
+                    cause.as_deref(),
+                    crate::stop_point::StopPath::Tries,
+                ) {
                     if let Some(before) = before {
                         *st = before;
                     }
@@ -1482,6 +1517,46 @@ impl Engine {
                 format!("{next} {note}")
             }
             Counted::Handover(id, text) => {
+                const BUILD_TIME_LIMITS: [&str; 4] = [
+                    adlc_packs::steps::TIMED_OUT_CAUSE,
+                    "test-timed-out",
+                    "environment-timed-out",
+                    "budget-exhausted",
+                ];
+                if step == "build"
+                    && cause
+                        .as_deref()
+                        .is_some_and(|cause| BUILD_TIME_LIMITS.contains(&cause))
+                    && can_continue_build
+                    && self.eval.is_none()
+                    && !st.eval
+                    && !crate::human_gates::retries_handover(
+                        repo,
+                        st,
+                        &format!("{HANDOVER_PREFIX}{step}"),
+                    )
+                {
+                    st.counted_refusal = Some(state::CountedRefusal {
+                        step: step.into(),
+                        message: message.clone(),
+                        next: next.clone(),
+                        fingerprint: facts.tree.clone(),
+                        facts: Some(facts.clone()),
+                    });
+                    let why = Self::build_limit_why(&facts, cause.as_deref().unwrap_or_default());
+                    let opened = st
+                        .questions
+                        .iter()
+                        .position(|question| question.id == id)
+                        .map(|index| st.questions.remove(index));
+                    if let Some(next) = self.go_on_at_build(st, repo, None, &why) {
+                        return Refusal::new(code, message, next);
+                    }
+                    if let Some(question) = opened {
+                        st.questions.push(question);
+                        st.waiting_for = WaitingFor::Owner;
+                    }
+                }
                 let deferred = if from_check {
                     self.defer_fresh_mutation_blocker(st, repo, step, code, &id)
                 } else {
@@ -1544,7 +1619,12 @@ impl Engine {
                     Ok(true) => "Call next to see the remaining owner questions. After they are resolved, call done for the mutation safety and preflight checks.".into(),
                     Err(refusal) => return refusal,
                     Ok(false) if continues
-                        && let Some(next) = self.continue_build_at_limit(st, repo, limit) =>
+                        && let Some(next) = self.go_on_at_build(
+                            st,
+                            repo,
+                            limit,
+                            "Step `build` failed, and the agent could not fix it.",
+                        ) =>
                     {
                         next
                     }
@@ -1555,7 +1635,7 @@ impl Engine {
                         code,
                         &message,
                         &facts,
-                        &crate::stop_point::Ending { limit, cost_note },
+                        &crate::stop_point::Ending { limit, cost_note, ..Default::default() },
                     ) {
                         Ok(report) => Self::unresolved_next(st, &report),
                         Err(error) => {
@@ -1731,14 +1811,15 @@ impl Engine {
     /// the agent's next action, with the one message for the owner, or `None` when the core
     /// cannot record the failure, such as on a checkout that is not clean: then the run ends
     /// as before.
-    fn continue_build_at_limit(
+    fn go_on_at_build(
         &self,
         st: &mut RunState,
         repo: &Repo,
         limit: Option<crate::stop_point::Limit>,
+        why: &str,
     ) -> Option<String> {
         let before = st.clone();
-        let notice = match self.carry_build_failure(st, repo, None, "core", "the core") {
+        let notice = match self.carry_build_failure(st, repo, None, "core", "ADLC") {
             Ok(notice) => notice,
             Err(_) => {
                 *st = before;
@@ -1755,9 +1836,9 @@ impl Engine {
         st.waiting_for = WaitingFor::Agent;
         let next_step = state::step_id(&state::run_dir(&repo.common_dir, &st.run), st.open)
             .unwrap_or_else(|| "pull-request".into());
-        let message = crate::test_report::continued_message(&st.run, limit, notice.as_deref());
+        let message = crate::test_report::continued_message(&st.run, limit, why, notice.as_deref());
         Some(format!(
-            "The core recorded step `build` as failed and went on to step `{next_step}`. Show the owner the text below, word for word. It asks no question, so wait for no reply. Then call next and do the work of step `{next_step}`.\n\n{message}"
+            "ADLC recorded step `build` as failed and went on to step `{next_step}`. Show the owner the text below, word for word. It asks no question, so wait for no reply. Then call next and do the work of step `{next_step}`.\n\n{message}"
         ))
     }
 
@@ -1778,16 +1859,37 @@ impl Engine {
         )
     }
 
+    /// The owner sentence for a build command that stopped at its limit.
+    fn build_limit_why(facts: &state::RefusalFacts, cause: &str) -> String {
+        let limit = match cause {
+            "test-timed-out" => "a test time limit",
+            "environment-timed-out" => "the test time limit",
+            "budget-exhausted" => "the step time limit",
+            _ => "the step time limit",
+        };
+        match (&facts.command, facts.command_ms) {
+            (Some(command), Some(ms)) if handover::plain(command) => format!(
+                "The command `{command}` stopped at {limit} after {} s.",
+                ms / 1000
+            ),
+            (Some(command), None) if handover::plain(command) => {
+                format!("The command `{command}` stopped at {limit}.")
+            }
+            _ => format!("The test command stopped at {limit}."),
+        }
+    }
+
     /// Records the automatic retry as an action of the core in the run log.
     fn log_auto_retry(
         run_dir: &Path,
         step: &str,
         code: &str,
         cause: Option<&str>,
+        path: crate::stop_point::StopPath,
     ) -> std::io::Result<()> {
         state::append_log(
             run_dir,
-            &json!({"ts":now_millis(),"event":"auto-retry","by":"core","step":step,"code":code,"cause":cause,"tries":FLAIL_LIMIT}),
+            &json!({"ts":now_millis(),"event":"auto-retry","by":"core","step":step,"code":code,"cause":cause,"tries":FLAIL_LIMIT,"path":path.as_str()}),
         )
     }
 
@@ -1842,7 +1944,7 @@ impl Engine {
         }
         if state::append_log(
             run_dir,
-            &json!({"ts":now_millis(),"event":"auto-retry","by":"core","step":step,"cause":cause,"tries":FLAIL_LIMIT,"from":id}),
+            &json!({"ts":now_millis(),"event":"auto-retry","by":"core","step":step,"cause":cause,"tries":FLAIL_LIMIT,"from":id,"path":crate::stop_point::StopPath::Tries.as_str()}),
         )
         .is_err()
         {
@@ -2007,54 +2109,118 @@ impl Engine {
             return None;
         }
         adlc_packs::trace::cause("unchanged-repeat");
-        let clause = handover::cause_clause(Some(cause)).unwrap_or("the checks failed");
-        let intro = format!(
-            "Nothing changed since the last try at step `{step}`. The core did not run its checks again. The last try failed {}: {clause}.\n\n{}",
-            handover::ago_text(facts.at, now_millis()),
-            crate::repeat_failure::context(repo, &run_dir, st, step)
-        );
-        let text = handover::question(
-            &intro,
-            &saved.message,
-            &facts,
-            &format!("give the agent {FLAIL_LIMIT} more tries."),
-        );
-        let message = format!(
-            "Nothing changed since the last refused done at step `{step}`. HEAD, the working tree and the local ignored files are the same. The core did not run the checks again.\n{}",
-            saved.message
-        );
         st.nudges.remove(step);
-        // The handover quotes the saved refusal, so it stays current until the owner answers.
-        st.counted_refusal = Some(saved);
-        let (id, text) = if step == "build" {
-            let can_continue =
-                crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
-            let decorated = crate::test_report::decorate_build_handover(
-                repo,
-                st,
-                text,
-                &facts,
-                can_continue,
-                true,
-                true,
-                true,
-            );
-            Self::open_handover_recommended(
-                st,
-                step,
-                decorated.text,
-                decorated.options,
-                decorated.recommended,
-                Need::Decision,
-            )
-        } else {
-            Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Decision)
+        // The repeat counts as a try with no check run, and the normal stop decision
+        // gives the round or ends the run (contract §7.2, "an unchanged repeat").
+        let failure = state::CountedRefusal {
+            step: step.into(),
+            message: saved.message.clone(),
+            next: saved.next.clone(),
+            fingerprint: facts.tree.clone(),
+            facts: Some(facts.clone()),
         };
-        Some(Refusal::new(
-            "not-ready",
-            message,
-            Self::handover_next(st, &id, &text),
-        ))
+        let saved_cause = facts.cause.clone();
+        let auto = facts.owner_fix.is_none()
+            && saved_cause.as_deref().is_none_or(|cause| {
+                !NO_AUTO_RETRY.contains(&cause) && !handover::OWNER_DECISIONS.contains(&cause)
+            })
+            && crate::owner_waits::after_planning(step);
+        let can_continue_build = step == "build"
+            && crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
+        let round_key = crate::stop_point::cause_key(step, saved_cause.as_deref());
+        let limits = crate::stop_point::limits(repo, st);
+        let cost = limits
+            .max_cost_usd
+            .and_then(|_| crate::stop_point::cost(repo, st));
+        let decision = crate::stop_point::decide(
+            None,
+            crate::stop_point::cause_rounds(st, &round_key),
+            crate::stop_point::run_rounds(st),
+            limits,
+            cost,
+        );
+        let cost_note = crate::stop_point::unchecked_cost_sentence(limits, cost);
+        let limit = match decision {
+            crate::stop_point::Outcome::Limit(limit) => Some(limit),
+            _ => None,
+        };
+        let reaches_end = auto
+            && limit.is_some()
+            && !st.eval
+            && !crate::human_gates::retries_handover(repo, st, &format!("{HANDOVER_PREFIX}{step}"));
+        let continues = reaches_end && can_continue_build;
+        let ends = reaches_end;
+        let round = (auto && decision == crate::stop_point::Outcome::Round).then_some(round_key);
+        let counted = Self::count_refusal_unless(st, failure, false, round, ends, || {
+            adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))
+        });
+        let refusal = match counted {
+            Counted::Saved => Refusal::new("not-ready", saved.message.clone(), saved.next.clone()),
+            Counted::AutoRetried => {
+                if let Err(error) = Self::log_auto_retry(
+                    &run_dir,
+                    step,
+                    "not-ready",
+                    saved_cause.as_deref(),
+                    crate::stop_point::StopPath::UnchangedRepeat,
+                ) {
+                    return Some(Refusal::new(
+                        "state-io",
+                        format!("Cannot record the automatic retry in the run log: {error}."),
+                        "Make the run folder writable, then call done again.",
+                    ));
+                }
+                let note = Self::auto_retry_note(step);
+                Refusal::new(
+                    "not-ready",
+                    saved.message.clone(),
+                    format!("Fix the failure on the tree, then call done. {note}"),
+                )
+            }
+            Counted::Handover(id, text) => Refusal::new(
+                "not-ready",
+                saved.message.clone(),
+                Self::handover_next(st, &id, &text),
+            ),
+            Counted::Unresolved => {
+                if continues
+                    && let Some(next) = self.go_on_at_build(
+                        st,
+                        repo,
+                        limit,
+                        "Step `build` failed, and the agent could not fix it.",
+                    )
+                {
+                    Refusal::new("not-ready", saved.message.clone(), next)
+                } else {
+                    match crate::unresolved::end(
+                        repo,
+                        st,
+                        step,
+                        "not-ready",
+                        &saved.message,
+                        &facts,
+                        &crate::stop_point::Ending {
+                            limit,
+                            cost_note,
+                            ..Default::default()
+                        },
+                    ) {
+                        Ok(report) => Refusal::new(
+                            "not-ready",
+                            saved.message.clone(),
+                            Self::unresolved_next(st, &report),
+                        ),
+                        Err(error) => Refusal::new(
+                            "state-io",
+                            format!("Cannot record the end of the run in the run log: {error}."),
+                            "Make the run folder writable, then call done again.",
+                        ),
+                    }
+                }
+            }
+        };
+        Some(refusal)
     }
 
     /// A counted refusal that repeats the failure of the owner's last `retry`: the same cause and
@@ -2250,8 +2416,53 @@ impl Engine {
     /// runs no check and spends no try: it asks the owner at once (contract §6, "A test outside
     /// the change fails"). The question only asks.
     fn test_report(&self, st: &mut RunState, repo: &Repo, report: &str) -> Result<Value, Refusal> {
-        let question =
+        use crate::test_report::ReportOutcome;
+        let outcome =
             crate::test_report::report_text(repo, st, report, self.table.signal_driven())?;
+        let question = match outcome {
+            ReportOutcome::Question(question) => question,
+            ReportOutcome::PassesOnBase { message, next } => {
+                return Err(self.flail_from_check(st, repo, "build", "not-ready", message, next));
+            }
+            ReportOutcome::GoOn { fallback, .. }
+                if self.eval.is_some()
+                    || st.eval
+                    || crate::human_gates::retries_handover(
+                        repo,
+                        st,
+                        &format!("{HANDOVER_PREFIX}build"),
+                    ) =>
+            {
+                fallback
+            }
+            ReportOutcome::GoOn {
+                why,
+                message,
+                fallback,
+            } => {
+                let run_dir = state::run_dir(&repo.common_dir, &st.run);
+                let mut facts = handover::facts_now(
+                    &repo.top,
+                    &run_dir,
+                    "build",
+                    "not-ready",
+                    None,
+                    now_millis(),
+                );
+                facts.cause = Some("test-failed".into());
+                st.counted_refusal = Some(state::CountedRefusal {
+                    step: "build".into(),
+                    message: message.clone(),
+                    next: "Fix the test on the default branch, then run `adlc-next move`.".into(),
+                    fingerprint: facts.tree.clone(),
+                    facts: Some(facts),
+                });
+                if let Some(next) = self.go_on_at_build(st, repo, None, &why) {
+                    return Err(Refusal::new("not-ready", message, next));
+                }
+                fallback
+            }
+        };
         Self::open_handover_recommended(
             st,
             "build",
@@ -2263,21 +2474,56 @@ impl Engine {
         self.packet(st, repo)
     }
 
-    fn setup_refusal(st: &mut RunState, step: &str, message: String, next: String) -> Refusal {
+    fn setup_refusal(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        message: String,
+        next: String,
+    ) -> Refusal {
         let count = st.setup_refusals.entry(step.into()).or_default();
         *count += 1;
         let next = if *count < FLAIL_LIMIT {
             next
         } else {
-            let text = handover::owner_text(
-                &format!("Step `{step}` is blocked by setup. The agent cannot fix it."),
-                &message,
-                &next,
-                "try again after you fix the setup.",
+            // Setup gets one round after planning, then the owner decides (D4).
+            let key = crate::stop_point::cause_key(step, Some("setup"));
+            let limits = crate::stop_point::limits(repo, st);
+            let cost = limits
+                .max_cost_usd
+                .and_then(|_| crate::stop_point::cost(repo, st));
+            let setup_limits = adlc_paths::config::RoundLimits {
+                per_cause: limits.per_cause.min(1),
+                ..limits
+            };
+            let decision = crate::stop_point::decide(
+                None,
+                crate::stop_point::cause_rounds(st, &key),
+                crate::stop_point::run_rounds(st),
+                setup_limits,
+                cost,
             );
-            let (id, text) =
-                Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Setup);
-            Self::handover_next(st, &id, &text)
+            if decision == crate::stop_point::Outcome::Round {
+                crate::stop_point::take_round(st, &key);
+                st.setup_refusals.remove(step);
+                let run_dir = state::run_dir(&repo.common_dir, &st.run);
+                let _ = state::append_log(
+                    &run_dir,
+                    &json!({"ts":now_millis(),"event":"auto-retry","by":"core","step":step,"code":"setup","cause":"setup","tries":FLAIL_LIMIT,"path":crate::stop_point::StopPath::Setup.as_str()}),
+                );
+                format!("{next} ADLC gave you {FLAIL_LIMIT} more tries at step `{step}` for setup.")
+            } else {
+                let text = handover::owner_text(
+                    &format!("Step `{step}` is blocked by setup. The agent cannot fix it."),
+                    &message,
+                    &next,
+                    "try again after you fix the setup.",
+                );
+                let (id, text) =
+                    Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Setup);
+                Self::handover_next(st, &id, &text)
+            }
         };
         Refusal::new("setup", message, next.clone()).with_owner_fix(next)
     }
@@ -2432,12 +2678,19 @@ impl Engine {
         recommended: Option<(String, String)>,
         need: Need,
     ) -> (String, String) {
-        let (id, text) = Self::open_handover_with(st, step, text, options, need);
+        let (id, mut text) = Self::open_handover_with(st, step, text, options, need);
         if let Some((answer, reason)) = recommended
             && let Some(open) = st.questions.iter_mut().find(|q| q.id == id)
         {
-            open.recommended = Some(answer);
+            open.recommended = Some(answer.clone());
             open.reason = Some(reason);
+            if let Some(start) = text.find(&format!("- `{answer}`: "))
+                && let Some(end) = text[start..].find('\n').map(|end| start + end)
+                && !text[start..end].contains("(recommended)")
+            {
+                text.insert_str(end, " (recommended)");
+                open.text = text.clone();
+            }
         }
         (id, text)
     }
@@ -2450,6 +2703,23 @@ impl Engine {
     /// Opens `handover-<step>` for the owner. Every handover names its [`Need`]: what the owner
     /// is needed for (contract §7.2, "Rules for `done`: the automatic retry").
     pub(crate) fn open_handover_with(
+        st: &mut RunState,
+        step: &str,
+        text: String,
+        options: Vec<String>,
+        need: Need,
+    ) -> (String, String) {
+        let text = if crate::owner_waits::after_planning(step) {
+            let message = crate::owner_message::OwnerMessage::from_legacy(step, &text, &options);
+            crate::owner_message::render_and_log(st, step, message, &options)
+        } else {
+            text
+        };
+        Self::open_handover_raw(st, step, text, options, need)
+    }
+
+    /// Opens `handover-<step>` with the text already rendered for the owner.
+    pub(crate) fn open_handover_raw(
         st: &mut RunState,
         step: &str,
         text: String,
@@ -5100,14 +5370,14 @@ mod tests {
             ("tries-twice", "custom", true, fails, "ddddddddU", 2),
             ("no-approval", "custom", false, fails, "ddddddddU", 2),
             ("design-decision", "custom", true, fails, "dddddBrdddddU", 2),
-            ("spent-reminders", "custom", true, fails, "tttTrtttT", 0),
+            ("spent-reminders", "custom", true, fails, "tttttttttttE", 2),
             (
                 "unchanged-repeat",
                 "build",
                 true,
                 build_fails_and_counts,
-                "dHrH",
-                0,
+                "ddddddddU",
+                2,
             ),
             // A failed test at `build` runs again on each repeat, so its tries count and the
             // stop decision gives the rounds.
@@ -5119,10 +5389,10 @@ mod tests {
                 "ddddddddU",
                 2,
             ),
-            ("setup", "custom", true, needs_setup, "ddHrddH", 0),
+            ("setup", "custom", true, needs_setup, "dddddH", 1),
             ("owner-fix", "custom", true, push_fails, "ddHrddH", 0),
             ("immediate", "build", true, build_times_out, "HrH", 0),
-            ("budget", "custom", true, budget_runs_out, "dHrH", 0),
+            ("budget", "custom", true, budget_runs_out, "ddHrddH", 0),
             ("test-timeout", "custom", true, tests_time_out, "ddHrddH", 0),
         ];
         for (name, id, approval, check, replies, rounds) in rows {
@@ -5141,13 +5411,23 @@ mod tests {
                     assert_eq!(answered["waitingFor"], "agent", "{at}: {answered}");
                     continue;
                 }
-                if reply.eq_ignore_ascii_case(&'t') {
+                if reply.eq_ignore_ascii_case(&'t') || reply == 'E' {
                     let ended = ask(
                         &engine,
                         "turn-ended",
                         json!({"turnId":format!("turn-{index}")}),
                     );
                     assert_ne!(ended["ok"], false, "{at}: {ended}");
+                    if reply == 'E' {
+                        let st = state::load(&common, &run).unwrap();
+                        assert_eq!(st.status, RunStatus::Stopped, "{at}");
+                        let report = st.stopped.clone().unwrap()["report"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        assert!(report.contains("stopped responding"), "{at}: {report}");
+                        continue;
+                    }
                 } else if reply == 'B' {
                     let done = ask(&engine, "done", json!({"reason": DESIGN_DECISION}));
                     assert_eq!(done["ok"], true, "{at}: {done}");
@@ -5264,10 +5544,8 @@ mod tests {
         done: &Value,
         at: &str,
     ) {
-        assert_eq!(
-            done["refusal"]["message"], "Synthetic check failed.",
-            "{at}: {done}"
-        );
+        let message = done["refusal"]["message"].as_str().unwrap_or_default();
+        assert!(!message.is_empty(), "{at}: {done}");
         let next = done["refusal"]["next"].as_str().unwrap();
         assert!(next.contains("asks no question"), "{at}: {next}");
         let st = state::load(common, run).unwrap();
@@ -5282,7 +5560,7 @@ mod tests {
         assert!(next.ends_with(report), "{at}: {next}");
         for part in [
             format!("The run ended at step `{step}`."),
-            "Synthetic check failed.".to_string(),
+            message.to_string(),
             "No check passed.".to_string(),
             format!("`adlc-next resume --run {run}`"),
         ] {
@@ -5406,6 +5684,18 @@ mod tests {
         std::fs::write(top.join(".gitignore"), "archive/\ntarget/\n").unwrap();
         crate::testutil::git(&top, &["add", ".gitignore"]).unwrap();
         crate::testutil::git(&top, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]).unwrap();
+        crate::testutil::git(
+            &top,
+            &[
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Base 2",
+            ],
+        )
+        .unwrap();
         // An untracked ignore file before `start` goes into the run's ignore baseline.
         std::fs::create_dir_all(top.join("local")).unwrap();
         std::fs::write(top.join("local/.gitignore"), "*.tmp\n").unwrap();
@@ -5419,48 +5709,19 @@ mod tests {
         let repo = git::discover(&top).unwrap();
         let counter = state::run_dir(&repo.common_dir, &run).join("checks-run");
         let runs = || std::fs::read_to_string(&counter).map_or(0, |t| t.len());
-        // Each row: what happens before `done`, whether the check runs, the tries after, and how
-        // the handover text starts, when `done` opens one. The owner's retry clears the tries.
-        // The check after a retry runs: an answer never skips it. When it fails the same way on
-        // the same checkout and base, the handover opens at once.
-        //
-        // A change to the local files that git ignores runs the check again (contract §7.2,
-        // "Rules for `done`: an unchanged repeat"). A change only in a pack's dependency or
-        // cache folder, or in a folder that ignores itself, does not.
-        type Row = (&'static str, bool, u32, Option<&'static str>);
-        let rows: [Row; 8] = [
-            ("first", true, 1, None),
-            (
-                "same-tree",
-                false,
-                1,
-                Some("Nothing changed since the last try"),
-            ),
-            (
-                "retry",
-                true,
-                0,
-                Some(
-                    "Nothing changed since the last retry at step `build`. The core ran the checks again on the same tree and base",
-                ),
-            ),
-            ("retry-changed-tree", true, 1, None),
-            (
-                "cache-only",
-                false,
-                1,
-                Some("Nothing changed since the last try"),
-            ),
-            ("retry-ignored-moved", true, 1, None),
-            ("ignored-edited", true, 2, None),
-            (
-                "ignored-same",
-                false,
-                2,
-                Some("Nothing changed since the last try"),
-            ),
+        // Each row: what happens before `done`, whether the check runs, the tries after, and
+        // whether a round is given. A repeat on the same checkout counts a try with no check.
+        // A change to local ignored files runs the check again.
+        type Row = (&'static str, bool, u32, bool);
+        let rows: [Row; 6] = [
+            ("first", true, 1, false),
+            ("same-tree", false, 2, false),
+            ("cache-only", false, 0, true),
+            ("ignored-edited", true, 1, false),
+            ("ignored-same", false, 2, false),
+            ("ignored-same-round", false, 0, true),
         ];
-        for (name, runs_check, tries, handover) in rows {
+        for (name, runs_check, tries, round) in rows {
             match name {
                 "cache-only" => {
                     std::fs::create_dir_all(top.join("target/debug")).unwrap();
@@ -5471,82 +5732,40 @@ mod tests {
                     std::fs::write(top.join(".tool/.gitignore"), "*\n").unwrap();
                     std::fs::write(top.join(".tool/cache"), "synthetic\n").unwrap();
                 }
-                "retry-ignored-moved" => {
-                    std::fs::rename(
-                        top.join("archive/old.test.ts"),
-                        top.join("archive/moved.test.ts"),
-                    )
-                    .unwrap();
-                }
                 "ignored-edited" => {
-                    std::fs::write(top.join("archive/moved.test.ts"), "synthetic edit\n").unwrap();
+                    std::fs::write(top.join("archive/old.test.ts"), "synthetic edit\n").unwrap();
                 }
                 _ => {}
             }
-            if matches!(name, "retry" | "retry-changed-tree" | "retry-ignored-moved") {
-                let reply = ask(
-                    &engine,
-                    "answer",
-                    json!({"question":"handover-build","text":"retry"}),
-                );
-                assert_eq!(reply["ok"], true, "{name}: {reply}");
-            }
-            if name == "retry-changed-tree" {
-                crate::testutil::git(
-                    &top,
-                    &[
-                        "commit",
-                        "--quiet",
-                        "--allow-empty",
-                        "--no-gpg-sign",
-                        "-m",
-                        "Next",
-                    ],
-                )
-                .unwrap();
-            }
             let before = runs();
+            let round_before =
+                crate::stop_point::run_rounds(&state::load(&repo.common_dir, &run).unwrap());
             let reply = ask(&engine, "done", json!({}));
             assert_eq!(reply["refusal"]["code"], "not-ready", "{name}: {reply}");
             assert_eq!(runs() > before, runs_check, "{name}: {reply}");
             let st = state::load(&repo.common_dir, &run).unwrap();
             assert_eq!(st.flail.get("build").copied().unwrap_or(0), tries, "{name}");
-            let open = st.questions.iter().find(|q| q.id == "handover-build");
-            match handover {
-                None => assert!(open.is_none(), "{name}: {:?}", st.questions),
-                Some(start) => {
-                    let text = &open.expect("the handover is open").text;
-                    assert!(text.starts_with(start), "{name}: {text}");
-                    // The run has no approval, so the first refusal of the move checks says why
-                    // it cannot move.
-                    assert!(
-                        text.contains(
-                            "A move onto a newer base is not possible now. The move checks refuse: "
-                        ),
-                        "{name}: {text}"
-                    );
-                    assert!(!text.contains("Dispatch"), "{name}: {text}");
-                }
-            }
+            assert_eq!(
+                crate::stop_point::run_rounds(&st) > round_before,
+                round,
+                "{name}"
+            );
+            assert!(st.questions.is_empty(), "{name}: {:?}", st.questions);
         }
-        // The agent moves the ignored copy out of the checkout. The tracked tree is the same,
-        // but the core runs the check again, it passes, and no handover opens.
-        let reply = ask(
-            &engine,
-            "answer",
-            json!({"question":"handover-build","text":"retry"}),
-        );
-        assert_eq!(reply["ok"], true, "moved-out: {reply}");
-        std::fs::remove_dir_all(top.join("archive")).unwrap();
-        let before = runs();
-        let reply = ask(&engine, "done", json!({}));
-        assert!(reply.get("refusal").is_none(), "moved-out: {reply}");
-        assert!(runs() > before, "moved-out: {reply}");
+        // After both automatic rounds, the next repeats end the run with no question.
+        for _ in 0..FLAIL_LIMIT {
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+        }
         let st = state::load(&repo.common_dir, &run).unwrap();
-        assert!(
-            !st.questions.iter().any(|q| q.id == "handover-build"),
-            "moved-out: {:?}",
-            st.questions
+        assert_eq!(st.status, RunStatus::Stopped);
+        assert!(st.questions.is_empty(), "{:?}", st.questions);
+        let log = std::fs::read_to_string(state::run_dir(&repo.common_dir, &run).join("log.jsonl"))
+            .unwrap();
+        assert_eq!(
+            log.matches("\"path\":\"unchanged-repeat\"").count(),
+            2,
+            "{log}"
         );
     }
 
@@ -6325,46 +6544,47 @@ mod tests {
             "not-ready"
         );
         std::fs::remove_file(repo.join("count-try")).unwrap();
-        for prior_tries in [1, 0] {
-            for count in 1..=FLAIL_LIMIT {
-                let reply = ask(&engine, "done", json!({}));
-                assert_eq!(reply["refusal"]["code"], "setup", "{reply}");
-                let status = ask(&engine, "status", json!({}));
-                assert_eq!(status["flail"]["count"], prior_tries, "{status}");
-                let packet = ask(&engine, "next", json!({}));
-                if count < FLAIL_LIMIT {
-                    assert_eq!(packet["waitingFor"], "agent", "{packet}");
-                    assert!(packet["questions"].is_null(), "{packet}");
-                } else {
-                    assert_eq!(packet["waitingFor"], "owner", "{packet}");
-                    let question = &packet["questions"][0];
-                    assert_eq!(question["id"], "handover-custom");
-                    assert_eq!(question["options"], json!(["retry", "stop"]));
-                    let text = question["text"].as_str().unwrap();
-                    assert_eq!(
-                        text,
-                        "Step `custom` is blocked by setup. The agent cannot fix it.\n\n\
-                         - Tool `compiler` is missing.\n  Fix: Install compiler, then call done.\n\n\
-                         Reply with one choice:\n\n\
-                         - `retry`: try again after you fix the setup.\n\
-                         - `stop`: end the run."
-                    );
-                    assert!(reply["refusal"]["next"].as_str().unwrap().contains(text));
-                }
-            }
+        // Setup gets one round after planning: three refusals give it.
+        for count in 1..=FLAIL_LIMIT {
             let reply = ask(&engine, "done", json!({}));
-            assert_eq!(reply["refusal"]["code"], "waiting-for-owner", "{reply}");
-            assert_eq!(
-                ask(&engine, "status", json!({}))["flail"]["count"],
-                prior_tries
-            );
-            let reply = ask(
-                &engine,
-                "answer",
-                json!({"question":"handover-custom","text":"retry"}),
-            );
-            assert_eq!(reply["waitingFor"], "agent", "{reply}");
+            assert_eq!(reply["refusal"]["code"], "setup", "{reply}");
+            let packet = ask(&engine, "next", json!({}));
+            assert_eq!(packet["waitingFor"], "agent", "{count}: {packet}");
+            assert!(packet["questions"].is_null(), "{count}: {packet}");
+            assert_eq!(ask(&engine, "status", json!({}))["flail"]["count"], 1);
         }
+        // After the round, three more refusals ask the owner with the setup need.
+        for count in 1..=FLAIL_LIMIT {
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "setup", "{count}: {reply}");
+            if count < FLAIL_LIMIT {
+                let packet = ask(&engine, "next", json!({}));
+                assert_eq!(packet["waitingFor"], "agent", "{count}: {packet}");
+            }
+        }
+        let packet = ask(&engine, "next", json!({}));
+        assert_eq!(packet["waitingFor"], "owner", "{packet}");
+        let question = &packet["questions"][0];
+        assert_eq!(question["id"], "handover-custom");
+        assert_eq!(question["options"], json!(["retry", "stop"]));
+        assert_eq!(question["need"], "setup");
+        let text = question["text"].as_str().unwrap();
+        assert!(text.contains("Step `custom` is blocked by setup"), "{text}");
+        assert!(text.contains("Install compiler"), "{text}");
+        let reply = ask(
+            &engine,
+            "answer",
+            json!({"question":"handover-custom","text":"retry"}),
+        );
+        assert_eq!(reply["waitingFor"], "agent", "{reply}");
+        // The owner retry resets the setup cap; the round stays spent, so the next third
+        // refusal asks again.
+        for count in 1..=FLAIL_LIMIT {
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "setup", "{count}: {reply}");
+        }
+        let packet = ask(&engine, "next", json!({}));
+        assert_eq!(packet["waitingFor"], "owner", "{packet}");
     }
 
     #[test]

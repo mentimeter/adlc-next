@@ -305,6 +305,7 @@ fn run_tests(
         timeout,
         log,
         tail_bytes: 64 * 1024,
+        git_config: Default::default(),
     };
     let ran = command::run_test(top, command, &limits)
         .map_err(|error| crate::setup::program(error, None, "Test command", false))?;
@@ -379,6 +380,8 @@ impl CommandRunner<'_> {
             timeout,
             log: self.log.clone(),
             tail_bytes: 64 * 1024,
+
+            git_config: Default::default(),
         };
         // A chain stops in one of its parts, and that part runs the test alone.
         command::run_test_watched(self.top, command, &limits, watch)
@@ -1037,6 +1040,8 @@ pub(crate) fn run_baseline_tests(
         timeout,
         log: None,
         tail_bytes: 64 * 1024,
+
+        git_config: Default::default(),
     };
     let (ran, watched) = command::run_test_watched(
         top,
@@ -2297,9 +2302,13 @@ pub fn check(ctx: &Ctx) -> Verdict {
 /// A tool error of the built-in mutator is its refusal here, never a pass.
 pub fn check_with_totals(ctx: &Ctx) -> Result<Value, Verdict> {
     let packs = manifest::builtin().map_err(Verdict::from)?;
-    check_inner(ctx, packs, &mut builtin_asset, true)
-        .and_then(Checked::totals)
-        .map_err(Verdict::from)
+    let git_config =
+        config::test_git_config(ctx.top, config::At::Run(ctx.run_dir)).unwrap_or_default();
+    command::with_default_git_config(git_config, || {
+        check_inner(ctx, packs, &mut builtin_asset, true)
+            .and_then(Checked::totals)
+            .map_err(Verdict::from)
+    })
 }
 
 /// The outcome of a check that did not refuse: the totals of a finished check, or the tool
@@ -2322,9 +2331,13 @@ pub enum Mode {
 /// comes before the mutants, writes the preview and passes with `off` in its totals.
 pub fn check_with_mode(ctx: &Ctx, mode: &Mode) -> Result<MutationOutcome, Verdict> {
     let packs = manifest::builtin().map_err(Verdict::from)?;
-    check_inner_mode(ctx, packs, &mut builtin_asset, true, mode, false)
-        .map(Checked::outcome)
-        .map_err(Verdict::from)
+    let git_config =
+        config::test_git_config(ctx.top, config::At::Run(ctx.run_dir)).unwrap_or_default();
+    command::with_default_git_config(git_config, || {
+        check_inner_mode(ctx, packs, &mut builtin_asset, true, mode, false)
+            .map(Checked::outcome)
+            .map_err(Verdict::from)
+    })
 }
 
 /// Run mutation's guards, lint and static checks without running or passing mutants.

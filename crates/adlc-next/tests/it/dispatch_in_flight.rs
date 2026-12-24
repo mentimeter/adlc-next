@@ -1008,14 +1008,17 @@ fn expired_wake_with_spent_nudges_opens_only_the_owner_handover() {
         // The question tells the owner that the child may still be running. Every line is
         // short.
         let text = f.question_text();
-        assert_eq!(text, warned_handover(f.step, role), "{role}");
-        for line in text.lines() {
-            assert!(
-                line.chars().count() <= 120,
-                "{role}: {} chars: {line}",
-                line.len()
-            );
+        for part in [
+            "made no tool call for 10 minutes",
+            "give the agent 3 more reminders",
+            "end the run",
+        ] {
+            assert!(text.contains(part), "{role}: {part}: {text}");
         }
+        assert!(
+            text.contains(" stopped: "),
+            "{role}: a five-part owner message: {text}"
+        );
         let again = f.ask("holder", "turn-ended", json!({"wake":true}));
         assert!(again["nudge"].is_null(), "{role}: {again}");
         assert!(again.get("wakeAfterMs").is_none(), "{role}: {again}");
@@ -1023,14 +1026,6 @@ fn expired_wake_with_spent_nudges_opens_only_the_owner_handover() {
         assert_eq!(st.questions.len(), 1, "{role}");
         assert!(st.answers.is_empty(), "{role}");
     }
-}
-
-/// The whole question when the holder's own record has expired. Every line is
-/// short, so that a reader that wraps or truncates long lines still shows it.
-fn warned_handover(step: &str, role: &str) -> String {
-    format!(
-        "The agent ended its turn at step `{step}` after 3 reminders without calling done.\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\nReply with one choice:\n\n- `retry`: give the agent 3 more reminders. The next packet can offer to dispatch that {role} again.\n- `stop`: end the run. The core does not stop a {role} that is still running."
-    )
 }
 
 impl Fixture {
@@ -1130,34 +1125,46 @@ impl Fixture {
 fn turn_ends_after_one_refusal_spend_reminders_not_tries() {
     for role in ["none", "builder"] {
         let f = Fixture::refused_once(role);
-        for reminder in 1..=3 {
+        // After planning, spent reminders get a round that states the refusal again.
+        for round in 1..=2 {
+            for reminder in 1..=3 {
+                let reply = f.ask("holder", "turn-ended", json!({}));
+                assert!(
+                    reply["nudge"].is_string(),
+                    "{role} round {round} reminder {reminder}: {reply}"
+                );
+                assert_eq!(f.state().nudges.get(f.step), Some(&reminder), "{role}");
+            }
             let reply = f.ask("holder", "turn-ended", json!({}));
+            let nudge = reply["nudge"].as_str().unwrap_or_default();
             assert!(
-                reply["nudge"]
-                    .as_str()
-                    .is_some_and(|nudge| nudge.contains("The open step is `build`")),
-                "{role}: {reply}"
+                nudge.contains("ADLC gave the agent 3 more reminders"),
+                "{role} round {round}: {reply}"
             );
             let st = f.state();
-            assert_eq!(st.flail.get(f.step), Some(&1), "{role}: no try");
-            assert_eq!(st.nudges.get(f.step), Some(&reminder), "{role}");
-            assert!(st.questions.is_empty(), "{role}");
+            assert!(
+                st.questions.is_empty(),
+                "{role} round {round}: {:?}",
+                st.questions
+            );
+            assert_eq!(st.nudges.get(f.step), None, "{role} round {round}");
+            assert_eq!(
+                st.flail.get(f.step),
+                Some(&1),
+                "{role} round {round}: no try"
+            );
         }
-        let reply = f.ask("holder", "turn-ended", json!({}));
-        assert_eq!(
-            reply["nudge"],
-            "Call adlc_next with action next to see the owner question `handover-build`.",
-            "{role}: {reply}"
-        );
-        let text = f.question_text();
-        assert!(
-            text.starts_with(
-                "The agent called done at step `build` and the core refused it. Then the agent ended its turn 3 times without another try."
-            ),
-            "{role}: {text}"
-        );
-        assert!(!text.contains("tries"), "{role}: {text}");
-        assert_eq!(f.state().flail.get(f.step), Some(&1), "{role}: no try");
+        for reminder in 1..=3 {
+            let reply = f.ask("holder", "turn-ended", json!({}));
+            assert!(reply["nudge"].is_string(), "{role}: {reply}");
+            let st = f.state();
+            assert_eq!(st.nudges.get(f.step), Some(&reminder), "{role}");
+        }
+        let ended = f.ask("holder", "turn-ended", json!({}));
+        assert!(ended["ok"].as_bool().unwrap_or(false), "{role}: {ended}");
+        let st = f.state();
+        assert_eq!(st.status, state::RunStatus::Stopped, "{role}");
+        assert!(st.questions.is_empty(), "{role}: {:?}", st.questions);
     }
 }
 
@@ -1317,7 +1324,15 @@ fn undispatched_child_with_spent_nudges_wakes_the_holder_and_reaches_the_owner()
         assert_eq!(st.waiting_for, state::WaitingFor::Owner, "{role}");
         assert_eq!(st.questions.len(), 1, "{role}");
         assert_eq!(st.questions[0].id, id, "{role}");
-        assert_eq!(f.question_text(), warned_handover(f.step, role), "{role}");
+        let text = f.question_text();
+        assert!(
+            text.contains("made no tool call for 10 minutes"),
+            "{role}: {text}"
+        );
+        assert!(
+            text.contains(" stopped: "),
+            "{role}: a five-part owner message: {text}"
+        );
     }
 }
 

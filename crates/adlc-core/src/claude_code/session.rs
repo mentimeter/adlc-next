@@ -20,7 +20,10 @@ pub fn capabilities() -> Value {
         "approvalPage": false,
         "confirmPrompt": false,
         "usage": false,
-        "judgeDispatch": false,
+        "triageDispatch": true,
+        // The command line has no field to pass a start reply; `done` has --triage-reply.
+        "triageStart": false,
+        "judgeDispatch": true,
         // The packet asks owner questions through `AskUserQuestion`, and the
         // `post-tool-use` hook submits the person's answers (contract 8).
         "nativeQuestion": true,
@@ -30,11 +33,12 @@ pub fn capabilities() -> Value {
 }
 
 /// The capabilities that the `adlc_next` MCP tool reports at `start`. The tool carries
-/// `judgeReplies`, so the agent can run a `judge-dispatch` refusal's subagent and pass its reply
-/// back (contract §5, "The judge through the harness"). A shell command has no field for the
-/// replies, so the command line reports [`capabilities`] without `judgeDispatch`.
+/// `triageReplies`, so the agent can run a `judge-dispatch` refusal's subagent and pass its
+/// reply back (contract §5, "The triage subagent through the harness").
 pub fn tool_capabilities() -> Value {
     let mut capabilities = capabilities();
+    capabilities["triageDispatch"] = json!(true);
+    capabilities["triageStart"] = json!(true);
     capabilities["judgeDispatch"] = json!(true);
     capabilities
 }

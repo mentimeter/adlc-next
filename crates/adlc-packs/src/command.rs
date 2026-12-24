@@ -38,6 +38,52 @@ pub const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
 /// The longest wait between two checks of a running command's time limit and state.
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
+/// Which Git config a test command sees (contract §11, "The git config of test commands").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GitConfig {
+    /// The default. The test command sees no Git config of the user or of the system.
+    #[default]
+    Isolated,
+    /// The test command sees the Git config of the user.
+    User,
+}
+
+/// The Git environment of an isolated test command, shared by the head and base runs.
+pub(crate) const ISOLATED_GIT_ENV: [(&str, &str); 6] = [
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    (
+        "GIT_CONFIG_GLOBAL",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+    ),
+    ("GIT_CONFIG_COUNT", "0"),
+    ("GIT_ATTR_NOSYSTEM", "1"),
+    ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_NO_REPLACE_OBJECTS", "1"),
+];
+
+thread_local! {
+    /// The Git config of test commands for the current mutation or run call.
+    static DEFAULT_GIT_CONFIG: std::cell::Cell<GitConfig> =
+        const { std::cell::Cell::new(GitConfig::Isolated) };
+}
+
+/// Runs `f` with `config` as the default Git config of new [`Limits`].
+pub(crate) fn with_default_git_config<R>(config: GitConfig, f: impl FnOnce() -> R) -> R {
+    struct Reset(GitConfig);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEFAULT_GIT_CONFIG.with(|slot| slot.set(self.0));
+        }
+    }
+    let previous = DEFAULT_GIT_CONFIG.with(|slot| slot.replace(config));
+    let _reset = Reset(previous);
+    f()
+}
+
+fn default_git_config() -> GitConfig {
+    DEFAULT_GIT_CONFIG.with(std::cell::Cell::get)
+}
+
 #[derive(Clone)]
 pub struct Limits {
     pub kind: Kind,
@@ -45,6 +91,7 @@ pub struct Limits {
     pub timeout: Duration,
     pub tail_bytes: usize,
     pub log: Option<PathBuf>,
+    pub git_config: GitConfig,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -54,6 +101,7 @@ impl Default for Limits {
             timeout: Duration::from_secs(600),
             tail_bytes: 4096,
             log: None,
+            git_config: default_git_config(),
         }
     }
 }
@@ -555,6 +603,15 @@ pub(crate) fn run_test_with_env(
     env: &[(&str, &std::ffi::OsStr)],
     remove_env: &[&str],
 ) -> Result<(Ran, Option<String>), PackError> {
+    // The caller's pairs come after the isolation pair, so a caller value wins.
+    let mut effective: Vec<(&str, &std::ffi::OsStr)> = Vec::new();
+    if limits.git_config == GitConfig::Isolated {
+        for (key, value) in ISOLATED_GIT_ENV {
+            effective.push((key, std::ffi::OsStr::new(value)));
+        }
+    }
+    effective.extend(env.iter().copied());
+    let env: &[(&str, &std::ffi::OsStr)] = &effective;
     let Some(parts) = chain_parts(command) else {
         return run_with_env_inner(top, command, None, limits, env, remove_env, true);
     };

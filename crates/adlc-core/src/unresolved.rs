@@ -45,10 +45,12 @@ fn report(
         .as_ref()
         .map(|note| format!(" {note}"))
         .unwrap_or_default();
-    let intro = format!(
-        "The run ended at step `{step}`. {} {rounds}{cost} So it ended the run, and it asks you nothing.",
-        handover::tries_sentence(step, facts.cause.as_deref(), FLAIL_LIMIT)
-    );
+    let intro = ending.intro.clone().unwrap_or_else(|| {
+        format!(
+            "The run ended at step `{step}`. {} {rounds}{cost} So it ended the run, and it asks you nothing.",
+            handover::tries_sentence(step, facts.cause.as_deref(), FLAIL_LIMIT)
+        )
+    });
     let mut text = handover::report(&intro, message, facts);
     let later = later_steps(repo, st);
     if !later.is_empty() {

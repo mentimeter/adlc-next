@@ -645,6 +645,8 @@ fn measure_inner(
                 timeout,
                 tail_bytes: 4096,
                 log: None,
+
+                git_config: Default::default(),
             };
             let outcome: Result<Measurement, String> = match command::run_with_env(
                 &dir,

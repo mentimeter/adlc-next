@@ -49,12 +49,21 @@ pub(super) fn mutation_blocker_reason(report: &str) -> Option<String> {
     (!reason.trim().is_empty()).then_some(reason)
 }
 
+/// The legacy text of a question, without the five-part wrapper when it has one.
+fn legacy_text(question: &state::Question) -> &str {
+    question
+        .text
+        .split_once("\nDetails:\n")
+        .map_or(question.text.as_str(), |(_, details)| details)
+}
+
 /// The cause in an old handover, without its instructions to the owner.
 pub(super) fn saved_mutation_reason(question: &state::Question) -> Option<String> {
-    let intro = question.text.lines().next()?.trim();
+    let text = legacy_text(question);
+    let intro = text.lines().next()?.trim();
     let candidate = if question.owner_required {
         let prefix = "The agent cannot finish step `mutation` without a decision or action. Its report is below.\n\n";
-        let report = question.text.strip_prefix(prefix)?;
+        let report = text.strip_prefix(prefix)?;
         let report = report
             .rsplit_once("\n\nReply with one choice:")
             .map_or(report, |(report, _)| report);
@@ -65,37 +74,31 @@ pub(super) fn saved_mutation_reason(question: &state::Question) -> Option<String
     } else if let Some((_, cause)) = intro.split_once(": ") {
         cause
     } else {
-        question
-            .text
-            .lines()
-            .skip(1)
-            .map(str::trim)
-            .find_map(|line| {
-                let line = line.strip_prefix("- ").unwrap_or(line).trim();
-                (!line.is_empty()
-                    && !line.starts_with("```")
-                    && !line.starts_with("Reply with")
-                    && !line.starts_with("`retry`")
-                    && !line.starts_with("`stop`")
-                    && !matches!(line, "Problem:" | "Output:"))
-                .then_some(line)
-            })?
+        text.lines().skip(1).map(str::trim).find_map(|line| {
+            let line = line.strip_prefix("- ").unwrap_or(line).trim();
+            (!line.is_empty()
+                && !line.starts_with("```")
+                && !line.starts_with("Reply with")
+                && !line.starts_with("`retry`")
+                && !line.starts_with("`stop`")
+                && !matches!(line, "Problem:" | "Output:"))
+            .then_some(line)
+        })?
     };
     mutation_blocker_reason(candidate)
 }
 
 /// The old runaway question identifies a paused check without recording an owner answer.
 pub(super) fn saved_runaway_reason(question: &state::Question) -> Option<String> {
+    let text = legacy_text(question);
     if question.id != "handover-mutation"
         || question.owner_required
         || question.options != ["retry", "continue"]
-        || !question.text.contains("Mutation paused")
+        || !text.contains("Mutation paused")
     {
         return None;
     }
-    question
-        .text
-        .lines()
+    text.lines()
         .find_map(|line| {
             [
                 "Mutation paused before running",
@@ -134,12 +137,13 @@ pub(super) fn saved_mutation_blocker(st: &state::RunState, question: &state::Que
     {
         return false;
     }
+    let text = legacy_text(question);
     if question.owner_required {
-        return question.text.starts_with(
+        return text.starts_with(
             "The agent cannot finish step `mutation` without a decision or action. Its report is below.\n\n",
         );
     }
-    let Some(intro) = question.text.lines().next() else {
+    let Some(intro) = text.lines().next() else {
         return false;
     };
     if !intro.starts_with("The agent could not finish step `mutation` after ") {
@@ -156,8 +160,7 @@ pub(super) fn saved_mutation_blocker(st: &state::RunState, question: &state::Que
     .iter()
     .any(|ending| intro.ends_with(ending))
         || (intro.ends_with(" tries.")
-            && (question.text.contains("Surviving mutants")
-                || question.text.contains("mutation.json needs schema")))
+            && (text.contains("Surviving mutants") || text.contains("mutation.json needs schema")))
 }
 
 #[cfg(test)]
@@ -531,11 +534,7 @@ impl Engine {
         // "The model approver", and §7.5). Read before any state changes, so a bad shape
         // refuses with nothing to undo.
         let done_replies = (op == "done")
-            .then(|| {
-                crate::signals::harness_judge::replies(
-                    obj.get(crate::signals::harness_judge::REPLIES_FIELD),
-                )
-            })
+            .then(|| crate::signals::harness_judge::replies_from(obj))
             .transpose()?;
         if let Some(reply) = self.adapter_handle(op, obj, &session, announce) {
             return reply;
@@ -601,6 +600,7 @@ impl Engine {
             return Ok(json!({"ok": true, "decision": "allow"}));
         }
         let repo = git::discover(&self.cwd)?;
+        let _owner_dir = crate::owner_message::set_common_dir(&repo.common_dir);
         Self::note_leader(&repo, obj, &session, op == "tool-before")?;
         check_start_git_deadline(phased)?;
         // The adapter uses a distinct op while its done is queued or running. An older core

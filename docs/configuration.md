@@ -40,6 +40,10 @@ Commit the file before you start a run.
 ```
 
 - `test.command` runs the whole test suite.
+- `test.gitConfig` is optional. `"isolated"` (the default) runs each test command without the Git config of the user
+  and of the system. `"user"` lets each test command read the user's Git config. The head run and the base run use
+  the same value. The run reads it from the base branch only.
+  [The contract](contract.md#the-git-config-of-test-commands) has the exact rule.
 - `test.scopes` is optional. When one scope covers every changed file, the run uses that scope's command. When
   several scopes together cover every changed file, the run uses their commands in turn. Otherwise it uses
   `test.command`. [The contract](contract.md#scoped-test-commands) has the exact rule.
@@ -592,6 +596,7 @@ keep them for the whole run. A run refuses `next`, `done`, `answer` and `approve
 
 Review and second-opinion always run as harness subagents. Their statements name the harness.
 
-The judge decides signals that rules cannot decide. It runs only as a harness subagent, when the adapter can
-[run the judge as a subagent](contract.md#the-judge-through-the-harness). When no judge can answer, the core adds the
-unclear signals. Then more runs ask questions and need plan approval.
+The triage subagent decides signals that rules cannot decide. It runs only as a harness subagent, when the adapter
+can [run a triage subagent](contract.md#the-judge-through-the-harness). The core also reads the old role name
+`judge`, the old capability `judgeDispatch`, the old field `judgeReplies` and the old flag `--judge-reply`. When no
+triage subagent can answer, the core adds the unclear signals. Then more runs ask questions and need plan approval.

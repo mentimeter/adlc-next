@@ -82,6 +82,7 @@ pub mod native_question;
 mod next_step;
 pub mod node_version;
 pub(crate) mod owner_check;
+mod owner_message;
 pub mod owner_page;
 pub(crate) mod owner_waits;
 mod path_text;

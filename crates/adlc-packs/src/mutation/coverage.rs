@@ -126,6 +126,7 @@ fn limits(id: &str, timeout: Duration) -> Limits {
         timeout,
         tail_bytes: OUTPUT,
         log: None,
+        git_config: Default::default(),
     }
 }
 

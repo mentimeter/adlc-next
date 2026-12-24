@@ -377,22 +377,37 @@ pub(crate) fn build_continued_failure_record(
 pub(crate) fn continued_message(
     run: &str,
     limit: Option<crate::stop_point::Limit>,
+    why: &str,
     notice: Option<&str>,
 ) -> String {
-    let mut text = String::from("Step `build` failed, and the agent could not fix it.");
+    let mut text = why.trim().to_owned();
     if let Some(limit) = limit {
         text.push(' ');
         text.push_str(&crate::stop_point::limit_sentence(limit));
     }
-    text.push_str(" So the core recorded `build` as failed and goes on through the remaining safe steps. No check passed: the gate stays red, and the pull request stays a draft with the failure at the top.");
+    text.push_str(" ADLC recorded `build` as failed and goes on through the remaining safe steps. No check passed: the gate stays red, and the pull request stays a draft with the failure at the top.");
     if let Some(notice) = notice.map(str::trim).filter(|notice| !notice.is_empty()) {
         text.push_str("\n\n");
         text.push_str(notice);
     }
     text.push_str(&format!(
-        "\n\nWhen a fix for the failure is on the default branch, move the run onto it: run `adlc-next move --run {run}` in a terminal. The core asks you nothing now."
+        "\n\nWhen a fix for the failure is on the default branch, move the run onto it: run `adlc-next move --run {run}` in a terminal. ADLC asks you nothing now."
     ));
     text
+}
+
+/// What ADLC does with the builder's report of a failed test outside the change.
+pub(crate) enum ReportOutcome {
+    /// Ask the owner, as before (contract §6, "A test outside the change fails").
+    Question(ReportQuestion),
+    /// The failed tests pass on the run base, so the report counts as a try.
+    PassesOnBase { message: String, next: String },
+    /// ADLC records `build` as failed and goes on, with no question.
+    GoOn {
+        why: String,
+        message: String,
+        fallback: ReportQuestion,
+    },
 }
 
 /// The owner's question for the builder's report that a test outside the change fails. The
@@ -402,8 +417,8 @@ pub(crate) fn report_text(
     repo: &Repo,
     st: &RunState,
     report: &str,
-    _signal_driven: bool,
-) -> Result<ReportQuestion, Refusal> {
+    signal_driven: bool,
+) -> Result<ReportOutcome, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let Some(failure) = failure_at_head(repo, &dir) else {
         return Err(Refusal::new(
@@ -467,14 +482,54 @@ pub(crate) fn report_text(
         st.run
     ));
 
-    Ok(ReportQuestion {
+    let fallback = ReportQuestion {
         text: format!(
             "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. An untouched test can still fail because of the change. The builder reports a hypothesis that its change does not cause this failure; treat that report as unverified, not a proven cause. It did not change those tests. It needs your decision before build can go on.\n\n{base_text}\n\n{git_context}\n\nReport (unverified hypothesis):\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test outside this run, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n{}",
             choices.join("\n")
         ),
         options,
         recommended,
-    })
+    };
+    let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
+        .ok()
+        .map(|subject| subject.git_tree);
+    let verdict = tree
+        .as_deref()
+        .and_then(|tree| adlc_packs::base_failures::verdict_at(&dir, tree));
+    let verdict_name = verdict
+        .as_ref()
+        .map_or("no-verdict", |(verdict, _)| verdict.as_str());
+    let verdict_reason = verdict
+        .as_ref()
+        .and_then(|(_, reason)| reason.as_deref())
+        .map(|reason| format!(" ({reason})"))
+        .unwrap_or_default();
+    if verdict_name == "passes-on-base" {
+        return Ok(ReportOutcome::PassesOnBase {
+            message: format!(
+                "The last build check at HEAD failed in tests that this run did not write or change: {tests}. The failed tests pass on the run base with the same git setup, so this change can cause them. Fix the change so the tests pass."
+            ),
+            next: "Fix the change so the tests pass, then call done.".into(),
+        });
+    }
+    let go_on = signal_driven
+        && !later_steps(repo, st).is_empty()
+        && matches!(verdict_name, "same-narrow" | "differs" | "no-verdict");
+    if go_on {
+        let why = format!(
+            "The last build check at HEAD failed in tests outside the change: {tests}. The base verdict is `{verdict_name}`{verdict_reason}."
+        );
+        let message = format!(
+            "{why}\n\nThe builder's report is an unverified hypothesis:\n\n{block}\n\nFix the test on the default branch, then run `adlc-next move --run {}` to move this run onto it. ADLC asks you nothing now.",
+            st.run
+        );
+        return Ok(ReportOutcome::GoOn {
+            why,
+            message,
+            fallback,
+        });
+    }
+    Ok(ReportOutcome::Question(fallback))
 }
 
 /// The sentence for the `build` handover of tests that failed before the change: whether

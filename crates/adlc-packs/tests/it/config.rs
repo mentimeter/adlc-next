@@ -32,6 +32,14 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
             json!({"command":"git --version","ciChecks":["tests"]}),
             "test.ciChecks",
         ),
+        (
+            json!({"command":"git --version","gitConfig":"global"}),
+            "test.gitConfig",
+        ),
+        (
+            json!({"command":"git --version","gitConfig":true}),
+            "test.gitConfig",
+        ),
     ];
     for checks in [
         json!([]),
@@ -82,10 +90,54 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         if key == "test.scope" {
             assert_eq!(
                 error.next,
-                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks and selection, then call done."
+                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks, selection and gitConfig, then call done."
             );
         }
     }
+}
+
+#[test]
+fn test_git_config_accepts_isolated_and_user() {
+    use adlc_packs::command::GitConfig;
+    use adlc_packs::config::{At, test_command, test_git_config};
+    use serde_json::json;
+    let top = support::scratch("test-git-config");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    for (value, expected) in [
+        (Some("isolated"), GitConfig::Isolated),
+        (Some("user"), GitConfig::User),
+        (None, GitConfig::Isolated),
+    ] {
+        let mut test = json!({"command":"git --version"});
+        if let Some(value) = value {
+            test["gitConfig"] = json!(value);
+        }
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":test}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            test_command(&top, At::Worktree).unwrap().is_some(),
+            "{value:?}"
+        );
+        assert_eq!(
+            test_git_config(&top, At::Worktree).unwrap(),
+            expected,
+            "{value:?}"
+        );
+    }
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        json!({"test":{"command":"git --version","gitConfig":"shared"}}).to_string(),
+    )
+    .unwrap();
+    let error = test_git_config(&top, At::Worktree).unwrap_err();
+    assert!(error.message.contains("test.gitConfig"), "{error}");
+    assert!(
+        error.next.contains("isolated") && error.next.contains("user"),
+        "{error}"
+    );
 }
 
 #[test]

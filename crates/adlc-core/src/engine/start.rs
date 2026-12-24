@@ -502,14 +502,16 @@ impl Engine {
             }
         }
         let named_models = std::mem::take(&mut models.named);
-        let judge_replies = crate::signals::harness_judge::replies(
-            obj.get(crate::signals::harness_judge::REPLIES_FIELD),
-        )?;
+        let judge_replies = crate::signals::harness_judge::replies_from(obj)?;
         // An answer that resumes start cannot carry judge replies, so it keeps the conservative path.
         let fallback_replies = judge_replies.clone();
         let harness_judge = approved_work
             .is_none()
             .then(|| {
+                // A harness that cannot carry a start reply keeps the conservative path.
+                if capabilities.get("triageStart") == Some(&false) {
+                    return None;
+                }
                 crate::signals::harness_judge::for_point(
                     crate::signals::harness_judge::Point::Start,
                     session,
@@ -1645,7 +1647,7 @@ impl Engine {
                     .filter(|(key, _)| {
                         (!context_discarded
                             || !matches!(key.as_str(), "startContext" | "startCompaction"))
-                            && key.as_str() != crate::signals::harness_judge::REPLIES_FIELD
+                            && !crate::signals::harness_judge::is_replies_field(key)
                     })
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),

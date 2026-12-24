@@ -21,7 +21,14 @@ const REASON_LIMIT: usize = 500;
 pub(crate) struct Verdict {
     pub(crate) verdict: &'static str,
     pub(crate) reason: String,
+    /// Optional owner-message parts from a blocker verdict, each cut to 200 characters.
+    pub(crate) headline: Option<String>,
+    pub(crate) why: Option<String>,
+    pub(crate) tried: Option<String>,
 }
+
+/// The longest headline, why or tried text that a blocker verdict gives.
+const OWNER_PART_LIMIT: usize = 200;
 
 /// The verdict of `reply` when it is one JSON object with a `verdict` from `allowed` and a
 /// nonempty `reason`. A code fence around the object is allowed. Every other reply is `None`.
@@ -35,7 +42,13 @@ pub(crate) fn parse(reply: &str, allowed: &[&'static str]) -> Option<Verdict> {
         .trim();
     let value: Value = serde_json::from_str(text).ok()?;
     let object = value.as_object()?;
-    if object.keys().any(|key| key != "verdict" && key != "reason") {
+    let blocker = allowed.contains(&"agent-fix");
+    let allowed_key = |key: &str| {
+        key == "verdict"
+            || key == "reason"
+            || (blocker && matches!(key, "headline" | "why" | "tried"))
+    };
+    if object.keys().any(|key| !allowed_key(key)) {
         return None;
     }
     let verdict = object.get("verdict")?.as_str()?;
@@ -44,9 +57,20 @@ pub(crate) fn parse(reply: &str, allowed: &[&'static str]) -> Option<Verdict> {
     if reason.is_empty() || reason.chars().any(|c| c.is_control() && c != '\n') {
         return None;
     }
+    let part = |key: &str| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| text.chars().take(OWNER_PART_LIMIT).collect::<String>())
+    };
     Some(Verdict {
         verdict,
         reason: reason.chars().take(REASON_LIMIT).collect(),
+        headline: part("headline"),
+        why: part("why"),
+        tried: part("tried"),
     })
 }
 
@@ -74,7 +98,8 @@ pub(crate) fn blocker_packet(
     format!(
         "You sort a blocker report for adlc-next. The agent at step `{step}` stopped and wrote the report below.{fallback} \
          Decide who acts next. Do not run commands and do not change files.\n\n\
-         Return only one JSON object: {{\"verdict\": \"...\", \"reason\": \"...\"}}. The reason is one or two plain sentences.\n\n\
+         Return only one JSON object: {{\"verdict\": \"...\", \"reason\": \"...\"}}. The reason is one or two plain sentences. \
+         With `owner-needed`, you may also give \"headline\", \"why\" and \"tried\", each at most 200 characters.\n\n\
          Verdicts:\n\
          - `complete`: the report says that the work of the step is done, or nothing blocks it. The core then runs the step's checks.\n\
          - `agent-fix`: the agent can remove the blocker itself, for example by changing code, a test, a check command or a file in the repository. The core then gives the work back to the agent with your reason.\n\
@@ -135,6 +160,16 @@ mod tests {
                 v["expect"]["verdict"].as_str(),
                 "{id}: {parsed:?}"
             );
+            for key in ["headline", "why", "tried"] {
+                if let Some(want) = v["expect"].get(key) {
+                    let got = parsed.as_ref().and_then(|parsed| match key {
+                        "headline" => parsed.headline.as_deref(),
+                        "why" => parsed.why.as_deref(),
+                        _ => parsed.tried.as_deref(),
+                    });
+                    assert_eq!(got, want.as_str(), "{id}: {key}");
+                }
+            }
         }
     }
 }

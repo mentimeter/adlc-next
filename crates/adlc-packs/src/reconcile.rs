@@ -567,6 +567,8 @@ pub fn run_inventory(
             timeout,
             tail_bytes: 4096,
             log: None,
+
+            git_config: Default::default(),
         };
         let ran = command::run_with_env(&dir, command_line, &limits, &env).map_err(|failed| {
             fault(format!(

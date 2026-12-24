@@ -106,7 +106,7 @@ fn the_server_answers_initialize_list_and_call_as_the_spec_says() {
         if field == "params" {
             // A leader answer's params: the leaderCall params of the ask block's option.
             assert_eq!(property["type"], "object", "{field}");
-        } else if field == "judgeReplies" {
+        } else if field == "judgeReplies" || field == "triageReplies" {
             assert_eq!(property["type"], "object", "{field}");
             assert_eq!(
                 property["additionalProperties"],
@@ -129,6 +129,7 @@ fn the_server_answers_initialize_list_and_call_as_the_spec_says() {
         }
     }
     assert!(properties.contains_key("judgeReplies"), "{schema}");
+    assert!(properties.contains_key("triageReplies"), "{schema}");
     assert!(replies[1]["result"].get("nextCursor").is_none());
 
     // The session has no session-start record, so the core refuses; the reply is still a

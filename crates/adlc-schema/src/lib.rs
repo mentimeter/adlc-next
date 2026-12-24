@@ -806,6 +806,10 @@ pub const SPECS: &[Spec] = &[
                 &[
                     // The verdict that the core reads, or `null` for no answer.
                     req("verdict", Ty::NonEmptyStrOrNull),
+                    // Optional owner-message parts of a blocker verdict, cut to 200 chars.
+                    opt("headline", Ty::NonEmptyStr),
+                    opt("why", Ty::NonEmptyStr),
+                    opt("tried", Ty::NonEmptyStr),
                 ],
                 "expect",
             )

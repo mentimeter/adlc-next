@@ -8,7 +8,7 @@ fn roles_round_trip_and_use_contract_strengths() {
         ("reviewer.security", Strength::Mid, false),
         ("verifier", Strength::Mid, true),
         ("fixer", Strength::Mid, true),
-        ("judge", Strength::Cheap, false),
+        ("triage", Strength::Cheap, false),
         ("second-opinion", Strength::Frontier, false),
         ("approver", Strength::Mid, false),
         ("tour", Strength::Mid, true),
@@ -18,6 +18,11 @@ fn roles_round_trip_and_use_contract_strengths() {
         assert_eq!(role.default_strength(), strength);
         assert_eq!(role.reads_repo(), reads);
     }
+    assert_eq!(
+        Role::parse("judge").unwrap(),
+        Role::parse("triage").unwrap()
+    );
+    assert_eq!(Role::parse("judge").unwrap().as_str(), "triage");
     for bad in ["advisor", "reviewer.", "reviewer", "unknown", "reviewer. "] {
         assert!(Role::parse(bad).is_err(), "{bad}");
     }
