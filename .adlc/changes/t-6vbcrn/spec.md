@@ -2,22 +2,22 @@
 
 ## Intent
 
-The live dashboard has layout faults and a wrong In step time for quiet runs. This change fixes both and adds a Status line. It also drops the Tokens row, narrows `a`, aligns details, names the harness on the Session id row and keeps the Chat age width steady.
+The live dashboard has layout faults and a wrong In step time for quiet runs. This change fixes both and adds a Status line. It also drops the Tokens row, narrows `a`, aligns details, names the harness and steadies the Chat age.
 
 ## Done when
 
-1. The second key line puts each key under the key above it.
+1. Each key of the second key line sits under the key above it.
 2. A blank line follows an expanded run before the next run of its group.
 3. The count line no longer says how many older runs are hidden.
-4. An expanded run shows a Status line below its request line: state emoji and word, phase, run time, time in step.
+4. An expanded run shows a Status line below its request: state emoji and word, phase, run time, time in step.
 5. In step stops at the last activity of an idle, stalled, failed, stopped or abandoned run, and at the start of a wait.
 6. The In step colour follows this time. (added by the planning agent)
 7. An expanded run has no Tokens row.
-8. `a` expands Working and idle runs, and Stalled and failed or Stopped runs only when the cursor is in that section.
-9. Details of an expanded run start in the Session column and line up. The label `Request` reads `Session`.
+8. `a` expands Working and idle runs. It expands Stalled and failed or Stopped runs only when the cursor is in that section.
+9. Details of an expanded run start in the Session column. The label `Request` reads `Session`.
 10. The line of an expanded run shows no session value.
-11. The Session id row shows the coloured harness name after the id, such as `8dcd… (Claude)`.
-12. In Chat, the age after each message, such as `12m ago`, keeps one width across seconds, minutes and one or two digits. Long ages such as `1h 20m` may stay wider.
+11. The Session id row shows the coloured harness name, such as `8dcd… (Claude)`.
+12. The Chat age, such as `12m ago`, keeps one width across seconds, minutes and digit counts. `1h 20m` may stay wider.
 
 ## Behavior choices
 
@@ -32,14 +32,13 @@ The live dashboard has layout faults and a wrong In step time for quiet runs. Th
 ## Out of scope
 
 - The Run time column and the JSON.
-- Item 6, the checkpoint question. The owner chose to ignore it for now.
+- Item 6, the checkpoint question. The owner chose to ignore it.
 - A new key.
-- The width of the speaker name in Chat.
 
 ## Changed tests
 
-- `crates/adlc-next/tests/it/dashboard_render.rs`: the fixture sets each row's last activity to now, so each state still shows `1m`.
-- `crates/adlc-next/tests/it/dashboard_live.rs`: footer padding, the blank line, the details indent and labels, rows found by number, and `a`.
+- `crates/adlc-next/tests/it/dashboard_render.rs`: the fixture sets last activity to now, so each state shows `1m`.
+- `crates/adlc-next/tests/it/dashboard_live.rs`: footer, blank line, details indent, labels, row lookup and `a`.
 
 ---
 
