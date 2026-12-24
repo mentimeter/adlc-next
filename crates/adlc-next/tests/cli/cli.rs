@@ -388,6 +388,19 @@ fn a_run_goes_on_with_the_kept_build_after_an_update() {
         serde_json::from_slice(&std::fs::read(dir.join("step-table.json")).unwrap()).unwrap();
     assert_eq!(table["name"], "stubs", "{table}");
 
+    // An eval process never runs a kept copy: this build answers, and the copy is not named.
+    let eval_config = tools.path.join("eval.json");
+    std::fs::write(&eval_config, json!({"schema": "adlc.eval/1"}).to_string()).unwrap();
+    let out = command(&installed)
+        .arg("next")
+        .env("ADLC_NEXT_EVAL", &eval_config)
+        .output()
+        .unwrap();
+    let refused: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(refused["refusal"]["code"], "eval-mismatch", "{refused}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains(&copy.display().to_string()), "{stderr}");
+
     // A copy whose bytes are not the run's recorded build runs nothing.
     std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut changed = std::fs::read(&copy).unwrap();
