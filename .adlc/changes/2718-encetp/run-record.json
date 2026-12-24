@@ -61,6 +61,16 @@
   },
   "run": "T-01MAMACRTCN2HPNW3F3WENCETP",
   "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "The spec keeps the family rules of section 7.4 unchanged: each gateway alias stays its own family, and models.virtualFamilies does not count toward models.families. The existing tests each_virtual_alias_is_its_own_family and unpinned_reviewer_moves_to_another_virtual_alias in crates/adlc-models/tests/it/family.rs cover that rule.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
     "premortem.json": {
       "items": [
         {
