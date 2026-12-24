@@ -75,14 +75,49 @@ fn retroactive_signal_and_base_proof_have_explanations() {
     assert!(step["why"].as_str().is_some_and(|s| !s.is_empty()));
 }
 impl Run {
-    fn new(label: &str) -> Self {
-        let answer = json!({"verdicts": [
+    fn default_answer() -> Value {
+        json!({"verdicts": [
             {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
             {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
-        ]});
-        Self::with_judge(label, answer)
+        ]})
     }
+    fn new(label: &str) -> Self {
+        Self::with_judge(label, Self::default_answer())
+    }
+    /// A run in a new scratch folder named after `label` with `README.md` holding "Base docs"
+    /// committed. The test binary builds the repository once, into a template, and each call
+    /// copies it.
+    fn with_readme(label: &str) -> Self {
+        let answer = Self::default_answer();
+        let (run, _) = Self::prepared(
+            "base-readme",
+            label,
+            "signals-fixture",
+            vec![answer.clone()],
+            || {
+                let run = Self::with_judge("signals-readme-template", answer);
+                std::fs::write(run.repo.join("README.md"), "Base docs\n").unwrap();
+                run.commit_all();
+                (run, Value::Null)
+            },
+        );
+        run
+    }
+    /// A run in a new scratch folder named after `label`. The test binary builds the empty
+    /// repository once, into a template, and each call copies it.
     fn with_judge(label: &str, answer: Value) -> Self {
+        let (run, _) = Self::prepared(
+            "base",
+            label,
+            "signals-fixture",
+            vec![answer.clone()],
+            || (Self::fresh(label, answer), Value::Null),
+        );
+        run
+    }
+    /// Builds a new run in a folder named after `label`. Only [`Run::with_judge`] and a build
+    /// of a template call it directly; other tests copy a template.
+    fn fresh(label: &str, answer: Value) -> Self {
         let stub = Stub::start(vec![]);
         let scratch = support::scratch_repo(label);
         let repo = scratch.path.clone();
@@ -140,6 +175,8 @@ impl Run {
             assert_eq!(run.table, table);
             assert!(run.env.is_empty());
             assert!(run.key.is_empty() || run.key == ["test", "key"].join("-"));
+            // Stop the builder's `serve` before the copy, so it writes nothing into the tree.
+            run.serve.borrow_mut().take();
             let judge = run.judge.borrow();
             assert_eq!(judge.target_packets() + judge.decision_packets(), 0);
             crate::template::copy(&run.repo, tree);
@@ -592,10 +629,8 @@ fn signal_start_refuses_dirty_work_before_creating_a_run() {
         return;
     }
     for table in ["builtin", "signals-fixture"] {
-        let mut r = Run::new("signals-dirty-start");
+        let mut r = Run::with_readme("signals-dirty-start");
         r.table = table;
-        std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
-        r.commit_all();
         std::fs::write(r.repo.join("README.md"), "Pre-start docs\n").unwrap();
         std::fs::write(r.repo.join("extra.md"), "Pre-start file\n").unwrap();
         let started = r.call(&["start", "Edit README.md"]);
@@ -630,9 +665,7 @@ fn signal_start_saves_a_pre_existing_ignore_file_and_later_checks_its_hidden_fil
     // names what happens to the edited hidden file before the last `done`: put back,
     // so the saved files raise no signal, or committed, so it raises its signal.
     for (row, commit) in [("restored", false), ("committed", true)] {
-        let r = Run::new("signals-ignore-baseline");
-        std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
-        r.commit_all();
+        let r = Run::with_readme("signals-ignore-baseline");
         std::fs::create_dir_all(r.repo.join(".opencode")).unwrap();
         std::fs::write(
             r.repo.join(".opencode/.gitignore"),
@@ -709,6 +742,7 @@ fn signal_start_local_exclude_vectors() {
     let file = "planning/start-ignore.jsonl";
     let cases = adlc_conformance::vectors::load(file).unwrap();
     let mut ran = 0;
+    let mut template = None;
     for case in cases.iter().filter(|case| {
         let kind = case.str("kind");
         kind.starts_with("local-") || kind.starts_with("tool-owned-") || kind == "ignore-file-new"
@@ -730,9 +764,11 @@ fn signal_start_local_exclude_vectors() {
             continue;
         }
         ran += 1;
-        let r = Run::new("signals-local-exclude");
-        std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
-        r.commit_all();
+        let r = Run::with_readme("signals-local-exclude");
+        if cfg!(unix) && template.is_none() {
+            let path = Run::template("base-readme");
+            template = Some((crate::template::digest(&path), path));
+        }
         std::fs::write(r.repo.join(".git/info/exclude"), case.str("initial")).unwrap();
         let before = r.repo.join(case.str("before"));
         let kind = case.str("kind");
@@ -842,6 +878,9 @@ fn signal_start_local_exclude_vectors() {
         );
     }
     assert_eq!(ran, if cfg!(unix) { 18 } else { 17 });
+    if let Some((before, path)) = template {
+        assert_eq!(crate::template::digest(&path), before);
+    }
 }
 
 /// The path of `folder` under the repository `top`, with `/` separators.
@@ -867,9 +906,7 @@ fn ignore_content(case: &adlc_conformance::vectors::Case) -> String {
 /// and no tracked file. It never counts: when it appears after start, when its files change
 /// after start, and the reply names it once. A tracked ignore file keeps the strict rule.
 fn tool_owned_case(case: &adlc_conformance::vectors::Case) {
-    let r = Run::new("signals-tool-owned");
-    std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
-    r.commit_all();
+    let r = Run::with_readme("signals-tool-owned");
     let kind = case.str("kind");
     let expect = case.get("expect");
     let notice_includes = |reply: &Value| {
@@ -952,9 +989,7 @@ fn tool_owned_case(case: &adlc_conformance::vectors::Case) {
 /// the owner accepts the files and a later file that they hide still counts. Without one, a
 /// committed ignore rule for the folder clears the refusal.
 fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
-    let r = Run::new("signals-new-ignore-file");
-    std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
-    r.commit_all();
+    let r = Run::with_readme("signals-new-ignore-file");
     std::fs::write(r.repo.join(".git/info/exclude"), case.str("initial")).unwrap();
     let ignore = r.repo.join(case.str("after"));
     let folder = ignore.parent().unwrap();
@@ -1147,10 +1182,8 @@ fn signal_start_refuses_hidden_index_changes_before_creating_a_run() {
     }
     for table in ["builtin", "signals-fixture"] {
         for flag in ["--skip-worktree", "--assume-unchanged"] {
-            let mut r = Run::new("signals-hidden-start");
+            let mut r = Run::with_readme("signals-hidden-start");
             r.table = table;
-            std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
-            r.commit_all();
             signing_fixture::git(&r.repo, &["update-index", flag, "README.md"]);
             std::fs::write(r.repo.join("README.md"), "Pre-start docs\n").unwrap();
             let started = r.call(&["start", "Edit README.md"]);
@@ -2918,11 +2951,14 @@ fn write_plan_with_check(
 
 fn plan_run(label: &str) -> Run {
     let answers = docs_answers(2);
-    let mut r = Run::with_judge(label, answers[0].clone());
-    r.judge = std::cell::RefCell::new(HarnessJudge::answering(answers));
-    r.table = "builtin";
-    commit_plan_pack(&r);
-    r
+    let (run, _) = Run::prepared("plan-pack", label, "builtin", answers.clone(), move || {
+        let mut r = Run::with_judge("signals-plan-pack-template", answers[0].clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering(answers));
+        r.table = "builtin";
+        commit_plan_pack(&r);
+        (r, Value::Null)
+    });
+    run
 }
 
 /// A run of [`plan_run`] after `start`, and the packet of `start`. The test binary builds it
@@ -3132,8 +3168,13 @@ fn a_measure_check_names_a_practice_that_the_run_raises_and_measures() {
             Some("which has no `measure` section"),
         ),
     ];
+    let mut template = None;
     for (index, (name, check, part)) in rows.into_iter().enumerate() {
         let r = plan_run(&format!("signals-measure-check-{index}"));
+        if cfg!(unix) && template.is_none() {
+            let path = Run::template("plan-pack");
+            template = Some((crate::template::digest(&path), path));
+        }
         let pack = r.repo.join("tools/sample-pack/pack.json");
         let mut value: Value = serde_json::from_slice(&std::fs::read(&pack).unwrap()).unwrap();
         let mut idle = value["practices"][0].clone();
@@ -3166,6 +3207,9 @@ fn a_measure_check_names_a_practice_that_the_run_raises_and_measures() {
             }
             None => assert_eq!(done["step"], "plan-approval", "{name}: {done}"),
         }
+    }
+    if let Some((before, path)) = template {
+        assert_eq!(crate::template::digest(&path), before);
     }
 }
 
@@ -4672,6 +4716,12 @@ fn request_signal_survives_quiet_diff() {
         return;
     }
     let r = Run::new("signals-kept");
+    let template = if cfg!(unix) {
+        Some(Run::template("base"))
+    } else {
+        None
+    };
+    let before = template.as_ref().map(|path| crate::template::digest(path));
     let p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = p["run"].as_str().unwrap().to_owned();
     std::fs::write(r.repo.join("README.md"), "Docs\n").unwrap();
@@ -4695,6 +4745,9 @@ fn request_signal_survives_quiet_diff() {
     assert!(c[..c.len() - 1].iter().any(
         |s| s["predicate"]["step"] == "second-opinion" && s["predicate"]["result"] == "not-run"
     ));
+    if let Some(path) = template {
+        assert_eq!(crate::template::digest(&path), before.unwrap());
+    }
 }
 #[test]
 fn dropped_signal_refuses_until_restored() {
@@ -7552,7 +7605,7 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
     let Some(tools) = typescript_mutation_tools() else {
         return;
     };
-    let (mut r, id) = late_sensitive_build_fixture();
+    let (mut r, id) = late_sensitive_build_fixture("signals-late-sensitive");
     link_typescript_tools(&r.repo, &tools);
     let id = id.as_str();
     assert_eq!(
@@ -7651,113 +7704,126 @@ fn link_typescript_tools(repo: &Path, tools: &Path) {
     );
 }
 
-fn late_sensitive_build_fixture() -> (Run, String) {
-    let mut r = Run::with_judge(
-        "signals-late-sensitive",
-        json!({"verdicts":[
-            {"signal":"behavior-change","verdict":"add","reason":"changes a result"},
-            {"signal":"unclear-request","verdict":"none","reason":"clear"}
-        ]}),
-    );
-    r.table = "builtin";
-    typescript_project(&r.repo);
-    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
-    std::fs::create_dir_all(r.repo.join("src/sensitive")).unwrap();
-    std::fs::write(r.repo.join(".adlc/config.json"), json!({
-        "signals":{"sensitive-code":{"paths":["src/sensitive/**"]}},
-        "test":{"command":"node test-check.cjs"},
-        "staticChecks":{"typescript/typecheck":"git --version","typescript/security-lint":"git --version"}
-    }).to_string()).unwrap();
-    std::fs::write(
-        r.repo.join("src/sensitive/app.ts"),
-        "export const value = 0;\n",
-    )
-    .unwrap();
-    std::fs::write(
-        r.repo.join("test-check.cjs"),
-        "require('./tests/behavior.test.ts');\n",
-    )
-    .unwrap();
-    for args in [
-        vec!["add", "."],
-        vec!["commit", "--quiet", "-m", "Fixture sensitive paths"],
-    ] {
-        assert!(
-            adlc_conformance::test_env::git()
-                .args(args)
-                .current_dir(&r.repo)
-                .status()
-                .unwrap()
-                .success()
+/// The name of the template of [`late_sensitive_build_fixture`]. The build copies
+/// `tsconfig.json` from the TypeScript fixture at run time, so its content is part of the name.
+fn late_sensitive_template_name() -> String {
+    use std::hash::{Hash, Hasher};
+    let tsconfig = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/packs/typescript/test-repo/tsconfig.json");
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::fs::read(&tsconfig).unwrap().hash(&mut hasher);
+    format!("late-sensitive-{:016x}", hasher.finish())
+}
+
+fn late_sensitive_build_fixture(label: &str) -> (Run, String) {
+    let answer = json!({"verdicts":[
+        {"signal":"behavior-change","verdict":"add","reason":"changes a result"},
+        {"signal":"unclear-request","verdict":"none","reason":"clear"}
+    ]});
+    let name = late_sensitive_template_name();
+    let (r, note) = Run::prepared(&name, label, "builtin", vec![answer.clone()], || {
+        let mut r = Run::with_judge("signals-late-sensitive-template", answer);
+        r.table = "builtin";
+        typescript_project(&r.repo);
+        std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+        std::fs::create_dir_all(r.repo.join("src/sensitive")).unwrap();
+        std::fs::write(r.repo.join(".adlc/config.json"), json!({
+            "signals":{"sensitive-code":{"paths":["src/sensitive/**"]}},
+            "test":{"command":"node test-check.cjs"},
+            "staticChecks":{"typescript/typecheck":"git --version","typescript/security-lint":"git --version"}
+        }).to_string()).unwrap();
+        std::fs::write(
+            r.repo.join("src/sensitive/app.ts"),
+            "export const value = 0;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            r.repo.join("test-check.cjs"),
+            "require('./tests/behavior.test.ts');\n",
+        )
+        .unwrap();
+        for args in [
+            vec!["add", "."],
+            vec!["commit", "--quiet", "-m", "Fixture sensitive paths"],
+        ] {
+            assert!(
+                adlc_conformance::test_env::git()
+                    .args(args)
+                    .current_dir(&r.repo)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let started = r.call(&["start", "Change the result"]);
+        let id = started["run"].as_str().unwrap();
+        let id_folder = adlc_evidence::run_folder::name(id, None);
+        support::planning::write_plan(&r.repo, id);
+        // The plan does not foresee the sensitive file: a scope that covers it raises the signal at plan.
+        let ticket = r
+            .repo
+            .join(format!(".adlc/changes/{id_folder}/ticket.json"));
+        let mut planned: Value = serde_json::from_slice(&std::fs::read(&ticket).unwrap()).unwrap();
+        planned["scope"] = json!(["tests/**"]);
+        std::fs::write(&ticket, planned.to_string()).unwrap();
+        let spec = r.repo.join(format!(".adlc/changes/{id_folder}/spec.md"));
+        std::fs::write(
+            spec,
+            support::planning::SPEC.replace("cargo test", "git --version"),
+        )
+        .unwrap();
+        let approval = r.call(&["done"]);
+        assert_eq!(approval["step"], "plan-approval", "{approval}");
+        support::signing::approve_signal_plan(&r.repo, id);
+        let opened = r.done_past_premortem();
+        assert_eq!(opened["step"], "test-first", "{opened}");
+        assert_eq!(opened["questions"], Value::Null, "{opened}");
+        std::fs::create_dir_all(r.repo.join("tests")).unwrap();
+        std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst { value } = require('../src/sensitive/app.ts');\nassert.equal(value, 42);\n").unwrap();
+        r.commit_all();
+        assert_eq!(r.call(&["done"])["step"], "build");
+        std::fs::write(
+            r.repo.join("src/sensitive/app.ts"),
+            "export const value = 42;\n",
+        )
+        .unwrap();
+        r.commit_all();
+        // The approval of the same plan carries over: the late signal adds its steps and asks
+        // no new approval (contract §5, "Signals after approval").
+        let late = r.call(&["done"]);
+        assert_eq!(late["step"], "static-checks", "{late}");
+        let saved = r.saved(id);
+        assert_eq!(
+            saved["steps"],
+            json!([
+                "plan",
+                "plan-approval",
+                "premortem",
+                "test-first",
+                "build",
+                "static-checks",
+                "mutation",
+                "review",
+                "second-opinion"
+            ]),
+            "{saved}"
         );
-    }
-    let started = r.call(&["start", "Change the result"]);
-    let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(id, None);
-    support::planning::write_plan(&r.repo, id);
-    // The plan does not foresee the sensitive file: a scope that covers it raises the signal at plan.
-    let ticket = r
-        .repo
-        .join(format!(".adlc/changes/{id_folder}/ticket.json"));
-    let mut planned: Value = serde_json::from_slice(&std::fs::read(&ticket).unwrap()).unwrap();
-    planned["scope"] = json!(["tests/**"]);
-    std::fs::write(&ticket, planned.to_string()).unwrap();
-    let spec = r.repo.join(format!(".adlc/changes/{id_folder}/spec.md"));
-    std::fs::write(
-        spec,
-        support::planning::SPEC.replace("cargo test", "git --version"),
-    )
-    .unwrap();
-    let approval = r.call(&["done"]);
-    assert_eq!(approval["step"], "plan-approval", "{approval}");
-    support::signing::approve_signal_plan(&r.repo, id);
-    let opened = r.done_past_premortem();
-    assert_eq!(opened["step"], "test-first", "{opened}");
-    assert_eq!(opened["questions"], Value::Null, "{opened}");
-    std::fs::create_dir_all(r.repo.join("tests")).unwrap();
-    std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst { value } = require('../src/sensitive/app.ts');\nassert.equal(value, 42);\n").unwrap();
-    r.commit_all();
-    assert_eq!(r.call(&["done"])["step"], "build");
-    std::fs::write(
-        r.repo.join("src/sensitive/app.ts"),
-        "export const value = 42;\n",
-    )
-    .unwrap();
-    r.commit_all();
-    // The approval of the same plan carries over: the late signal adds its steps and asks
-    // no new approval (contract §5, "Signals after approval").
-    let late = r.call(&["done"]);
-    assert_eq!(late["step"], "static-checks", "{late}");
-    let saved = r.saved(id);
-    assert_eq!(
-        saved["steps"],
-        json!([
-            "plan",
-            "plan-approval",
-            "premortem",
-            "test-first",
-            "build",
-            "static-checks",
-            "mutation",
-            "review",
-            "second-opinion"
-        ]),
-        "{saved}"
-    );
-    assert!(
-        saved["signals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|signal| signal["id"] == "sensitive-code")
-    );
-    // Only a not-run question can wait: no approval opens.
-    for question in late["questions"].as_array().into_iter().flatten() {
-        let id = question["id"].as_str().unwrap();
-        assert!(id.starts_with("not-run-"), "{late}");
-        r.call(&["answer", id, "continue"]);
-    }
-    (r, id.to_owned())
+        assert!(
+            saved["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|signal| signal["id"] == "sensitive-code")
+        );
+        // Only a not-run question can wait: no approval opens.
+        for question in late["questions"].as_array().into_iter().flatten() {
+            let id = question["id"].as_str().unwrap();
+            assert!(id.starts_with("not-run-"), "{late}");
+            r.call(&["answer", id, "continue"]);
+        }
+        (r, json!(id.to_owned()))
+    });
+    (r, note.as_str().unwrap().to_owned())
 }
 
 fn assert_current_ticket_seal(r: &Run, id: &str) {
@@ -7913,7 +7979,13 @@ fn agent_edit_after_test_first_cannot_disable_mutation() {
     if signing_fixture::isolated("signals::agent_edit_after_test_first_cannot_disable_mutation") {
         return;
     }
-    let (r, id) = late_sensitive_build_fixture();
+    let (r, id) = late_sensitive_build_fixture("signals-late-sensitive-edit");
+    let template = if cfg!(unix) {
+        Some(Run::template(&late_sensitive_template_name()))
+    } else {
+        None
+    };
+    let before = template.as_ref().map(|path| crate::template::digest(path));
     let id_folder = adlc_evidence::run_folder::name(&id, None);
     assert_current_ticket_seal(&r, &id);
     let path = r
@@ -7924,6 +7996,9 @@ fn agent_edit_after_test_first_cannot_disable_mutation() {
     std::fs::write(path, ticket.to_string()).unwrap();
     r.commit_all();
     assert_ticket_edit_refused(&r, &id);
+    if let Some(path) = template {
+        assert_eq!(crate::template::digest(&path), before.unwrap());
+    }
 }
 
 #[test]
@@ -7933,7 +8008,7 @@ fn agent_cannot_drop_behavior_or_mutation_from_run_signals_after_test_first() {
     ) {
         return;
     }
-    let (r, id) = late_sensitive_build_fixture();
+    let (r, id) = late_sensitive_build_fixture("signals-late-sensitive-drop");
     assert!(
         r.chain(&id)
             .iter()
@@ -7980,7 +8055,7 @@ fn agent_cannot_remove_signal_from_frozen_planning_ticket() {
     {
         return;
     }
-    let (r, id) = late_sensitive_build_fixture();
+    let (r, id) = late_sensitive_build_fixture("signals-late-sensitive-ticket");
     let id_folder = adlc_evidence::run_folder::name(&id, None);
     assert_current_ticket_seal(&r, &id);
     let path = r
@@ -8006,7 +8081,7 @@ fn paired_signal_and_digest_edit_cannot_remove_chain_required_checks() {
     ) {
         return;
     }
-    let (r, id) = late_sensitive_build_fixture();
+    let (r, id) = late_sensitive_build_fixture("signals-late-sensitive-paired");
     let dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
     let original_signals = r.saved(&id);
     let original_state: Value =
