@@ -218,21 +218,62 @@ impl<'a> StoreLookup<'a> {
 
     /// The refusal of each governing run whose step table binding fails, in run order.
     pub(crate) fn table_binding_refusals(&self) -> Vec<Refusal> {
+        self.binding_results()
+            .into_iter()
+            .filter_map(|(_, refusal)| refusal)
+            .collect()
+    }
+
+    /// Leave out the runs whose step table refuses `table-mismatch`, for a call that only
+    /// reads (contract section 8, "A run under another step table"). Returns the warning
+    /// for the skipped runs and the refusals that still stand.
+    ///
+    /// Nothing is left out when any refusal has another code or belongs to an eval run:
+    /// the core cannot judge such a run, so every refusal stands.
+    pub(crate) fn skip_mismatched_bindings(&mut self) -> (Option<Refusal>, Vec<Refusal>) {
+        let results = self.binding_results();
+        let skippable = results.iter().all(|(run, refusal)| {
+            refusal
+                .as_ref()
+                .is_none_or(|refusal| refusal.code == "table-mismatch" && !run.eval)
+        });
+        let mut skipped = Vec::new();
+        let mut standing = Vec::new();
+        for (run, refusal) in results {
+            match refusal {
+                Some(refusal) if skippable => skipped.push((run.run.clone(), refusal)),
+                Some(refusal) => standing.push(refusal),
+                None => {}
+            }
+        }
+        if let Ok(runs) = &mut self.runs {
+            runs.retain(|run| !skipped.iter().any(|(id, _)| *id == run.run));
+        }
+        (
+            skipped.into_iter().next().map(|(_, refusal)| refusal),
+            standing,
+        )
+    }
+
+    /// Each governing run with its step table binding refusal, in run order. A refusal of
+    /// one of several runs names the run.
+    fn binding_results(&self) -> Vec<(&state::RunState, Option<Refusal>)> {
         let Ok(runs) = &self.runs else {
             // The decision returns the caller-chain denial unchanged.
             return Vec::new();
         };
-        let mut refusals = Vec::new();
-        for run in runs {
-            let dir = state::run_dir(&self.repo.common_dir, &run.run);
-            if let Err(mut refusal) = self.table.check_binding(&dir) {
-                if runs.len() > 1 {
-                    refusal.message = format!("Run {}: {}", run.run, refusal.message);
-                }
-                refusals.push(refusal);
-            }
-        }
-        refusals
+        runs.iter()
+            .map(|run| {
+                let dir = state::run_dir(&self.repo.common_dir, &run.run);
+                let refusal = self.table.check_binding(&dir).err().map(|mut refusal| {
+                    if runs.len() > 1 {
+                        refusal.message = format!("Run {}: {}", run.run, refusal.message);
+                    }
+                    refusal
+                });
+                (run, refusal)
+            })
+            .collect()
     }
 
     /// The same distinct open runs used for path decisions, without resolving steps.
@@ -710,7 +751,7 @@ mod tests {
         steps::stubs()
             .bind(&crate::state::run_dir(&repo.common_dir, &runs[0]))
             .unwrap();
-        let reply = engine.handle(&json!({"session":"sibling", "parentSession":"root", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
+        let reply = engine.handle(&json!({"session":"sibling", "parentSession":"root", "op":"tool-before", "tool":"write", "args":{"filePath":"README.md", "content":"x"}}));
         assert_eq!(reply["decision"], "deny", "{reply}");
         assert!(
             reply["reason"]
@@ -950,7 +991,7 @@ mod tests {
         steps::stubs()
             .bind(&crate::state::run_dir(&repo.common_dir, &runs[0]))
             .unwrap();
-        let reply = engine.handle(&json!({"session":"sibling", "parentSession":"root", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
+        let reply = engine.handle(&json!({"session":"sibling", "parentSession":"root", "op":"tool-before", "tool":"write", "args":{"filePath":"README.md", "content":"x"}}));
         assert_eq!(reply["decision"], "deny", "{reply}");
         assert!(
             reply["reason"].as_str().unwrap().contains("step table"),
@@ -977,7 +1018,7 @@ mod tests {
             )
             .unwrap();
         }
-        let reply = engine.handle(&json!({"session":"s0", "parentSession":"s1", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
+        let reply = engine.handle(&json!({"session":"s0", "parentSession":"s1", "op":"tool-before", "tool":"write", "args":{"filePath":"README.md", "content":"x"}}));
         assert_eq!(reply["decision"], "deny", "{reply}");
         assert!(
             reply["reason"].as_str().unwrap().contains("step table"),

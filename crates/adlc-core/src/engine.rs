@@ -859,13 +859,25 @@ impl Engine {
         } else {
             None
         };
-        let runs = if core_pad.is_some() {
+        let mut runs = if core_pad.is_some() {
             runs.with_scratchpad(core_pad.as_deref())
         } else {
             runs
         };
         // All known runs still have to allow the call when a newer writer was skipped.
-        if let Some(refusal) = runs.table_binding_refusals().into_iter().next() {
+        // A call that only reads still goes through when a run's step table refuses
+        // `table-mismatch` (contract section 8, "A run under another step table").
+        let mut mismatch_warning = None;
+        let refusals = if self.eval.is_none()
+            && adlc_paths::decide::only_reads(harness, tool, args, std::path::Path::new(&repo.top))
+        {
+            let (warning, standing) = runs.skip_mismatched_bindings();
+            mismatch_warning = warning;
+            standing
+        } else {
+            runs.table_binding_refusals()
+        };
+        if let Some(refusal) = refusals.into_iter().next() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
             );
@@ -922,10 +934,19 @@ impl Engine {
         }
         let mut reply = decide_for_session(&runs, session, tool, args).to_json();
         reply["ok"] = Value::Bool(true);
-        if reply["decision"] == "allow"
-            && let Some(refusal) = &stale_warning
-        {
-            reply["warning"] = json!(stale_warning_text(refusal));
+        if reply["decision"] == "allow" {
+            let warnings = stale_warning
+                .iter()
+                .map(stale_warning_text)
+                .chain(
+                    mismatch_warning
+                        .iter()
+                        .map(|refusal| format!("{} {}", refusal.message, refusal.next)),
+                )
+                .collect::<Vec<_>>();
+            if !warnings.is_empty() {
+                reply["warning"] = json!(warnings.join(" "));
+            }
         }
         if reply["decision"] == "allow" && matches!(tool, "task" | "subagent") {
             for run in runs.governing_runs() {

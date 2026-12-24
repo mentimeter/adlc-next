@@ -1003,16 +1003,7 @@ fn decide_line(
                 if test_config_repair != TestConfigRepair::Inactive {
                     if ctx.step == "test-first"
                         && targets.is_empty()
-                        && root_workdir(&ctx.root, args)
-                        && let Some(command) = args["command"].as_str()
-                        && shell::repair_reads(command)
-                        && let Ok(line) = shell::read_checked_for_step(
-                            command,
-                            args["workdir"].as_str(),
-                            Some(&ctx.root),
-                        )
-                        && line.targets().is_empty()
-                        && line.commands.iter().all(|command| command.runner.is_none())
+                        && shell_line_only_reads(&ctx.root, args)
                     {
                         return Decision::Allow;
                     }
@@ -1636,6 +1627,42 @@ fn unresolved_link_path(path: &str) -> Decision {
         format!("Cannot resolve `{path}` while checking links made by this command."),
         SEPARATE_LINK_COMMANDS.into(),
     )
+}
+
+/// A shell line from the repository root that only reads: it names only read-only
+/// programs (or scoped Git reads), writes no target, and starts no runner. This is the
+/// proof that test config repair and [`only_reads`] share.
+fn shell_line_only_reads(root: &str, args: &Value) -> bool {
+    if root_workdir(root, args)
+        && let Some(command) = args["command"].as_str()
+        && shell::repair_reads(command)
+        && let Ok(line) =
+            shell::read_checked_for_step(command, args["workdir"].as_str(), Some(root))
+    {
+        line.targets().is_empty() && line.commands.iter().all(|command| command.runner.is_none())
+    } else {
+        false
+    }
+}
+
+/// Whether the call only reads, so that it cannot change a run that the core cannot judge
+/// (contract section 8, "A run under another step table").
+///
+/// A call only reads when the tool map reads it as a read, or when it is a shell line that
+/// passes the same proof as test config repair: from the repository root, read-only
+/// programs, no redirect, no background job and no runner.
+pub fn only_reads(harness: &str, tool: &str, args: &Value, root: &std::path::Path) -> bool {
+    match crate::tools::classify_at(harness, tool, args, root) {
+        Access::Read => true,
+        Access::Write(targets) => {
+            targets.is_empty()
+                && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+                && root
+                    .to_str()
+                    .is_some_and(|root| shell_line_only_reads(root, args))
+        }
+        Access::Unknown { .. } | Access::Unreadable { .. } => false,
+    }
 }
 
 pub(crate) fn root_workdir(root: &str, args: &Value) -> bool {
