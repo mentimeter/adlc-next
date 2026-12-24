@@ -167,6 +167,7 @@ impl Engine {
             wait,
             round: crate::reopen::round_number(&dir, st.open),
             check: check.filter(|_| wait.is_none()),
+            joined: step == Some("test-first") && crate::build_steps::joined(&dir, &self.table),
         };
         let end = match st.status {
             RunStatus::Stopped => Some(End::Stopped),

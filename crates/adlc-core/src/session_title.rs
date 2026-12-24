@@ -128,6 +128,9 @@ pub(crate) struct Open<'a> {
     /// a check runs, the title has no label. It has no `⏳`: that mark is only for a wait for a
     /// person.
     pub check: Option<&'a str>,
+    /// The open step is `test-first` and one builder goes on to write the code too. The title
+    /// then names `P4 Build`, as in the build step.
+    pub joined: bool,
 }
 
 /// The numeric progress of a running check: the mutant count of `mutation`, then the finished
@@ -325,6 +328,9 @@ pub(crate) fn root_title(label: &str, open: Open, end: Option<End>) -> String {
         ),
         None => {
             let mut state = match open.step {
+                Some("test-first") if open.joined => {
+                    phase("build").unwrap_or_else(|| "build".to_owned())
+                }
                 Some(step) => phase(step).unwrap_or_else(|| step.to_owned()),
                 None => "Finished".to_owned(),
             };
@@ -577,6 +583,14 @@ mod tests {
             wait,
             round,
             check: None,
+            joined: false,
+        };
+        let joined = |wait, check| Open {
+            step: Some("test-first"),
+            wait,
+            check,
+            joined: true,
+            ..Open::default()
         };
         let checking = |step, check| Open {
             step: Some(step),
@@ -692,6 +706,33 @@ mod tests {
             ),
             (
                 issue,
+                joined(None, None),
+                None,
+                "#242 · P4 Build · Export rows",
+            ),
+            (
+                issue,
+                joined(Some(Wait::Answer), None),
+                None,
+                "⏳ #242 · P4 Build · Waiting for your answer · Export rows",
+            ),
+            (
+                issue,
+                joined(None, Some("0/1 targets finished")),
+                None,
+                "#242 · P4 Build · 0/1 targets finished",
+            ),
+            (
+                issue,
+                Open {
+                    joined: false,
+                    ..joined(None, None)
+                },
+                None,
+                "#242 · P3 Test · Export rows",
+            ),
+            (
+                issue,
                 open("static-checks", None, None),
                 None,
                 "#242 · P4 Build · Export rows",
@@ -789,6 +830,7 @@ mod tests {
             wait: Some(Wait::Approval),
             round: None,
             check: None,
+            joined: false,
         };
         let title = root_title(&format!("#123 · {long}"), waiting, None);
         assert_eq!(title.chars().count(), 80);
