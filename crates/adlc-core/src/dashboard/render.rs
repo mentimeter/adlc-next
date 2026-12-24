@@ -593,6 +593,21 @@ pub fn tab_title(runs: &[Row], style: Style) -> String {
     }
 }
 
+/// The live view's frames for a working run, in order. Braille dots are one cell wide on every
+/// terminal, so the columns do not move.
+pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// The frames in ASCII mode.
+pub const ASCII_SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
+
+/// Frame `frame` of the spinner, counted from zero and repeated.
+pub fn spinner_frame(frame: usize, emoji: bool) -> &'static str {
+    if emoji {
+        SPINNER[frame % SPINNER.len()]
+    } else {
+        ASCII_SPINNER[frame % ASCII_SPINNER.len()]
+    }
+}
+
 pub fn state_symbol(state: State, emoji: bool) -> &'static str {
     match (state, emoji) {
         (State::Waiting, true) => "🙋",
@@ -858,6 +873,8 @@ pub(crate) struct Extra<'a> {
     pub chat_rows: &'a BTreeSet<(PathBuf, String)>,
     /// Unix milliseconds, for the age of a message.
     pub now: u64,
+    /// The frame of the spinner that working rows show in place of their state symbol.
+    pub spinner: usize,
 }
 
 struct LiveOptions<'a> {
@@ -1118,7 +1135,12 @@ fn table_inner(
                     ..style
                 },
             );
-            let symbol = state_symbol(row.state, style.emoji);
+            let symbol = match extra {
+                Some(extra) if row.state == State::Working => {
+                    spinner_frame(extra.spinner, style.emoji)
+                }
+                _ => state_symbol(row.state, style.emoji),
+            };
             let values = vec![
                 if live {
                     let mark = match (expanded, style.emoji) {

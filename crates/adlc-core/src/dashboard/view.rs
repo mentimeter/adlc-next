@@ -139,6 +139,8 @@ pub struct View {
     stamp: Option<String>,
     /// The text lines that the read view shows on one screen.
     read_page: usize,
+    /// The frame of the spinner of working rows.
+    spinner: usize,
     /// Requests sent from the view that ADLC has not saved yet.
     pending: Vec<Pending>,
     next_pending: u64,
@@ -201,6 +203,7 @@ impl View {
             home: export::home(),
             stamp: None,
             read_page: 10,
+            spinner: 0,
             pending: Vec::new(),
             next_pending: 1,
             mode: Mode::Normal,
@@ -209,6 +212,13 @@ impl View {
     }
 
     /// Use `home` for `~` in export paths, and `stamp` in export names. For tests.
+    /// Show frame `frame` of the spinner of working rows. Returns whether a visible row
+    /// spins, so the caller knows whether to redraw.
+    pub fn set_spinner(&mut self, frame: usize) -> bool {
+        self.spinner = frame;
+        self.visible().iter().any(|row| row.state == State::Working)
+    }
+
     pub fn set_export_base(&mut self, home: Option<PathBuf>, stamp: Option<String>) {
         self.home = home;
         self.stamp = stamp;
@@ -1331,6 +1341,7 @@ impl View {
             chat_open: &self.chat_open,
             chat_rows: &chat_rows,
             now: self.dashboard.now,
+            spinner: self.spinner,
         };
         let old_rows = std::mem::replace(&mut self.dashboard.runs, rows);
         let old_groups = std::mem::replace(&mut self.dashboard.groups, groups);
@@ -1563,6 +1574,7 @@ impl View {
                 chat_open: &self.chat_open,
                 chat_rows: &chat_rows,
                 now: self.dashboard.now,
+                spinner: self.spinner,
             };
             let adjusted = render::table_selected(
                 &self.dashboard,

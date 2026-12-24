@@ -425,6 +425,10 @@ mod unix {
         message
     }
 
+    /// How long each frame of the working spinner shows. Input reads wake the loop at this
+    /// pace too (`stty time 2`), so the spinner needs no timer of its own.
+    const SPIN_FRAME: Duration = Duration::from_millis(200);
+
     /// The result of an action that ran on a worker thread.
     enum Done {
         Message(String, Vec<Row>),
@@ -617,6 +621,9 @@ mod unix {
         let mut last_refresh = Instant::now();
         let mut input = io::stdin();
         let mut redraw = true;
+        // Working rows spin: one frame for each SPIN_FRAME since the view started.
+        let started = Instant::now();
+        let mut spin_frame = 0;
         // The tab title last written, so an unchanged title is not sent again.
         let mut title: Option<String> = None;
         // OpenCode data loads on a worker so a slow server cannot delay keys or redraws.
@@ -779,6 +786,11 @@ mod unix {
                         .ok()
                         .map(|_| receiver);
                 }
+            }
+            let next_frame = (started.elapsed().as_millis() / SPIN_FRAME.as_millis()) as usize;
+            if next_frame != spin_frame {
+                spin_frame = next_frame;
+                redraw |= view.set_spinner(spin_frame);
             }
             if redraw {
                 let (rows, cols) = dimensions();

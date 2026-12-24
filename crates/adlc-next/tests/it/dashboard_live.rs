@@ -396,7 +396,7 @@ fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen()
         .lines()
         .find(|line| line.starts_with("\x1b[7m"))
         .unwrap();
-    assert!(selected.starts_with("\x1b[7m>\x1b[27m *"), "{screen:?}");
+    assert!(selected.starts_with("\x1b[7m>\x1b[27m |"), "{screen:?}");
     let footer: Vec<_> = screen.rsplit("\r\n").take(2).collect();
     assert!(footer[0].starts_with("9 runs"), "{screen:?}");
     assert_eq!(footer[1], "", "{screen:?}");
@@ -1491,7 +1491,7 @@ fn expand_keys_decode_right_and_left_arrows() {
 fn row_marks_show_whether_a_row_is_expanded() {
     let mut view = View::new(snapshot(vec![row(1, State::Working)]), false);
     let screen = view.draw(120, 20, plain_style());
-    assert!(screen.contains("\x1b[7m>\x1b[27m *"), "{screen:?}");
+    assert!(screen.contains("\x1b[7m>\x1b[27m |"), "{screen:?}");
     let header = screen.lines().find(|l| l.contains("Session")).unwrap();
     assert!(
         !header.contains("Request") && !header.contains("Branch"),
@@ -1499,17 +1499,17 @@ fn row_marks_show_whether_a_row_is_expanded() {
     );
     view.handle(Key::Right);
     let screen = view.draw(120, 20, plain_style());
-    assert!(screen.contains("\x1b[7mv\x1b[27m *"), "{screen:?}");
+    assert!(screen.contains("\x1b[7mv\x1b[27m |"), "{screen:?}");
 
     let emoji = Style {
         emoji: true,
         ..plain_style()
     };
     let screen = view.draw(120, 20, emoji);
-    assert!(screen.contains("\x1b[7m▾\x1b[27m ⚙️"), "{screen:?}");
+    assert!(screen.contains("\x1b[7m▾\x1b[27m ⠋"), "{screen:?}");
     view.handle(Key::Left);
     let screen = view.draw(120, 20, emoji);
-    assert!(screen.contains("\x1b[7m▸\x1b[27m ⚙️"), "{screen:?}");
+    assert!(screen.contains("\x1b[7m▸\x1b[27m ⠋"), "{screen:?}");
 }
 
 #[test]
@@ -2350,7 +2350,7 @@ fn n_starts_a_request_in_the_current_repository_and_shows_it_until_the_run_appea
     assert!(
         visible(row_line(&screen, 1).unwrap())
             .0
-            .contains("* 1   example"),
+            .contains("| 1   example"),
         "{screen:?}"
     );
     view.request_sent(key, Ok(("s9".into(), PathBuf::from("/example"))));
@@ -2380,4 +2380,47 @@ fn n_starts_a_request_in_the_current_repository_and_shows_it_until_the_run_appea
         "{screen:?}"
     );
     assert!(!screen.contains("second"), "{screen:?}");
+}
+
+#[test]
+fn working_rows_spin_in_the_live_view_and_other_rows_stay_still() {
+    let rows = vec![row(1, State::Waiting), row(2, State::Working)];
+    let ascii = plain_style();
+    let emoji = Style {
+        emoji: true,
+        ..plain_style()
+    };
+    let mut view = View::new(snapshot(rows.clone()), false);
+    // (frame, the working row's symbol with emoji, in ASCII mode). The frames repeat.
+    for (frame, braille, plain) in [
+        (0, "⠋", "|"),
+        (1, "⠙", "/"),
+        (2, "⠹", "-"),
+        (3, "⠸", "\\"),
+        (4, "⠼", "|"),
+        (9, "⠏", "/"),
+        (10, "⠋", "-"),
+    ] {
+        // A visible working row asks for a redraw on each frame.
+        assert!(view.set_spinner(frame), "{frame}");
+        for (style, symbol, waiting) in [(emoji, braille, "🙋"), (ascii, plain, "?")] {
+            let screen = view.draw(120, 30, style);
+            // The symbol is the second word, after the expand mark.
+            let word = |n| {
+                let line = visible(row_line(&screen, n).unwrap()).0;
+                line.split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            assert_eq!(word(2), symbol, "{frame}: {screen:?}");
+            assert_eq!(word(1), waiting, "{frame}: {screen:?}");
+        }
+    }
+    // With no working row in view, the spinner needs no redraw.
+    let mut view = View::new(snapshot(vec![row(1, State::Waiting)]), false);
+    assert!(!view.set_spinner(1));
+    // Table output keeps the fixed working symbol.
+    let text = adlc_core::dashboard::plain(&snapshot(rows));
+    assert!(text.contains("⚙️"), "{text}");
 }
