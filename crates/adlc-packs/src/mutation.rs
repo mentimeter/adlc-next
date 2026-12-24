@@ -3360,7 +3360,11 @@ pub(crate) struct Chosen {
 }
 
 /// Chooses the command of the mutants for the change snapshot `before`.
-pub(crate) fn choose_command(ctx: &Ctx, before: &Value) -> Result<Chosen, PackError> {
+pub(crate) fn choose_command(
+    ctx: &Ctx,
+    packs: &[Pack],
+    before: &Value,
+) -> Result<Chosen, PackError> {
     let files = before["files"]
         .as_array()
         .expect("snapshot files")
@@ -3380,6 +3384,13 @@ pub(crate) fn choose_command(ctx: &Ctx, before: &Value) -> Result<Chosen, PackEr
     } else {
         None
     };
+    // `test.broadTests: "ci"` lets rule 8 keep the scope commands for the covered files.
+    let ci = if !selected.partial.is_empty() || selected.runs().len() > 1 {
+        config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))?.is_some()
+    } else {
+        false
+    };
+    let mutable = scope_fallback::uncovered_code(ctx.top, packs, &files);
     let choice = match &selection {
         Some(Ok(reuse)) => scope_fallback::Choice {
             command: command::chain(
@@ -3392,16 +3403,24 @@ pub(crate) fn choose_command(ctx: &Ctx, before: &Value) -> Result<Chosen, PackEr
             fallback: Value::Null,
             scopes: Vec::new(),
         },
-        _ => scope_fallback::choose(selected, || {
+        _ => scope_fallback::choose(selected, ci, || {
             config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)
         })?,
     };
+    let uncovered: Vec<String> = mutable
+        .into_iter()
+        .filter(|file| {
+            !choice
+                .scopes
+                .iter()
+                .any(|(_, paths)| adlc_paths::glob::any_match(paths, file))
+        })
+        .collect();
     // With `test.broadTests: "ci"`, CI runs the whole suite. So the selected scope commands
     // replace `test.command` as the selected command, and the classic baseline runs them
-    // (contract §11, "Broad tests in CI").
-    let choice = if !choice.scopes.is_empty()
-        && config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))?.is_some()
-    {
+    // (contract §11, "Broad tests in CI"). When an uncovered code file exists, it keeps
+    // `test.command` and only that file's mutants fall back to it.
+    let choice = if !choice.scopes.is_empty() && ci && uncovered.is_empty() {
         let commands = choice
             .scopes
             .iter()
@@ -3409,6 +3428,11 @@ pub(crate) fn choose_command(ctx: &Ctx, before: &Value) -> Result<Chosen, PackEr
             .collect::<Vec<_>>();
         scope_fallback::Choice {
             command: command::chain(&commands),
+            ..choice
+        }
+    } else if !choice.scopes.is_empty() && ci {
+        scope_fallback::Choice {
+            fallback: json!({"reason":"uncovered","files":uncovered,"scoped":true}),
             ..choice
         }
     } else {
@@ -3751,7 +3775,7 @@ fn mutation_checked(
         choice,
         selection,
         selection_unavailable,
-    } = choose_command(ctx, &before)?;
+    } = choose_command(ctx, packs, &before)?;
     let command = choice.command.clone();
     // Reuse the integrity snapshot instead of repeating the Git setup and base
     // hashing before the baseline can start.

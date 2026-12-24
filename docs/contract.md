@@ -7356,7 +7356,7 @@ The checks are `each_earlier_survivor_gets_one_transition`,
   `test.command`. Its baseline runs one time per key, the per-mutant limit comes from it, and a classic kill needs it.
   So the change runs the whole suite one time per key, not one time per mutant. Each mutant runs its scope's command or
   that command's related form. With `test.broadTests: "ci"`, the chain of the scope commands replaces `test.command`
-  ("Broad tests in CI"), so no whole suite runs.
+  ("Broad tests in CI") when the change has no uncovered code file, so no whole suite runs.
 - **Files outside Git.** The copy holds no ignored file. A test command that needs one fails on the copy, and then
   every mutant runs the classic path.
 - **The toolchain and reuse.** The `inputs` of a switched build do not hold the toolchain or files outside the copy. A
@@ -27450,25 +27450,31 @@ commands from its checked tree:
    cover. The selection keeps these uncovered files, also when the config has no `test.scopes`.
    - An **inert file** is a changed document or image, by its extension, that no built-in pack owns or calls a test
      ([`is_inert`](../crates/adlc-packs/src/scope_derive.rs)). It changes no test result by itself.
-   - When every uncovered file is inert, the selection also keeps the configured and derived entries that cover the
-     other files. Mutation ("Mutation: scope commands") and `build` with `broadTests: "ci"` ("Broad tests in CI") use
-     these entries.
+   - An **uncovered code file** is an uncovered file that exists, that a pack owns, that its owning pack does not call
+     a test, and that is not a test support file
+     ([`uncovered_code`](../crates/adlc-packs/src/mutation/scope_fallback.rs)).
+   - The selection also keeps the configured and derived entries that cover the other files. Mutation ("Mutation:
+     scope commands") uses these entries when every uncovered file is inert or when `test.broadTests` is `"ci"`.
+     `build` with `broadTests: "ci"` ("Broad tests in CI") uses them only when every uncovered file is inert.
 
 Several selected commands count as one command. The selection passes when every command passes. It fails with the
 first command that fails. A proof run stops at that command. `build` runs every command.
 
 The core does not save the choice in run state. Mutation selects from the same snapshot that its cache key hashes.
 Mutation's selected command is the one selected command, or `test.command` when several are selected. With
-`test.broadTests: "ci"`, the chain of the scope commands of "Mutation: scope commands" replaces `test.command` there,
-so the classic baseline runs those commands in order and never the whole suite. A derived related-test command (rule
-7) also gives `test.command`, so that mutation can apply its own related tests per file.
+`test.broadTests: "ci"`, the chain of the scope commands of "Mutation: scope commands" replaces `test.command` there
+when the change has no uncovered code file, so the classic baseline runs those commands in order and never the whole
+suite. When an uncovered code file exists, `test.command` stays the selected command and only the mutants of the
+uncovered files run it. A derived related-test command (rule 7) also gives `test.command`, so that mutation can apply
+its own related tests per file.
 The selected command is part of the key, and its baseline runs as described in "Mutation: the per-mutant limit and
 the cache". With `test.selection: "related"`, mutation selects build's related
 selection instead ("One selection per tree").
 
 **Mutation: scope commands.** When rules 6 and 7 select several commands, each file runs the mutants of its own
-scope. When rule 8 runs `test.command` and every uncovered file is inert, the entries that cover the other files act
-as the selected commands here. A derived related-test command is not a scope in either case.
+scope. When rule 8 runs `test.command`, the entries that cover the other files act as the selected commands here when
+every uncovered file is inert or when `test.broadTests` is `"ci"`. A derived related-test command is not a scope in
+either case.
 
 - A file's scope command is the command of the first selected entry, in run order, whose paths cover the file.
 - A file with a related command from the selected command (see "Mutation: related tests") keeps that command.
@@ -27484,15 +27490,17 @@ When mutants run `test.command` for another reason than one selected command, th
 
 | `testCommandFallback` | When |
 |---|---|
-| `{"reason":"uncovered","files":[…]}` | Rule 8 ran `test.command` for changed files that no configured or derived entry covers, and one of them is not inert. `files` lists them. |
+| `{"reason":"uncovered","files":[…]}` | Rule 8 ran `test.command` for uncovered files, and no kept entry applies to a mutated code file: no other changed file has a covering scope, or an uncovered file is not inert and the broad tests run locally. `files` lists them. |
+| `{"reason":"uncovered","files":[…],"scoped":true}` | Some kept entries apply and no kept scope covers these mutated code files. `files` lists them. `scopeBaseline` lists files whose scope baseline failed, when both occur. |
 | `{"reason":"scope-baseline","files":[…]}` | The scope baseline of `files` failed or had no time, so their mutants run `test.command`. |
 | `null` | Every other case. |
 
 - With a fallback, mutation prints a `test command fallback:` line to stderr before the first mutant runs. The line
   names `test.command`, the files and the reason. The passing step summary holds the same line.
 - `doctor` warns about code files that no entry covers (§7.1, "Mutation scopes").
-- The checks are `mutation_runs_the_mutants_of_each_scope_with_its_command` and
-  `mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back` in
+- The checks are `mutation_runs_the_mutants_of_each_scope_with_its_command`,
+  `mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back` and
+  `the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
 - Each command after the first logs to `<id>-<n>.log`, such as `test-2.log` or `run-a-2.log`.
@@ -28148,8 +28156,9 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   `static-checks` runs on a moved tree. The base proof runs its commands as configured. Mutation follows "Scoped
   test commands", or the kept selection of "One selection per tree".
 - Mutation with `ci` selects the chain of its scope commands in place of `test.command`, when it has scope commands
-  ("Scoped test commands"). So its classic baseline runs the same package commands as the mutants, and a file whose
-  scope baseline fails runs that chain.
+  and the change has no uncovered code file ("Scoped test commands"). So its classic baseline runs the same package
+  commands as the mutants, and a file whose scope baseline fails runs the selected command. When an uncovered code
+  file exists, `test.command` stays the selected command and only its mutants fall back to it.
 - With `test.selection: "related"`, the related-test plan replaces this limit ("Related test selection").
 
 `ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is

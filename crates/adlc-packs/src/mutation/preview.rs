@@ -224,7 +224,7 @@ pub(crate) fn off(
     // An off step has no survivor, so it lists none of an older call.
     let _ = save_explained(&ctx.run_dir.join("mutation"), &[]);
     let mut partial = None;
-    let chosen = match choose_command(ctx, before) {
+    let chosen = match choose_command(ctx, packs, before) {
         Ok(chosen) => Some(chosen),
         Err(e) => {
             partial = Some(format!(

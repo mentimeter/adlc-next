@@ -112,8 +112,9 @@ pub struct SelectedTest {
     /// (rule 8 of "Scoped test commands"). Empty otherwise.
     pub uncovered: Vec<String>,
     /// When rule 8 runs `test.command`, the configured and derived entries that cover the
-    /// other changed files, in run order. Mutation and a build whose broad tests CI runs use
-    /// them for those files. Empty otherwise.
+    /// other changed files, in run order. Mutation uses them when every uncovered file is
+    /// inert or when `broadTests` is `"ci"`. Build with `broadTests: "ci"` uses them only when
+    /// every uncovered file is inert. Empty otherwise.
     pub partial: Vec<SelectedScope>,
     /// Whether the first selected entry was derived by the core rather than configured.
     pub derived: bool,

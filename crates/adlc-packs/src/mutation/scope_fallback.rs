@@ -17,16 +17,37 @@ pub(crate) struct Choice {
     /// The selected command: `test.command` unless one command covers the change.
     pub command: String,
     /// Why `test.command` runs, or `null`. A change with several scopes sets it only in
-    /// [`prepare`], for the files that get no scope command.
+    /// [`prepare`], for the files that get no scope command. With `broadTests: "ci"`, the
+    /// choice for the preview names the uncovered code files before mutants are generated.
     pub fallback: Value,
     /// The selected scope commands with their paths, in run order, when there are several,
-    /// or when rule 8 ran `test.command` only for files that change no test result.
+    /// or when rule 8 ran `test.command` for uncovered files.
     pub scopes: Vec<(String, Vec<String>)>,
 }
 
-/// The commands that run the mutants. `full` reads `test.command`.
+/// The changed files that mutation can mutate: each exists, a pack owns it, its owner does
+/// not call it a test, and it is not test support.
+pub(crate) fn uncovered_code(top: &Path, packs: &[Pack], files: &[String]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|file| {
+            let file = file.as_str();
+            top.join(file).is_file()
+                && !adlc_signals::test_support(file)
+                && packs
+                    .iter()
+                    .find(|pack| pack.owns(file))
+                    .is_some_and(|pack| !pack.is_test(file))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The commands that run the mutants. `ci` is true when `test.broadTests` is `"ci"`.
+/// `full` reads `test.command`.
 pub(crate) fn choose(
     selected: SelectedTest,
+    ci: bool,
     full: impl FnOnce() -> Result<String, PackError>,
 ) -> Result<Choice, PackError> {
     let runs = selected.runs();
@@ -53,10 +74,10 @@ pub(crate) fn choose(
             scopes: Vec::new(),
         });
     }
-    // Rule 8 ran test.command only for files that change no test result by themselves.
-    // Each other file runs the mutants of its entry. A derived related-test command is
-    // no scope: mutation applies its own related tests per file.
-    if !selected.partial.is_empty() {
+    // Rule 8 runs test.command for uncovered files. Each other file runs the mutants of its
+    // entry when every uncovered file is inert, or when CI runs the broad tests. A derived
+    // related-test command is no scope: mutation applies its own related tests per file.
+    if !selected.partial.is_empty() && (ci || crate::scope_derive::all_inert(&selected.uncovered)) {
         let mut scopes: Vec<(String, Vec<String>)> = Vec::new();
         for scope in &selected.partial {
             if scope.derived && crate::scope_derive::is_affected_command(&scope.command) {
@@ -70,11 +91,13 @@ pub(crate) fn choose(
                 None => scopes.push((scope.command.clone(), scope.paths.clone())),
             }
         }
-        return Ok(Choice {
-            command: selected.command,
-            fallback: Value::Null,
-            scopes,
-        });
+        if !scopes.is_empty() || crate::scope_derive::all_inert(&selected.uncovered) {
+            return Ok(Choice {
+                command: selected.command,
+                fallback: Value::Null,
+                scopes,
+            });
+        }
     }
     let fallback = if selected.uncovered.is_empty() {
         Value::Null
@@ -113,8 +136,16 @@ pub(crate) fn prepare(
     if choice.scopes.is_empty() {
         return Ok(choice.fallback.clone());
     }
+    let in_scope = |file: &str| {
+        choice
+            .scopes
+            .iter()
+            .any(|(_, paths)| adlc_paths::glob::any_match(paths, file))
+    };
+    let mut unscoped: BTreeSet<String> = BTreeSet::new();
+    let mut failed: BTreeSet<String> = BTreeSet::new();
     // A file whose mutants an earlier call decided with `test.command` stays a fallback.
-    let mut left = mutants
+    let left: BTreeSet<String> = mutants
         .iter()
         .filter(|mutant| {
             mutant.outcome != "pending"
@@ -122,7 +153,14 @@ pub(crate) fn prepare(
                 && mutant.command.as_deref() == Some(choice.command.as_str())
         })
         .map(|mutant| mutant.file.clone())
-        .collect::<BTreeSet<_>>();
+        .collect();
+    for file in left {
+        if in_scope(&file) {
+            failed.insert(file);
+        } else {
+            unscoped.insert(file);
+        }
+    }
     let files = mutants
         .iter()
         .filter(|mutant| mutant.outcome == "pending")
@@ -137,14 +175,14 @@ pub(crate) fn prepare(
             .iter()
             .find(|(_, paths)| adlc_paths::glob::any_match(paths, file))
         else {
-            left.insert(file.to_owned());
+            unscoped.insert(file.to_owned());
             continue;
         };
         // An earlier call, or another file of the same scope, may have run this baseline.
         if !to.records.contains_key(command) {
             let time = super::time_left(to.deadline);
             if time.is_zero() {
-                left.insert(file.to_owned());
+                failed.insert(file.to_owned());
                 continue;
             }
             let stop = to
@@ -181,13 +219,19 @@ pub(crate) fn prepare(
         {
             to.related.insert(file.to_owned(), command.clone());
         } else {
-            left.insert(file.to_owned());
+            failed.insert(file.to_owned());
         }
     }
-    Ok(if left.is_empty() {
+    Ok(if unscoped.is_empty() && failed.is_empty() {
         Value::Null
+    } else if unscoped.is_empty() {
+        json!({"reason":"scope-baseline","files":failed})
     } else {
-        json!({"reason":"scope-baseline","files":left})
+        let mut fallback = json!({"reason":"uncovered","files":unscoped,"scoped":true});
+        if !failed.is_empty() {
+            fallback["scopeBaseline"] = json!(failed);
+        }
+        fallback
     })
 }
 
@@ -196,6 +240,22 @@ pub(crate) fn summary(result: &Value) -> String {
     let fallback = &result["testCommandFallback"];
     let command = result["testCommand"].as_str().unwrap_or_default();
     let line = match fallback["reason"].as_str() {
+        Some("uncovered") if fallback["scoped"] == true => {
+            let mut line = format!(
+                "the mutants of {} run test.command (`{command}`), the whole suite, because no test.scopes entry covers them",
+                names(&fallback["files"])
+            );
+            if let Some(failed) = fallback
+                .get("scopeBaseline")
+                .filter(|files| files.as_array().is_some_and(|files| !files.is_empty()))
+            {
+                line.push_str(&format!(
+                    "; also the mutants of {} run test.command (`{command}`), the whole suite, because the baseline of their test.scopes command did not pass in time",
+                    names(failed)
+                ));
+            }
+            line
+        }
         Some("uncovered") => format!(
             "every mutant runs test.command (`{command}`), the whole suite, because no test.scopes entry covers {}",
             names(&fallback["files"])

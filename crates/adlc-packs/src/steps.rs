@@ -4716,7 +4716,10 @@ fn narrow_for_ci(
     }
     // Rule 8 ran test.command only for files that change no test result by themselves.
     // CI runs the broad tests, so `build` runs the entries of the other files.
-    let selected = if selected.paths.is_none() && !selected.partial.is_empty() {
+    let selected = if selected.paths.is_none()
+        && !selected.partial.is_empty()
+        && crate::scope_derive::all_inert(&selected.uncovered)
+    {
         let mut partial = selected.partial.into_iter();
         let first = partial.next().expect("one kept entry");
         config::SelectedTest {

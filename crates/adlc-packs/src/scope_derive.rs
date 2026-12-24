@@ -59,6 +59,11 @@ pub fn is_inert(file: &str) -> bool {
         .any(|pack| pack.owns(file) || pack.is_test(file) || pack.has_test_modules(file))
 }
 
+/// Whether every changed file in `files` is inert.
+pub fn all_inert(files: &[String]) -> bool {
+    files.iter().all(|file| is_inert(file))
+}
+
 fn is_ignored_dir(name: &str) -> bool {
     if name == ".git" {
         return true;

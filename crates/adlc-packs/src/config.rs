@@ -701,15 +701,11 @@ pub fn select_shared(
                     });
                 }
                 if !derived.remaining.is_empty() {
-                    // Only files that change no test result by themselves leave the
-                    // other files to their entries.
-                    let inert = derived
-                        .remaining
-                        .iter()
-                        .all(|file| crate::scope_derive::is_inert(file));
+                    // Rule 8 runs test.command for the uncovered files. Keep the entries
+                    // that cover the other files for mutation and, for inert files, build.
                     return Ok(Some(SelectedTest {
                         uncovered: derived.remaining,
-                        partial: if inert { scopes } else { Vec::new() },
+                        partial: scopes,
                         ..full()
                     }));
                 }
