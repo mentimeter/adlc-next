@@ -1,0 +1,1 @@
+{"paths":["crates/adlc-core/src/init.rs","crates/adlc-core/src/model_proposals.rs","crates/adlc-models/src/config.rs","crates/adlc-next/tests/cli/init.rs"],"schema":"adlc.confirmed-findings/1"}
