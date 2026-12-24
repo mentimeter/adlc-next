@@ -97,6 +97,10 @@ Commit the file before you start a run.
     commands the core could not verify and how many ran zero tests.
   - The run reads the setting from the base branch only. `test-first`, mutation and the review reruns keep their own
     commands.
+  `"configured"` is the default because related selection can still ask an agent about some changes, such as a build
+  file, a scope command with test filters, a Node script command or a Turbo test task. In a repository with a scope for
+  each package, it runs the same tests at `build` and adds selection time. Set `"selection": "related"` when the gain
+  is in mutation or in a monorepo `build`.
   [The contract](contract.md#related-test-selection) has the exact rule.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
