@@ -1,11 +1,12 @@
 use crate::support;
 
-use adlc_core::{approve, engine::Engine, git, steps};
+#[cfg(unix)]
+use adlc_core::{approve, git};
+use adlc_core::{engine::Engine, steps};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+#[cfg(unix)]
+use std::path::Path;
+use std::{fs, path::PathBuf};
 
 const CONFIG: &str = ".adlc/config.json";
 const SESSION: &str = "test-scopes-fixture";
@@ -92,6 +93,7 @@ impl MonorepoRun {
         support::handle(&self.engine, &args)
     }
 
+    #[cfg(unix)]
     fn forwarded_next(&self) -> Value {
         support::serve(&self.engine, &json!({"session": SESSION, "op": "next"}))
     }
@@ -145,6 +147,7 @@ impl MonorepoRun {
         })
     }
 
+    #[cfg(unix)]
     fn approve_plan(&self, mut packet: Value) {
         if packet["step"] == "questions" {
             packet = self.done();

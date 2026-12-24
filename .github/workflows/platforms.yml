@@ -51,8 +51,9 @@ jobs:
       group: ci-platforms-macos-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac') && (github.event.action != 'labeled' || github.event.label.name == 'ci:mac')) && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     runs-on: macos-latest
-    # Nextest alone takes 23 to 26 minutes here; conformance needs a few more (#634).
-    timeout-minutes: 45
+    # The build and clippy take about 12 minutes. Nextest needs roughly 75 minutes for the
+    # whole suite, and conformance a few more.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

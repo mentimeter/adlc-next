@@ -362,7 +362,8 @@ fn append(file: &Path, text: &str) -> io::Result<()> {
     options.open(file)?.write_all(text.as_bytes())
 }
 
-#[cfg(test)]
+// The rows run `sh`, make symbolic links and take write access away.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::collections::HashMap;
@@ -610,8 +611,6 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    // The rows run `sh`, make symbolic links and take write access away.
-    #[cfg(unix)]
     #[test]
     fn setup_adds_the_install_folder_once_or_prints_the_line() {
         use std::os::unix::fs::PermissionsExt;

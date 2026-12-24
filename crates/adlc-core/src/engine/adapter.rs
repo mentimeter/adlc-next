@@ -2383,6 +2383,7 @@ mod done_running_tests {
         adlc_evidence::append_local(top, run, statement, &adlc_evidence::Signer::Unsigned).unwrap();
     }
 
+    #[cfg(unix)]
     fn evidence_crash_check(ctx: &crate::steps::CheckCtx) -> crate::steps::Outcome {
         if ctx.on_done {
             let attempts = ctx.state_dir.join("evidence-check-attempts");
@@ -2441,6 +2442,7 @@ mod done_running_tests {
         }
     }
 
+    #[cfg(unix)]
     fn evidence_crash_table() -> crate::steps::StepTable {
         crate::steps::StepTable::new(vec![crate::steps::Step {
             id: "stub-one",

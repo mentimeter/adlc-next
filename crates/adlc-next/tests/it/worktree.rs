@@ -73,6 +73,7 @@ impl Fixture {
     /// every entry named `target`, so `template` must have no file, branch or tag with that name.
     ///
     /// [`copy_tree`]: adlc_conformance::fixture::copy_tree
+    #[cfg(unix)]
     fn copy_of(template: &Fixture, label: &str) -> Self {
         assert!(
             !template.common().join("worktrees").exists(),
