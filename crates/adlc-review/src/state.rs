@@ -1,4 +1,4 @@
-use crate::{Result, findings::Finding, run::ReviewResult, verify::Decision};
+use crate::{Result, findings::Finding, fix_review::FixTier, run::ReviewResult, verify::Decision};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -174,6 +174,12 @@ pub struct FixCheck {
     pub from: String,
     pub fixed: Vec<Finding>,
     pub pass: u8,
+    /// The model that the core chose for the fix review that waits for an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The effort that the core chose for the fix review that waits for an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 /// What the core did with one fix of a review or second-opinion step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +193,9 @@ pub struct FixRecord {
     pub full: Option<String>,
     /// `skipped` for a minimal fix, `ran`, `unavailable` or `final-low`.
     pub review: String,
+    /// The fix review tier: `cheap` or `mid`, when the fix review ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<FixTier>,
 }
 /// An item that the owner picked for a feedback round: a comment or a change from the
 /// owner's feedback. A design-change witness can quote its text.

@@ -72,6 +72,16 @@ fn builtin_equals_default_models() {
     let expected = resolve_reviewer(&initialized, &role, &resolve(&initialized, &Role::Builder));
     assert_eq!(actual.model, expected.model);
     assert_eq!(builtin.families(), initialized.families());
+    for (tier, model, strength) in [
+        (Strength::Cheap, "openai/gpt-6-luna", Some(Strength::Cheap)),
+        (Strength::Mid, "openai/gpt-6.2-sol", Some(Strength::Mid)),
+    ] {
+        for cfg in [&builtin, &initialized] {
+            let resolution = resolve_fix_reviewer(cfg, tier, &resolve(cfg, &Role::Builder));
+            assert_eq!(resolution.model.as_str(), model, "{tier:?}");
+            assert_eq!(resolution.strength, strength, "{tier:?}");
+        }
+    }
     for (role, expected) in [
         (Role::Planner, "anthropic/claude-opus-5.5"),
         (Role::Builder, "anthropic/claude-sonnet-5.5"),
@@ -246,6 +256,30 @@ fn strength_role_and_effort_overrides_apply() {
     assert_eq!(pinned.model.as_str(), "globex/f");
     assert_eq!(pinned.effort.as_deref(), Some("low"));
     assert_eq!(pinned.strength, None);
+    let generic = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"frontier":"acme/f"},"roles":{"reviewer":"frontier"}}}"#,
+    ))
+    .unwrap();
+    let pinned_fix = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"roles":{"reviewer.fix":"globex/fix"}}}"#,
+    ))
+    .unwrap();
+    let fix_strength = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"frontier":"acme/f"},"roles":{"reviewer.fix":"frontier"}}}"#,
+    ))
+    .unwrap();
+    for (cfg, expected_model, expected_strength) in [
+        (&generic, "acme/f", Some(Strength::Frontier)),
+        (&pinned_fix, "globex/fix", None),
+        (&fix_strength, "acme/f", Some(Strength::Frontier)),
+    ] {
+        let builder = resolve(cfg, &Role::Builder);
+        for tier in [Strength::Cheap, Strength::Mid] {
+            let resolution = resolve_fix_reviewer(cfg, tier, &builder);
+            assert_eq!(resolution.model.as_str(), expected_model, "{tier:?}");
+            assert_eq!(resolution.strength, expected_strength, "{tier:?}");
+        }
+    }
 }
 
 #[test]

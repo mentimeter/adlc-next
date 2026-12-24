@@ -312,8 +312,9 @@ The core runs every check itself and reads the exit code. The agent cannot repor
   [the contract](contract.md#mutation-switched-build). For Ruby, each change runs your whole test command.
 - **Review.** AI reviewers, each with one focus. A verifier filters their findings, and a fixer fixes the
   confirmed ones once. The core sizes the fix diff: a minimal fix skips the fix review, and a larger fix or one with
-  a carried risk gets one cheap reviewer of only its diff against the findings. When the fix review cannot run, the
-  statement keeps the `fix-review` caveat. Build, the static checks and mutation check the fix again. When a fix
+  a carried risk gets one reviewer of only its diff against the findings. The review is `cheap` for a `light`
+  fix with no carried risk and no `full` reason, else `mid`. When the fix review cannot run, the statement
+  keeps the `fix-review` caveat. Build, the static checks and mutation check the fix again. When a fix
   still fails these checks after the last try, the core restores the reviewed tree and the run goes on. See
   [the contract](contract.md#review-a-fix-that-fails-its-checks).
 

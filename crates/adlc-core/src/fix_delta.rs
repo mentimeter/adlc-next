@@ -4,7 +4,7 @@
 use crate::round_scope::{available, changed_paths, manifest_or_config};
 use adlc_review::fix_review::FixDelta;
 use adlc_review::step::Kind;
-use adlc_signals::{SignalSet, Source};
+use adlc_signals::{SignalId, SignalSet, Source};
 
 /// The size of the diff from the tree `from` to the tree `to`. Any failure counts the diff
 /// as full, so the reviewer runs.
@@ -82,6 +82,11 @@ pub(crate) fn size(
     if paths.iter().any(|path| is_test(path)) {
         carried.push("frozen-test".into());
     }
+    for id in [SignalId::SensitiveCode, SignalId::TrustRootChange] {
+        if signals.contains(id) {
+            carried.push(id.as_str().into());
+        }
+    }
     let earlier: Vec<String> = [Kind::Review, Kind::SecondOpinion]
         .into_iter()
         .filter_map(|kind| adlc_review::state::load_kind(dir, kind).ok().flatten())
@@ -125,22 +130,27 @@ mod tests {
         &'a str,
         &'a str,
         Option<&'a str>,
+        Option<&'a str>,
         &'a str,
         &'a [&'a str],
+        Option<&'a str>,
     );
 
     #[test]
     fn fix_delta_sizes_like_a_round() {
-        // (name, path, content, earlier fixed path, expected size, expected carried)
-        let cases: [FixCase; 5] = [
+        // (name, path, before, content, config json, earlier fixed path, expected size, expected
+        // carried, expected tier when the fix review runs)
+        let cases: [FixCase; 6] = [
             (
                 "docs only",
                 "README.md",
                 "base\n",
                 "Read me.\n",
                 None,
+                None,
                 "quick",
                 &[],
+                None,
             ),
             (
                 "code",
@@ -148,8 +158,10 @@ mod tests {
                 "pub fn f() { 1 }\n",
                 "pub fn f() { 2 }\n",
                 None,
+                None,
                 "light",
                 &[],
+                Some("cheap"),
             ),
             (
                 "test",
@@ -157,17 +169,21 @@ mod tests {
                 "#[test]\nfn base() {}\n",
                 "#[test]\nfn a() {}\n",
                 None,
+                None,
                 "quick",
                 &["frozen-test"],
+                Some("mid"),
             ),
             (
                 "earlier fix",
                 "src/lib.rs",
                 "pub fn f() { 1 }\n",
                 "pub fn f() { 2 }\n",
+                None,
                 Some("src/lib.rs"),
                 "light",
                 &["review-fix"],
+                Some("mid"),
             ),
             (
                 "manifest",
@@ -175,51 +191,40 @@ mod tests {
                 "[package]\nname = \"base\"\n",
                 "[package]\nname = \"x\"\n",
                 None,
+                None,
                 "full",
                 &[],
+                Some("mid"),
+            ),
+            (
+                "sensitive",
+                "src/auth.rs",
+                "pub fn f() { 1 }\n",
+                "pub fn f() { 2 }\n",
+                Some(r#"{"signals":{"sensitive-code":{"paths":["src/auth.rs"]}}}"#),
+                None,
+                "deep",
+                &["sensitive-code"],
+                Some("mid"),
             ),
         ];
-        for (name, path, before, content, fixed, expected_size, carried) in cases {
+        for (name, path, before, content, config, fixed, expected_size, carried, expected_tier) in
+            cases
+        {
             let top = crate::testutil::temp_repo(&format!("fix-delta-{name}"));
             let dir = crate::testutil::temp_dir(&format!("fix-delta-state-{name}"));
             std::fs::create_dir_all(top.join("src")).unwrap();
             std::fs::create_dir_all(top.join("tests")).unwrap();
-            std::fs::write(
-                top.join("README.md"),
-                if path == "README.md" {
-                    before
-                } else {
-                    "base\n"
-                },
-            )
-            .unwrap();
-            std::fs::write(
-                top.join("src/lib.rs"),
-                if path == "src/lib.rs" {
-                    before
-                } else {
-                    "pub fn f() { 1 }\n"
-                },
-            )
-            .unwrap();
-            std::fs::write(
-                top.join("tests/a.rs"),
-                if path == "tests/a.rs" {
-                    before
-                } else {
-                    "#[test]\nfn base() {}\n"
-                },
-            )
-            .unwrap();
-            std::fs::write(
-                top.join("Cargo.toml"),
-                if path == "Cargo.toml" {
-                    before
-                } else {
-                    "[package]\nname = \"base\"\n"
-                },
-            )
-            .unwrap();
+            std::fs::write(top.join("README.md"), "base\n").unwrap();
+            std::fs::write(top.join("src/lib.rs"), "pub fn f() { 1 }\n").unwrap();
+            std::fs::write(top.join("tests/a.rs"), "#[test]\nfn base() {}\n").unwrap();
+            std::fs::write(top.join("Cargo.toml"), "[package]\nname = \"base\"\n").unwrap();
+            std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
+            std::fs::write(top.join(path), before).unwrap();
+            if let Some(config) = config {
+                std::fs::create_dir_all(top.join(".adlc")).unwrap();
+                std::fs::write(top.join(".adlc/config.json"), config).unwrap();
+            }
             crate::testutil::git(&top, &["add", "."]).unwrap();
             crate::testutil::git(&top, &["commit", "-q", "--no-gpg-sign", "-m", "base"]).unwrap();
             let base = crate::testutil::git(&top, &["rev-parse", "HEAD"])
@@ -252,6 +257,11 @@ mod tests {
             assert_eq!(
                 delta.minimal(),
                 carried.is_empty() && expected_size == "quick",
+                "{name}"
+            );
+            assert_eq!(
+                (!delta.minimal()).then(|| delta.tier().as_str()),
+                expected_tier,
                 "{name}"
             );
         }

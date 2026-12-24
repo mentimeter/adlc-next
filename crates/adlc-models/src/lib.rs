@@ -17,8 +17,8 @@ pub use defaults::DEFAULT_MODELS;
 pub use harness::{Harness, harness_dispatch};
 pub use provider::{ModelReply, ModelRequest, Provider, ProviderError, ScriptedProvider, Usage};
 pub use resolve::{
-    Resolution, WORK_ROLES, resolve, resolve_approver, resolve_for_run, resolve_reviewer,
-    resolve_second_opinion, resolve_strength,
+    Resolution, WORK_ROLES, resolve, resolve_approver, resolve_fix_reviewer, resolve_for_run,
+    resolve_reviewer, resolve_second_opinion, resolve_strength,
 };
 pub use role::{ModelId, Role, Strength};
 pub use spend::{SpendSummary, Totals, record, summary};

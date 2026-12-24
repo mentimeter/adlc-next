@@ -207,7 +207,7 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
     Some(Dispatch {
         role: handoff.role,
         model: handoff.model,
-        effort: None,
+        effort: handoff.effort,
         brief: "{request}",
         input: Some(DispatchInput {
             label: "second-opinion handoff",

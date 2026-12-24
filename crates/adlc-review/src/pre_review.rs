@@ -237,6 +237,7 @@ fn handoffs(run_dir: &Path, meta: &Meta) -> Vec<Handoff> {
                     ),
                 file,
                 model: None,
+                effort: None,
             }
         })
         .collect()
