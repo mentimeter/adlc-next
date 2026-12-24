@@ -382,3 +382,139 @@ fn run_models_set_work_roles_and_reviewers_follow_the_run_builder() {
         assert_eq!(got.model.as_str(), expected, "{run:?} {role:?}");
     }
 }
+
+fn every_role() -> Vec<Role> {
+    [
+        "planner",
+        "builder",
+        "reviewer.correctness",
+        "reviewer.contract",
+        "reviewer.security",
+        "reviewer.tests",
+        "reviewer.dismissal",
+        "reviewer.fix",
+        "verifier",
+        "fixer",
+        "second-opinion",
+        "premortem",
+        "approver",
+        "tour",
+        "triage",
+    ]
+    .iter()
+    .map(|name| Role::parse(name).unwrap())
+    .collect()
+}
+
+fn families_config(families: &[&str]) -> ModelsConfig {
+    let text = serde_json::json!({"models":{"families":families}}).to_string();
+    ModelsConfig::from_config_json(Some(&text))
+        .unwrap_or_else(|error| panic!("{families:?}: {error}"))
+}
+
+#[test]
+fn families_limit_role_models() {
+    for (families, kept) in [
+        (
+            vec!["anthropic"],
+            vec![
+                ("planner", "anthropic/claude-opus-5.5"),
+                ("builder", "anthropic/claude-sonnet-5.5"),
+                ("tour", "anthropic/claude-sonnet-5.5"),
+            ],
+        ),
+        (vec!["openai"], vec![("approver", "openai/gpt-6.2-sol")]),
+        (
+            vec!["google"],
+            vec![("second-opinion", "google/gemini-4-argon")],
+        ),
+        (
+            vec!["deepseek"],
+            vec![("verifier", "deepseek/deepseek-v4.1-flash-1214")],
+        ),
+        (
+            vec!["anthropic", "openai"],
+            vec![
+                ("planner", "anthropic/claude-opus-5.5"),
+                ("approver", "openai/gpt-6.2-sol"),
+            ],
+        ),
+    ] {
+        let cfg = families_config(&families);
+        let allowed: std::collections::BTreeSet<String> =
+            families.iter().map(|family| family.to_string()).collect();
+        assert_eq!(cfg.families(), allowed, "{families:?}");
+        let builder = resolve(&cfg, &Role::Builder);
+        for role in every_role() {
+            let resolved = resolve(&cfg, &role);
+            assert!(
+                allowed.contains(&resolved.family),
+                "{families:?} {role:?}: {}",
+                resolved.model.as_str()
+            );
+            if let config::RoleFallback::Model(model) = &resolved.fallback {
+                assert!(
+                    allowed.contains(&cfg.family(model)),
+                    "{families:?} {role:?} fallback {}",
+                    model.as_str()
+                );
+            }
+            if matches!(role, Role::Reviewer(_)) {
+                let reviewer = resolve_reviewer(&cfg, &role, &builder);
+                assert!(
+                    allowed.contains(&reviewer.family),
+                    "{families:?} {role:?}: {}",
+                    reviewer.model.as_str()
+                );
+            }
+        }
+        for strength in [Strength::Cheap, Strength::Mid, Strength::Frontier] {
+            let resolved = resolve_strength(&cfg, &Role::Premortem, strength);
+            assert!(
+                allowed.contains(&resolved.family),
+                "{families:?} {strength:?}"
+            );
+        }
+        // A role keeps its built-in model when that model is inside `families`.
+        for (name, model) in kept {
+            let resolved = resolve(&cfg, &Role::parse(name).unwrap());
+            assert_eq!(resolved.model.as_str(), model, "{families:?} {name}");
+            assert_eq!(resolved.strength, None, "{families:?} {name}");
+        }
+    }
+}
+
+#[test]
+fn families_keep_the_reviewer_family_rule() {
+    for (families, builder_model) in [
+        (vec!["anthropic", "openai"], "anthropic/claude-sonnet-5.5"),
+        (vec!["anthropic", "openai"], "openai/gpt-6.2-sol"),
+        (
+            vec!["anthropic", "openai", "google"],
+            "anthropic/claude-sonnet-5.5",
+        ),
+        (vec!["anthropic", "google"], "google/gemini-4-argon"),
+    ] {
+        let cfg = families_config(&families);
+        let mut builder = resolve(&cfg, &Role::Builder);
+        builder.model = ModelId::parse(builder_model).unwrap();
+        builder.family = cfg.family(&builder.model);
+        for id in [
+            "correctness",
+            "contract",
+            "security",
+            "tests",
+            "dismissal",
+            "fix",
+        ] {
+            let reviewer = resolve_reviewer(&cfg, &Role::Reviewer(id.into()), &builder);
+            let context = format!(
+                "{families:?} {builder_model} {id}: {}",
+                reviewer.model.as_str()
+            );
+            assert_ne!(reviewer.family, builder.family, "{context}");
+            assert!(families.contains(&reviewer.family.as_str()), "{context}");
+            assert!(!reviewer.same_family, "{context}");
+        }
+    }
+}

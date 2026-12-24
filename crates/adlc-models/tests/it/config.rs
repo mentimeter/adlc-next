@@ -158,6 +158,71 @@ fn builtin_equals_default_models() {
     }
 }
 
+fn model_ids(value: &serde_json::Value, found: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) if text.contains('/') => found.push(text.clone()),
+        serde_json::Value::Array(list) => list.iter().for_each(|item| model_ids(item, found)),
+        serde_json::Value::Object(map) => map.values().for_each(|item| model_ids(item, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn each_builtin_strength_covers_each_supported_family() {
+    let defaults: serde_json::Value = serde_json::from_str(DEFAULT_MODELS).unwrap();
+    let mut ids = vec![];
+    model_ids(&defaults, &mut ids);
+    let supported: std::collections::BTreeSet<&str> =
+        ids.iter().map(|id| id.split_once('/').unwrap().0).collect();
+    assert!(supported.len() >= 4, "{supported:?}");
+    for strength in ["cheap", "mid", "frontier"] {
+        let list = match &defaults["strengths"][strength] {
+            serde_json::Value::String(model) => vec![model.as_str()],
+            serde_json::Value::Array(list) => list.iter().map(|m| m.as_str().unwrap()).collect(),
+            other => panic!("{strength}: {other}"),
+        };
+        let listed: std::collections::BTreeSet<&str> = list
+            .iter()
+            .map(|id| id.split_once('/').unwrap().0)
+            .collect();
+        assert_eq!(listed, supported, "{strength} lists {list:?}");
+        // The first model of each strength stays what it is today.
+        let first = list[0];
+        let today = match strength {
+            "cheap" => "openai/gpt-6-luna",
+            "mid" => "anthropic/claude-sonnet-5.5",
+            _ => "anthropic/claude-opus-5.5",
+        };
+        assert_eq!(first, today, "{strength}");
+    }
+    for family in &supported {
+        let text = serde_json::json!({"models":{"families":[family]}}).to_string();
+        let cfg = ModelsConfig::from_config_json(Some(&text))
+            .unwrap_or_else(|error| panic!("{family}: {error}"));
+        for strength in [Strength::Cheap, Strength::Mid, Strength::Frontier] {
+            let resolved = resolve_strength(&cfg, &Role::Builder, strength);
+            assert_eq!(resolved.family, *family, "{strength:?}");
+        }
+    }
+}
+
+#[test]
+fn families_filter_strength_lists_and_keep_other_sections_pins() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"families":["anthropic","globex"],"strengths":{"mid":["acme/m","globex/m"],"frontier":["acme/f","anthropic/f"]},"roles":{"builder":"globex/b"}}}"#,
+    ))
+    .unwrap();
+    for (role, expected) in [
+        (Role::Builder, "globex/b"),
+        (Role::Fixer, "globex/m"),
+        (Role::Planner, "anthropic/f"),
+    ] {
+        assert_eq!(resolve(&cfg, &role).model.as_str(), expected, "{role:?}");
+    }
+    // A section that sets roles owns them: the built-in pins do not return.
+    assert_eq!(resolve(&cfg, &Role::Verifier).model.as_str(), "globex/m");
+}
+
 #[test]
 fn invalid_config_errors_name_the_exact_path() {
     for (text, path) in [
@@ -226,6 +291,31 @@ fn invalid_config_errors_name_the_exact_path() {
         ),
         (r#"{"models":{"effort":{"mid":3}}}"#, "models.effort.mid"),
         (r#"{"models":{"effort":{"mid":" "}}}"#, "models.effort.mid"),
+        (r#"{"models":{"families":"anthropic"}}"#, "models.families"),
+        (r#"{"models":{"families":[]}}"#, "models.families"),
+        (r#"{"models":{"families":[""]}}"#, "models.families[0]"),
+        (r#"{"models":{"families":[" "]}}"#, "models.families[0]"),
+        (r#"{"models":{"families":[3]}}"#, "models.families[0]"),
+        (
+            r#"{"models":{"families":["anthropic","a/b"]}}"#,
+            "models.families[1]",
+        ),
+        (
+            r#"{"models":{"families":["anthropic","anthropic"]}}"#,
+            "models.families[1]",
+        ),
+        (
+            r#"{"models":{"families":["anthropic"],"roles":{"builder":"openai/b"}}}"#,
+            "models.roles.builder",
+        ),
+        (
+            r#"{"models":{"families":["anthropic"],"roles":{"reviewer.tests":{"model":"anthropic/a","fallback":"openai/b"}}}}"#,
+            "models.roles.reviewer.tests.fallback",
+        ),
+        (
+            r#"{"models":{"families":["anthropic"],"strengths":{"mid":"openai/m"}}}"#,
+            "models.strengths.mid",
+        ),
     ] {
         let error = ModelsConfig::from_config_json(Some(text))
             .unwrap_err()
@@ -333,6 +423,30 @@ fn invalid_models_name_the_file_and_fix() {
             "choose cheap, mid, frontier or a family/name model id",
         ),
         (r#"{"models":{"roles":[]}}"#, "use JSON objects"),
+        (
+            r#"{"models":{"families":["anthropic"],"roles":{"builder":"openai/b"}}}"#,
+            "add its family to models.families",
+        ),
+        (
+            r#"{"models":{"families":["anthropic"],"roles":{"reviewer.tests":{"model":"anthropic/a","fallback":"openai/b"}}}}"#,
+            "add its family to models.families",
+        ),
+        (
+            r#"{"models":{"families":["anthropic"],"strengths":{"mid":"openai/m"}}}"#,
+            "add a model of an allowed family to models.strengths.mid",
+        ),
+        (
+            r#"{"models":{"families":["anthropic"],"strengths":{"mid":["openai/m","google/m"]}}}"#,
+            "add a model of an allowed family to models.strengths.mid",
+        ),
+        (
+            r#"{"models":{"families":"anthropic"}}"#,
+            "give a nonempty list of families",
+        ),
+        (
+            r#"{"models":{"families":[]}}"#,
+            "give a nonempty list of families",
+        ),
     ] {
         let error = ModelsConfig::from_config_json(Some(text))
             .unwrap_err()
