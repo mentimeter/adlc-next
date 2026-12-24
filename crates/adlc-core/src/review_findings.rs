@@ -129,6 +129,9 @@ fn view(step: &str, entry: &Unfixed) -> Value {
     if entry.is_design_change() {
         value["designChange"] = json!(true);
     }
+    if let Some(round) = entry.kept_in_round {
+        value["keptInRound"] = json!(round);
+    }
     value
 }
 
@@ -139,7 +142,11 @@ pub(crate) fn decision_ids(dir: &Path) -> Vec<String> {
     grouped(dir)
         .into_iter()
         .flat_map(|(_, entries)| entries)
-        .filter(|(_, entry)| entry.group == Group::NotFixed && entry.decision.is_some())
+        .filter(|(_, entry)| {
+            entry.group == Group::NotFixed
+                && entry.decision.is_some()
+                && entry.kept_in_round.is_none()
+        })
         .map(|(_, entry)| entry.id)
         .collect()
 }
@@ -608,6 +615,17 @@ pub(crate) mod tests {
             groups_from_record(&record_entries(&dir, false)),
             groups(&dir)
         );
+        // A design change the owner kept in a feedback round no longer holds the pull request.
+        let file = dir.join("review.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        state["unfixed"][3]["kept_in_round"] = json!(2);
+        std::fs::write(&file, state.to_string()).unwrap();
+        assert_eq!(decision_ids(&dir), Vec::<String>::new());
+        let kept = adlc_review::state::unfixed(&dir)
+            .into_iter()
+            .find(|(_, entry)| entry.id == "R4")
+            .unwrap();
+        assert_eq!(view("review", &kept.1)["keptInRound"], 2);
     }
 
     #[test]

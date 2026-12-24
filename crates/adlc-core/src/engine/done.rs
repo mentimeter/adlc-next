@@ -954,7 +954,7 @@ impl Engine {
                 let mismatch = last_refusal.as_ref().filter(|saved| {
                     open.id == "build"
                         && saved.step == open.id
-                        && crate::file_reconcile::offers_revise_plan(saved.facts.as_ref())
+                        && crate::round_scope::offers_revise_plan(saved.facts.as_ref())
                 });
                 let revise_plan = mismatch.is_some();
                 // A report that may change the approved plan always reaches the owner.

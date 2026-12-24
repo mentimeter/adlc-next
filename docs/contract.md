@@ -4090,16 +4090,15 @@ The question `handover-build`:
 - says what the base test run and exact-base required CI show about the same tests, by the table of "The base test run"
   and "Required CI on the run base", and names any default-branch commit after the run base that changed the files of
   the failed tests and whether `adlc-next move` is possible now;
-- recommends `continue` (or `stop` when no safe later steps remain) only when exact-base evidence shows that the same
-  named tests failed before the change (a persistent base failure). The reason explains why a blind `retry` fails the
-  same way until a fix reaches the run and names `adlc-next move` when available. Otherwise it recommends nothing and
-  names no made-up cause. The core asks only after such tests failed again on their rerun alone, when the pack could
-  name them ("`build`: a failed test command");
+- recommends `stop` only when exact-base evidence shows that the same named tests failed before the change (a
+  persistent base failure). The reason explains why a blind `retry` fails the same way until a fix reaches the run
+  and names `adlc-next move` when available. Otherwise it recommends nothing and names no made-up cause. The core
+  asks only after such tests failed again on their rerun alone, when the pack could name them ("`build`: a failed
+  test command");
 - says that no answer skips a check: `build` passes only when its test command and every done-when check pass;
 - offers `fix` (with an explicit scope naming the failing tests, files or command that replying `fix` approves),
-  `continue` (when remaining safe phases exist: records `build` as `fail` and runs the remaining safe phases; see
-  "Build failure: fix or continue"), `retry` (only when a fix reaches this run), or `stop` (to end the run;
-  `adlc-next resume` can resume it later);
+  `retry` (only when a fix reaches this run), or `stop` (to end the run; `adlc-next resume` can resume it later).
+  The core never offers `continue` while a test suite is red, and does not recommend `fix` for untouched tests;
 - says that the owner can give their reason in their own words, and that the run record keeps them.
 
 The owner's own words are the answer's `reply` (§7.2, "The run record"). A `retry` with a `reply` keeps its own
@@ -4436,10 +4435,10 @@ When a build failure remains and reaches `handover-build` (on an unchanged repea
   `buildFixScope` in run state, logs `build-fix-approved`, resets the step's tries, and surfaces the approved scope in
   the `build` packet. Every build and merge check still runs, and editing an existing test outside the plan still needs
   approval. `buildFixScope` clears when `build` advances or the run moves base.
-- **`continue` (remaining safe phases).** Available on signal-driven runs with remaining steps after `build`. Only the
-  owner may choose `continue`. The core verifies a clean checkout on the run branch, saves `built.json` for that tree,
-  records a `build` statement with result `fail` and one `build-failure-continued` evidence entry (§9.2), logs
-  `build-continued`, and advances to the next step.
+- **`continue` (remaining safe phases).** Available on signal-driven runs with remaining steps after `build`, never
+  for a failed test suite (the test command failed). Only the owner may choose `continue`. The core verifies a clean
+  checkout on the run branch, saves `built.json` for that tree, records a `build` statement with result `fail` and one
+  `build-failure-continued` evidence entry (§9.2), logs `build-continued`, and advances to the next step.
   - `static-checks` runs its static checks on that checked tree without re-running the failed `build` tests.
   - `mutation` runs normally when its baseline passes; when its baseline fails on the same tree whose `build` carries
     `build-failure-continued`, mutation records `fail` with `build-failure-continued` evidence (incomplete, never
@@ -7654,9 +7653,19 @@ The core accepts the witness only when each of these holds:
   space counts as one space. The core compares Markdown
   marks as written. The Appendix is not covered, so a quote from it never counts.
 
-When the round goes to the verifier, the verifier brief offers `design-change` unless the run has no approved plan.
-When the core cannot read the plan, the brief still offers it, and the witness check then does not accept the
-witness. Without an approved plan, the brief asks for `confirmed` or `dismissed` only.
+When the round goes to the verifier, the verifier brief offers `design-change` when the run has an approved plan or
+the open feedback round has picked items. When the core cannot read the plan, the brief still offers it, and the
+witness check then does not accept a quote from the plan. Without an approved plan and with no picked item, the brief
+asks for `confirmed` or `dismissed` only.
+
+**Conflicts with a round item.** The verifier packet holds the items that the owner picked for the open feedback
+round, in `roundItems`. A witness may also quote the exact text of one of those items, at whole words: the finding
+then goes against the owner's decision in the round. Such a finding is never fixed or dismissed without asking. The
+step asks the owner once for all conflicting findings of the round:
+
+- `accept` keeps the round's change. Each conflicting finding becomes a not-fixed design change, with its `decision`
+  and `kept_in_round` set to the round number.
+- `restart` starts the review again at round 1 on the current tree.
 
 A design change never goes to the fixer, and its witness never makes it `confirmed`:
 
@@ -7674,9 +7683,10 @@ The run does not wait for the owner. The fixer fixes the confirmed findings of t
 later steps, `second-opinion` and the certificate as for any not-fixed finding. A round whose findings are all design
 changes passes with no fix.
 
-A not-fixed finding with `decision` is **open**. A feedback round never closes it, also when the round changes its
-code: it stays in its group until the owner marks the pull request ready, approves a revised plan or starts a new
-run. An Appendix check that changed after the plan approval is also an open decision, by its line and the key of its
+A not-fixed finding with `decision` is **open**, unless `kept_in_round` is set: the owner accepted it as a design
+change kept by their decision in that feedback round. A kept finding is named in the footer and does not hold the
+pull request a draft. A feedback round never closes an open design change, also when the round changes its code: it
+stays in its group until the owner marks the pull request ready, approves a revised plan or starts a new run. An Appendix check that changed after the plan approval is also an open decision, by its line and the key of its
 current state (§4, "Appendix checks at build"). While one is open:
 
 - The `pull-request` instruction tells the agent to keep the pull request a draft, whatever the personal
@@ -8596,7 +8606,8 @@ first, then in id order. Each entry is a list item with a nested line for its te
   <id>".</small>`. The entries, not the hint, name every id. The disputed section has no hint.
 - A design change keeps its one-line entry, `- **R1** (🔴 high) [src/a.rs:120](<permalink>): <text> Reason: <reason>`,
   and has four lines below it: `Approved:`, `Observed:`, `Remedy:` and `Consequence:`, each with the field of its
-  `decision`. A compact footer never omits a design change.
+  `decision`. When `kept_in_round` is set, it adds the line `Kept by the owner in feedback round <n>.` A compact
+  footer never omits a design change.
 - The hint of the design changes is exactly `<small>To keep the change as built, mark the pull request ready. To fix it
   inside the approved plan, ask your agent to "fix <id>". To change the approved plan, start a new run.</small>`. It
   comes after the folded block.
@@ -9436,10 +9447,22 @@ A feedback round changes the plan only through a signed plan revision. The owner
 surfaces as the first plan approval, in this order: the chat prompt, a chat reply, the core's page or the terminal, or
 `approve --remote` from another device.
 
-- **Adopted commits.** When commits that the round adopts change the covered plan or the Appendix checks, the round
-  record holds `planRevision: {"cause": "adopted-commits"}`. The core queues `plan-approval` before the round's
-  `build`, so the builder starts only after the owner signs the revised plan. The approval covers every covered field
-  of `spec.md` and `ticket.json`.
+- **Adopted commits and round signals.** At the reopen, the core compares the plan at the certified commit with HEAD,
+  derives the round signals of the adopted change, and checks the test-first tests. When the adopted commits change
+  the covered plan or the Appendix checks, when a round signal adds `plan-approval` and no person approval records
+  it, or when a test-first test changed or was deleted, the round record holds `planRevision` with a `cause`
+  (`adopted-commits`, `round-signals` or `broken-commitment`) and one `needs` line for each reason. The core queues
+  `plan-approval` before the round's `build`, so the builder starts only after the owner signs the revised plan.
+- **Planner edits.** A plan revision runs the planner first. The core records a change request with the owner's picked
+  items and the needs as quoted data. The planner edits `spec.md` and `ticket.json` to cover the round. The owner
+  signs the revised plan. The approval covers every covered field of `spec.md` and `ticket.json`.
+- **A plan need inside the round.** At the round's `build`, the core checks the same needs against the round's
+  change: a changed approved plan, a round signal that adds `plan-approval` and that no person approval records, a
+  changed or deleted test-first test, or an Appendix check that failed in the round's build. When one holds, the core
+  refuses `build` with cause `round-plan-revision` and `next` asks the agent for a blocker report. That refusal gets no
+  automatic retry. The owner sees the needs and can choose `revise plan`, which runs the planner with the needs as
+  data, queues `plan-approval` before the round's `build`, and moves the round's build to that approval; or `retry`
+  to fix the code inside the approved plan, or `stop`. A plan whose size is `full` alone never asks for a revision.
 - **Approval in the gate.** The gate requires a signed plan approval after a change to the covered plan or to the
   Appendix checks inside a feedback round, before that round's first `build` (§10, "Feedback round scope at the gate").
 
@@ -17877,7 +17900,8 @@ One function decides each stop: [`stop_point.rs`](../crates/adlc-core/src/stop_p
 These handovers always wait for the owner:
 
 - a handover that the core opens at once, such as a test command stopped at its time limit, a red base at
-  `base-proof`, or tests that failed before the change;
+  `base-proof`, a feedback round that needs a plan revision (`round-plan-revision`), or tests that failed before the
+  change;
 - a handover for a time-out that the same checks would repeat: `test-command-timed-out`, `test-timed-out`,
   `environment-timed-out` or `budget-exhausted`;
 - a handover for a cause that waits for an owner decision (§8, "Turn ended and nudges"): `rebase-too-late`,
@@ -17973,7 +17997,7 @@ run:
 
 | Question id | When |
 | --- | --- |
-| `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run. At `build`, after proof files that do not match the approved records, it also offers `revise plan` (§11.2, "Proof files and the inventory") |
+| `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run. At `build`, after proof files that do not match the approved records, or when a feedback round needs a plan revision, it also offers `revise plan` (§11.2, "Proof files and the inventory"; §6, "Plan revision in a feedback round") |
 | `not-run-<step>` | A step that could not run, such as review without a provider key. The step is one of `test-first`, `base-proof`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation`, `review`, `second-opinion` and `visual-check`. It can also be a step that the signals want and the run's step table does not have (§5), but not `premortem`: the core never asks about it |
 | `advisory-<id>` | An advisory that blocks the run |
 | `measure-<pack>.<practice>.targets` | Targets of a measurement that the changed files raise and the approved plan does not cover (§11.2, "Targets outside the approved plan") |
@@ -23904,6 +23928,11 @@ A statement with `fix-review` has one evidence entry named `fix-review`: `{"sche
 [...]}`. `paths` lists, sorted, each path outside run data that a fix of the step changed. The gate reads it (§10,
 "Tests of test-first at the gate").
 
+A `review` or `second-opinion` statement whose verifier confirmed a finding also has one evidence entry named
+`confirmed-findings`: `{"schema": "adlc.confirmed-findings/1", "paths": [...]}`. `paths` lists, sorted, each path of a
+finding the verifier confirmed in this step. The entry keeps the paths of earlier rounds of the step too. The gate
+reads it for the carried risks of a later feedback round (§10, "Feedback round scope at the gate").
+
 A `review` or `second-opinion` statement can also hold `fix-reverted`, after `fix-review`:
 
 | Value | When |
@@ -25560,15 +25589,19 @@ round's scope, signals, carried risks and second opinion in its comment.
 
 - A `second-opinion` statement in a round that records `missingCapabilities: ["round-scoped"]` passes only when the
   gate derives a non-deep scope with no carried risk. When the gate derives `deep` or a carried risk (a changed test
-  file, or a path of a review fix), it fails the gate and names the round.
+  file, a path of a review fix, or a confirmed finding whose path the round changes), it fails the gate and names the
+  round.
 - A `round-scoped` mark outside a feedback round fails the gate.
+- **Carried confirmed findings.** The gate reads the `confirmed-findings` evidence (§9.2) of each passing `review` and
+  `second-opinion` statement before the round. When the round changes one of its paths, the gate adds the carried risk
+  `confirmed-finding`. An entry whose digest does not match its statement fails the gate.
 - **Plan revisions.** For each feedback round, the gate compares the covered plan digest and the Appendix checks hash
   at the round's baseline and at the round's certificate. When they differ, a passing person-signed `plan-approval`
   must sit between the round statement and the round's first `build`. Its evidence must cover the head plan. The gate
   otherwise fails with "changed the covered plan without a signed plan revision before its build".
 
-The gate does not see confirmed findings or an Appendix check failure from a run folder. The core records those
-carried risks; the gate trusts the core for them.
+The gate does not see an Appendix check failure from a run folder. That check writes no statement. The core records
+that carried risk; the gate trusts the core for it.
 
 #### Reviews and missing capabilities
 

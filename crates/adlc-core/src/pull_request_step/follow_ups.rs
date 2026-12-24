@@ -484,7 +484,7 @@ fn decision_lines(entry: &Unfixed) -> String {
     let Some(decision) = &entry.decision else {
         return String::new();
     };
-    [
+    let mut lines: String = [
         ("Approved", &decision.approved),
         ("Observed", &decision.observed),
         ("Remedy", &decision.remedy),
@@ -492,7 +492,13 @@ fn decision_lines(entry: &Unfixed) -> String {
     ]
     .into_iter()
     .map(|(name, text)| format!("  - {name}: {}\n", plain(&full_line(text))))
-    .collect()
+    .collect();
+    if let Some(round) = entry.kept_in_round {
+        lines.push_str(&format!(
+            "  - Kept by the owner in feedback round {round}.\n"
+        ));
+    }
+    lines
 }
 
 /// The hint for the Appendix checks that changed after the plan approval: the owner's three
@@ -966,6 +972,14 @@ mod tests {
         decision["decision"] = json!({"approved": "The export keeps no stored state.",
             "observed": "A large export\nfails.", "remedy": "Queue the *export*.",
             "consequence": "A <queue> and a migration."});
+        let mut kept_decision = decision.clone();
+        kept_decision["kept_in_round"] = json!(2);
+        let parsed_kept: Unfixed = serde_json::from_value(kept_decision).unwrap();
+        assert!(
+            decision_lines(&parsed_kept).contains("  - Kept by the owner in feedback round 2.\n"),
+            "{}",
+            decision_lines(&parsed_kept)
+        );
         let mut unfixed = unfixed;
         unfixed.push(decision);
         let dir = crate::testutil::temp_dir("follow-up-sections-run");

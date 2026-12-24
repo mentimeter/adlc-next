@@ -65,6 +65,7 @@ fn unfixed(kind: Kind, n: u32, finding: Finding, tree: &str) -> Kept {
             decision: None,
             design_change: false,
             fixed_in: None,
+            kept_in_round: None,
         },
     }
 }

@@ -187,6 +187,54 @@ pub(crate) fn check(
                     if paths.iter().any(|path| fixed.contains(path)) {
                         carried.push("review-fix".into());
                     }
+                    // The confirmed findings of a review or second opinion in an earlier round
+                    // carry their reviewers when the round touches one of their paths.
+                    let mut confirmed_paths = Vec::new();
+                    for st in statements.iter().take(index) {
+                        if !matches!(st.predicate.step.as_str(), "review" | "second-opinion")
+                            || st.predicate.result != StepResult::Pass
+                        {
+                            continue;
+                        }
+                        if !st
+                            .predicate
+                            .evidence
+                            .iter()
+                            .any(|entry| entry.name == adlc_evidence::CONFIRMED_FINDINGS_EVIDENCE)
+                        {
+                            continue;
+                        }
+                        match checks::evidence_blob_up_to(
+                            reader,
+                            top,
+                            run,
+                            st,
+                            adlc_evidence::CONFIRMED_FINDINGS_EVIDENCE,
+                            64 * 1024,
+                        ) {
+                            Ok(bytes) => {
+                                let record: Value =
+                                    serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                                if record["schema"] == adlc_evidence::CONFIRMED_FINDINGS_SCHEMA {
+                                    confirmed_paths.extend(
+                                        record["paths"]
+                                            .as_array()
+                                            .into_iter()
+                                            .flatten()
+                                            .filter_map(|path| path.as_str().map(str::to_owned)),
+                                    );
+                                }
+                            }
+                            Err(checks::BlobProblem::Mismatch) => findings.push(format!(
+                                "The confirmed-findings evidence of the {} statement before feedback round {number} does not match its digest; publish the run's original evidence ref or restore the statement.",
+                                st.predicate.step
+                            )),
+                            Err(checks::BlobProblem::Unreadable) => {}
+                        }
+                    }
+                    if paths.iter().any(|path| confirmed_paths.contains(path)) {
+                        carried.push("confirmed-finding".into());
+                    }
                     if full.is_none() {
                         let outcome = adlc_signals::diff_rules(&diff, &policy.rules);
                         if !outcome.undecided.is_empty() {

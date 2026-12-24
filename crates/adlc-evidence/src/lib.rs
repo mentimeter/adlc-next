@@ -168,6 +168,11 @@ pub use update_merge::{clean_merge_with_base, is_update_merge};
 pub const FIX_REVIEW_EVIDENCE: &str = "fix-review";
 /// The schema of [`FIX_REVIEW_EVIDENCE`].
 pub const FIX_REVIEW_SCHEMA: &str = "adlc.fix-review/1";
+/// The evidence of a `review` or `second-opinion` statement that lists the paths of the
+/// findings that its verifier confirmed: `{"schema": CONFIRMED_FINDINGS_SCHEMA, "paths": [...]}`.
+pub const CONFIRMED_FINDINGS_EVIDENCE: &str = "confirmed-findings";
+/// The schema of [`CONFIRMED_FINDINGS_EVIDENCE`].
+pub const CONFIRMED_FINDINGS_SCHEMA: &str = "adlc.confirmed-findings/1";
 /// The prefix of the evidence name that records a `review` or `second-opinion` statement's
 /// `review.autofix` level, such as `review-autofix:medium`. Its digest pins
 /// `{"schema": AUTOFIX_SCHEMA, "level": "<level>"}`.

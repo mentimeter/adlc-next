@@ -3103,6 +3103,18 @@ pub(crate) fn reopen_plan_before_build(
     }
     run.derived.steps.insert(st.open, "plan-approval".into());
     save(&dir, &run, st)?;
+    // A plan revision inside a feedback round moves the round's build one step later, so the
+    // round stays open at the new plan approval and the gate sees the approval before the
+    // round's first build (contract §6, "Plan revision in a feedback round").
+    if let Some(mut round) = crate::reopen::latest_round(&dir)
+        && round["build"].as_u64() == Some(st.open as u64)
+    {
+        round["build"] = json!(st.open as u64 + 1);
+        if round.get("planRevision").is_none() {
+            round["planRevision"] = json!({"cause": crate::round_scope::PLAN_CAUSE});
+        }
+        state::save_json_atomic(&dir, crate::reopen::ROUND_FILE, &round).map_err(failure)?;
+    }
     crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
     st.questions.clear();
     st.waiting_for = state::WaitingFor::Agent;

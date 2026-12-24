@@ -131,6 +131,9 @@ impl Fixture {
                     resolution: false,
                     round_scope: None,
                     round_scoped: false,
+                    round_items: vec![],
+                    round_items_round: None,
+                    conflicts: vec![],
                 },
                 Kind::for_step(step),
             )

@@ -666,8 +666,9 @@ fn fixer_reply_vectors_pass() {
 
 /// Contract §6, "Review: design changes": a `design-change` verdict never reaches the fixer.
 /// With a witness that quotes the approved plan, it is a decision for the owner and counts in
-/// `needsPerson`. With any other witness, it is only not fixed. Each row of
-/// `design-changes.jsonl` is one case. Finding N of the row cites line N of the change.
+/// `needsPerson`. A quote that matches an item the owner picked for a feedback round is one
+/// owner question before the step passes. With any other witness, it is only not fixed. Each
+/// row of `design-changes.jsonl` is one case. Finding N of the row cites line N of the change.
 #[test]
 fn design_change_vectors_pass() {
     use serde_json::json;
@@ -676,6 +677,11 @@ fn design_change_vectors_pass() {
         let v: serde_json::Value = serde_json::from_str(line).unwrap();
         let id = v["id"].as_str().unwrap();
         let verdicts = v["verdicts"].as_array().unwrap();
+        let owner = v["expect"]["owner"] == true;
+        let round_items: Vec<adlc_review::state::RoundItem> = match v.get("roundItems") {
+            Some(items) => serde_json::from_value(items.clone()).unwrap(),
+            None => vec![],
+        };
         let spec = adlc_ticket::spec::parse(v["spec"].as_str().unwrap()).unwrap();
         let mut covered = adlc_ticket::approval::covered(&spec, &[]);
         covered.decisions = v["decisions"]
@@ -725,6 +731,9 @@ fn design_change_vectors_pass() {
             )
         };
         assert_eq!(advance(), Ok(Action::Continue), "{id}");
+        if !round_items.is_empty() {
+            step::set_round_items(&repo.dir, step::Kind::Review, 1, round_items).unwrap();
+        }
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
         let ids: Vec<String> = state
             .verifier_findings()
@@ -749,6 +758,44 @@ fn design_change_vectors_pass() {
         );
         let result = advance();
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        if owner {
+            assert!(matches!(&result, Ok(Action::Owner(_))), "{id}: {result:?}");
+            assert_eq!(
+                state.phase,
+                adlc_review::state::Phase::Owner,
+                "{id}: a round-item conflict asks the owner"
+            );
+            assert!(!state.conflicts.is_empty(), "{id}");
+            assert!(
+                step::dispatch(&repo.dir).unwrap().is_none(),
+                "{id}: an owner conflict dispatches no fixer"
+            );
+            let not_fixed: Vec<String> = state
+                .unfixed
+                .iter()
+                .filter(|u| u.group == adlc_review::state::Group::NotFixed)
+                .map(|u| u.reason.clone().unwrap_or_default())
+                .collect();
+            let expected: Vec<String> =
+                serde_json::from_value(v["expect"]["notFixed"].clone()).unwrap();
+            assert_eq!(not_fixed, expected, "{id}");
+            let statement = step::terminal(&repo.dir).unwrap().unwrap();
+            assert_eq!(
+                statement.result,
+                adlc_evidence::StepResult::NeedsAttention,
+                "{id}"
+            );
+            assert_eq!(
+                statement
+                    .reviewers
+                    .iter()
+                    .map(|r| u64::from(r.needs_person))
+                    .sum::<u64>(),
+                v["expect"]["needsPerson"].as_u64().unwrap(),
+                "{id}"
+            );
+            continue;
+        }
         if let Some(error) = v["expect"]["error"].as_str() {
             let message = result.unwrap_err();
             assert!(message.contains(error), "{id}: {message}");

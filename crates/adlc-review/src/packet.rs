@@ -316,6 +316,10 @@ pub struct Packet {
     /// them, and a second opinion does not raise them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owner_decisions: Vec<OwnerDecision>,
+    /// The items that the owner picked for this feedback round. A design-change witness can
+    /// quote one of them.
+    #[serde(default, rename = "roundItems", skip_serializing_if = "Vec::is_empty")]
+    pub round_items: Vec<crate::state::RoundItem>,
     #[serde(default, skip_serializing_if = "Lint::is_empty")]
     pub lint: Lint,
     /// The built-in rule packs that the run base's choice leaves out. Their reviewer prose is
@@ -1121,6 +1125,7 @@ impl Packet {
             controls,
             review_findings: vec![],
             owner_decisions: vec![],
+            round_items: vec![],
             lint,
             inactive_packs,
             practice_reviewers: crate::external::practice_reviewers(&choice.external),

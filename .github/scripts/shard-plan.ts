@@ -61,6 +61,7 @@ export const TOGETHER: RegExp[] = [
     "a_merge_of_the_default_branch_in_an_open_run_refuses_run_merge",
     "chat_reopen_by_the_owners_relayed_words",
     "chat_reopen_needs_the_requesting_chats_page_and_binds_the_round",
+    "feedback_round_plan_revision_runs_the_planner_before_the_build",
     "feedback_round_reopens_a_certified_run_and_passes_gate",
     "reopen_recover_vectors_pass",
     "fresh_mutation_exhaustion_defers_recognized_blockers",

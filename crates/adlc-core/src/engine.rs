@@ -78,11 +78,12 @@ enum Counted {
 
 /// The causes that get no automatic retry: a time-out that the same checks would repeat. More
 /// tries do not give the checks more time.
-const NO_AUTO_RETRY: [&str; 4] = [
+const NO_AUTO_RETRY: [&str; 5] = [
     adlc_packs::steps::TIMED_OUT_CAUSE,
     "test-timed-out",
     "environment-timed-out",
     "budget-exhausted",
+    crate::round_scope::PLAN_CAUSE,
 ];
 
 /// How many consecutive `done` calls may wait for dispatched output without spending a try.
@@ -2899,37 +2900,42 @@ impl Engine {
         let question = st.questions[index].clone();
         let id = question.id.as_str();
         let choice = text.trim().to_lowercase();
-        // A plan change after a build whose proof files do not match the approved records
-        // (contract §11.2, "Proof files and the inventory"). The plan is the owner's, as after
-        // a failed measurement: a leader, a proxy or a policy never chooses it.
-        let reconcile_problems = if id == "handover-build"
-            && choice == crate::file_reconcile::REVISE_PLAN
-        {
-            if !matches!(by, AnswerBy::Owner | AnswerBy::Eval) {
-                return Err(Refusal::new(
-                    "person-answer-required",
-                    format!("Only the owner can choose `{choice}` at build."),
-                    "Relay the open question to the owner and send their own answer.",
-                ));
-            }
-            let saved = st
-                .counted_refusal
-                .as_ref()
-                .filter(|saved| {
-                    saved.step == "build"
-                        && crate::file_reconcile::offers_revise_plan(saved.facts.as_ref())
-                })
-                .ok_or_else(|| {
-                    Refusal::new(
-                        "not-ready",
-                        "The build handover has no saved mismatch of the proof files and the approved records.",
-                        "Reply `retry` or `stop` instead.",
-                    )
-                })?;
-            Some(saved.message.clone())
-        } else {
-            None
-        };
+        // A plan change after a build whose proof files do not match the approved records, or
+        // whose feedback round needs a plan revision (contract §11.2, "Proof files and the
+        // inventory"; contract §6, "Plan revision in a feedback round"). The plan is the
+        // owner's, as after a failed measurement: a leader, a proxy or a policy never chooses it.
+        let reconcile_problems =
+            if id == "handover-build" && choice == crate::file_reconcile::REVISE_PLAN {
+                if !matches!(by, AnswerBy::Owner | AnswerBy::Eval) {
+                    return Err(Refusal::new(
+                        "person-answer-required",
+                        format!("Only the owner can choose `{choice}` at build."),
+                        "Relay the open question to the owner and send their own answer.",
+                    ));
+                }
+                let saved = st
+                    .counted_refusal
+                    .as_ref()
+                    .filter(|saved| {
+                        saved.step == "build"
+                            && crate::round_scope::offers_revise_plan(saved.facts.as_ref())
+                    })
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            "not-ready",
+                            "The build handover has no saved refusal that offers `revise plan`.",
+                            "Reply `retry` or `stop` instead.",
+                        )
+                    })?;
+                let plan_round = saved
+                    .facts
+                    .as_ref()
+                    .and_then(|facts| facts.cause.as_deref())
+                    == Some(crate::round_scope::PLAN_CAUSE);
+                Some((saved.message.clone(), plan_round))
+            } else {
+                None
+            };
         if question.owner_required
             && (choice == "retry" || reconcile_problems.is_some())
             && let Some(builder) = question.blocker_builder.as_deref()
@@ -3160,8 +3166,8 @@ impl Engine {
                 choice == crate::measure_step::REVISE_PLAN,
             )?;
         }
-        if let Some(problems) = &reconcile_problems {
-            self.revise_after_reconcile(st, repo, text, problems)?;
+        if let Some((problems, plan_round)) = &reconcile_problems {
+            self.revise_after_reconcile(st, repo, text, problems, *plan_round)?;
         }
         if (id.starts_with("not-run-")
             || id.starts_with(crate::measure_step::QUESTION_PREFIX)
@@ -3269,22 +3275,28 @@ impl Engine {
     }
 
     /// The owner answered a build handover for proof files that do not match the approved
-    /// records with `revise plan`. The run goes back to `plan-approval`, and the core records the
-    /// owner's change for the planner with the problems as quoted data (contract §11.2, "Proof
-    /// files and the inventory").
+    /// records, or for a feedback round that needs a plan revision, with `revise plan`. The run
+    /// goes back to `plan-approval`, and the core records the owner's change for the planner with
+    /// the problems as quoted data (contract §11.2, "Proof files and the inventory"; contract §6,
+    /// "Plan revision in a feedback round").
     fn revise_after_reconcile(
         &self,
         st: &mut RunState,
         repo: &Repo,
         text: &str,
         problems: &str,
+        plan_round: bool,
     ) -> Result<(), Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         crate::signals::reopen_plan_before_build(repo, st, &self.table)?;
         // The approval question now exists. The owner's choice is `change`.
         self.packet(st, repo)?;
         let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
-        let request = crate::file_reconcile::plan_change_request(text, problems);
+        let request = if plan_round {
+            crate::round_scope::plan_change_request(text, problems)
+        } else {
+            crate::file_reconcile::plan_change_request(text, problems)
+        };
         crate::away::record_plan_change(&dir, &covered, st, request)
             .map_err(|e| state_io(&dir, &e))?;
         Ok(())

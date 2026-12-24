@@ -244,6 +244,48 @@ pub fn added_lines(old: &[u8], new: &[u8]) -> Option<std::collections::BTreeSet<
 pub(crate) struct Record {
     frozen: Frozen,
 }
+/// The test and test data files frozen by the passing `test-first` or `base-proof` statement
+/// at `commit`, with the run's `base` commit. A caller without a `Ctx` reads the paths here.
+pub fn paths_in_commit(top: &Path, base: &str, commit: &str) -> Result<Vec<String>, PackError> {
+    let diff = adlc_signals::diff_between(top, base, commit)
+        .map_err(|e| io_error(format!("Cannot read the tests of test-first: {e}.")))?;
+    let globs = crate::steps::may_write_test_first();
+    let data = crate::test_data::TestData::at_base(top, base)?;
+    let at_base = committed(top, base);
+    let at_commit = committed(top, commit);
+    let mut paths = Vec::new();
+    for file in diff
+        .files
+        .iter()
+        .filter(|file| file.status != adlc_signals::Status::Deleted)
+    {
+        let path = file.path.as_str();
+        let test = globs
+            .iter()
+            .any(|glob| adlc_paths::glob::matches(glob, path))
+            || data.covers(path)
+            || data.is_test(path);
+        let read = |reader: &ReadFile<'_>| {
+            reader(path).map_err(|e| io_error(format!("Cannot read `{path}`: {e}.")))
+        };
+        let module = !test
+            && crate::test_modules::rule_for(path).is_some()
+            && crate::test_modules::change(
+                path,
+                read(&at_base)?.as_deref(),
+                read(&at_commit)?.as_deref(),
+            ) == Some(crate::test_modules::Change::Tests);
+        if !test && !module {
+            continue;
+        }
+        if read(&at_commit)?.is_some() {
+            paths.push(path.to_owned());
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
 impl Record {
     pub(crate) fn files(&self) -> &[FrozenFile] {
         &self.frozen.files

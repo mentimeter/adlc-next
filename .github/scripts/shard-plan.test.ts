@@ -64,6 +64,7 @@ test("the tests of a set that shares a template land in one shard, weighed as on
   assert.ok(plan([...others, ...set], timings, 3, []).every((tests) => tests.length === 2));
   // The default sets hold the tests that copy the shared run states of run_passes_gate.
   const reopen = ["chat_reopen_by_the_owners_relayed_words", "chat_reopen_needs_the_requesting_chats_page_and_binds_the_round",
+    "feedback_round_plan_revision_runs_the_planner_before_the_build",
     "feedback_round_reopens_a_certified_run_and_passes_gate", "reopen_recover_vectors_pass",
     "mutation_added_test_does_not_reopen_build_after_second_opinion",
     "report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure",
