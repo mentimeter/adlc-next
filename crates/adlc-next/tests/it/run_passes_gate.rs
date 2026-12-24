@@ -6039,7 +6039,7 @@ fn fix_review(run: &mut Run) -> String {
         git(&run.repo.0, &["rev-parse", &format!("{checked}^")]),
         final_head
     );
-    checked
+    run.repo.head()
 }
 
 /// The model replies of [`fix_review`]: both reviewers raise a finding, and later reviewers

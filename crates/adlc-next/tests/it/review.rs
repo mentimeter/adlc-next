@@ -2662,14 +2662,18 @@ fn review_rounds_does_not_skip_the_quick_rerun_of_a_fix() {
 }
 
 /// Each reviewer raises a confirmed medium finding on line 1 and a high finding on line 2.
+/// The fix review answers with no findings.
 fn mixed_check(ctx: &CheckCtx) -> Outcome {
-    adlc_core::review_step::check_with_provider(
-        ctx,
-        Some(&support::FixedReply(json!({"findings":[
+    let text = std::fs::read_to_string(ctx.top.join("src/a.rs")).unwrap_or_default();
+    let answer = if text.contains("fixed change") {
+        json!({"findings":[]})
+    } else {
+        json!({"findings":[
             {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic confirmed bug"},
             {"severity":"high","path":"src/a.rs","line":2,"text":"Synthetic dismissed bug"}
-        ]}))),
-    )
+        ]})
+    };
+    adlc_core::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
 }
 
 #[test]

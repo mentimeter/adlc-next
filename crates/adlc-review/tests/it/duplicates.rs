@@ -56,6 +56,13 @@ impl Provider for TwoReviewers {
     }
 }
 
+fn minimal_fix_size(_from: &str, _to: &str) -> adlc_review::fix_review::FixDelta {
+    adlc_review::fix_review::FixDelta {
+        size: "quick".into(),
+        carried: vec![],
+        full: None,
+    }
+}
 fn advance(repo: &Repo, provider: &TwoReviewers) -> adlc_review::Result<Action> {
     step::advance(&Context {
         top: &repo.top,
@@ -69,7 +76,7 @@ fn advance(repo: &Repo, provider: &TwoReviewers) -> adlc_review::Result<Action> 
         changed_checks: vec![],
         plan_warnings: vec![],
         deferred_checks: vec![],
-        fix_size: None,
+        fix_size: Some(&minimal_fix_size),
         eval: false,
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
