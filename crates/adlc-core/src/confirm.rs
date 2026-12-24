@@ -3219,6 +3219,28 @@ pub(crate) fn archive_remote(repo: &Repo, run: &str, decision: &str) -> Result<V
     )
 }
 
+/// Archives a finished run for the owner's `d` key in the live dashboard. The owner pressed
+/// the key at their own terminal, and the archive keeps the run folder, so no question comes
+/// first. A stopped run is refused: it can still be resumed.
+pub(crate) fn archive_from_dashboard(repo: &Repo, run: &str) -> Result<Value, Refusal> {
+    archive_checked(
+        repo,
+        run,
+        &|st| {
+            if st.status == RunStatus::Stopped {
+                return Err(refused(
+                    "run-stopped",
+                    "The run is stopped, so it can still be resumed.",
+                    "Resume it with r in the dashboard first.",
+                ));
+            }
+            Ok(())
+        },
+        &|_| Ok(()),
+        Some(json!({"op":"confirm","kind":"archive","source":"dashboard"})),
+    )
+}
+
 type ArchiveCheck<'a> = &'a dyn Fn(&RunState) -> Result<(), Refusal>;
 
 /// Windows cannot rename a folder while a file in it is open, and the run lock is a file in

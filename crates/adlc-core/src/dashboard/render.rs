@@ -263,149 +263,286 @@ fn osc8(text: &str, target: Option<&str>) -> String {
     }
 }
 
-/// Where expanded content starts: section titles, then their contents.
-const SECTION_INDENT: usize = 4;
-const ITEM_INDENT: usize = 6;
-/// Item labels are padded to this width, so values line up.
-const LABEL_WIDTH: usize = "Session ".len();
+/// Where expanded content starts.
+const SECTION_INDENT: usize = 6;
+/// Section labels are padded to this width, so the contents line up.
+const LABEL_WIDTH: usize = "Request".len();
+/// The ANSI colour of the owner's messages in Chat: blue.
+const YOU_COLOUR: &str = "34";
+/// The ANSI colour of the agent's messages in Chat: magenta.
+const AGENT_COLOUR: &str = "35";
 
-/// One labelled item of an expanded row. A long value wraps under itself and is
+/// The left column of an expanded row: the section's emoji and its dimmed label, or blanks
+/// under the first line. Returns the text and its width.
+fn label_cell(emoji: &str, label: &str, first: bool, style: Style) -> (String, usize) {
+    let emoji_cells = if style.emoji { 3 } else { 0 };
+    let cells = SECTION_INDENT + emoji_cells + LABEL_WIDTH + 2;
+    if !first {
+        return (" ".repeat(cells), cells);
+    }
+    let mut text = " ".repeat(SECTION_INDENT);
+    if style.emoji {
+        // Each section emoji takes two cells.
+        text.push_str(emoji);
+        text.push(' ');
+    }
+    let padded = format!("{label:<LABEL_WIDTH$}");
+    text.push_str(&style.paint(&padded, "2", style.bold || style.color));
+    text.push_str("  ");
+    (text, cells)
+}
+
+/// One section of an expanded row: `value` wraps in the right column under itself and is
 /// never cut. `target` links every part of the value.
-fn item(label: &str, value: &str, target: Option<&str>, cols: usize, style: Style) -> Vec<String> {
-    let nested = if style.emoji { '◦' } else { '-' };
-    let value_column = ITEM_INDENT + 2 + LABEL_WIDTH;
-    let room = cols.saturating_sub(value_column).max(1);
+fn section(
+    emoji: &str,
+    label: &str,
+    value: &str,
+    target: Option<&str>,
+    cols: usize,
+    style: Style,
+) -> Vec<String> {
+    let (_, cells) = label_cell(emoji, label, false, style);
+    let room = cols.saturating_sub(cells).max(1);
     width::wrap(value, room, usize::MAX, style.ellipsis())
         .into_iter()
         .enumerate()
         .map(|(i, part)| {
-            let part = osc8(&part, target);
-            if i == 0 {
-                format!("{:ITEM_INDENT$}{nested} {label:<LABEL_WIDTH$}{part}", "")
-            } else {
-                format!("{:value_column$}{part}", "")
-            }
+            let (left, _) = label_cell(emoji, label, i == 0, style);
+            format!("{left}{}", osc8(&part, target))
         })
         .collect()
 }
 
-/// A section title of an expanded row, dimmed like the column headers.
-fn section_title(title: &str, style: Style) -> String {
-    format!(
-        "{:SECTION_INDENT$}{}",
-        "",
-        style.paint(title, "2", style.bold || style.color)
-    )
+/// The Chat section of an expanded row: speaker, age and message columns. `None` lines when
+/// the row has no session.
+fn chat_lines(row: &Row, extra: &Extra<'_>, open: bool, cols: usize, style: Style) -> Vec<String> {
+    use super::chat::{self, Speaker};
+    let id = (row.common_dir.clone(), row.run.clone());
+    let dim = |text: &str| style.paint(text, "2", style.bold || style.color);
+    let Some(found) = extra.chats.get(&id) else {
+        let (left, _) = label_cell("💬", "Chat", true, style);
+        let note = if extra.chat_rows.contains(&id) {
+            format!("loading{}", style.ellipsis())
+        } else {
+            "not loaded: only the 10 latest expanded rows load their chat".into()
+        };
+        return vec![format!("{left}{}", dim(&note))];
+    };
+    if found.messages.is_empty() {
+        let (left, _) = label_cell("💬", "Chat", true, style);
+        return vec![format!("{left}{}", dim("no messages yet"))];
+    }
+    let (count, most) = if open {
+        (chat::MOST, chat::SHOWN_OPEN)
+    } else {
+        (chat::FEW, chat::SHOWN)
+    };
+    let more = found.messages.len() > chat::FEW;
+    let label = match (more, open, style.emoji) {
+        (false, _, _) => "Chat".to_owned(),
+        (true, false, true) => "Chat ▸".into(),
+        (true, true, true) => "Chat ▾".into(),
+        (true, false, false) => "Chat >".into(),
+        (true, true, false) => "Chat v".into(),
+    };
+    let messages = found.last(count);
+    let ages: Vec<String> = messages
+        .iter()
+        .map(|m| {
+            if m.at == 0 {
+                String::new()
+            } else {
+                ago(extra.now, m.at)
+            }
+        })
+        .collect();
+    let age_width = ages.iter().map(|age| age.len()).max().unwrap_or(0);
+    let speaker_width = if messages.iter().any(|m| m.speaker == Speaker::Agent) {
+        "Agent".len()
+    } else {
+        "You".len()
+    };
+    let mut lines = Vec::new();
+    for (i, (message, age)) in messages.iter().zip(&ages).enumerate() {
+        let (left, cells) = label_cell("💬", &label, i == 0, style);
+        let (name, colour) = match message.speaker {
+            Speaker::You => ("You", YOU_COLOUR),
+            Speaker::Agent => ("Agent", AGENT_COLOUR),
+        };
+        let speaker = style.paint(&format!("{name:<speaker_width$}"), colour, style.color);
+        let column = cells + speaker_width + 2 + age_width + 2;
+        let text = match message.speaker {
+            Speaker::You => chat::cut_end(&message.text, most, style.ellipsis()),
+            Speaker::Agent => chat::cut_middle(&message.text, most, style.ellipsis()),
+        };
+        let parts = width::wrap(
+            &text,
+            cols.saturating_sub(column).max(1),
+            usize::MAX,
+            style.ellipsis(),
+        );
+        for (j, part) in parts.iter().enumerate() {
+            if j == 0 {
+                lines.push(format!(
+                    "{left}{speaker}  {}  {part}",
+                    dim(&format!("{age:<age_width$}"))
+                ));
+            } else {
+                lines.push(format!("{:column$}{part}", ""));
+            }
+        }
+        let length = message.text.chars().count();
+        if message.speaker == Speaker::Agent && length > most {
+            lines.push(format!(
+                "{:column$}{}",
+                "",
+                dim(&format!(
+                    "{length} characters {} v reads all",
+                    style.separator()
+                ))
+            ));
+        }
+    }
+    lines
 }
 
-/// The lines below an expanded live row, in sections: Request with the full
-/// request, Questions with the open questions, Progress with the step and the
-/// full start time, and Where with the folder, the branch page and the session. Together
-/// they take at most `max_lines` lines. Sections that do not fit are left out,
-/// Progress first, then Questions, then Where. The request then takes the lines
-/// that are left, and a URL is never cut short.
-fn expanded_lines(row: &Row, cols: usize, style: Style, max_lines: usize) -> Vec<String> {
+/// The lines below an expanded live row. Each section has its emoji and label on the left
+/// and its content on the right, in this order:
+///
+/// - Title: the full session name, when known.
+/// - Request: the request, cut at 150 characters.
+/// - Questions: the open questions, one line each.
+/// - Chat: the last messages of the session (see [`chat_lines`]).
+/// - Session, Branch, Folder and Tokens: where the run is.
+///
+/// Together they take at most `max_lines` lines. Sections that do not fit are left out: the
+/// extra Chat messages first, then Chat, Title, Questions and the location rows. The request
+/// then takes the lines that are left.
+fn expanded_lines(row: &Row, cols: usize, style: Style, extra: &Extra<'_>) -> Vec<String> {
     let cursor = style.cursor_moves;
+    let max_lines = extra.max_lines;
+    let id = (row.common_dir.clone(), row.run.clone());
+    let mut title = Vec::new();
+    if let Some(name) = extra
+        .titles
+        .get(&row.session.open)
+        .or(row.session.title.as_ref())
+        .map(|name| super::chat::clean(name))
+        .filter(|name| !name.is_empty())
+    {
+        title = section("🏷️", "Title", &name, None, cols, style);
+    }
     let mut questions = Vec::new();
     if row.status == crate::state::RunStatus::Open {
-        let nested = if style.emoji { '◦' } else { '-' };
-        let room = cols.saturating_sub(ITEM_INDENT + 2).max(1);
-        for question in &row.questions {
-            let text = width::clean(&question.text)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
+        let (_, cells) = label_cell("", "", false, style);
+        let room = cols.saturating_sub(cells).max(1);
+        for (i, question) in row.questions.iter().enumerate() {
+            let (left, _) = label_cell("❓", "Asks", i == 0, style);
+            let text = super::chat::clean(&question.text);
             questions.push(format!(
-                "{:ITEM_INDENT$}{nested} {}",
-                "",
+                "{left}{}",
                 width::cut_end_with(&text, room, style.ellipsis())
             ));
         }
     }
-    let mut progress = Vec::new();
-    if known_step(row)
-        && let Some(step) = &row.step
-    {
-        // No step total: it can grow until the plan is approved.
-        let value = format!(
-            "{} {} {} {} step {}",
-            width::clean(&step.label),
-            style.separator(),
-            width::clean(&step.id),
-            style.separator(),
-            (step.index + 1).min(row.progress.total),
-        );
-        progress.extend(item("Step", &value, None, cols, style));
-    }
-    if row.times.started != 0
-        && let Ok(seconds) = i64::try_from(row.times.started / 1000)
-    {
-        // The column shows the short form; here the date and zone are spelled out.
-        let started = crate::build_info::local_time(seconds, local_zone());
-        progress.extend(item("Started", &started, None, cols, style));
-    }
+    let has_session = !row.session.open.trim().is_empty();
+    let open = extra.chat_open.contains(&id);
+    let chat_full = if has_session {
+        chat_lines(row, extra, open, cols, style)
+    } else {
+        vec![]
+    };
+    let chat_few = if has_session && open {
+        chat_lines(row, extra, false, cols, style)
+    } else {
+        chat_full.clone()
+    };
     let mut place = Vec::new();
-    if let Some(folder) = row.folder.as_deref() {
-        let target = file_url(folder).filter(|_| cursor);
-        let text = width::clean(&folder.to_string_lossy());
-        place.extend(item("Folder", &text, target.as_deref(), cols, style));
+    let mut first_place = true;
+    let mut add_place = |label: &str, value: &str, target: Option<&str>| {
+        // Only the first location row shows the pin.
+        let emoji = if first_place { "📍" } else { "  " };
+        first_place = false;
+        place.extend(section(emoji, label, value, target, cols, style));
+    };
+    let session = width::clean(&row.session.open);
+    if !session.trim().is_empty() {
+        add_place("Session", &session, None);
     }
     if let Some(url) = &row.branch_url {
         let target = Some(url.as_str()).filter(|_| cursor);
-        place.extend(item("Branch", url, target, cols, style));
+        add_place("Branch", url, target);
     }
-    let session = width::clean(&row.session.open);
-    if !session.trim().is_empty() {
-        place.extend(item("Session", &session, None, cols, style));
+    if let Some(folder) = row.folder.as_deref() {
+        let target = file_url(folder).filter(|_| cursor);
+        let text = width::clean(&folder.to_string_lossy());
+        add_place("Folder", &text, target.as_deref());
     }
     if let Some(tokens) = row.session.tokens {
-        place.extend(item("Tokens", &tokens_text(tokens), None, cols, style));
+        add_place("Tokens", &tokens_text(tokens), None);
     }
-    // Sections in the order they are shown, and how soon each gives way.
-    let mut sections: Vec<(&str, Vec<String>, usize)> = vec![
-        ("Questions", questions, 2),
-        ("Progress", progress, 3),
-        ("Where", place, 1),
-    ];
-    sections.retain(|(_, lines, _)| !lines.is_empty());
-    let titled = max_lines >= 2;
-    let request_least = 1 + usize::from(titled);
-    let used = |sections: &[(&str, Vec<String>, usize)]| {
-        sections
-            .iter()
-            .map(|(_, lines, _)| 1 + lines.len())
-            .sum::<usize>()
+    // Sections after the request in the order they are shown, and how soon each gives way.
+    let mut sections: Vec<(Vec<String>, usize)> = vec![(questions, 2), (chat_full, 5), (place, 1)];
+    let used = |title: &[String], sections: &[(Vec<String>, usize)]| {
+        title.len() + sections.iter().map(|(lines, _)| lines.len()).sum::<usize>()
     };
-    while !sections.is_empty() && used(&sections) + request_least > max_lines {
-        let last = sections
+    let mut fallback = Some(chat_few);
+    loop {
+        sections.retain(|(lines, _)| !lines.is_empty());
+        if used(&title, &sections) < max_lines {
+            break;
+        }
+        // The extra Chat messages give way first, then Chat, Title, Questions and Where.
+        let worst = sections
             .iter()
-            .enumerate()
-            .max_by_key(|(_, (_, _, rank))| *rank)
-            .map(|(index, _)| index)
-            .unwrap_or_default();
-        sections.remove(last);
+            .map(|(_, rank)| *rank)
+            .chain((!title.is_empty()).then_some(3))
+            .max();
+        match worst {
+            Some(5) => {
+                let at = sections
+                    .iter()
+                    .position(|(_, rank)| *rank == 5)
+                    .expect("chat");
+                match fallback
+                    .take()
+                    .filter(|few| few.len() < sections[at].0.len())
+                {
+                    Some(few) => sections[at] = (few, 4),
+                    None => sections[at].1 = 4,
+                }
+            }
+            Some(3) if sections.iter().all(|(_, rank)| *rank < 4) => title.clear(),
+            Some(rank) => {
+                let at = sections
+                    .iter()
+                    .position(|(_, other)| *other == rank)
+                    .expect("ranked section");
+                sections.remove(at);
+            }
+            None => break,
+        }
     }
-    let request_room = max_lines
-        .saturating_sub(used(&sections) + usize::from(titled))
-        .max(1);
-    let indent = if titled { ITEM_INDENT } else { 2 };
+    let request_room = max_lines.saturating_sub(used(&title, &sections)).max(1);
+    let request = super::chat::cut_end(
+        &super::chat::clean(&row.request),
+        super::chat::SHOWN,
+        style.ellipsis(),
+    );
+    let (_, cells) = label_cell("", "", false, style);
     let request = width::wrap_pieces(
-        &width::clean(&row.request),
-        cols.saturating_sub(indent).max(1),
+        &request,
+        cols.saturating_sub(cells).max(1),
         request_room,
         style.ellipsis(),
     );
-    let mut lines = Vec::new();
-    if titled {
-        lines.push(section_title("Request", style));
+    let mut lines = title;
+    for (i, pieces) in request.iter().enumerate() {
+        let (left, _) = label_cell("📝", "Request", i == 0, style);
+        lines.push(format!("{left}{}", request_text(pieces, style)));
     }
-    lines.extend(
-        request
-            .iter()
-            .map(|pieces| format!("{:indent$}{}", "", request_text(pieces, style))),
-    );
-    for (title, content, _) in sections {
-        lines.push(section_title(title, style));
+    for (content, _) in sections {
         lines.extend(content);
     }
     lines
@@ -451,6 +588,7 @@ pub fn state_symbol(state: State, emoji: bool) -> &'static str {
         (State::Starting, true) => "🚀",
         (State::Working, true) => "⚙️",
         (State::Idle, true) => "⏸️",
+        (State::Stopped, true) => "⏹️",
         (State::Done, true) => "✅",
         (State::Abandoned, true) => "💤",
         (State::Waiting, false) => "?",
@@ -459,9 +597,15 @@ pub fn state_symbol(state: State, emoji: bool) -> &'static str {
         (State::Starting, false) => ">",
         (State::Working, false) => "*",
         (State::Idle, false) => "-",
+        (State::Stopped, false) => "=",
         (State::Done, false) => "+",
         (State::Abandoned, false) => "z",
     }
+}
+
+/// How long ago `at` was at `now`, such as `12m ago` or `3h 4m ago`.
+pub fn ago(now: u64, at: u64) -> String {
+    format!("{} ago", elapsed(now.saturating_sub(at)))
 }
 
 fn elapsed(age: u64) -> String {
@@ -544,6 +688,9 @@ fn percentage_digits(view: &Dashboard) -> usize {
 }
 
 fn phase_cell(row: &Row, style: Style, digits: usize) -> String {
+    if let Some(placeholder) = &row.placeholder {
+        return width::clean(placeholder).replace('…', &style.ellipsis().to_string());
+    }
     if row.status == crate::state::RunStatus::Stopped {
         return "stopped".into();
     }
@@ -690,6 +837,14 @@ pub(crate) struct Extra<'a> {
     pub titles: &'a BTreeMap<String, String>,
     /// The most lines an expanded row adds below its own line.
     pub max_lines: usize,
+    /// The last messages of each run's session.
+    pub chats: &'a BTreeMap<(PathBuf, String), super::chat::Chat>,
+    /// Rows whose Chat section shows its last messages in full.
+    pub chat_open: &'a BTreeSet<(PathBuf, String)>,
+    /// Rows that load their chat.
+    pub chat_rows: &'a BTreeSet<(PathBuf, String)>,
+    /// Unix milliseconds, for the age of a message.
+    pub now: u64,
 }
 
 struct LiveOptions<'a> {
@@ -875,6 +1030,7 @@ fn table_inner(
             "waiting" => "Waiting for you",
             "stalled-failed" => "Stalled and failed",
             "active" => "Working and idle",
+            "stopped" => "Stopped",
             "done" => "Done",
             _ => "Abandoned",
         };
@@ -972,7 +1128,11 @@ fn table_inner(
                 } else {
                     symbol.into()
                 },
-                row.n.to_string(),
+                if row.placeholder.is_some() {
+                    String::new()
+                } else {
+                    row.n.to_string()
+                },
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 request_plain.clone(),
                 phase_cell(row, style, display_digits),
@@ -1034,7 +1194,7 @@ fn table_inner(
                 })
                 .collect::<Vec<_>>();
             if let Some(extra) = extra.filter(|_| expanded) {
-                more = expanded_lines(row, cols, style, extra.max_lines);
+                more = expanded_lines(row, cols, style, extra);
             }
             if let Some(row) = live_options.as_mut().and_then(|o| o.rows.last_mut()) {
                 row.lines = 1 + more.len();
@@ -1097,8 +1257,13 @@ fn table_inner(
             output.push('\n');
         }
     }
+    // The stopped count shows only when a stopped run is hidden.
+    let stopped = match view.hidden.stopped {
+        0 => String::new(),
+        n => format!("{n} stopped, "),
+    };
     let footer = format!(
-        "Hidden: {} done, {} abandoned | {} runs",
+        "Hidden: {} done, {stopped}{} abandoned | {} runs",
         view.hidden.done,
         view.hidden.abandoned,
         view.runs.len()

@@ -12500,7 +12500,7 @@ current repository.
 
 **Flags.**
 
-- `--all` also includes old done and abandoned runs.
+- `--all` also includes old done, stopped and abandoned runs.
 - `--ascii` uses an ASCII state symbol and an ASCII shortening mark.
 - These flags combine. JSON takes precedence over table output and styling.
 - `--open N` opens the session of row N on a terminal. When output is not a terminal, it prints the command and does
@@ -12521,8 +12521,8 @@ current repository.
 **Writes.**
 
 - Snapshots write nothing and need no terminal.
-- The live view can stop a run only with the owner's confirmation. It writes nothing unless the owner confirms a
-  stop.
+- The live view writes only when the owner presses a key for it: a confirmed stop, a delete, a resume, a message, a new
+  request or an export. "Live actions" below gives each one.
 - A pipe gets no colour and no terminal escape bytes.
 
 **Warnings.** A read failure of the repository list does not hide the current repository.
@@ -12543,6 +12543,9 @@ be slower than usual." An unknown load, as on Windows, gives no warning.
 **The live view.** The live view refreshes about every two seconds. It keeps unchanged runs in their prior order. When
 it scrolls, waiting runs stay at the top when space permits.
 
+The live view has one current row, the row that the cursor is on. The owner can also select runs with Space. Keys act
+on the visible selected runs, or on the current row when no run is selected.
+
 - It collects runs on a worker thread, one collection at a time, so a slow read cannot delay keys or the quit key.
 - Each reader of a run's `log.jsonl` opens it without blocking and reads only a regular file. These are the
   dashboard, the diagnostic report and the usage check. It reads at most the last 16 MiB, from the first whole line.
@@ -12556,86 +12559,191 @@ it scrolls, waiting runs stay at the top when space permits.
 - The live view saves the prior tab title when it starts and asks the terminal to restore it when it ends. A terminal
   without a title stack keeps the last title until the shell sets one.
 - The live view starts with `🧭 ADLC`, bold on a capable terminal, then a blank line. In ASCII mode or under seven
-  columns, the title is `ADLC`. It omits both on a screen under four columns or seven rows, or when the selected row
+  columns, the title is `ADLC`. It omits both on a screen under four columns or seven rows, or when the current row
   and candidate waiting rows, with their group title, header and intervening lines, do not fit. It also omits them
   when they would leave a row without its group title and header.
 - Each group repeats the column header below its title. Group titles are bold, except the dimmed abandoned group, and
   column headers are dimmed. Table output keeps one header at the top.
-- When the view scrolls, the selected row's group title and column header stay above its first visible row. The view
+- When the view scrolls, the current row's group title and column header stay above its first visible row. The view
   never ends on a title or a header without a row below it.
-- The live view ends with these lines, from top to bottom:
-  1. A prompt line: a question, a typed row number, the last result, a warning or the active filter. It can be empty.
-  2. The keys: `<N> runs | o open | w wait | / find | a all | space mark | x stop | q quit`. While a filter is active
-     or a row is marked, the count reads `<N> of <M> runs` or `<N> runs, <K> marked`, and `Esc clear` follows
-     `/ find`. The `x` key reads `x remove` when it would only remove finished runs, and `x stop/remove` when it would
-     do both.
-- A blank line always comes before the keys. An empty prompt line is that blank line. When the prompt has text and the
-  screen has at least five rows, a blank line comes above the prompt and another below it.
+
+**Controls.** The live view ends with these lines, from top to bottom:
+
+1. A prompt line: a question, an input prompt, a typed row number, the last result, a warning or the active filter
+   `Filter: "<text>"`. It can be empty. When a key is refused while an input prompt stays open, the reason comes first
+   on the line.
+2. The count line: `<N> runs`, or `<N> of <M> runs` while a filter is active. Then, in order and only when they apply:
+   - `, <K> selected` while runs are selected.
+   - ` · A hides older runs` while the view shows all runs, or ` · <H> older hidden, A shows them` when the snapshot hid
+     `<H>` done, stopped or abandoned runs.
+   - ` · Esc clears` while a filter is active or runs are selected.
+3. The View keys: `View  📜 v read | 📂 o open | 📤 s export | 🔎 / find | ☑️ space select | 📖 a expand | 👋 q quit`.
+   `📖 a expand` reads `📕 a collapse` when every visible row is expanded.
+4. The ADLC keys: `ADLC  💬 m message | ⏹️ x stop | ▶️ r resume | 🗑️ d delete | 🆕 n new`.
+
+- The labels `View` and `ADLC` are padded so the keys line up. They are bold on a capable terminal.
+- Without emoji, the keys have no emoji and `|` replaces `·`.
+- A key that does not apply to the current or selected runs keeps its place and is dimmed, on a terminal with bold or
+  colour. On another terminal it is left out.
+- While runs are selected, `s` and each ADLC key except `n` show how many selected runs they act on, such as
+  `⏹️ x stop 2`. `r` applies only to exactly one stopped run.
+- A key line wider than the screen drops the key names. A line that is still too wide is cut at the end.
+- On a screen under 12 rows, one line holds the count, the View keys and the ADLC keys that apply, without labels:
+  `<count> | o open | s export | / find | space select | a expand | q quit | x stop | n new`.
+- A blank line always comes before the key lines. An empty prompt line is that blank line. When the prompt has text and
+  the screen has room, a blank line comes above the prompt and another below it.
 - A screen of two rows keeps only the keys. A screen of one row shows only the table. While a question is open, a screen
   of two rows or fewer shows only the question.
 
 **Expanded rows.** Each live row takes one line and starts with a mark: `▸` when collapsed, `▾` when expanded. In
-ASCII mode the marks are `>` and `v`. A marked row shows `✓` (`+` in ASCII mode) right after this mark. Only the
-selected row's mark is highlighted. The rest of the row and its
-expanded content keep their normal styling.
+ASCII mode the marks are `>` and `v`. A selected row shows `✓` (`+` in ASCII mode) right after this mark. Only the
+current row's mark is highlighted. The rest of the row and its expanded content keep their normal styling.
 
-- An expanded row shows sections below its line. Each section has a title, dimmed on a capable terminal, then its
-  content, indented two more cells. The sections, in order:
+An expanded row shows sections below its line, in two columns. The left column holds the section's emoji and its
+label, dimmed on a capable terminal. The right column holds the content. It starts at the same place for every
+section, so the contents line up. The sections, in order:
 
-  | Section | Content | Shown when |
-  |---|---|---|
-  | Request | The full request, without a bullet, wrapped to the screen width. URLs follow the rules for Request in table output. | Always |
-  | Questions | One bullet per open question, on one line, cut at the end with the shortening mark. | The run is open and has questions |
-  | Progress | `Step`: the phase label, the step id and `step <N>`. It shows no step total, because the total can grow until the plan is approved. `Started`: the local date, time and zone, as in `--version`. | The item is known |
-  | Where | `Folder`: the full path of the run's folder. `Branch`: the branch's GitHub page. `Session`: the session id. | The item is known |
+| Section | Emoji | Content | Shown when |
+|---|---|---|---|
+| Title | 🏷️ | The full session name, which the Session column can cut. | The name is known |
+| Request | 📝 | The request, cut at the end at 150 characters with the shortening mark. URLs follow the rules for Request in table output. | Always |
+| Asks | ❓ | One line per open question, cut at the end with the shortening mark. | The run is open and has questions |
+| Chat | 💬 | The last messages of the session. See "The Chat section". | The run has a session |
+| Session | 📍 | The session id. | The item is known |
+| Branch | | The branch's GitHub page. | The item is known |
+| Folder | | The full path of the run's folder. | The item is known |
+| Tokens | | The session's token total. | The item is known |
 
-- The bullets are `◦`, or `-` in ASCII mode. Item labels are padded so the values line up. A long value wraps under
-  itself and is never cut.
+- Session, Branch, Folder and Tokens show where the run is. Only the first of them has the emoji.
+- Without emoji, the left column has the labels only.
+- A long value wraps in the right column under itself and is never cut.
 - On a capable Unix terminal, `Folder` is an OSC 8 hyperlink to a `file://` URL of the path, and `Branch` is an OSC 8
   hyperlink to its page.
-- Many rows can be expanded. A row stays expanded when the selection moves and across refreshes, until it is
-  collapsed or leaves the list.
-- An expanded row takes at most the lines that fit beside its group title, its column header and the two control
-  lines. Sections that do not fit are left out: Progress first, then Questions, then Where. Request then takes the
-  lines that are left. Request text past them is dropped, and its last line ends with the shortening mark. A URL is
-  never cut short.
-- With room for only one line, Request has no title.
+- Many rows can be expanded. A row stays expanded when the cursor moves and across refreshes, until it is collapsed or
+  leaves the list.
+- An expanded row takes at most the lines that fit beside its group title, its column header and the controls.
+  Sections that do not fit are left out in this order: the extra Chat messages of an open Chat, then Chat, Title, Asks,
+  and the location rows. Request then takes the lines that are left, at least one. Request text past them is dropped,
+  and its last line ends with the shortening mark. A URL is never cut short.
+
+**The Chat section.** Chat shows the last messages of the run's session, oldest first. Each message takes the speaker,
+its age and its text, in three columns:
+
+```text
+      💬 Chat ▸  You    12m ago  ETA?
+                 Agent  11m ago  The rows render. Next the tests… and I open the pull request.
+                                 412 characters · v reads all
+```
+
+- The speaker is `You` for the owner and `Agent` for the agent, blue and magenta on a colour terminal. The age, such as
+  `12m ago`, is dimmed. The text wraps in its own column.
+- Chat leaves out messages without text, the owner's message that is the request, reasoning, tool calls and messages
+  that ADLC or a plugin wrote.
+- A closed Chat shows the last 2 messages, with text up to 150 characters. An open Chat shows the last 4, with text up
+  to 200 characters. With more than 2 messages, the label is `Chat ▸` when closed and `Chat ▾` when open, or `Chat >`
+  and `Chat v` in ASCII mode.
+- The owner's longer text is cut at the end. The agent's longer text keeps its start and its end, cut at word
+  boundaries, with the shortening mark between. A dimmed line below then gives the full length:
+  `<N> characters · v reads all`.
+- Before the chat loads, Chat shows `loading…`. A chat with no messages shows `no messages yet`.
+- Only the 10 most recently expanded visible rows load their chat. Another expanded row shows
+  `not loaded: only the 10 latest expanded rows load their chat`.
+- The chats load on a worker thread. A finished or stopped run loads once. Another run loads again at most every 4
+  seconds. A sent message loads its run's chat again.
+- An OpenCode chat comes from the server ("OpenCode session name and activity" below). A Claude Code chat comes from
+  the session's transcript ("Claude Code session name, tokens and activity" below): the owner's text lines and the
+  `text` parts of main-thread `assistant` lines. Lines with `isSidechain` or `isMeta` and tool results do not count.
+
+**The read view.** `v` shows the whole last agent message of the current row, when its chat is loaded.
+
+- The first line is bold: `📜 Run #<N> · Agent · <age>`. The text wraps at the screen width, two cells in.
+- The last line reads `Lines <a>-<b> of <n> | Up and down scroll | Space next page | b back a page | Esc or q returns`.
+- Up and down, `j` and `k`, scroll one line. Enter scrolls down one line. Space scrolls one page down, and `b` one page
+  up. Escape or `q` returns to the table.
+
+**Keys.**
 
 | Key | Effect |
 |---|---|
-| Up and down | Select a row. `j` and `k` also work. The footer does not list them. |
-| Right | Expands the selected row. |
-| Left | Collapses the selected row. |
-| `e` | Expands or collapses the selected row. |
-| `E` | Expands every visible row when any is collapsed. Otherwise it collapses them all. Filters limit it. |
-| Enter | Expands the selected row when it is collapsed. When it is expanded, asks below the table whether to open its session. The owner types `y` or `yes` to open, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. |
-| `o` | Opens the session of the selected row, expanded or not, without a question. |
-| A number, then Enter or `o` | Opens that numbered row. Enter asks first, as above. `o` does not ask. |
-| `w` | Filters to runs waiting for a person. |
-| `/` | Filters the repository, branch, request and session name as the owner types. Enter keeps the filter. Escape clears it and the waiting filter. |
-| Up, down, left and right while typing a filter | Select a row, and expand or collapse it, as outside the filter. Letters, digits and Space stay text, so `j`, `k` and `e` do not act as keys. |
-| Space | Marks or unmarks the selected row, then selects the next visible row. |
-| Escape | Clears a typed row number. Without one, it clears the marks. Without marks, it clears the search and waiting filters. |
-| `a` | Shows all runs. |
-| `x` | Acts on the visible marked runs. Without marks, it acts on the selected run. It asks below the table to stop each open run. The owner types `y` or `yes` to stop, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. It removes each run that is not open from the view at once, without a question. |
+| Up and down | Move the cursor. `j` and `k` also work. The controls do not list them. |
+| Right | Expands the current row. On an expanded row, it opens Chat. |
+| Left | Closes an open Chat. Otherwise it collapses the current row. |
+| `e` | Expands or collapses the current row. |
+| `a` | Expands every visible row when any is collapsed. Otherwise it collapses them all. Filters limit it. |
+| `A` | Shows all runs, or hides the older runs again. |
+| Enter | Expands the current row when it is collapsed. When it is expanded, it asks whether to open its session, as `o` does. |
+| `o` | Asks below the table whether to open the session of the current row, expanded or not: `Open #<N> in <repo> on <branch>? [Y/n]`. One key answers. Enter, `y` or `Y` opens. Escape, `n` or `N` cancels, and the line says `Did not open run #<N>.` Other keys keep the question. A run without a session that this computer can open gets a message instead. |
+| A number, then Enter or `o` | Asks to open that numbered row, as `o` does. |
+| `v` | Shows the read view of the current row. |
+| `s` | Exports the session of the selected or current runs to JSON files. See "Live actions". |
+| `/` | Filters the repository, branch, request and session name as the owner types. Enter keeps the filter. Escape clears it. |
+| Up, down, left and right while typing a filter | Move the cursor, and expand or collapse, as outside the filter. Letters, digits and Space stay text, so `j`, `k` and `e` do not act as keys. |
+| Space | Selects the current row, or clears its selection, then moves the cursor to the next visible row. |
+| Escape | Clears a typed row number. Without one, it clears the selection. Without a selection, it clears the filter. |
+| `m` | Sends a message to the selected or current runs. See "Live actions". |
+| `x` | Asks to stop the selected or current runs that are open. See "Live actions". |
+| `r` | Resumes the current or one selected stopped run. See "Live actions". |
+| `d` | Deletes the selected or current finished runs, without a question. See "Live actions". |
+| `n` | Starts a new request in the repository of the current row. See "Live actions". |
 | `q` or Ctrl-C | Exits and restores the terminal. |
 
-The stop question names the run's number, repository and branch. For two or more runs, it names their count and
-numbers instead. It shortens them, never the typed answer, to fit. When a refresh renumbers a run, the question uses
-the new number. A run that closes or leaves the list drops out of the question. When no run is left, the question ends
-and nothing is stopped.
+A key that has no run to act on says why below the table and asks nothing. A run that is still starting has no saved
+state, so `x` refuses it with a message. A finished run has nothing to stop: `x` says to delete it with `d`. A stopped
+run says to resume it with `r`. When every selected run is hidden by the filter, the message says so.
 
-A removed run stays out of the live view until the view restarts. Removing a run changes no file: the run, its
-state and its session stay as they are. The selection moves to the next visible row, or to the row above when the
-removed run was last. A run that is still starting has no saved state, so `x` refuses it with a message.
+Selections stay across refreshes and filters. A selection goes away when its run leaves the list. No key acts on a
+selected run that a filter hides. A confirmed stop, a sent message and a delete clear the selection of the runs they
+acted on. An `n` answer keeps it.
 
-Marks stay across refreshes and filters. A mark goes away when its run leaves the list or is removed. `x` never acts
-on a marked run that a filter hides. A confirmed stop clears all marks. An `n` answer keeps them.
+**Live actions.**
 
-A confirmed stop uses the core's stop path for each run in order, without leaving the view. The line below the table
-then names the stopped or kept run's branch. For many runs, it names the stopped branches and the first failure, or
-the count of kept runs. It does not repeat the stop notice of `adlc-next stop`. The next key clears it. When another
-operation holds the run, the stop is refused at once instead of waiting, and the line says so.
+- **Stop.** `x` asks below the table to stop each open run that it acts on. The question names the run's number,
+  repository and branch, such as `Stop #2 in sample on topic? y/n:`. For two or more runs, it names their count and
+  numbers instead: `Stop 2 selected runs (#2, #4)? y/n:`. It shortens them, never the typed answer, to fit. The owner
+  types `y` or `yes` to stop, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks
+  again. When a refresh renumbers a run, the question uses the new number. A run that closes or leaves the list drops
+  out of the question. When no run is left, the question ends and nothing is stopped.
+- A confirmed stop uses the core's stop path for each run in order, without leaving the view. The line below the table
+  then names the stopped or kept run's branch. For many runs, it names the stopped branches and the first failure, or
+  the count of kept runs. It does not repeat the stop notice of `adlc-next stop`. The next key clears it. When another
+  operation holds the run, the stop is refused at once instead of waiting, and the line says so.
+- **Delete.** `d` archives each finished run that it acts on, at once and without a question, as a relayed archive does
+  (§7.2, `confirm`). The run's state folder moves to `<git common dir>/adlc-next/archive/`, and its log records
+  `{"op":"confirm","kind":"archive","source":"dashboard"}`. The core refuses an open run (`run-open`) and a stopped run
+  (`run-stopped`), which can still be resumed. The line names the deleted runs and the first refusal.
+- **Resume.** `r` acts on exactly one stopped run that has a folder on this computer. The live view leaves the screen
+  and runs `adlc-next resume --run <id>` in the run's folder, where the owner confirms as usual. After it ends, the
+  owner presses Enter to return. The line then says whether the run was resumed.
+- **Message.** `m` sends one message to the OpenCode sessions of the runs that it acts on. It asks
+  `💬 Message run #<N>: ` or `💬 Message <K> runs (#…): ` and the owner types the text, then Enter. Escape sends nothing.
+  An empty text keeps the prompt open. It skips, and names in the result, a run that runs in Claude Code, that is not
+  open, that waits for the owner's answer, or whose session is unknown or gone. The message goes to the session's queue
+  as the owner's message. The line names where it went, the skipped runs and the first failure.
+- **New request.** `n` asks `🆕 New request in <repo>: /adlc-next <text>`. The command prefix is part of the prompt and
+  is dimmed on a capable terminal, so the owner does not type it. On Enter, the live view starts a new OpenCode session
+  in the repository's main checkout and runs `/adlc-next <text>` in it. Escape starts nothing. Until ADLC saves the
+  run, a placeholder row shows the request:
+  - Its Phase shows `sending…`, then `waiting for ADLC…` once the session exists. It has no number, so the numbers of
+    saved runs do not change.
+  - It leaves when a run's session is the new session or one of its parents or children.
+  - After 2 minutes without a run, it becomes a failed row whose Phase says `no run started; o opens the session`. It
+    leaves 10 minutes later.
+  - When the request fails, no row shows and the line says why. Without the ADLC plugin, OpenCode does not know the
+    command, and the line says to install the plugin.
+- **Export.** `s` writes the session of each run that it acts on to a JSON file. A run without a session is skipped.
+  - For one run, it asks `📤 Export run #<N> to: ` with a path filled in. For many runs, it asks
+    `📤 Export <K> runs to folder: ` with a folder filled in. The owner can edit it. Escape exports nothing.
+  - The folder is the last export folder, or the home folder at first. `~` and a relative path count from the home
+    folder.
+  - The file name is `adlc-<slug>-<MMdd-HHmm>.json`, with the local time. The slug comes from the session name:
+    `[ADLC]`, `√`, `·` and `#` are removed, and the rest is lowercased. Each run of characters other than ASCII letters
+    and digits becomes one `-`. The slug is then cut to 32 characters at a `-`. Without a name, the slug is the run id
+    in lower case. When the file exists, the name takes `-2`, `-3` and so on.
+  - A typed path that names an existing file asks `File exists. Overwrite <path>? [y/N]`. Only `y` overwrites. Any
+    other key returns to the prompt with the typed path. A missing folder keeps the prompt open and says why.
+  - The file is `{"adlcExport":1,"run":<the row's JSON>,"harness":…,"session":…}`. For OpenCode, `session` is
+    `{session, messages}` from the server. For Claude Code, it is `{id, transcript}`, the transcript's JSON lines.
+  - The line names the saved file and its size, the skipped runs and the first failure.
 
 **Away answers and team review.**
 
@@ -12655,7 +12763,7 @@ Headers are capitalised. They are styled only on a capable terminal: bold in tab
 
 The Repo header reads `Repository` when the column has ten cells, else `Repo`.
 
-In the live view, the expand mark and a space, or the row's mark, come before the state symbol. Session replaces
+In the live view, the expand mark and a space, or the selection mark, come before the state symbol. Session replaces
 Request and sits in its place, right after Repo and before Phase, Started at, In step and Run time. Session shows the
 OpenCode session name. Without a known name, it shows the start of the request. It takes one line and is cut at the end with
 the shortening mark. The width rules for Request apply to Session.
@@ -12680,7 +12788,7 @@ the shortening mark. The width rules for Request apply to Session.
   - The mark for dropped text never replaces part of a URL. It follows the URL, or takes a line of its own.
   - On a capable Unix terminal, each part of a URL is an OSC 8 hyperlink to the whole URL. Trailing punctuation stays
     outside the link. A URL with characters other than printable ASCII stays plain text.
-- In table output, a long Request wraps as above. In the live view, the selected row shows all its lines, or none.
+- In table output, a long Request wraps as above. In the live view, the current row shows all its lines, or none.
   When the view scrolls, it never shows only part of an expanded or wrapped row.
 - The state symbol is never dropped or cut, and Request keeps at least six cells.
 - Cuts keep zero-width marks with their base.
@@ -12775,7 +12883,8 @@ that page, so the terminal does not guess a link from the branch name. JSON does
 
 **Layout.**
 
-- The number column fits the visible run count and every row number.
+- The number column fits the visible run count and every row number. A placeholder row of a new request has no
+  number.
 - Parts with no width add no separators.
 - Rows without cells are omitted.
 - Lines have no trailing padding and no empty styling spans.
@@ -12790,11 +12899,12 @@ that page, so the terminal does not guess a link from the branch name. JSON does
 | starting | 🚀 | `>` |
 | working | ⚙️ | `*` |
 | idle | ⏸️ | `-` |
+| stopped | ⏹️ | `=` |
 | done | ✅ | `+` |
 | abandoned | 💤 | `z` |
 
 - The ASCII symbols apply with `--ascii`, `TERM=dumb`, or a non-UTF-8 locale. In state order they are
-  `? ~ ! > * - + z`. The shortening mark then becomes `~`.
+  `? ~ ! > * - = + z`. The shortening mark then becomes `~`.
 - Locale precedence is a nonempty `LC_ALL`, then `LC_CTYPE`, then `LANG`.
 
 **Colour.**
@@ -12835,8 +12945,11 @@ In step, Run time and a harness timer can all show different values.
 - Nonempty groups have titles with their counts. A blank line comes before each heading. Table output dims the
   titles. The live view makes them bold.
 - The table omits empty groups.
+- The group titles are, from top to bottom: `Waiting for you`, `Stalled and failed`, `Working and idle`, `Stopped`,
+  `Done` and `Abandoned`.
 - The abandoned group and its rows are dimmed. They appear only with `--all`.
-- A footer shows the hidden done and abandoned counts and the visible run count. It shortens only when space runs out.
+- A footer shows the hidden counts and the visible run count: `Hidden: <D> done, <S> stopped, <A> abandoned | <N> runs`.
+  The stopped count shows only when it is not zero. The footer shortens only when space runs out.
 
 **The JSON snapshot.**
 
@@ -12844,8 +12957,9 @@ In step, Run time and a harness timer can all show different values.
 {"ok":true,"version":1,"now":2000000000000,"warnings":[],
  "repos":[{"commonDir":"/sample/.git","name":"sample","found":true}],
  "groups":[{"id":"waiting","count":0},{"id":"stalled-failed","count":0},
-           {"id":"active","count":1},{"id":"done","count":0},{"id":"abandoned","count":0}],
- "hidden":{"done":0,"abandoned":0},
+           {"id":"active","count":1},{"id":"stopped","count":0},{"id":"done","count":0},
+           {"id":"abandoned","count":0}],
+ "hidden":{"done":0,"stopped":0,"abandoned":0},
  "runs":[{"n":1,"group":"active","state":"working","repo":"sample","commonDir":"/sample/.git",
    "run":"T-00000000000000000000000001","branch":"topic","request":"Add a note",
    "status":"open","waitingFor":"agent","steps":["plan","build","review"],
@@ -12867,6 +12981,8 @@ A row has more fields that appear only when they apply:
   `done` call checks now.
 - `session.title` and `session.tokens` are the name and the token total of a Claude Code session ("Claude Code
   session name, tokens and activity" below).
+- `times.stopped` is when the owner stopped a `stopped` run: the stop time that `state.json` saved, or else the last
+  event.
 
 | Threshold | Value |
 |---|---|
@@ -12877,8 +12993,8 @@ A row has more fields that appear only when they apply:
 
 The fields follow these rules:
 
-- States are `waiting`, `stalled`, `failed`, `starting`, `working`, `idle`, `done` and `abandoned`. §13 gives their
-  derivation and clearing.
+- States are `waiting`, `stalled`, `failed`, `starting`, `working`, `idle`, `stopped`, `done` and `abandoned`. §13
+  gives their derivation and clearing.
 - Groups always appear in the JSON, including empty groups.
 - `n` is the one-based number of the visible row.
 - `step` is null when the saved schedule is unreadable or has no matching step. Its index is zero-based. Its label is
@@ -12942,12 +13058,27 @@ unknown. The dashboard then works as without a server.
   ends are trimmed. An empty name counts as unknown. Only the live view shows the name. JSON does not include it.
 - `gone` is false after a 200 reply whose `data` is an object. It is true after a 404 reply whose JSON body has
   `_tag` `SessionNotFoundError` or `name` `NotFoundError`. Any other reply leaves it null.
-- After the session requests, it sends one `GET /session/status`, only when it asked about a session. A 200 reply
-  must be a JSON object keyed by session id. Any other reply leaves every `busy` null.
-- `busy` is true when the session's entry has `type` `busy` or `retry`. It is false when the `type` is `idle`. A
-  missing entry or any other `type` leaves it null.
+- After the session requests, it sends one `GET /session/status`, only when it asked about a session or watches one.
+  A 200 reply must be a JSON object keyed by session id. Any other reply leaves every `busy` null.
+- A session is busy when its entry has `type` `busy` or `retry`, and idle when the `type` is `idle`. A missing entry or
+  any other `type` says nothing.
+- A run can work in sessions other than the one that `--open` opens. So the dashboard also watches the other sessions
+  of the run: the holder and its recorded parents, and the child, builder and planner sessions that the run recorded.
+- `busy` is true when the opened session or a watched session is busy. Otherwise it is false when one of them is idle.
+  Otherwise it is null. `gone` comes from the opened session only.
 - It asks for at most 64 sessions per snapshot. Each request has a 500 ms limit. All requests of one snapshot share
   a 1.5 s limit. A reply over 1 MiB counts as no reply.
+
+The live view also uses the server for the owner's actions ("Live actions" above) and for Chat. These requests use
+the same server checks, password rules, session id rules and reply limit. Each one has a 500 ms limit, and each owner
+action or chat load has its own 1.5 s limit for all its requests. A body goes to curl on stdin, as JSON.
+
+| Use | Request | Reply |
+|---|---|---|
+| Chat | `GET /api/session/<id>/message?limit=12&order=desc` | 200 with `data`, newest first. `user` messages give the owner's `text`. `assistant` messages give their `text` parts. Other types are left out. |
+| Message | `POST /api/session/<id>/prompt` with `{"text":…,"delivery":"queue"}` | 2xx is sent. 409 means that the session is busy. |
+| New request | `POST /api/session` with `{"location":{"directory":<main checkout>}}`, then `POST /api/session/<new id>/command` with `{"command":"adlc-next","arguments":<text>,"delivery":"queue"}` | The first reply gives `data.id`, which must be a valid session id. A 404 to the command means that OpenCode has no `/adlc-next` command. |
+| Export | `GET /api/session/<id>`, then `GET /api/session/<id>/message?limit=50&order=asc`, with `&cursor=<cursor.next>` for each later page | Pages come until `cursor.next` is null, at most 200 pages. Each request has a fresh 1.5 s limit. |
 
 When to read:
 
@@ -12955,6 +13086,8 @@ When to read:
 - The live view reads the server in the background, once per refresh at most. Keys and redraws do not wait for it.
   It keeps the last known name of a session when a later reply has none. It clears all names
   when it finds no server.
+- The live view loads chats on a worker thread too. A message, a new request and an export also run on worker threads.
+  Keys and redraws do not wait for them, and the result shows on the line below the table when it comes.
 
 Paths follow these rules:
 
@@ -32773,7 +32906,8 @@ It does not count `status`, `why` or tool polling. It ignores incomplete or malf
 
 Derive the state of a row in this order:
 
-1. A stopped run has no row. A finished run is `done`.
+1. A run that the owner stopped is `stopped`. `adlc-next resume` can open it again. A run that a stop with the
+   `undo` policy stopped is `failed`. A finished run is `done`.
    - `finished` is the first counted entry that meets one of these conditions:
      - Its reply says `finished:true` or `status:finished`.
      - It is an accepted packet with `step:null` and a completed `position:[n,n]`.
@@ -32802,14 +32936,14 @@ A new event clears `stalled`. An answer clears `waiting`.
 Without `--all`, the dashboard hides these rows:
 
 - `done` rows, 24 hours after their fixed finish time. It counts them in `hidden.done`.
+- `stopped` rows, 24 hours after `times.stopped`. It counts them in `hidden.stopped`.
 - `abandoned` rows. It counts them in `hidden.abandoned`.
 
 The dashboard hides a `failed` row when its run is stopped. It also hides the row when a newer run id exists on the
 same repository and branch. This holds even when that newer run has since stopped.
 
-The dashboard skips stopped runs before it opens their logs. Without `--all`, it also skips the log of a finished
-run whose `state.json` modification time is at least 24 hours old. It counts that run directly in `hidden.done`.
-`--all` reads those finished logs.
+Without `--all`, the dashboard skips the log of a finished or `stopped` run whose `state.json` modification time is
+at least 24 hours old. It counts that run directly in `hidden.done` or `hidden.stopped`. `--all` reads those logs.
 
 The dashboard orders the groups as in this table, from top to bottom:
 
@@ -32818,6 +32952,7 @@ The dashboard orders the groups as in this table, from top to bottom:
 | `waiting` | `waitingSince` ascending |
 | `stalled` and `failed` | `lastEvent` ascending |
 | `starting`, `working` and `idle` | `lastEvent` descending |
+| `stopped` | `times.stopped` descending |
 | `done` | Finish time descending |
 | `abandoned` | `lastEvent` ascending |
 

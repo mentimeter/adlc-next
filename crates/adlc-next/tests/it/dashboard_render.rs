@@ -83,6 +83,7 @@ fn snapshot() -> Dashboard {
                     step_owner_wait: 0,
                     waiting_since: None,
                     finished: None,
+                    stopped: None,
                 },
                 questions: vec![],
                 away_answers: vec![],
@@ -102,6 +103,7 @@ fn snapshot() -> Dashboard {
                 open: None,
                 branch_url: None,
                 run_part: None,
+                placeholder: None,
             }
         })
         .collect();
@@ -123,6 +125,7 @@ fn snapshot() -> Dashboard {
         .collect(),
         hidden: Hidden {
             done: 12,
+            stopped: 0,
             abandoned: 3,
         },
         runs,
@@ -496,6 +499,7 @@ fn ascii_one_symbol() {
         (State::Working, "*"),
         (State::Idle, "-"),
         (State::Done, "+"),
+        (State::Stopped, "="),
         (State::Abandoned, "z"),
     ] {
         assert_eq!(render::state_symbol(state, false), symbol);

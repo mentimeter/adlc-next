@@ -1,6 +1,8 @@
 //! Read-only snapshots of local runs across registered repositories.
+pub mod chat;
 pub mod claude_code;
 pub mod derive;
+pub mod export;
 pub mod keys;
 pub mod live;
 pub mod opencode;
@@ -59,6 +61,8 @@ pub enum State {
     Starting,
     Working,
     Idle,
+    /// The owner stopped the run. `adlc-next resume` can open it again.
+    Stopped,
     Done,
     Abandoned,
 }
@@ -68,6 +72,7 @@ impl State {
             Self::Waiting => "waiting",
             Self::Stalled | Self::Failed => "stalled-failed",
             Self::Starting | Self::Working | Self::Idle => "active",
+            Self::Stopped => "stopped",
             Self::Done => "done",
             Self::Abandoned => "abandoned",
         }
@@ -86,12 +91,20 @@ impl State {
             Self::Starting => "starting",
             Self::Working => "working",
             Self::Idle => "idle",
+            Self::Stopped => "stopped",
             Self::Done => "done",
             Self::Abandoned => "abandoned",
         }
     }
 }
-const GROUPS: [&str; 5] = ["waiting", "stalled-failed", "active", "done", "abandoned"];
+const GROUPS: [&str; 6] = [
+    "waiting",
+    "stalled-failed",
+    "active",
+    "stopped",
+    "done",
+    "abandoned",
+];
 
 #[derive(Debug, Serialize)]
 pub struct Dashboard {
@@ -130,6 +143,7 @@ pub struct Group {
 #[derive(Debug, Default, Serialize)]
 pub struct Hidden {
     pub done: usize,
+    pub stopped: usize,
     pub abandoned: usize,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -178,6 +192,10 @@ pub struct Row {
     /// the live view and the table use it.
     #[serde(skip)]
     pub run_part: Option<u16>,
+    /// The Phase text of a row that the live view shows for a request it sent, before ADLC
+    /// saves the run. `None` for every run that ADLC knows.
+    #[serde(skip)]
+    pub placeholder: Option<String>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Step {
@@ -202,6 +220,9 @@ pub struct Times {
     pub step_owner_wait: u64,
     pub waiting_since: Option<u64>,
     pub finished: Option<u64>,
+    /// When the owner stopped the run. Only a stopped run has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<u64>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Question {
@@ -221,6 +242,11 @@ pub struct Session {
     /// The input, cache and output tokens of the session. Claude Code sessions only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// The other OpenCode sessions that work for the run: the sessions between the open
+    /// session and the holder, the holder, and the bound child, builder and planner. The run
+    /// is busy when one of them is busy. Only the live view and the table use it.
+    #[serde(skip)]
+    pub watch: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Open {
@@ -245,6 +271,7 @@ impl Row {
         match self.state {
             State::Waiting => self.times.waiting_since.unwrap_or(self.times.last_event),
             State::Done => self.times.finished.unwrap_or(self.times.last_event),
+            State::Stopped => self.times.stopped.unwrap_or(self.times.last_event),
             _ => self.times.last_event,
         }
     }
@@ -269,7 +296,7 @@ pub fn order(prev: &[String], mut rows: Vec<Row>) -> Vec<Row> {
     let compare = |a: &Row, b: &Row| {
         let times = if matches!(
             a.state,
-            State::Starting | State::Working | State::Idle | State::Done
+            State::Starting | State::Working | State::Idle | State::Stopped | State::Done
         ) {
             b.time_key().cmp(&a.time_key())
         } else {
@@ -310,8 +337,16 @@ pub fn order(prev: &[String], mut rows: Vec<Row>) -> Vec<Row> {
         }
         result.extend(retained);
     }
-    for (i, row) in result.iter_mut().enumerate() {
-        row.n = i + 1;
+    // A placeholder for a request that ADLC has not saved yet takes no number, so the numbers
+    // of saved runs stay the same while it shows.
+    let mut n = 0;
+    for row in &mut result {
+        row.n = if row.placeholder.is_some() {
+            0
+        } else {
+            n += 1;
+            n
+        };
     }
     result
 }
@@ -390,12 +425,16 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
                                 })
                                 .or_insert(run);
                         }
-                        if st.status == RunStatus::Stopped && !derive::undo_stopped(&st) {
-                            continue;
-                        }
-                        if !all && st.status == RunStatus::Finished && state_file_is_old(&dir, now)
+                        if !all
+                            && matches!(st.status, RunStatus::Finished | RunStatus::Stopped)
+                            && !derive::undo_stopped(&st)
+                            && state_file_is_old(&dir, now)
                         {
-                            hidden.done += 1;
+                            if st.status == RunStatus::Stopped {
+                                hidden.stopped += 1;
+                            } else {
+                                hidden.done += 1;
+                            }
                             continue;
                         }
                         if let Some(mut row) = row(&repo, &dir, &st, &worktrees, now, true) {
@@ -437,6 +476,13 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
             && now.saturating_sub(row.times.finished.unwrap_or(row.times.last_event)) >= DONE_AFTER
         {
             hidden.done += 1;
+            return false;
+        }
+        if !all
+            && row.state == State::Stopped
+            && now.saturating_sub(row.times.stopped.unwrap_or(row.times.last_event)) >= DONE_AFTER
+        {
+            hidden.stopped += 1;
             return false;
         }
         if !all && row.state == State::Abandoned {
@@ -683,6 +729,18 @@ pub(crate) fn row(
         open: open_session.clone(),
         ..Session::default()
     };
+    if !claude {
+        let children = crate::dispatch_state::snapshot(dir)
+            .and_then(|record| record.child)
+            .into_iter()
+            .chain(st.builder.clone())
+            .chain(st.planner.clone());
+        for id in seen.into_iter().chain(children) {
+            if id != open_session && !id.is_empty() && !session.watch.contains(&id) {
+                session.watch.push(id);
+            }
+        }
+    }
     let mut remote = false;
     if claude {
         // A subagent's child session belongs to the Claude Code session that runs it.
@@ -738,6 +796,7 @@ pub(crate) fn row(
                 .then_some(facts.waiting_since)
                 .flatten(),
             finished: (state == State::Done).then_some(facts.finished.unwrap_or(facts.started)),
+            stopped: (state == State::Stopped).then(|| st.stopped_at.unwrap_or(facts.last_event)),
         },
         questions: st
             .questions
@@ -770,6 +829,7 @@ pub(crate) fn row(
         open,
         branch_url: None,
         run_part: None,
+        placeholder: None,
     })
 }
 
@@ -796,6 +856,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
             step_owner_wait: 0,
             waiting_since: None,
             finished: None,
+            stopped: None,
         },
         questions: vec![],
         away_answers: vec![],
@@ -809,6 +870,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         open: None,
         branch_url: None,
         run_part: None,
+        placeholder: None,
     }
 }
 
@@ -870,9 +932,21 @@ pub(crate) fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
 /// Fill `session.gone` and `session.busy` of OpenCode runs when a compatible OpenCode server
 /// runs; otherwise leave them null. Claude Code runs get them from their own files.
 pub fn enrich_from_opencode(view: &mut Dashboard) {
-    if let Some(infos) = opencode::load(&opencode::session_ids(&view.runs)) {
+    let ids = opencode::session_ids(&view.runs);
+    if let Some(infos) = opencode::load(&ids, &opencode::watched_ids(&view.runs, &ids)) {
         opencode::apply(&mut view.runs, &infos);
     }
+}
+
+/// Archive a finished run for the live view's `d` key (contract §7.2, "Archive"). The run's
+/// state folder moves to `<git common dir>/adlc-next/archive/`.
+pub fn archive_finished(row: &Row) -> Result<(), Refusal> {
+    let repo = crate::git::Repo {
+        top: row.folder.clone().unwrap_or_else(|| row.common_dir.clone()),
+        common_dir: row.common_dir.clone(),
+        branch: row.branch.clone(),
+    };
+    crate::confirm::archive_from_dashboard(&repo, &row.run).map(|_| ())
 }
 
 /// A deterministic, unstyled 80-column table for embedded callers.

@@ -61,6 +61,7 @@ pub(super) fn row(repo: &Repository, dir: &Path, run: String, now: u64) -> Optio
             step_owner_wait: 0,
             waiting_since: None,
             finished: None,
+            stopped: None,
         },
         questions: vec![],
         away_answers: vec![],
@@ -78,5 +79,6 @@ pub(super) fn row(repo: &Repository, dir: &Path, run: String, now: u64) -> Optio
         open: None,
         branch_url: None,
         run_part: None,
+        placeholder: None,
     })
 }

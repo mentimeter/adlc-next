@@ -95,6 +95,7 @@ pub fn open_session(row: &Row) -> io::Result<std::process::ExitStatus> {
 #[cfg(unix)]
 mod unix {
     use super::super::{
+        chat, export,
         keys::{Decoder, Key},
         opencode, render,
         view::{Action, View},
@@ -362,6 +363,211 @@ mod unix {
         message
     }
 
+    /// Archive each finished run in order. One result line names the deleted runs and the
+    /// first failure.
+    fn delete_all(rows: &[Row]) -> String {
+        let mut deleted = vec![];
+        let mut failed = vec![];
+        for row in rows {
+            match super::super::archive_finished(row) {
+                Ok(()) => deleted.push(format!("#{}", row.n)),
+                Err(error) => failed.push(format!("#{}: {} {}", row.n, error.message, error.next)),
+            }
+        }
+        let mut message = match deleted.as_slice() {
+            [] => String::new(),
+            [one] => format!("Deleted run {one}. Its state folder is in the archive."),
+            many => format!(
+                "Deleted {} runs ({}). Their state folders are in the archive.",
+                many.len(),
+                many.join(", ")
+            ),
+        };
+        if let Some(first) = failed.first() {
+            if !message.is_empty() {
+                message.push(' ');
+            }
+            message.push_str(&format!("Not deleted: {first}"));
+        }
+        message
+    }
+
+    /// Send `text` to each run's OpenCode session. One result line names where it went.
+    fn message_all(rows: &[Row], text: &str, skipped: &[String]) -> String {
+        let mut sent = vec![];
+        let mut failed = vec![];
+        match opencode::server() {
+            None => {
+                failed.push("no OpenCode server answers. Start OpenCode, then try again".into())
+            }
+            Some(mut server) => {
+                for row in rows {
+                    server.renew();
+                    match server.prompt(&row.session.open, text) {
+                        Ok(()) => sent.push(format!("#{}", row.n)),
+                        Err(error) => failed.push(format!("#{}: {error}", row.n)),
+                    }
+                }
+            }
+        }
+        let mut message = if sent.is_empty() {
+            "Sent no message".to_owned()
+        } else {
+            format!("Sent to {}", sent.join(", "))
+        };
+        if !skipped.is_empty() {
+            message.push_str(&format!(". Skipped {}", skipped.join(", ")));
+        }
+        if let Some(first) = failed.first() {
+            message.push_str(&format!(". Not sent: {first}"));
+        }
+        message.push('.');
+        message
+    }
+
+    /// The result of an action that ran on a worker thread.
+    enum Done {
+        Message(String, Vec<Row>),
+        Request(u64, Result<(String, std::path::PathBuf), String>),
+        Export(String),
+    }
+
+    /// The result line when an action cannot start its worker thread.
+    const NO_WORKER: &str = "Cannot start a worker thread, so nothing was done. Try again.";
+
+    /// Run `work` on a worker thread. `None` when no thread can start.
+    fn spawn_action(work: impl FnOnce() -> Done + Send + 'static) -> Option<mpsc::Receiver<Done>> {
+        let (sender, receiver) = mpsc::channel();
+        thread::Builder::new()
+            .name("dashboard-action".into())
+            .spawn(move || {
+                let _ = sender.send(work());
+            })
+            .ok()
+            .map(|_| receiver)
+    }
+
+    /// Write each export. One result line names the saved files and the first failure.
+    fn export_all(
+        files: &[(Row, std::path::PathBuf)],
+        overwrite: bool,
+        skipped: &[String],
+    ) -> String {
+        let home = export::home();
+        let mut saved = vec![];
+        let mut size = 0;
+        let mut failed = vec![];
+        for (row, path) in files {
+            match export::content(row).and_then(|value| export::write(path, &value, overwrite)) {
+                Ok(bytes) => {
+                    size += bytes;
+                    saved.push(path.clone());
+                }
+                Err(error) => failed.push(format!("#{}: {error}", row.n)),
+            }
+        }
+        let mut message = match saved.as_slice() {
+            [] => "Saved no file".to_owned(),
+            [one] => format!(
+                "Saved {} ({})",
+                export::shown_path(one, home.as_deref()),
+                export::size_text(size)
+            ),
+            many => format!(
+                "Saved {} files to {} ({})",
+                many.len(),
+                many[0]
+                    .parent()
+                    .map(|folder| export::folder_text(folder, home.as_deref()))
+                    .unwrap_or_default(),
+                export::size_text(size)
+            ),
+        };
+        if !skipped.is_empty() {
+            message.push_str(&format!(". Skipped {}", skipped.join(", ")));
+        }
+        if let Some(first) = failed.first() {
+            message.push_str(&format!(". Not saved: {first}"));
+        }
+        message.push('.');
+        message
+    }
+
+    /// Start a new OpenCode session in the repository's main checkout and run `/adlc-next
+    /// <text>` in it. Returns the session id and its folder.
+    fn start_request(
+        common_dir: &std::path::Path,
+        text: &str,
+    ) -> Result<(String, std::path::PathBuf), String> {
+        let folder = super::super::worktrees(common_dir)
+            .into_iter()
+            .next()
+            .map(|(path, _)| path)
+            .ok_or("the repository has no checkout on this computer")?;
+        let mut server = opencode::server()
+            .ok_or("no OpenCode server answers. Start OpenCode, then try again")?;
+        server.renew();
+        let id = server.start_request(&folder, text)?;
+        Ok((id, folder))
+    }
+
+    /// Hand the terminal to `adlc-next resume --run <id>` in the run's checkout, where the
+    /// owner types `resume`. The owner presses Enter to come back.
+    fn resume(row: &Row) -> String {
+        let Some(folder) = &row.folder else {
+            return format!("Run #{} has no checkout on this computer.", row.n);
+        };
+        let program = match std::env::current_exe() {
+            Ok(program) => program,
+            Err(error) => {
+                return format!(
+                    "Cannot find adlc-next: {error}. Run adlc-next resume --run {} in {}.",
+                    row.run,
+                    folder.display()
+                );
+            }
+        };
+        let status = Command::new(program)
+            .args(["resume", "--run", &row.run])
+            .current_dir(folder)
+            .status();
+        print!("\r\nPress Enter to return to the dashboard.");
+        let _ = io::stdout().flush();
+        let mut line = String::new();
+        let _ = io::stdin().read_line(&mut line);
+        match status {
+            Ok(status) if status.success() => format!("Resumed run #{}.", row.n),
+            Ok(_) => format!("Run #{} was not resumed. adlc-next resume said why.", row.n),
+            Err(error) => format!(
+                "Cannot start adlc-next resume: {error}. Run adlc-next resume --run {} in {}.",
+                row.run,
+                folder.display()
+            ),
+        }
+    }
+
+    /// The chat of each row: OpenCode rows from one server, Claude Code rows from their
+    /// transcripts. `None` where it is not known.
+    fn load_chats(rows: Vec<Row>) -> Vec<(Row, Option<chat::Chat>)> {
+        let mut server: Option<Option<opencode::Server>> = None;
+        rows.into_iter()
+            .map(|row| {
+                let chat = if row.harness == Some(crate::claude_code::HARNESS) {
+                    chat::claude_code(&row.common_dir, &row.session.open, &row.request)
+                } else {
+                    server
+                        .get_or_insert_with(opencode::server)
+                        .as_mut()
+                        .and_then(|server| {
+                            server.renew();
+                            server.chat(&row.session.open, &row.request)
+                        })
+                };
+                (row, chat)
+            })
+            .collect()
+    }
+
     /// Overwrite the previous frame in place. A full clear can push the old frame
     /// into scrollback on some terminals, which shows as stacked copies. Lines are
     /// erased before they are written: erasing after a full-width line would also
@@ -417,11 +623,12 @@ mod unix {
         let mut known = std::collections::BTreeMap::new();
         let start_loading = |rows: &[super::super::Row]| {
             let ids = opencode::session_ids(rows);
+            let watched = opencode::watched_ids(rows, &ids);
             let (sender, receiver) = mpsc::channel();
             thread::Builder::new()
                 .name("dashboard-opencode".into())
                 .spawn(move || {
-                    let _ = sender.send(opencode::load(&ids));
+                    let _ = sender.send(opencode::load(&ids, &watched));
                 })
                 .ok()
                 .map(|_| receiver)
@@ -441,6 +648,13 @@ mod unix {
                 .ok()
                 .map(|_| (receiver, all))
         };
+        // Chats load on a worker of their own, for the expanded rows that show one.
+        type Chats = Vec<(Row, Option<chat::Chat>)>;
+        let mut chats_loading: Option<mpsc::Receiver<Chats>> = None;
+        // Actions that run on worker threads: messages, new requests and exports.
+        let mut working: Vec<mpsc::Receiver<Done>> = Vec::new();
+        let mut chat_loaded: std::collections::BTreeMap<(std::path::PathBuf, String), Instant> =
+            std::collections::BTreeMap::new();
         type Collected = Result<super::super::Dashboard, crate::refusal::Refusal>;
         let mut collecting: Option<(mpsc::Receiver<Collected>, bool)> = None;
         'main: loop {
@@ -487,6 +701,85 @@ mod unix {
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
+            if let Some(receiver) = &chats_loading {
+                match receiver.try_recv() {
+                    Ok(loaded) => {
+                        for (row, chat) in loaded {
+                            if let Some(chat) = chat {
+                                chat_loaded.insert(
+                                    (row.common_dir.clone(), row.run.clone()),
+                                    Instant::now(),
+                                );
+                                view.set_chat(&row, chat);
+                            }
+                        }
+                        chats_loading = None;
+                        redraw = true;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => chats_loading = None,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            working.retain(|receiver| match receiver.try_recv() {
+                Ok(done) => {
+                    match done {
+                        Done::Message(message, rows) => {
+                            view.message = message;
+                            // The chats of the runs load again, with the new message.
+                            for row in &rows {
+                                chat_loaded.remove(&(row.common_dir.clone(), row.run.clone()));
+                            }
+                        }
+                        Done::Request(key, result) => {
+                            view.request_sent(key, result);
+                            last_refresh = Instant::now() - Duration::from_secs(2);
+                        }
+                        Done::Export(message) => view.message = message,
+                    }
+                    redraw = true;
+                    false
+                }
+                Err(mpsc::TryRecvError::Disconnected) => false,
+                Err(mpsc::TryRecvError::Empty) => true,
+            });
+            if chats_loading.is_none() {
+                // A finished or stopped run loads once. A run that may still talk loads again
+                // every few seconds.
+                let wanted: Vec<Row> = view
+                    .chat_rows()
+                    .into_iter()
+                    .filter(|row| {
+                        match chat_loaded.get(&(row.common_dir.clone(), row.run.clone())) {
+                            None => true,
+                            Some(_)
+                                if matches!(
+                                    row.status,
+                                    crate::state::RunStatus::Finished
+                                        | crate::state::RunStatus::Stopped
+                                ) =>
+                            {
+                                false
+                            }
+                            Some(at) => at.elapsed() >= Duration::from_secs(4),
+                        }
+                    })
+                    .collect();
+                if !wanted.is_empty() {
+                    for row in &wanted {
+                        // A failed load waits as long as a refresh before it tries again.
+                        chat_loaded
+                            .insert((row.common_dir.clone(), row.run.clone()), Instant::now());
+                    }
+                    let (sender, receiver) = mpsc::channel();
+                    chats_loading = thread::Builder::new()
+                        .name("dashboard-chat".into())
+                        .spawn(move || {
+                            let _ = sender.send(load_chats(wanted));
+                        })
+                        .ok()
+                        .map(|_| receiver);
+                }
+            }
             if redraw {
                 let (rows, cols) = dimensions();
                 let style = render::Style::from_env(true, ascii);
@@ -526,6 +819,63 @@ mod unix {
                     Action::Stop(rows) => {
                         view.message = stop_all(&rows, eval);
                         last_refresh = Instant::now() - Duration::from_secs(2);
+                    }
+                    Action::Resume(row) => {
+                        terminal.leave()?;
+                        let message = resume(&row);
+                        terminal.enter()?;
+                        title = None;
+                        view.message = message;
+                        last_refresh = Instant::now() - Duration::from_secs(2);
+                    }
+                    Action::Delete(rows) => {
+                        view.message = delete_all(&rows);
+                        last_refresh = Instant::now() - Duration::from_secs(2);
+                    }
+                    // These wait on the OpenCode server or write files, so they run on worker
+                    // threads. Their results come back below.
+                    Action::Message {
+                        rows,
+                        text,
+                        skipped,
+                    } => {
+                        view.message = match spawn_action(move || {
+                            let message = message_all(&rows, &text, &skipped);
+                            Done::Message(message, rows)
+                        }) {
+                            Some(receiver) => {
+                                working.push(receiver);
+                                "Sending the message. The result shows here.".into()
+                            }
+                            None => NO_WORKER.into(),
+                        };
+                    }
+                    Action::NewRequest {
+                        key,
+                        common_dir,
+                        text,
+                    } => {
+                        match spawn_action(move || {
+                            Done::Request(key, start_request(&common_dir, &text))
+                        }) {
+                            Some(receiver) => working.push(receiver),
+                            None => view.request_sent(key, Err(NO_WORKER.into())),
+                        }
+                    }
+                    Action::Export {
+                        files,
+                        overwrite,
+                        skipped,
+                    } => {
+                        view.message = match spawn_action(move || {
+                            Done::Export(export_all(&files, overwrite, &skipped))
+                        }) {
+                            Some(receiver) => {
+                                working.push(receiver);
+                                "Exporting. The result shows here.".into()
+                            }
+                            None => NO_WORKER.into(),
+                        };
                     }
                 }
             }
