@@ -272,7 +272,14 @@ pub(crate) fn decorate_build_handover(
         );
     }
     options.push("retry".to_string());
-    bullets.push(format!("- `retry`: {retry_line}"));
+    if move_possible {
+        bullets.push(format!(
+            "- `retry`: {retry_line} {}",
+            crate::repeat_failure::move_choice(&st.run)
+        ));
+    } else {
+        bullets.push(format!("- `retry`: {retry_line}"));
+    }
     // Only the proof files do not match the approved records, or the feedback round needs a
     // plan revision: the owner may change the plan (contract §11.2, "Proof files and the
     // inventory"; contract §6, "Plan revision in a feedback round").
@@ -472,10 +479,10 @@ pub(crate) fn report_text(
         scope_phrase(&scope)
     )];
     options.push("retry".to_string());
-    choices.push(
-        "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run, such as a fixed machine."
-            .to_string(),
-    );
+    choices.push(format!(
+        "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run, such as a fixed machine. {}",
+        crate::repeat_failure::move_choice(&st.run)
+    ));
     options.push("stop".to_string());
     choices.push(format!(
         "- `stop`: end the run. Start a new run once the fix is on the base branch, or run `adlc-next resume --run {}` to resume later.",

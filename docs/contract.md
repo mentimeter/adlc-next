@@ -4097,8 +4097,10 @@ The core records which test targets failed. The record is `build-test-failure.js
 - Any other such file, such as `tests/common/mod.rs`, can be used by any target. The core then calls no failed
   target untouched. A failed test command then writes the record with `unclassified`, the list of those files, and no
   failed target or test. So does a standalone or used test module without a complete report. A record without
-  `unclassified` sorted its tests. A path in it that is not a relative path under a `tests/` folder ending in `.rs`,
-  or that holds a `.` or `..` part, a backtick, a backslash or a control character, voids the record.
+  `unclassified` sorted its tests. The core still compares such a failure with the run base, with a stricter name
+  rule ("Tests that fail the same way on the run base"). A path in it that is not a relative path under a `tests/`
+  folder ending in `.rs`, or that holds a `.` or `..` part, a backtick, a backslash or a control character, voids the
+  record.
 
 A **standalone test module** is a test module of a target (§11.1, "Scoped test commands") for which all of these
 hold (`standalone_test_module` in [`steps.rs`](../crates/adlc-packs/src/steps.rs)):
@@ -4447,8 +4449,11 @@ A failure is **verified on the run base** when all of these hold:
   run base can fail in more tests.
 - No failed test is a test of test-first or a test that the change adds or edits, by the kinds of "A test outside the
   change fails".
-- The change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of its own,
-  other than a standalone test module or a used test module.
+- When the change or the tests of test-first hold a Rust file under a `tests/` folder that is no test target of its
+  own, and no standalone or used test module, the build failure record has `unclassified`. Any target can use such a
+  file, such as a shared helper `tests/support/<helper>.rs`. Then no failed test, of any target, may have the name of
+  a function that a test of test-first or a changed Rust file defines, by the name rule of "A test outside the change
+  fails" (`outside` in [`steps.rs`](../crates/adlc-packs/src/steps.rs)).
 
 Only the core's own run of the same command on the exact run base verifies a failure. A match by name or by target only
 does not. The base test run ("The base test run"), the record of "Tests that failed before the change", a CI result and
@@ -4503,6 +4508,9 @@ ready pull request and names `gh pr ready <number> --undo`.
 No test is skipped, and no check is weakened. The build record holds only failures that the core verified on the
 exact run base. A later statement of the step replaces the record, and a base move ends it.
 
+The shared-helper rows of `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin the `unclassified` case and its refusals.
+
 The pinning tests are `a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_run_goes_on` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs), for build, mutation, a review fix and the
 gate,
@@ -4540,6 +4548,15 @@ When a build failure remains and reaches `handover-build` (on an unchanged repea
     build failures").
 - **`retry` and `stop`.** `retry` gives fresh tries and runs the checks again; `stop` ends the run while preserving its
   commits and run folder so `adlc-next resume --run <id>` can resume it later.
+- **The move.** `retry` runs the checks again on the same run base, so a fix on the default branch does not reach the
+  run. When the blocker asks for a fix on the default branch, the owner's choice also names the move onto the newer
+  base: `confirm` kind `move` on the core's page, or `adlc-next move --run <id>` ("Move an approved run onto a newer
+  base"). The run then goes back to `plan-approval`.
+  - The `retry` choice names it when the move checks pass now.
+  - The handover of a builder's `--test-report` names it in its `retry` choice.
+  - The handover of tests that failed before the change names it in its fix. The
+    `handover-text.build-failed-before-change` vector in
+    [`handover-text.jsonl`](../conformance/vectors/run-state/handover-text.jsonl) pins it.
 
 The pinning test is `build_failure_surfaces_exact_base_ci_and_offers_fix_and_continue_through_safe_phases` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs), and the `statements.build-failure-continued-*`
@@ -13608,6 +13625,12 @@ stdin and stdout must be terminals.
   its files.
 - At `premortem` or `test-first`, no `test-first` has passed yet. The run then has no frozen tests and no build work.
   The move replays all its commits onto the branch, holds no work back, and its record names no `testFirst`.
+- A **light run** (§5, "Run levels") has no `test-first` step: one builder writes its tests and its code at `build`.
+  At `build` or later, it moves as a run before its first `test-first`: the move replays all its commits, holds no
+  work back, and its record names no `testFirst`. On the newer base, its steps stay light while its signals stay
+  bounded, and a light plan with `## Changed tests` or `## Outside states` keeps its `plan-approval`. The owner
+  approves the plan again, and every later step runs again on the newer base. The "a light run at build" case of `a_moved_run_proves_again_on_the_newer_base_and_passes_gate`
+  pins it.
 - When the last passing `test-first` holds a person's approved no-test proof (§6, "No new test"), it froze no test.
   The move then can keep no test, and its record sets `noTestProof`. It holds the build work back as for any other
   `test-first`. On the newer base, the owner approves the plan again, and `test-first` passes again only with the
@@ -13626,7 +13649,7 @@ The core checks every input before it asks the owner and before its first write.
 | `move-interrupted` | A move of the run stopped before it finished (see "Interrupted moves" below). |
 | `move-closed` | The chain after the last `base-move` statement holds a closing or `feedback-round` statement. |
 | `move-not-approved` | The chain after the last `base-move` statement holds no passing `plan-approval`. |
-| `move-no-test-first` | The open step is `build` or later, and that part of the chain holds no passing `test-first`. The core also refuses it after `move-too-many`, when the `test-first` commit holds more than 2000 test files that the move can keep, or none and the `test-first` statement holds no `no-test-proof` evidence of kind `approved` (§6, "No new test"). |
+| `move-no-test-first` | The open step is `build` or later, the run is no light run, and that part of the chain holds no passing `test-first`. The core also refuses it after `move-too-many`, when the `test-first` commit holds more than 2000 test files that the move can keep, or none and the `test-first` statement holds no `no-test-proof` evidence of kind `approved` (§6, "No new test"). |
 | `move-test-first-twice` | That part of the chain holds more than one passing `test-first`. |
 | `uncommitted-changes` | A path outside `.adlc/changes/<run>/` has changes. |
 | `rebase-by-hand` | The branch no longer holds the commit of the last passing `test-first`, or that commit is not past the run base. Before the first `test-first`, the branch no longer holds the run base. See "A rebase by hand" below. |
@@ -18733,6 +18756,10 @@ change a result that depends only on the checkout. So the core keeps the failure
   counts a try as usual.
 - A repeat adds no try. The core opens `handover-<step>` at once. Its text starts with "Nothing changed since the last
   retry". It says that the checks ran again on the same tree and base and failed the same way.
+- When the local tracking ref of origin's default branch holds commits after the run base, the next action of the
+  repeat names the move first: a fix on the default branch reaches the run only by a move, with `confirm` kind
+  `move` or `adlc-next move`. The rows of `ahead` in
+  `a_repeat_names_the_default_branch_commit_and_whether_a_move_is_possible` pin when the default branch is ahead.
 - The core keeps the refusal as the saved counted refusal. So a later `done` on the same checkout is an unchanged
   repeat.
 - The exceptions of "an unchanged repeat" hold: `mutation`, a review-like step and a proof step that checks a review

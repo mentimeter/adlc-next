@@ -3235,6 +3235,23 @@ impl Reruns {
         )
     }
 
+    /// Whether the base check may call `test` a test outside the change (contract §6, "Tests
+    /// that fail the same way on the run base"). It is no test of test-first and no test that
+    /// the change adds or edits. While the change holds a shared test file (`unsure`), any
+    /// target can use that file, so a test with the name of a function that a frozen or
+    /// changed Rust file defines is the run's own test, whatever its target.
+    fn outside(&self, ctx: &Ctx, test: &crate::test_targets::FailedTest) -> bool {
+        if self.kind_of(ctx, test) != (false, false) {
+            return false;
+        }
+        if self.unsure.is_empty() {
+            return true;
+        }
+        let function = test.name.rsplit("::").next().unwrap_or(&test.name);
+        !defines_function(ctx.top, &self.frozen_files, function)
+            && !defines_function(ctx.top, &self.changed_files, function)
+    }
+
     /// Rerun only the failed test files of `check` once.
     fn attempt(&self, ctx: &Ctx, step: &str, check: &CheckCommand, ran: &command::Ran) -> Rerun {
         // A run that the core stopped at its time limit or by a signal named no failed
@@ -4309,8 +4326,8 @@ fn run_checks_with(
                         .ok()
                         .filter(|bytes| bytes.len() < command::LOG_BYTES)
                         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-                    let can_verify = matches!(check.source, CheckSource::Test { .. })
-                        && own.is_some_and(|own| own.unsure.is_empty());
+                    let can_verify =
+                        matches!(check.source, CheckSource::Test { .. }) && own.is_some();
                     if can_verify {
                         let verified = verify.verifier.verify(
                             ctx,
@@ -4321,13 +4338,13 @@ fn run_checks_with(
                             log.as_deref(),
                             &|test| {
                                 own.is_some_and(|own| {
-                                    own.kind_of(
+                                    own.outside(
                                         ctx,
                                         &crate::test_targets::FailedTest {
                                             target: test.target.clone(),
                                             name: test.name.clone(),
                                         },
-                                    ) == (false, false)
+                                    )
                                 })
                             },
                         );

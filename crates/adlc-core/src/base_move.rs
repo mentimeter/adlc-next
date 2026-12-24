@@ -606,6 +606,10 @@ pub(crate) fn prepare(
     let test_first = match passes.as_slice() {
         // Before build, no test-first has passed yet: the move holds no work back.
         [] if BEFORE_BUILD.contains(&step.as_str()) => None,
+        // A light run has no test-first step: one builder writes its tests and its code at
+        // build. Like a run before build, it has no frozen tests, so the move replays all its
+        // commits and holds no work back.
+        [] if light_run(&repo.top, dir, st)? => None,
         [] => {
             return Err(refuse(
                 "move-no-test-first",
@@ -839,6 +843,19 @@ pub(crate) fn prepare(
         steps: signals.derived.steps.clone(),
         steps_changed,
     })
+}
+
+/// Whether the run is a light run, whose verified steps hold no `test-first`: one builder
+/// writes its tests and its code at `build` (contract §7.1, "Move an approved run onto a newer
+/// base").
+fn light_run(top: &Path, dir: &Path, st: &RunState) -> Result<bool, Refusal> {
+    let signals = crate::signals::checked(top, dir, st)?;
+    Ok(signals.derived.size == "light"
+        && !signals
+            .derived
+            .steps
+            .iter()
+            .any(|step| step == "test-first"))
 }
 
 /// The refusal of a run whose branch no longer holds its last freeze: a rebase or reset by

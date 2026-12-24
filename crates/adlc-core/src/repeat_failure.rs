@@ -265,27 +265,56 @@ pub(crate) fn move_sentence(check: Result<String, String>) -> String {
     }
 }
 
+/// The sentence of a `build` blocker that asks for a fix on the default branch: the fix
+/// reaches the run only by a move onto the newer base (contract §6, "Build failure: fix or
+/// continue").
+pub(crate) fn move_choice(run: &str) -> String {
+    format!(
+        "A fix on the default branch reaches this run only by a move onto the newer base: on the core's page in a chat (`confirm` kind `move`), or with `adlc-next move --run {run}`. The run then goes back to plan-approval."
+    )
+}
+
+/// The next action of a repeat after a retry while the default branch is ahead of the run base
+/// (contract §7.2, "Rules for `done`: a repeat after a retry").
+pub(crate) const MOVE_NEXT: &str = "The default branch is ahead of the run base, and `retry` runs the checks again on the same base. A fix on the default branch reaches this run only by a move: ask the owner to move the run onto the newer base with the `confirm` action, kind `move`, or with `adlc-next move`.";
+
+/// Whether the local tracking ref of origin's default branch holds commits after the run
+/// base. It reads only local git, as the move does.
+pub(crate) fn default_ahead(repo: &Repo, run_dir: &Path, st: &RunState) -> bool {
+    default_tip(repo, run_dir, st).is_some_and(|(base, _, tip)| ahead(&repo.top, &base, &tip))
+}
+
+/// Whether `tip` holds `base` and at least one commit after it.
+fn ahead(top: &Path, base: &str, tip: &str) -> bool {
+    base != tip
+        && git(top, &["merge-base", "--is-ancestor", base, tip]).is_some()
+        && git(top, &["rev-list", "--count", &format!("{base}..{tip}")])
+            .is_some_and(|count| count != "0")
+}
+
+/// The run base, the local tracking ref of origin's default branch and its tip.
+fn default_tip(repo: &Repo, run_dir: &Path, st: &RunState) -> Option<(String, String, String)> {
+    let signals = crate::signals::checked(&repo.top, run_dir, st).ok()?;
+    let base = signals.base.clone()?;
+    let (tracking, _) =
+        crate::signals::default_branch(&repo.top, signals.base_ref.as_deref()?).ok()??;
+    let tip = git(
+        &repo.top,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("{tracking}^{{commit}}"),
+        ],
+    )?;
+    Some((base, tracking, tip))
+}
+
 /// The sentences about the default branch and a move, for the handover of a repeat at `step`.
 /// It reads only local git: the local tracking ref of origin's default branch, as the move does.
 pub(crate) fn context(repo: &Repo, run_dir: &Path, st: &RunState, step: &str) -> String {
     let mut sentences = Vec::new();
-    let signals = crate::signals::checked(&repo.top, run_dir, st).ok();
-    let default = signals.as_ref().and_then(|signals| {
-        let base = signals.base.clone()?;
-        let (tracking, _) =
-            crate::signals::default_branch(&repo.top, signals.base_ref.as_deref()?).ok()??;
-        let tip = git(
-            &repo.top,
-            &[
-                "rev-parse",
-                "--verify",
-                "-q",
-                &format!("{tracking}^{{commit}}"),
-            ],
-        )?;
-        Some((base, tracking, tip))
-    });
-    if let Some((base, tracking, tip)) = default
+    if let Some((base, tracking, tip)) = default_tip(repo, run_dir, st)
         && let Some(sentence) = commit_sentence(
             &repo.top,
             &base,
@@ -436,6 +465,16 @@ mod tests {
         ];
         for (check, expected) in rows {
             assert_eq!(move_sentence(check), expected);
+        }
+        // Each row: the run base, the tip of the default branch, and whether the default
+        // branch is ahead of the run base, so that the next action of a repeat names the move.
+        let rows = [
+            ("the default branch moved on", &base, &tip, true),
+            ("the run base is the tip", &tip, &tip, false),
+            ("the tip is behind the run base", &tip, &base, false),
+        ];
+        for (label, from, to, expected) in rows {
+            assert_eq!(ahead(&top, from, to), expected, "{label}");
         }
     }
 }
