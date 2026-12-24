@@ -61,6 +61,14 @@
   },
   "run": "T-01MAMACRTCN2HPNW3F3WENCETP",
   "runFiles": {
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The request says two gateway aliases of one provider are not independent reviewers, but the spec says aliases remain separate under the §7.4 family rules. Should reviewer independence treat those aliases as one family, or does the existing family rule take precedence?"
+        }
+      ]
+    },
     "questions.json": [
       {
         "id": "D1",
