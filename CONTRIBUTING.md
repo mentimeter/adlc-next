@@ -137,6 +137,11 @@ Do not set `RUSTC_WRAPPER` in [`.cargo/config.toml`](.cargo/config.toml). Contri
   - A change to one module of the [conformance library](crates/adlc-conformance/src/lib.rs) runs only the tests of
     the files that use that module, or a module that uses it. A change to its `src/lib.rs`, its `build.rs` or a file
     outside its modules runs every test of each crate that uses the library.
+  - While `adlc-conformance` is the only crate that depends on the [schema library](crates/adlc-schema/src/lib.rs)
+    normally, a change to a conformance vector that the schema library names only in its `SPECS` registry
+    (`file: "<name>"`) runs the tests of `adlc-schema` and `adlc-conformance` and the test modules that name the
+    vector. A match anywhere else in the schema library, such as `include_str!`, still changes the schema library. If
+    another crate depends on the schema library normally, a vector change follows the library rule above.
   - A change to test code, or to a file that only test code names, runs those tests: one test module when the file is
     a standalone module of an integration test target, else the whole target or crate. The tests of each file that
     includes such a file with `#[path]` or `include!`, directly or through another included file, run too. When the

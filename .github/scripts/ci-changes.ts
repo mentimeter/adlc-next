@@ -8,6 +8,9 @@
 // - with a coverage map that fits the base, a change to a library file tests only the tests whose code ran the file.
 //   See coverageIn and mapRow;
 // - a change to one module of the conformance library tests only the test files that use that module;
+// - while adlc-conformance is the only crate that depends on the schema library normally, a vector file that
+//   the schema library names only in its SPECS registry (file: "<name>") tests the schema and conformance
+//   suites and the test modules that name the vector, not the crates that depend on the schema library;
 // - a change to test code, or to a file that only test code reads, tests only those tests: one
 //   test module when the file is a module of an integration test target, else the whole target or crate. The
 //   tests of each file that includes such a file with #[path] or include!, transitively, run too. See includesIn;
@@ -99,6 +102,7 @@ const SITE = [
 // adlc-next tests, not every crate that uses the crate as a dev dependency.
 const VECTORS = /^conformance\/vectors\//;
 const CONFORMANCE = "adlc-conformance";
+const SCHEMA = "adlc-schema";
 const BINARY = "adlc-next";
 
 // Test code: a file under a crate's tests/ folder, or a *_tests.rs or tests.rs module.
@@ -113,6 +117,17 @@ function spellings(path: string): string[] {
     if (path.startsWith(root)) return [path, path.slice(root.length)];
   }
   return [path];
+}
+
+// The text without the schema registry declarations of a vector file, such as `file: "planning/run-folder.jsonl"`.
+// Any other spelling stays, so a library that reads the vector in code or in a test still matches.
+function withoutVectorDeclarations(text: string, file: string): string {
+  let rest = text;
+  for (const spelling of spellings(file)) {
+    const escaped = spelling.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    rest = rest.replace(new RegExp(`\\bfile:\\s*"${escaped}"`, "g"), "");
+  }
+  return rest;
 }
 
 // Whether `parent` declares `mod <name>;` as a plain module: no #[path] attribute on its line or above it.
@@ -484,6 +499,11 @@ export function plan(
   const tests = new Map<string, Set<string>>();
   const addTests = (name: string, filter: string) => tests.set(name, (tests.get(name) ?? new Set()).add(filter));
   const conformance = byName.get(CONFORMANCE);
+  // The schema library declares every vector file in its SPECS registry. The declaration rule applies only
+  // while adlc-conformance is the only crate that depends on the schema library normally.
+  const schemaDependents = [...workspace.values()].filter((crate) =>
+    crate.name !== SCHEMA && ((crate.deps.includes(SCHEMA) && !crate.devDeps?.includes(SCHEMA)) || crate.renamed?.includes(SCHEMA)));
+  const declaresVectors = byName.has(SCHEMA) && schemaDependents.length === 1 && schemaDependents[0].name === CONFORMANCE;
   // The module rule needs every user of the conformance library to use it only in tests, by its own name.
   const support = conformance && ![...workspace.values()].some((crate) =>
       (crate.deps.includes(CONFORMANCE) && !crate.devDeps?.includes(CONFORMANCE)) || crate.renamed?.includes(CONFORMANCE))
@@ -554,7 +574,10 @@ export function plan(
     for (const [crateFolder, crate] of workspace) {
       if (names(crate.library)) {
         named = true;
-        if (crate.name === CONFORMANCE && folder === undefined) {
+        if (declaresVectors && VECTORS.test(file) && crate.name === SCHEMA && !names(withoutVectorDeclarations(crate.library, file))) {
+          addTests(SCHEMA, `package(=${SCHEMA})`);
+          addTests(CONFORMANCE, `package(=${CONFORMANCE})`);
+        } else if (crate.name === CONFORMANCE && folder === undefined) {
           addTests(CONFORMANCE, `package(=${CONFORMANCE})`);
           if (byName.has(BINARY)) addTests(BINARY, `package(=${BINARY})`);
         } else {
