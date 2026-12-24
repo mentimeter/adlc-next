@@ -423,6 +423,18 @@ pub(super) fn owner_refusal(reply: &mut Value, run: Option<&str>, op: Option<&st
                 json!({"action": "status"}),
             ),
         ],
+        ("run-stopped", Some(run)) => vec![
+            option(
+                "Resume run",
+                "Resume the stopped run at its stopped step. Its commits and records stay.",
+                confirm_call("resume", json!({"run": run}), "Resume the stopped run."),
+            ),
+            option(
+                "Keep it stopped",
+                "Leave the run stopped.",
+                json!({"action": "status"}),
+            ),
+        ],
         ("stopped-run-folder", Some(run)) => vec![
             option(
                 "Remove stopped run folder",

@@ -80,6 +80,10 @@ pub const OWNER_KINDS: &[(&str, &str)] = &[
         "the run has stopped, so its leader opt-in has ended",
     ),
     (
+        crate::resume_page::KIND,
+        "the run has stopped, so its leader opt-in has ended",
+    ),
+    (
         "archive",
         "the run has stopped or finished, so its leader opt-in has ended",
     ),

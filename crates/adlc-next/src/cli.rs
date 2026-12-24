@@ -963,7 +963,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     return Err(adlc_core::refusal::Refusal::new(
                         "person-resume-required",
                         "Only a person can resume a stopped run.",
-                        "Ask the owner to run adlc-next resume in a terminal, in the checkout of the run's branch.",
+                        "Ask the owner to confirm kind resume on the core's page in an OpenCode chat, or to run adlc-next resume in a terminal, in the checkout of the run's branch.",
                     ));
                 }
                 let repo = adlc_core::git::discover(&cwd)?;

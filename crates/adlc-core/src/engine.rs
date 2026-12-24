@@ -2753,6 +2753,8 @@ impl Engine {
         need: Need,
     ) -> (String, String) {
         let id = format!("{HANDOVER_PREFIX}{step}");
+        // The `stop` choice names the resumption (contract §7.1, "Resume a stopped run").
+        let text = crate::resume::name_resume_at_stop(text, &options, &st.run);
         st.waiting_for = WaitingFor::Owner;
         st.questions.retain(|q| q.id != id);
         let question = Question {
@@ -3729,7 +3731,11 @@ impl Engine {
             ));
         }
         crate::owner_waits::check(&state::run_dir(&repo.common_dir, &st.run), st, &questions);
-        for question in questions {
+        for mut question in questions {
+            if question.id.starts_with(HANDOVER_PREFIX) {
+                question.text =
+                    crate::resume::name_resume_at_stop(question.text, &question.options, &st.run);
+            }
             if question.recommended.is_some()
                 && question.id != crate::test_command::QUESTION
                 && question.id != crate::settle_question::QUESTION
@@ -5795,6 +5801,127 @@ mod tests {
         );
     }
 
+    /// Every handover `stop` choice says that the commits stay and names the resumption
+    /// (contract §7.1, "Resume a stopped run"). Each row is one wording of a `stop` choice.
+    #[test]
+    fn every_handover_stop_choice_names_the_resumption() {
+        let facts = state::RefusalFacts::default();
+        let run = blocker_state().run;
+        let mut message = crate::owner_message::OwnerMessage::from_legacy(
+            "build",
+            "The build needs a decision.",
+            &Engine::retry_stop(),
+        );
+        message.fill_defaults("build");
+        let stop = Engine::retry_stop();
+        let continue_only = vec!["retry".to_string(), "continue".to_string()];
+        // (name, text, options, whether the choices offer `stop`)
+        let rows: Vec<(&str, String, Vec<String>, bool)> = vec![
+            (
+                "agent blocker",
+                done::blocker_text("build", "```text\nThe key is missing.\n```", "", "", &run),
+                stop.clone(),
+                true,
+            ),
+            (
+                "try handover",
+                handover::question("Intro.", "A check failed.", &facts, "try again."),
+                stop.clone(),
+                true,
+            ),
+            (
+                "problems and fixes",
+                handover::owner_text("Intro.", "One.", "Fix one.", "try again."),
+                stop.clone(),
+                true,
+            ),
+            (
+                "stop line with more text",
+                "Intro.\n\nReply with one choice:\n\n- `retry`: try again.\n- `stop`: end the run. The core does not stop a builder that is still running.".into(),
+                stop.clone(),
+                true,
+            ),
+            (
+                "spent reminders",
+                "The agent ended its turn.\n\nReply retry to give the agent 3 more reminders, or stop to end the run.".into(),
+                stop.clone(),
+                true,
+            ),
+            (
+                "owner message after planning",
+                message.render("P4 Build"),
+                stop.clone(),
+                true,
+            ),
+            (
+                "stop without an effect",
+                "The agent needs a decision. Reply `retry` or `stop`.".into(),
+                stop.clone(),
+                true,
+            ),
+            (
+                "no stop choice",
+                "Mutation paused.\n\nReply with one choice:\n\n- `retry`: try again.\n- `continue`: go on.".into(),
+                continue_only,
+                false,
+            ),
+        ];
+        for (name, text, options, offers_stop) in rows {
+            let mut st = blocker_state();
+            let (id, returned) =
+                Engine::open_handover_raw(&mut st, "plan", text, options, Need::Decision);
+            let saved = st.questions.iter().find(|q| q.id == id).unwrap();
+            assert_eq!(returned, saved.text, "{name}");
+            let resume = format!("`adlc-next resume --run {}`", st.run);
+            assert_eq!(
+                saved.text.contains(&resume),
+                offers_stop,
+                "{name}: {}",
+                saved.text
+            );
+            if offers_stop {
+                assert!(
+                    saved.text.contains("commits stay"),
+                    "{name}: {}",
+                    saved.text
+                );
+                // Each `stop` choice line names the resumption itself.
+                for line in saved
+                    .text
+                    .lines()
+                    .filter(|l| l.trim().starts_with("- `stop`:"))
+                {
+                    assert!(line.contains(&resume), "{name}: {line}");
+                }
+            }
+            // A text that names the resumption already keeps it once.
+            let mut again = blocker_state();
+            let (_, twice) = Engine::open_handover_raw(
+                &mut again,
+                "plan",
+                saved.text.clone(),
+                saved.options.clone(),
+                Need::Decision,
+            );
+            assert_eq!(twice, saved.text, "{name}");
+        }
+    }
+
+    fn blocker_state() -> RunState {
+        serde_json::from_value(json!({
+            "run": "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH",
+            "request": "Synthetic request",
+            "session": "s-1",
+            "open": 0,
+            "status": "open",
+            "flail": {},
+            "waiting_for": "agent",
+            "questions": [],
+            "answers": [],
+        }))
+        .unwrap()
+    }
+
     /// The handover-text vectors (contract §7.2, "Rules for `done`: the handover text").
     #[test]
     fn handover_text_vectors() {
@@ -6619,7 +6746,10 @@ mod tests {
         // owner.
         let repo = temp_repo("engine-fresh-tries");
         let engine = custom_step(&repo, "plan", fails);
-        ask(&engine, "start", json!({"request":"x"}));
+        let run = ask(&engine, "start", json!({"request":"x"}))["run"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         for round in 0..2 {
             for count in 1..=FLAIL_LIMIT {
                 let reply = ask(&engine, "done", json!({}));
@@ -6645,7 +6775,7 @@ mod tests {
                     assert!(!text.contains("Fix: "), "{text}");
                     assert!(
                         text.ends_with(&format!(
-                            "\n\nReply with one choice:\n\n- `retry`: give the agent {FLAIL_LIMIT} more tries.\n- `stop`: end the run."
+                            "\n\nReply with one choice:\n\n- `retry`: give the agent {FLAIL_LIMIT} more tries.\n- `stop`: end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back."
                         )),
                         "{text}"
                     );

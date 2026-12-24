@@ -551,7 +551,7 @@ fn refuses_finished_and_stopped_without_confirmation() {
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);
     let resume = format!(
-        "Tell the owner that run {run} is stopped. To continue it, the owner runs `adlc-next resume --run {run}` in a terminal. To begin again, call start <request>."
+        "Tell the owner that run {run} is stopped. To continue it, the owner confirms kind resume with params.run `{run}` on the core's page in an OpenCode chat, or runs `adlc-next resume --run {run}` in a terminal. To begin again, call start <request>."
     );
     for (status, code, next) in [
         (

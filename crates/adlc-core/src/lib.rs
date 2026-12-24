@@ -120,6 +120,7 @@ mod resolution_round;
 pub mod restack;
 mod restart;
 pub mod resume;
+pub mod resume_page;
 pub mod retroactive;
 pub mod review_eval;
 mod review_findings;

@@ -13502,12 +13502,16 @@ Stopping writes no certificate. `start` begins a new run from its first step. Th
 ("Resume a stopped run" below).
 
 A call that needs an open run refuses `run-stopped` on a stopped run. This includes `done` and a late `answer`, such as
-a `retry` to a handover that the stop closed. For an owner's stop, the next action names
-`adlc-next resume --run <run>` in a terminal, and a new run with `start`. A stopped run's packet names the same
-resumption.
+a `retry` to a handover that the stop closed. A `confirm` kind `stop` or a remote run action `stop` on a stopped run
+refuses `run-stopped` too. For an owner's stop, the next action names the two resumption routes in this order:
+
+1. The chat route: the `confirm` kind `resume` with the run id, on the core's page.
+2. The terminal route: `adlc-next resume --run <run>`.
+
+The next action also names a new run with `start`. A stopped run's packet names the same two routes.
 
 The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
-consequences. When a `done` call holds the run, the confirmation also says "This ends the running check `<step>`,
+consequences. The consequences say that the owner can resume the run later, in a chat or in a terminal. When a `done` call holds the run, the confirmation also says "This ends the running check `<step>`,
 running for N min." A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
 does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions"). From another machine, the
 owner signs a remote stop ("Act on a run from another machine" below). Under Claude Code, where the run base allows
@@ -13518,6 +13522,8 @@ a relayed chat approval, the agent relays the owner's word to stop with the `adl
 
 The owner resumes a stopped run with `adlc-next resume`, in the checkout of the run's branch. It keeps the run's
 records and commits, and starts no new run. Only the owner resumes a run: both stdin and stdout must be terminals.
+From a chat, the owner confirms the `confirm` kind `resume` on the core's page instead ("Resumptions from chat"
+below).
 
 - It selects the run of this branch. `--run ID` selects a stopped run by id. It takes no `--session`.
 - It shows the run, branch, request, stopped step, stop reason and what the resumption does.
@@ -13548,7 +13554,7 @@ The core checks every input. It refuses, in this order:
 
 | Refusal | Cause |
 |---|---|
-| `person-resume-required` | The call did not come from a terminal. |
+| `person-resume-required` | The call did not come from a terminal. Its next action names the `confirm` kind `resume` first. |
 | `resume-eval` | The run is an eval run (§7.5). |
 | `run-open` | The run is open. |
 | `run-finished` | The run is finished. A feedback round reopens a certified run. |
@@ -13556,11 +13562,33 @@ The core checks every input. It refuses, in this order:
 | `resume-other-run` | Another run is open on the run's branch. |
 | `resume-branch-moved` | The tip of the run's branch is not `stoppedHead`. The next action names `git reset --keep` to that commit, or a new run. |
 | `resume-folder-removed` | The run has no `stoppedHead`, its stop wrote a run record, and the branch no longer holds the run folder. |
-| `resume-cancelled` | The owner did not type `resume`. |
+| `resume-cancelled` | The owner did not type `resume`, or chose the page's no choice. |
 | A step-table refusal | This core's step table does not fit the run, as for any call (§13). |
 | A move refusal | A move of the run stopped before it finished, the run moved to another worktree, or the branch was rebased by hand (see "Move an approved run onto a newer base" below). |
 
-The pinning tests are in [`resume.rs`](../crates/adlc-next/tests/it/resume.rs).
+Resumptions from chat: the `confirm` kind `resume` lets the owner resume a stopped run on the core's page, by the
+rules of "Moves from chat" (§7.2).
+
+- `params` holds only `run`, the id of the stopped run. Any other field refuses `bad-request`, so the agent cannot
+  name the step.
+- Only a top-level chat can ask, and only the chat that asked can click. The relay path does not accept this kind.
+  Away answers must be off. An eval process refuses `resume-eval`.
+- The resumption runs in the worktree that has the run's branch checked out. Without one, it runs in the requesting
+  checkout, and the checks refuse `resume-branch`.
+- The request runs the checks of `adlc-next resume` and gives their refusals, in the same order. Only
+  `person-resume-required` does not apply. The page shows the text of the terminal: the run, branch, request,
+  stopped step, stop reason and what the resumption does.
+- The no choice, or a page without a choice, refuses `resume-cancelled`. The run stays stopped.
+- The click builds the text again and resumes the run only when the text is the one that the page showed. It then
+  runs the checks again with the run lock, and the step-table and move checks, as the terminal does. Under the run
+  lock, before the first write, it checks again that the page is still current. A changed text or page refuses
+  `confirmation-stale`.
+- The resumption writes the same state and `resumes` entry as the terminal, so the run record lists the same
+  `resume` entry. The run log keeps the request `{"op":"resume","session":"<chat>","run":"<run>","source":"page"}`.
+- The reply is the reply of `adlc-next resume`, with `kind: resume` and a `text` that tells the agent to call `next`.
+
+The pinning tests are in [`resume.rs`](../crates/adlc-next/tests/it/resume.rs) and
+[`owner_confirmation.rs`](../crates/adlc-next/tests/it/owner_confirmation.rs).
 
 #### Move an approved run onto a newer base: `adlc-next move`
 
@@ -14660,7 +14688,7 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 | Grant runs | None | `confirm` kind `grant` | `adlc-next grant` |
 | Re-pin a run's routes | `approve` action with the re-pin question (§8, "Re-pinning a run's routes") | `confirm` kind `repin`; `remote-decision` action `repin` | `repin --remote`, `adlc-next repin` |
 | Move a run onto a newer base | None | `confirm` kind `move` | `adlc-next move` |
-| Resume a stopped run | None | None | `adlc-next resume` |
+| Resume a stopped run | None | `confirm` kind `resume` | `adlc-next resume` |
 | Remove a stopped run's folder before a new run | None | `confirm` kind `remove-stopped-run` | A commit by hand: `git rm -r` of the folder, then `git commit` |
 | Delegate the run's signer key | None | `remote-decision` action `delegate` | `delegate --remote` |
 | Countersign a certificate | None | `remote-decision` action `countersign` | `countersign --remote` |
@@ -14672,17 +14700,16 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
   native prompt, or a page from an OpenCode chat of the repository.
 - A chat route trusts the agent to relay the owner's own words, as "Agent-relayed approval" says. A page route needs
   the owner's choice on the core's question form or page. Each route keeps the checks of its own section.
-- Three decisions need a terminal. A signed waiver of a step that did not run is one: the answer `continue` is a
-  different decision, which signs nothing. Stopping an eval run is another (§7.5, "Stops"). Resuming a stopped run
-  is the third (§7.1, "Resume a stopped run").
+- Two decisions need a terminal. A signed waiver of a step that did not run is one: the answer `continue` is a
+  different decision, which signs nothing. Stopping an eval run is the other (§7.5, "Stops").
 
 #### `confirm`
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
 setting change, team-review skip, run archive, blocked resume, review decision, core install, remote run action,
 feedback round, signed remote decision (kind `remote-decision`), run grant (kind `grant`), re-pin (kind `repin`),
-move onto a newer base (kind `move`), removal of a stopped run's folder (kind `remove-stopped-run`), or an answer to a
-marked agent-asked question (kind `agent-question`). The request does not act.
+move onto a newer base (kind `move`), resumption of a stopped run (kind `resume`), removal of a stopped run's folder
+(kind `remove-stopped-run`), or an answer to a marked agent-asked question (kind `agent-question`). The request does not act.
 
 A confirmation page shows the facts that the core checked first. Text that an agent can write comes after them, each on
 one line, as for a remote run action: the branch, the request, the command, the note and the
@@ -18443,6 +18470,12 @@ internal names of the code, such as an enum name:
    numbered for ordered steps). The text never shows the agent's next action.
 5. The choices as a list: `retry` and `stop`. When a test command failed, the `retry` item names the longest one and
    how long it ran: "Retry runs `<command>` again. It took 23 min last time."
+
+The `stop` choice of every handover says that the commits stay on the branch, and that
+`adlc-next resume --run <run>` brings the run back ("Resume a stopped run: `adlc-next resume`" in §7.1). The core
+adds this sentence to each `stop` choice of a new handover that does not name the resumption yet. A handover text
+without a `stop` choice line gets the sentence as its last paragraph. A handover without a `stop` option stays as it
+is.
 
 [`handover.rs`](../crates/adlc-core/src/engine/handover.rs) holds the cause table. The
 [handover-text vectors](../conformance/vectors/run-state/handover-text.jsonl) pin which causes hand over at once and
@@ -32291,7 +32324,7 @@ These confirmation kinds also refuse `leader-answer-not-allowed`:
 | `move` | It replays the run's commits with the owner's git signature, and only a person signs a base move |
 | `reopen` | Only a person signs a feedback round |
 | `grant` | It is the owner's signed authority over many runs, not a wait of this run |
-| `remove-stopped-run` and `archive` | The run has stopped or finished, so its opt-in has ended |
+| `remove-stopped-run`, `resume` and `archive` | The run has stopped or finished, so its opt-in has ended |
 | `resume-run` | It changes the chat that holds the run, which ends the opt-in |
 | `skip-team-review` | A team review is a person's check that the repository asks for before plan approval |
 
