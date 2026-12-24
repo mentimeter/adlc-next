@@ -7,10 +7,11 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 /// How often serve checks that the process that started it still runs.
-const PARENT_CHECK: Duration = Duration::from_secs(1);
+#[cfg(unix)]
+const PARENT_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The process that started serve, watched from a thread. When that process ends, serve
 /// stops even if another process keeps its input open (contract §8, "The serve verb").
@@ -131,6 +132,7 @@ impl ExeIdentity {
 /// again at the same path is another folder: serve then has no working folder left
 /// (contract §8, "The serve verb").
 struct FolderIdentity {
+    #[cfg(unix)]
     path: PathBuf,
     #[cfg(unix)]
     device: u64,

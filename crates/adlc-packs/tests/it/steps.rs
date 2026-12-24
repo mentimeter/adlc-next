@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use crate::evidence_repo;
 #[path = "../support/lint_step.rs"]
 mod lint_step;

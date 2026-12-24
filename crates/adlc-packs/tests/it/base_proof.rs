@@ -6,9 +6,11 @@ use adlc_packs::{
     test_record,
 };
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::time::Duration;
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 const RUN: &str = "T-00000000000000000000000000";
 const CARGO: &str = "cargo test --offline --quiet";

@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use crate::fixture as evidence_support;
 use crate::support;
 use serde_json::{Value, json};

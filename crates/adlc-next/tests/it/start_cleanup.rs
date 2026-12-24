@@ -31,6 +31,7 @@ fn block_state(ctx: &CheckCtx) -> Option<Dispatch> {
     block_persistence(ctx, "state.json")
 }
 
+#[cfg(unix)]
 fn block_log(ctx: &CheckCtx) -> Option<Dispatch> {
     // State persistence can succeed; appending the log must then fail.
     block_persistence(ctx, "log.jsonl")

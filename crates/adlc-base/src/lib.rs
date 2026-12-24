@@ -5,6 +5,7 @@ mod atomic;
 mod error;
 pub mod git_deadline;
 mod object_id;
+#[cfg(unix)]
 mod private_group;
 mod process_tree;
 pub mod program;

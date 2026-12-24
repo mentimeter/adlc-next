@@ -4,11 +4,14 @@
 //!
 //! The fixtures are synthetic: the check is a short script that fails when a file holds
 //! the word `bad`.
+//!
+//! Both cases run a shell script, so the whole module is Unix only.
+#![cfg(unix)]
+
 use super::{Scenario, support};
 use adlc_packs::steps::{self, Verdict};
 use serde_json::json;
 
-#[cfg_attr(not(unix), allow(dead_code))]
 const CHECK: &str = "#!/bin/sh\nfor file in docs/owners.txt docs/extra.txt; do\n  if grep -q bad \"$file\" 2>/dev/null; then\n    echo \"error: $file names no owner\"\n    failed=1\n  fi\ndone\nexit \"${failed:-0}\"\n";
 
 /// One row: the name, the `paths` of the check or `None`, the files at the run base, the
@@ -23,7 +26,6 @@ type Row = (
     &'static str,
 );
 
-#[cfg(unix)]
 #[test]
 fn repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner() {
     let rows: [Row; 6] = [
@@ -121,7 +123,6 @@ type TestFirstRow = (
     bool,
 );
 
-#[cfg(unix)]
 #[test]
 fn a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_matches() {
     let clean = "#[test]\nfn missing() {}\n";
@@ -258,7 +259,6 @@ fn a_repository_format_or_lint_check_runs_at_test_first_on_the_test_files_it_mat
 
 /// A scenario whose base holds the check script, `files` and a repository check `owners`
 /// with `paths`. The language pack checks are replaced by a command that passes.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn scenario(name: &str, paths: Option<serde_json::Value>, files: &[(&str, &str)]) -> Scenario {
     let s = Scenario::new(
         &format!("repository-check-{}", name.replace(' ', "-")),
@@ -284,7 +284,6 @@ fn scenario(name: &str, paths: Option<serde_json::Value>, files: &[(&str, &str)]
     });
     std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
     crate::support::commit_config(&s.top);
-    #[cfg(unix)]
     crate::evidence_repo::write_executable(&s.top.join("check-owners"), CHECK, 0o755);
     for (path, text) in files {
         write(&s, path, text);
@@ -294,7 +293,6 @@ fn scenario(name: &str, paths: Option<serde_json::Value>, files: &[(&str, &str)]
     s
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn write(s: &Scenario, path: &str, text: &str) {
     let path = s.top.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

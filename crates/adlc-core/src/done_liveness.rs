@@ -182,7 +182,7 @@ impl Liveness {
         }
         locals.insert(id.clone(), Arc::downgrade(&activity));
         drop(locals);
-        let mut held = Self {
+        let held = Self {
             id,
             dir: dir.to_path_buf(),
             owner_start: owner_start(std::process::id()),
@@ -198,6 +198,8 @@ impl Liveness {
             #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
             listener: None,
         };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let mut held = held;
         #[cfg(target_os = "linux")]
         if let Some(start) = held.owner_start
             && let Some(bound) = endpoint(&held.id, dir, start)
@@ -425,6 +427,7 @@ fn marker_digest(dir: &Path, marker: &[u8]) -> io::Result<[u8; 32]> {
 }
 
 pub(crate) struct Probe<'a> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     id: String,
     dir: PathBuf,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -475,6 +478,7 @@ impl<'a> Probe<'a> {
             return None;
         }
         Some(Self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             id: id.into(),
             dir: dir.to_path_buf(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -499,27 +503,25 @@ impl<'a> Probe<'a> {
         if marker_digest(&self.dir, self.marker).ok() != Some(self.digest) {
             return false;
         }
+        if let Some(activity) = &self.activity
+            && (activity.digest.get() != Some(&self.digest)
+                || !activity.active.load(Ordering::SeqCst))
+        {
+            return false;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(activity) = &self.activity {
-            if activity.digest.get() != Some(&self.digest)
-                || !activity.active.load(Ordering::SeqCst)
-            {
-                return false;
-            }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            {
-                #[cfg(target_os = "linux")]
-                if let Some(root) = self.root {
-                    let Some(expected) = activity.socket_identity.get().copied() else {
-                        return false;
-                    };
-                    if socket::socket_identity(&socket::path_at(root, &self.id)).ok()
-                        != Some(expected)
-                    {
-                        return false;
-                    }
+            #[cfg(target_os = "linux")]
+            if let Some(root) = self.root {
+                let Some(expected) = activity.socket_identity.get().copied() else {
+                    return false;
+                };
+                if socket::socket_identity(&socket::path_at(root, &self.id)).ok() != Some(expected)
+                {
+                    return false;
                 }
-                return activity.active.load(Ordering::SeqCst);
             }
+            return activity.active.load(Ordering::SeqCst);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
