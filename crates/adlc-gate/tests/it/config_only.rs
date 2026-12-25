@@ -17,7 +17,7 @@ const STEPS: &[&str] = &[
     "review",
     "certificate",
 ];
-const SPEC: &str = "# Synthetic change\n\n## Intent\nUpdate configuration.\n\n## Done when\n1. The configuration is updated.\n\n## Behavior choices\n- No new test: The configuration is checked by the existing checks.\n\n## Out of scope\n- Other changes.\n\n## Known gaps\nNone.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `git status`\n";
+const SPEC: &str = "# Synthetic change\n\n## Intent\nUpdate configuration.\n\n## Done when\n1. The configuration is updated.\n\n## Behavior choices\n- No new test: The configuration is checked by the existing checks.\n\n## Out of scope\n- Other changes.\n\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `git status`\n";
 
 struct NoComments;
 impl Comments for NoComments {

@@ -86,7 +86,7 @@ pub(crate) use request_check_plan;
 
 macro_rules! spec_order {
     () => {
-        "Order (##): Intent, Done when, Behavior choices?, Out of scope, Known gaps (retroactive run), Changed tests?, Outside states?, blank line, ---, Appendix (### Links/Changes/Implementation choices/Test plan?, then ### Checks)."
+        "Order (##): Intent, Done when, Behavior choices?, Out of scope, Known gaps, Quality repairs (retroactive run), Changed tests?, Outside states?, blank line, ---, Appendix (### Links/Changes/Implementation choices/Test plan?, then ### Checks)."
     };
 }
 pub(crate) use spec_order;
@@ -261,7 +261,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
     settled_choice!(),
     build_route!(),
     r#"
-Above ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue-link. {textLimits} Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test plan skips Changed tests. Done-when line N: one Check N runnable at repo-root, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts. Skip empty sections.
+Above ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue-link. {textLimits} Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test plan skips Changed tests. Done-when line N: one Check N runnable at repo-root, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts.
 "#,
     spec_order!(),
     r#"
@@ -303,8 +303,8 @@ Keep one distinct Check N, runnable from repo root, under ### Checks per Done-wh
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
-    r#"Revise retroactive plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{folder}/ticket.json, spec.md and practices.json. Preserve every answer exactly. If the ticket is locked, edit only spec.md and practices.json. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps. Read `{qualityRepairsFile}`.
+    r#"Revise retroactive plan {run}. Read the owner's change verbatim in `{requestFile}` and request.txt beside it; this brief copies neither.
+Update .adlc/changes/{folder}/ticket.json, spec.md and practices.json. Preserve answers. If the ticket is locked, edit only spec.md and practices.json. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build, or None. Gaps: not Done-when. Explicitly requested work belongs in ## Done when, not gaps. Write ## Quality repairs from `{qualityRepairsFile}`, or None.
 "#,
     request_check_plan!(),
     r#"
@@ -2162,7 +2162,8 @@ pub(crate) mod tests {
                 "Done when",
                 "Behavior choices?",
                 "Out of scope",
-                "Known gaps (retroactive run)",
+                "Known gaps",
+                "Quality repairs (retroactive run)",
                 "Changed tests?",
                 "Outside states?",
                 "blank line",

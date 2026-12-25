@@ -4191,6 +4191,8 @@ pub const SPECS: &[Spec] = &[
             // The practice sections of the spec, as `[heading, text]` pairs in the order of the
             // spec (contract §4, "Practice sections").
             opt("practices", Ty::List),
+            // The `## Quality repairs` section of a retroactive spec, when present.
+            opt("qualityRepairs", Ty::NonEmptyStr),
             req("expect", Ty::NonEmptyStr),
         ],
         check: |v| {

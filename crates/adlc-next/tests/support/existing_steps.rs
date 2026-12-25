@@ -270,7 +270,7 @@ impl Run {
             } else {
                 with_test(support::planning::SPEC.replace("cargo test", "git version"))
             }
-            .replace("\n---", "\n## Known gaps\nNone.\n\n---")
+            .replace("\n---", "\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---")
             .replace("- Rows export as plain text.", if config_only {
                 "- Rows export as plain text.\n- No new test: The existing checks cover the configuration."
             } else {

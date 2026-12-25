@@ -78,7 +78,7 @@ Reviewers can read why the change exists and what "done" means.
 
 | Part | Sections | Who it is for |
 |---|---|---|
-| Above the line | Intent, Done when, Behavior choices, Out of scope, and Known gaps, Changed tests and Outside states when they apply | The owner. Plan approval covers all of this part. |
+| Above the line | Intent, Done when, Behavior choices, Out of scope, and Known gaps, Quality repairs, Changed tests and Outside states when they apply | The owner. Plan approval covers all of this part. |
 | Below the line | Appendix: changes, implementation choices, test plan, checks | Engineers. Approval does not cover it. |
 
 Each "Done when" line has a matching check: a command that proves it.

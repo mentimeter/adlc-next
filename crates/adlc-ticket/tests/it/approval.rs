@@ -177,6 +177,7 @@ fn hash_is_pinned() {
         behavior_choices: "- Rows keep their order.".into(),
         out_of_scope: "".into(),
         known_gaps: None,
+        quality_repairs: None,
         changed_tests: None,
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
@@ -488,6 +489,7 @@ fn approval_digest_vectors_contract() {
             behavior_choices: "- Rows keep their order.".into(),
             out_of_scope: "".into(),
             known_gaps: None,
+            quality_repairs: case["qualityRepairs"].as_str().map(str::to_owned),
             changed_tests: None,
             outside_states: None,
             decisions: vec![("D1".into(), "CSV".into())],
@@ -523,7 +525,7 @@ fn approval_digest_vectors_contract() {
         assert_eq!(digest, case["expect"].as_str().unwrap(), "{}", case["id"]);
         seen += 1;
     }
-    assert_eq!(seen, 15);
+    assert_eq!(seen, 16);
 }
 
 /// Each case in the approval evidence vectors: an evidence shape, old or new,
@@ -538,6 +540,7 @@ fn approval_evidence_vectors_contract() {
         behavior_choices: "- Rows keep their order.".into(),
         out_of_scope: "".into(),
         known_gaps: None,
+        quality_repairs: None,
         changed_tests: None,
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],

@@ -17,7 +17,7 @@ const STEPS: &[&str] = &[
     "review",
     "certificate",
 ];
-const SPEC: &str = "# Synthetic change\n\n## Intent\nMake the answer available.\n\n## Done when\n1. The answer is available.\n\n## Behavior choices\nReturn a number.\n\n## Out of scope\n- Other answers.\n\n## Known gaps\nNone.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test`\n";
+const SPEC: &str = "# Synthetic change\n\n## Intent\nMake the answer available.\n\n## Done when\n1. The answer is available.\n\n## Behavior choices\nReturn a number.\n\n## Out of scope\n- Other answers.\n\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test`\n";
 
 struct NoComments;
 impl Comments for NoComments {
@@ -264,8 +264,8 @@ fn retroactive_chain_passes() {
     assert!(r.text.contains("Intent: from the commit messages."));
 }
 
-fn spec_without_gaps(f: &mut Fixture) {
-    let spec = SPEC.replace("## Known gaps\nNone.\n\n", "");
+fn spec_without_section(f: &mut Fixture, section: &str) {
+    let spec = SPEC.replace(&format!("## {section}\nNone.\n\n"), "");
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), &spec);
     f.proof = f.head.clone();
     let digest =
@@ -280,46 +280,75 @@ fn spec_without_gaps(f: &mut Fixture) {
 
 #[test]
 fn request_intent_chain_requires_known_gaps() {
-    let mut f = Fixture::new();
-    f.ticket["retroactive"]["intent"]["source"] = json!("request");
-    f.save();
-    spec_without_gaps(&mut f);
-    f.fails("needs a `## Known gaps` section");
+    for (section, message) in [
+        ("Known gaps", "needs a `## Known gaps` section"),
+        ("Quality repairs", "needs a `## Quality repairs` section"),
+    ] {
+        let mut f = Fixture::new();
+        f.ticket["retroactive"]["intent"]["source"] = json!("request");
+        f.save();
+        spec_without_section(&mut f, section);
+        f.fails(message);
+    }
 }
 
 #[test]
 fn older_retroactive_chain_without_known_gaps_still_passes() {
-    let mut f = Fixture::new();
-    spec_without_gaps(&mut f);
-    let report = f.report();
-    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    for section in ["Known gaps", "Quality repairs"] {
+        let mut f = Fixture::new();
+        spec_without_section(&mut f, section);
+        let report = f.report();
+        assert_eq!(report.verdict, Verdict::Pass, "{section}: {}", report.text);
+    }
 }
 
 #[test]
 fn chain_without_retroactive_signal_refuses_known_gaps() {
-    let mut f = Fixture::new();
-    f.ticket.as_object_mut().unwrap().remove("retroactive");
-    f.ticket["signals"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|s| s["id"] != "retroactive");
-    f.ticket["request"]["source"]["kind"] = json!("chat");
-    let steps: Vec<_> = STEPS
-        .iter()
-        .map(|s| if *s == "base-proof" { "test-first" } else { *s })
-        .collect();
-    f.ticket["steps"] = json!(steps);
-    f.save();
-    f.chain(&steps, |st| {
-        st.predicate.signals.retain(|s| s != "retroactive")
-    });
-    f.fails("`## Known gaps` is only for a retroactive run");
+    for (remove, message) in [
+        (
+            "Quality repairs",
+            "`## Known gaps` is only for a retroactive run",
+        ),
+        (
+            "Known gaps",
+            "`## Quality repairs` is only for a retroactive run",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        f.ticket.as_object_mut().unwrap().remove("retroactive");
+        f.ticket["signals"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|s| s["id"] != "retroactive");
+        f.ticket["request"]["source"]["kind"] = json!("chat");
+        let steps: Vec<_> = STEPS
+            .iter()
+            .map(|s| if *s == "base-proof" { "test-first" } else { *s })
+            .collect();
+        f.ticket["steps"] = json!(steps);
+        f.save();
+        let spec = SPEC.replace(&format!("## {remove}\nNone.\n\n"), "");
+        f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), &spec);
+        f.proof = f.head.clone();
+        let digest = adlc_ticket::approval::covered_ticket(
+            &adlc_ticket::spec::parse(&spec).unwrap(),
+            &f.ticket,
+        )
+        .hash();
+        f.chain(&steps, |st| {
+            st.predicate.signals.retain(|s| s != "retroactive");
+            if st.predicate.step == "plan-approval" {
+                st.predicate.evidence[0].digest = digest.clone();
+            }
+        });
+        f.fails(message);
+    }
 }
 
 #[test]
 fn retroactive_approval_digest_covers_known_gaps() {
     let mut f = Fixture::new();
-    let spec = SPEC.replace("None.", "Scheduled answers are not built in this run.");
+    let spec = SPEC.replacen("None.", "Scheduled answers are not built in this run.", 1);
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), &spec);
     let digest =
         adlc_ticket::approval::covered_ticket(&adlc_ticket::spec::parse(&spec).unwrap(), &f.ticket)

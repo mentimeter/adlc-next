@@ -329,7 +329,10 @@ fn spec_readability_vectors_run_at_planning_stages() {
                 "intent":{"source":"commits"}
             });
             fs::write(path, ticket.to_string()).unwrap();
-            spec = spec.replace("\n---", "\n## Known gaps\nNone.\n\n---");
+            spec = spec.replace(
+                "\n---",
+                "\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---",
+            );
         }
         if let Some(changed) = case.value.get("changedTests").and_then(Value::as_str) {
             spec = spec.replacen("\n---", &format!("\n## Changed tests\n{changed}\n\n---"), 1);

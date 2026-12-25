@@ -532,7 +532,7 @@ pub fn brief_text(repairs: &Repairs) -> String {
     text.push_str(
         "- A repair is never a question. Never ask whether to add one; `questions.level: every-choice` does not make it one.\n",
     );
-    text.push_str("- A repair is never a `## Known gaps` line.\n");
+    text.push_str("- A repair is never a `## Known gaps` line. Write the planned repairs under `## Quality repairs`, or `None.`\n");
     text.push_str("\n## Not repairs\n\n");
     text.push_str("- Lint, static checks and mutation survivors are fixed in their own steps; do not plan them.\n");
     text

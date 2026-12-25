@@ -285,6 +285,9 @@ pub(crate) fn draft_body(
                         )
                     }),
                     section(Section::ChangedTests).map(|text| format!("Changed tests:\n\n{text}")),
+                    section(Section::QualityRepairs)
+                        .filter(|text| text != "None.")
+                        .map(|text| format!("Quality repairs:\n\n{text}")),
                 ])
             }
             Role::Unknowns => join(vec![
@@ -998,7 +1001,7 @@ mod tests {
 
     #[test]
     fn every_section_of_the_early_draft_holds_what_the_spec_says() {
-        let spec = "# Keep drafts\n\n## Intent\n\nOffline saves keep the draft.\n\n## Done when\n\n1. A lost network keeps the text.\n\n## Behavior choices\n\n- The draft lives in local storage.\n\n## Out of scope\n\n- Sync across devices.\n\n## Known gaps\n\n- Old browsers lose the draft.\n\n---\n\n## Appendix\n\n### Changes\n\n- `src/draft.rs`: keep the text.\n\n### Checks\n\nCheck 1: `cargo test draft`\n";
+        let spec = "# Keep drafts\n\n## Intent\n\nOffline saves keep the draft.\n\n## Done when\n\n1. A lost network keeps the text.\n\n## Behavior choices\n\n- The draft lives in local storage.\n\n## Out of scope\n\n- Sync across devices.\n\n## Known gaps\n\n- Old browsers lose the draft.\n\n## Quality repairs\n\n- Add the missing test.\n\n---\n\n## Appendix\n\n### Changes\n\n- `src/draft.rs`: keep the text.\n\n### Checks\n\nCheck 1: `cargo test draft`\n";
         let template: Vec<String> = [
             "🧩 Summary",
             "✅ What it solves",
@@ -1019,6 +1022,7 @@ mod tests {
             ("🛠️ Implementation", "- The draft lives in local storage."),
             ("🤖 Findings", FINDINGS),
             ("🧪 Testing", "1. `cargo test draft`"),
+            ("🧪 Testing", "Add the missing test."),
             ("❓ Unknowns", "- Old browsers lose the draft."),
             ("❓ Unknowns", "- Sync across devices."),
             ("Why", "Offline saves keep the draft."),
@@ -1051,6 +1055,12 @@ mod tests {
             };
             assert!(part(body, heading).contains(text), "{heading}: {body}");
         }
+        let none = draft_body(
+            None,
+            Some(&spec.replace("- Add the missing test.", "None.")),
+            Some("https://example.test/spec"),
+        );
+        assert!(!none.contains("Quality repairs"), "{none}");
     }
 
     #[test]

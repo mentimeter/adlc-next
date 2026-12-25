@@ -128,7 +128,14 @@ impl Fixture {
             "### Test plan\n",
             "### Test plan\nTest: `tests/repair.rs`\n",
         );
-        std::fs::write(spec, text.replace("\n---", "\n## Known gaps\nNone.\n\n---")).unwrap();
+        std::fs::write(
+            spec,
+            text.replace(
+                "\n---",
+                "\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---",
+            ),
+        )
+        .unwrap();
         let path = self
             .repo
             .join(format!(".adlc/changes/{run_folder}/ticket.json"));
@@ -166,7 +173,10 @@ fn retroactive_plan_names_changed_tests_before_approval() {
         json!({"text":"Expect two results","source":{"kind":"retroactive","ref":null}});
     std::fs::write(ticket, value.to_string()).unwrap();
     let spec = f.repo.join(&folder).join("spec.md");
-    let gaps = support::planning::SPEC.replace("\n---", "\n## Known gaps\nNone.\n\n---");
+    let gaps = support::planning::SPEC.replace(
+        "\n---",
+        "\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---",
+    );
     std::fs::write(&spec, gaps.replace("## Intent", "## Unexpected")).unwrap();
     support::planning::commit(&f.repo, &folder);
     let malformed = f.ask("done", json!({}));

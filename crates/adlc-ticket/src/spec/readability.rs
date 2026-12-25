@@ -212,6 +212,7 @@ impl Spec {
             Section::BehaviorChoices,
             Section::OutOfScope,
             Section::KnownGaps,
+            Section::QualityRepairs,
             Section::ChangedTests,
         ] {
             let Some(body) = self.section(section) else {
@@ -396,6 +397,7 @@ impl Spec {
             Section::BehaviorChoices,
             Section::OutOfScope,
             Section::KnownGaps,
+            Section::QualityRepairs,
             Section::OutsideStates,
         ] {
             let Some(body) = self.section(section) else {
