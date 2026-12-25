@@ -1,10 +1,12 @@
 //! Test failures that fail the same way on the run base (contract §6, "Tests that fail the
 //! same way on the run base").
 //!
-//! The core runs a failed Cargo test command once more on an export of the run base. The
-//! failure is verified only when both runs give a complete report and every failed test of
-//! the tree fails on the base with the same target, name and failure lines. Any doubt keeps
-//! the usual failure path. The record never makes a check pass.
+//! The core verifies a failed test command on an export of the run base, cheapest evidence
+//! first: it reruns only the failed tests on the base, then, when the budget allows, runs
+//! `--no-fail-fast` once more on the checked tree to complete the report. A failure is
+//! verified only when both runs give a complete report and every failed test of the tree
+//! fails on the base with the same target, name and failure lines. Any doubt keeps the usual
+//! failure path. The record never makes a check pass.
 use crate::{
     PackError,
     base_proof::{self, BaseExport},
@@ -14,7 +16,11 @@ use crate::{
     test_targets,
 };
 use adlc_evidence::{BaseFailedTest, BaseFailureCommand, BaseFailures};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 /// The record of the last check whose failures the core verified on the run base.
 pub const FILE: &str = "base-test-failures.json";
@@ -285,20 +291,8 @@ pub fn vitest_report(output: &str, roots: &[String]) -> Option<Vec<BaseFailedTes
         .then_some(tests)
 }
 
-/// `command` with `--no-fail-fast` after its `test` word, or `None` when it is no plain
-/// `cargo test` command, already has the flag, has a `--` argument, or names one test
-/// target and at most one package. A stop at the first failed target hides nothing then.
-pub fn no_fail_fast(command: &str) -> Option<String> {
-    let words = command::words(command);
-    let at = words.iter().position(|word| word == "test")?;
-    if !command::is_cargo_command(command)
-        || words[at..]
-            .iter()
-            .any(|word| word == "--no-fail-fast" || word == "--")
-        || selection(command).is_some_and(|(packages, targets)| packages <= 1 && targets == 1)
-    {
-        return None;
-    }
+/// `command` with `--no-fail-fast` after its `test` word.
+fn insert_no_fail_fast(command: &str) -> Option<String> {
     // The first `test` word, as a whole word in the text.
     let mut start = 0;
     while let Some(found) = command[start..].find("test") {
@@ -316,6 +310,64 @@ pub fn no_fail_fast(command: &str) -> Option<String> {
         start = end;
     }
     None
+}
+
+/// `command` with `--no-fail-fast` after its `test` word, or `None` when it is no plain
+/// `cargo test` command, already has the flag, has a `--` argument, or names one test
+/// target and at most one package. A stop at the first failed target hides nothing then.
+pub fn no_fail_fast(command: &str) -> Option<String> {
+    let words = command::words(command);
+    let at = words.iter().position(|word| word == "test")?;
+    if !command::is_cargo_command(command)
+        || words[at..]
+            .iter()
+            .any(|word| word == "--no-fail-fast" || word == "--")
+        || selection(command).is_some_and(|(packages, targets)| packages <= 1 && targets == 1)
+    {
+        return None;
+    }
+    insert_no_fail_fast(command)
+}
+
+/// `command` with `--no-fail-fast` after its `test` word when it is a whole-suite `cargo
+/// test` command with `--workspace` or without a package selection, or `None` when it is
+/// not, already has the flag, or names a package. The first run of `build` then completes
+/// its report without a second full run (contract §6, "`build`: a failed test command").
+pub fn upfront_no_fail_fast(command: &str) -> Option<String> {
+    if !command::is_cargo_command(command) {
+        return None;
+    }
+    let words = command::words(command);
+    let at = words.iter().position(|word| word == "test")?;
+    let args = &words[at + 1..];
+    if args.iter().any(|word| word == "--no-fail-fast") {
+        return None;
+    }
+    let before_separator: Vec<&String> = args.iter().take_while(|word| *word != "--").collect();
+    let workspace = before_separator
+        .iter()
+        .any(|word| matches!(word.as_str(), "--workspace" | "--all"));
+    let package = before_separator.iter().any(|word| {
+        matches!(word.as_str(), "-p" | "--package")
+            || word.starts_with("--package=")
+            || (word.starts_with("-p") && word.len() > 2)
+    });
+    if !workspace && package {
+        return None;
+    }
+    insert_no_fail_fast(command)
+}
+
+/// The `--no-fail-fast` command that completes the report of the fail-fast `command` that
+/// failed with `output`, or `None` when the first run is no fail-fast report or the command
+/// cannot get the flag.
+fn completion_command(command: &str, output: &str) -> Option<String> {
+    let first = test_targets::cargo_failed_tests(command, output)
+        .or_else(|| test_targets::cargo_identified_failed_tests(command, output))?;
+    if !first.fail_fast || !test_targets::identified_output_agrees(output, &first) {
+        return None;
+    }
+    no_fail_fast(command)
 }
 
 /// The complete report of a fail-fast `command` that failed with `output`: the core runs
@@ -372,6 +424,19 @@ fn kept_log(output: &str) -> String {
     adlc_evidence::base_failures_log(&trimmed.text)
 }
 
+/// The result of verifying one failed test command on the run base.
+pub(crate) struct VerifyOutcome {
+    /// Whether the failure is verified completely.
+    pub(crate) verified: bool,
+    /// A sentence for the refusal when the core skipped evidence, such as the completion run.
+    pub(crate) note: Option<String>,
+}
+
+/// A duration in seconds for a refusal.
+fn seconds(duration: Duration) -> String {
+    format!("{:.1}", duration.as_secs_f64())
+}
+
 /// The export of the run base, made at the first verification, and the base commit and tree.
 pub(crate) struct Verifier {
     export: Option<Option<(BaseExport, String, String)>>,
@@ -391,7 +456,8 @@ impl Verifier {
     /// Whether the failed test command `command`, whose complete output is `output`, failed
     /// only in tests that fail the same way on the run base. Each failed test must be
     /// `outside` the run's own tests. A verified command is kept for the record. Its base
-    /// run's log is `output/<step>/<id>-base.log`.
+    /// run's log is `output/<step>/<id>-base.log`, and the narrow base run of a command with
+    /// no complete report logs to `output/<step>/<id>-base-narrow.log`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn verify(
         &mut self,
@@ -402,8 +468,9 @@ impl Verifier {
         ran: &Ran,
         output: Option<&str>,
         outside: &dyn Fn(&BaseFailedTest) -> bool,
-    ) -> bool {
-        let (found, verdict, tests) = self.check(ctx, step, id, command, ran, output, outside);
+    ) -> VerifyOutcome {
+        let (found, verdict, tests, note) =
+            self.check(ctx, step, id, command, ran, output, outside);
         self.records.push(VerdictRecord {
             command: command.to_owned(),
             verdict: verdict.clone(),
@@ -413,7 +480,10 @@ impl Verifier {
         if let Some(found) = found {
             self.verified.push(found);
         }
-        verified && verdict == BaseVerdict::SameComplete
+        VerifyOutcome {
+            verified: verified && verdict == BaseVerdict::SameComplete,
+            note,
+        }
     }
 
     /// Records that a failed command could not be verified, so the aggregate verdict does
@@ -494,12 +564,18 @@ impl Verifier {
         ran: &Ran,
         output: Option<&str>,
         outside: &dyn Fn(&BaseFailedTest) -> bool,
-    ) -> (Option<BaseFailureCommand>, BaseVerdict, Vec<String>) {
+    ) -> (
+        Option<BaseFailureCommand>,
+        BaseVerdict,
+        Vec<String>,
+        Option<String>,
+    ) {
         let Some(exit) = complete(ran) else {
             return (
                 None,
                 BaseVerdict::NoVerdict("the command did not give a complete output".into()),
                 Vec::new(),
+                None,
             );
         };
         let Some(output) = output else {
@@ -507,99 +583,155 @@ impl Verifier {
                 None,
                 BaseVerdict::NoVerdict("the output of the command was cut".into()),
                 Vec::new(),
+                None,
             );
         };
-        let complete_report = match report(command, output, &roots(ctx.top)) {
-            Some(tests) => Some((command.to_owned(), exit, output.to_owned(), tests)),
-            None => complete_run(ctx, step, id, command, output),
+        if let Some(tests) = report(command, output, &roots(ctx.top)) {
+            let (found, verdict, names) =
+                self.complete_on_base(ctx, step, id, command, output, exit, tests, outside);
+            return (found, verdict, names, None);
+        }
+        // Cheapest evidence first: run only the failed tests on the run base.
+        let (found, verdict, names) = self.narrow(ctx, step, id, command, output, outside);
+        if verdict != BaseVerdict::SameNarrow {
+            return (found, verdict, names, None);
+        }
+        let Some(full) = completion_command(command, output) else {
+            return (found, verdict, names, None);
         };
-        if let Some((command, exit, output, tests)) = complete_report {
-            let names: Vec<String> = tests.iter().map(|test| test.name.clone()).collect();
-            if !tests.iter().all(outside) {
-                return (None, BaseVerdict::Differs, names);
+        let remaining = ctx.deadline.saturating_duration_since(Instant::now());
+        if let Some((ms, _)) = crate::command::running::earlier(ctx.run_dir, &full) {
+            let expected = Duration::from_millis(ms);
+            if expected > remaining {
+                let note = format!(
+                    "The core skipped the `--no-fail-fast` completion run `{full}`: its last run took {} s, and only {} s of the step budget was left.",
+                    seconds(expected),
+                    seconds(remaining)
+                );
+                return (found, verdict, names, Some(note));
             }
-            let Some(base) = self.base_export(ctx) else {
-                return (
-                    None,
-                    BaseVerdict::NoVerdict("ADLC could not export the run base".into()),
-                    names,
-                );
-            };
-            let (tree, _, _) = base;
-            let Ok(limits) = crate::steps::limits(ctx, step, &format!("{id}-base")) else {
-                return (
-                    None,
-                    BaseVerdict::NoVerdict("no step budget was left for the base run".into()),
-                    names,
-                );
-            };
-            let Ok((base_ran, _)) = base_proof::run_in_export(tree, &command, &limits, &[]) else {
-                return (
-                    None,
-                    BaseVerdict::NoVerdict("the base run could not start".into()),
-                    names,
-                );
-            };
-            let Some(base_output) = limits
-                .log
-                .as_ref()
-                .and_then(|log| command::read_regular(log).ok())
-                .filter(|bytes| bytes.len() < command::LOG_BYTES)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        }
+        let Some((full, exit, full_output, tests)) = complete_run(ctx, step, id, command, output)
+        else {
+            return (found, verdict, names, None);
+        };
+        let (found, verdict, names) =
+            self.complete_on_base(ctx, step, id, &full, &full_output, exit, tests, outside);
+        (found, verdict, names, None)
+    }
+
+    /// The verdict for a complete report of `command` on the checked tree: run only the
+    /// named failed tests on the run base, and keep the verdict names and rules.
+    #[allow(clippy::too_many_arguments)]
+    fn complete_on_base(
+        &mut self,
+        ctx: &Ctx,
+        step: &str,
+        id: &str,
+        command: &str,
+        output: &str,
+        exit: i32,
+        tests: Vec<BaseFailedTest>,
+        outside: &dyn Fn(&BaseFailedTest) -> bool,
+    ) -> (Option<BaseFailureCommand>, BaseVerdict, Vec<String>) {
+        let names: Vec<String> = tests.iter().map(|test| test.name.clone()).collect();
+        if !tests.iter().all(outside) {
+            return (None, BaseVerdict::Differs, names);
+        }
+        let Some(base) = self.base_export(ctx) else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("ADLC could not export the run base".into()),
+                names,
+            );
+        };
+        let (tree, _, _) = base;
+        let Ok(limits) = crate::steps::limits(ctx, step, &format!("{id}-base")) else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("no step budget was left for the base run".into()),
+                names,
+            );
+        };
+        let base_command = if command::is_cargo_command(command) {
+            let Some(found) = test_targets::cargo_failed_tests(command, output)
+                .or_else(|| test_targets::cargo_identified_failed_tests(command, output))
             else {
                 return (
                     None,
-                    BaseVerdict::NoVerdict("the base output was cut".into()),
+                    BaseVerdict::NoVerdict("ADLC could not name the failed tests".into()),
                     names,
                 );
             };
-            if base_ran.passed() {
-                let all_passed = tests.iter().all(|test| {
-                    base_output.lines().any(|line| {
-                        let line = line.trim();
-                        line.starts_with(&format!("test {}", test.name)) && line.ends_with("... ok")
-                    })
-                });
-                return (
-                    None,
-                    if all_passed {
-                        BaseVerdict::PassesOnBase
-                    } else {
-                        BaseVerdict::NoVerdict(
-                            "the base output did not show that each test ran and passed".into(),
-                        )
-                    },
-                    names,
-                );
-            }
-            let Some(base_exit) = complete(&base_ran) else {
-                return (
-                    None,
-                    BaseVerdict::NoVerdict("the base run gave no complete output".into()),
-                    names,
-                );
-            };
-            let Some(on_base) = report(&command, &base_output, &roots(&tree.path())) else {
-                return (
-                    None,
-                    BaseVerdict::NoVerdict("the base output was not a complete report".into()),
-                    names,
-                );
-            };
-            if tests.iter().all(|test| on_base.contains(test)) {
-                let record = BaseFailureCommand {
-                    command: command.clone(),
-                    exit,
-                    base_exit,
-                    tests,
-                    log: kept_log(&output),
-                    base_log: kept_log(&base_output),
-                };
-                return (Some(record), BaseVerdict::SameComplete, names);
-            }
-            return (None, BaseVerdict::Differs, names);
+            test_targets::cargo_rerun_tests(command, &found.tests)
+        } else {
+            command.to_owned()
+        };
+        let Ok((base_ran, _)) = base_proof::run_in_export(tree, &base_command, &limits, &[]) else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the base run could not start".into()),
+                names,
+            );
+        };
+        let Some(base_output) = limits
+            .log
+            .as_ref()
+            .and_then(|log| command::read_regular(log).ok())
+            .filter(|bytes| bytes.len() < command::LOG_BYTES)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the base output was cut".into()),
+                names,
+            );
+        };
+        if base_ran.passed() {
+            let all_passed = tests.iter().all(|test| {
+                base_output.lines().any(|line| {
+                    let line = line.trim();
+                    line.starts_with(&format!("test {}", test.name)) && line.ends_with("... ok")
+                })
+            });
+            return (
+                None,
+                if all_passed {
+                    BaseVerdict::PassesOnBase
+                } else {
+                    BaseVerdict::NoVerdict(
+                        "the base output did not show that each test ran and passed".into(),
+                    )
+                },
+                names,
+            );
         }
-        self.narrow(ctx, step, id, command, output, outside)
+        let Some(base_exit) = complete(&base_ran) else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the base run gave no complete output".into()),
+                names,
+            );
+        };
+        let Some(on_base) = report(&base_command, &base_output, &roots(&tree.path())) else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the base output was not a complete report".into()),
+                names,
+            );
+        };
+        if tests.iter().all(|test| on_base.contains(test)) {
+            let record = BaseFailureCommand {
+                command: command.to_owned(),
+                exit,
+                base_exit,
+                tests,
+                log: kept_log(output),
+                base_log: kept_log(&base_output),
+            };
+            return (Some(record), BaseVerdict::SameComplete, names);
+        }
+        (None, BaseVerdict::Differs, names)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1031,6 +1163,26 @@ mod tests {
         ];
         for (command, expected) in rows {
             assert_eq!(no_fail_fast(command).as_deref(), expected, "{command}");
+        }
+        let variants = [
+            (
+                "cargo test --workspace --offline",
+                Some("cargo test --no-fail-fast --workspace --offline"),
+            ),
+            (
+                "cargo test --offline",
+                Some("cargo test --no-fail-fast --offline"),
+            ),
+            ("cargo test -p a --offline", None),
+            ("cargo test --workspace --no-fail-fast", None),
+            ("pytest tests", None),
+        ];
+        for (command, expected) in variants {
+            assert_eq!(
+                upfront_no_fail_fast(command).as_deref(),
+                expected,
+                "{command}"
+            );
         }
     }
 

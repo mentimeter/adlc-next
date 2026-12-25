@@ -4492,9 +4492,24 @@ The pinning tests are `a_build_that_fails_only_in_tests_that_failed_at_test_firs
 
 The core writes `base-verdict.json` (schema `adlc.base-verdict/1`) after each failed build check. It holds the tree,
 the command, the verdict, the reason and the named tests. The verdict is `passes-on-base`, `same-complete`,
-`same-narrow`, `differs` or `no-verdict`. When no complete report exists, the core runs only the failed tests on the
-base. A test passes on the base only when its output shows that it ran and passed. The narrow run shares the step
-budget. Its log is `output/build/<id>-base-narrow.log`. When no budget is left, the verdict is `no-verdict`.
+`same-narrow`, `differs` or `no-verdict`.
+
+When a failed test command can name its failed tests, the core gathers the cheapest evidence first:
+
+1. the rerun of only the failed tests on the checked tree ("`build`: a failed test command");
+2. the narrow base run: only the failed tests on the run-base export;
+3. the `--no-fail-fast` completion run on the checked tree, only after the narrow base run, and only when its
+   expected time fits the remaining step budget. The expected time is the last recorded time of the same command in
+   `check-command-times.json`. When it does not fit, the core skips the completion run and the refusal says why.
+
+When a complete report exists, including after a completion run, the base runs only the named failed tests, not the
+whole command. The verdict names and their rules stay the same: `same-complete` when the checked tree has a complete
+report and the base fails each named test with the same lines, `same-narrow` when no complete report exists and only
+the failed tests fail the same way on the base, `passes-on-base` when every named test passes on the base, `differs`
+when another failure line or result appears, and `no-verdict` with the reason when the base gives no usable result.
+A test passes on the base only when its output shows that it ran and passed. The base runs share the step budget.
+The narrow run without a complete report logs to `output/build/<id>-base-narrow.log`. The base run for a complete
+report logs to `output/build/<id>-base.log`. When no budget is left, the verdict is `no-verdict`.
 
 #### Tests that fail the same way on the run base
 
@@ -4504,10 +4519,12 @@ tests, and the run goes on. The gate stays green and names the tests in a notice
 base"). Mutation keeps a failing statement ("Mutation: a baseline that fails on the run base").
 
 The core verifies a failed test command itself
-([`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs)). It runs the same command once more on an export of
-the run base commit. The export is the one that `base-proof` uses, with the checkout's installed dependencies (see
-"`base-proof`"). The base run has its own Cargo build folder, uses the Git config that `test.gitConfig` selects (see §11, "The git
-config of test commands"), and shares the step budget. Its log is `output/<step>/<id>-base.log`, such as `output/build/test-base.log`.
+([`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs)). It runs only the failed tests of the command on an
+export of the run base commit, in the order of "The base verdict". The export is the one that `base-proof` uses, with
+the checkout's installed dependencies (see "`base-proof`"). The base run has its own Cargo build folder, uses the Git
+config that `test.gitConfig` selects (see §11, "The git config of test commands"), and shares the step budget. A base
+run for a complete report logs to `output/<step>/<id>-base.log`; a narrow base run without a complete report logs to
+`output/<step>/<id>-base-narrow.log`, such as `output/build/test-base-narrow.log`.
 
 The core reads a **complete report** from each run, or none ([`report`](../crates/adlc-packs/src/base_failures.rs)):
 
@@ -4520,11 +4537,13 @@ The core reads a **complete report** from each run, or none ([`report`](../crate
   report of its own only when it names one package with `-p` and one integration test target with `--test`, and no
   other target. A command with one `--test` target and no `-p` hid no target either, but the core cannot tell its
   package, so it verifies nothing. For any other `cargo test` command without `--no-fail-fast` and without a `--`
-  argument, the core runs the command once more on the checked tree with `--no-fail-fast` after its `test` word. Its log is
+  argument, after the narrow base run and when its expected time fits the remaining budget, the core runs the command
+  once more on the checked tree with `--no-fail-fast` after its `test` word ("The base verdict"). Its log is
   `output/<step>/<id>-complete.log`. That run must give a complete report that holds each failed test of the first
-  run. The core then compares it with a run of the same `--no-fail-fast` command on the run base, and the record names
-  that command. `no_fail_fast` in [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the fail-fast
-  rows of `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
+  run. The core then compares it with a base run of only those failed tests, and the record names the
+  `--no-fail-fast` command. `no_fail_fast` in [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the
+  fail-fast and cheapest-evidence rows of
+  `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
   [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin it.
 - Each failed test has its output block, from `---- <name> stdout ----` to the next block or list, with at least one
   failure line. A test that the output names twice gives no report.
@@ -4825,18 +4844,32 @@ After a `build` refusal with cause `test-failed` whose failed-test record (§6, 
 - A stop at the time limit refuses with the rules of "`build`: a test command stopped at its time limit" when no test failed
   before the stop, and with cause `test-failed` when a test failed before the stop. A signal or a setup error falls through to
   the full build.
+- When the failed-test record names the same tree as `HEAD` and the command key (`command::running::key`) of the
+  failed command is the command key of the selected test command, and the rerun of the named failed tests fails
+  again, the core reuses the last result. It runs no full test command, and refuses with the earlier failure and
+  says that nothing changed since it. A new commit runs the checks again as today.
 
 The core removes the failed-test record when the full build runs and when a build fails only in verified run-base failures, so
 an older record never starts a rerun. The rerun runs under the same step budget as a test command of `build` and keeps its log
 in `output/build/<id>.log`. The conformance vectors are in
-[failed-first.jsonl](../conformance/vectors/packs/failed-first.jsonl). The pinning test is
-`a_build_retry_runs_only_the_named_failed_tests_first` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+[failed-first.jsonl](../conformance/vectors/packs/failed-first.jsonl). The pinning tests are
+`a_build_retry_runs_only_the_named_failed_tests_first` and the unchanged-tree row of
+`a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
 #### `build`: a failed test command
 
 A test can fail under load and pass on the next run. Such a failure must not spend a try or make the agent change
 code that did not cause it. So when a selected test command fails at `build`, the core can rerun only the failed test
 files, once. A pass on that rerun is a **flaky pass**, never a plain pass.
+
+At `build`, in the build checks of `static-checks` and in the review quick rerun, when the selected test command is
+the configured `test.command`, a whole-suite `cargo test` command with `--workspace` or without a package selection
+gets `--no-fail-fast` after its `test` word on its first run. A failure then needs no second full run to complete its
+report. `upfront_no_fail_fast` in
+[`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the complete-report row of
+`a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin it.
 
 The core reruns a failed test command only when all of these hold:
 
