@@ -5,8 +5,7 @@
       "by": "agent",
       "id": "D2",
       "question": "When a changed path matches the new list in a practice's plan section, what new proof must the plan hold?",
-      "specSection": "Behavior choices",
-      "confirms": true
+      "specSection": "Behavior choices"
     }
   ],
   "id": "T-01MAQ8C155P3HXWQ406Q7FK6YW",
