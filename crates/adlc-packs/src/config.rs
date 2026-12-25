@@ -724,6 +724,31 @@ pub fn test_scope_paths(top: &Path, at: At<'_>) -> Result<Vec<Vec<String>>, Pack
         .unwrap_or_default())
 }
 
+/// One configured `test.scopes` entry for test result reuse (contract §11.1, "Test results
+/// reuse"). `dependents` are indexes of entries that name this entry's command as a
+/// dependent, already resolved from names.
+pub(crate) struct ScopeRule {
+    pub paths: Vec<String>,
+    pub command: String,
+    pub dependents: Vec<usize>,
+}
+
+/// The configured `test.scopes` entries, in config order.
+pub(crate) fn test_scope_rules(top: &Path, at: At<'_>) -> Result<Vec<ScopeRule>, PackError> {
+    Ok(test_config(top, at)?
+        .map(|test| {
+            test.scopes
+                .into_iter()
+                .map(|scope| ScopeRule {
+                    paths: scope.paths,
+                    command: scope.command,
+                    dependents: scope.dependents,
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 pub fn test_commands(top: &Path, at: At<'_>) -> Result<Vec<String>, PackError> {
     Ok(commands(test_config(top, at)?))
 }
