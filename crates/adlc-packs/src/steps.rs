@@ -3086,6 +3086,9 @@ struct Reruns {
     failed: crate::test_failure::TestFailure,
     /// The tests that failed at `test-first` outside the run's own tests.
     before: Option<crate::test_failure::BeforeChange>,
+    /// The failed tests of the recorded head of a retroactive run, when `base-proof` named
+    /// them (contract §6, "`base-proof`: a red head").
+    head_failures: Vec<String>,
 }
 
 enum Rerun {
@@ -3152,6 +3155,7 @@ impl Reruns {
             unsure,
             failed: crate::test_failure::TestFailure::default(),
             before: crate::test_failure::before_change(ctx.run_dir),
+            head_failures: crate::head_failures::names_in(ctx.run_dir),
         })
     }
 
@@ -3413,6 +3417,11 @@ impl Reruns {
     /// Rust files that define a function of its name, so a name it shares with a frozen or
     /// changed test makes it one of the run's own tests.
     fn kind_of(&self, ctx: &Ctx, test: &crate::test_targets::FailedTest) -> (bool, bool) {
+        // A head failure of a retroactive run is work for the builder, also when its test file
+        // is outside the change (contract §6, "`base-proof`: a red head").
+        if self.head_failures.iter().any(|name| name == &test.name) {
+            return (false, true);
+        }
         // A Vitest name `<file> > <suite> > <test>` is the run's by its file.
         if let Some((file, _)) = test.name.split_once(" > ") {
             let file = file.trim();
@@ -4639,6 +4648,19 @@ fn run_checks_with(
             .ok()
             .map(|subject| subject.git_tree);
         crate::failed_tests::save(ctx.run_dir, step, tree.as_deref(), &failed_tests);
+        let head_failures = crate::head_failures::names_in(ctx.run_dir);
+        let mut failed_head: Vec<String> = Vec::new();
+        for name in failed_tests.iter().flat_map(|failed| failed.tests.iter()) {
+            if head_failures.contains(name) && !failed_head.contains(name) {
+                failed_head.push(name.clone());
+            }
+        }
+        if !failed_head.is_empty() {
+            failures.push(format!(
+                "The failed tests {} are head failures of the commits. Make each head failure pass. Change the code of the commits, or change a test of the commits only when that test is wrong.",
+                backticked(&failed_head)
+            ));
+        }
         let names: Vec<String> = failed_tests
             .iter()
             .flat_map(|failed| failed.tests.iter().cloned())
@@ -4682,6 +4704,9 @@ fn run_checks_with(
     let verified = verify
         .as_deref()
         .map_or(0, |verify| verify.verifier.verified());
+    let passes_on_base = verify.as_deref().is_some_and(|verify| {
+        verify.verifier.verdict() == crate::base_failures::BaseVerdict::PassesOnBase
+    });
     if !failures.is_empty()
         && only_verified
         && verified > 0
@@ -4745,7 +4770,15 @@ fn run_checks_with(
             ));
         }
         if outside && unclassified.is_empty() {
-            next.push_str(UNTOUCHED_NEXT);
+            if passes_on_base {
+                failures.push(format!(
+                    "\nThe base verdict is `passes-on-base`: {}",
+                    base_verdict_sentence(&crate::base_failures::BaseVerdict::PassesOnBase)
+                ));
+                next.push_str(PASSES_ON_BASE_NEXT);
+            } else {
+                next.push_str(UNTOUCHED_NEXT);
+            }
         }
         if base_failure {
             next.push_str(crate::failed_tests::BASE_FAILURE_NEXT);
@@ -4856,6 +4889,9 @@ const BEFORE_CHANGE_NEXT: &str = "Do not change code or those tests for this. Fi
 /// The next action for a failure in a test that the run did not write or change
 /// (contract §6, "A test outside the change fails").
 const UNTOUCHED_NEXT: &str = " A failed test outside the run's change can still fail because of the change, so check that first. If the change cannot cause it, do not change or skip that test: call done with a report as `text` (`--test-report <report>` on the command line) that names the test and why. The core then asks the owner.";
+
+/// The next action when the failed tests pass on the run base, so the change causes them.
+const PASSES_ON_BASE_NEXT: &str = " The failed tests pass on the run base with the same git setup, so the change causes this failure. Fix the change, not the test: do not change or skip a test outside the change, then call done.";
 
 /// The sentence of a failed test command when the run froze or changed `files`, files under
 /// `tests/` that are no test target of their own (contract §6, "A test outside the change
@@ -5512,12 +5548,16 @@ fn failed_tests_first(
                 named.command, check.command, earlier.tail, text
             );
             if let Some((verdict, _)) = base {
-                crate::trace::cause(UNCHANGED_FAILURE_CAUSE);
                 message.push_str(&format!(
                     "\nThe base verdict is `{}`: {}",
                     verdict.as_str(),
                     base_verdict_sentence(&verdict)
                 ));
+                if verdict == crate::base_failures::BaseVerdict::PassesOnBase {
+                    next = format!("{FAILED_FIRST_NEXT}{PASSES_ON_BASE_NEXT}");
+                    return Ok(Some(FailedFirst::Refuse(PackError::new(message, next))));
+                }
+                crate::trace::cause(UNCHANGED_FAILURE_CAUSE);
                 next = format!(
                     "The core asked the owner to decide how to go on. The question names the base verdict `{}`.",
                     verdict.as_str()
@@ -5605,6 +5645,13 @@ fn build_check(
     crate::base_failures::clear(ctx.run_dir)?;
     crate::base_failures::clear_verdict(ctx.run_dir)?;
     let (built, _, on_base) = build_checked(ctx, "build", full, plan).map_err(|mut error| {
+        let head_failures = crate::head_failures::names_in(ctx.run_dir);
+        if !head_failures.is_empty() && !error.message.contains("head failures of the commits") {
+            error.message.push_str(&format!(
+                "\nThe commits have head failures from `base-proof` that must pass: {}. Change the code of the commits, or change a test of the commits only when that test is wrong.",
+                backticked(&head_failures)
+            ));
+        }
         ensure_fix_all(&mut error.next);
         error
     })?;

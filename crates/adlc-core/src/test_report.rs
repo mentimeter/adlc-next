@@ -200,6 +200,14 @@ pub(crate) fn build_base_evidence(
     crate::base_tests::handover_evidence(&dir, &targets, &tests)
 }
 
+/// The base verdict name of the tree at HEAD, when the core saved one.
+fn current_base_verdict(repo: &Repo, dir: &Path) -> Option<String> {
+    let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
+        .ok()?
+        .git_tree;
+    adlc_packs::base_failures::verdict_at(dir, &tree).map(|(verdict, _)| verdict)
+}
+
 /// The base verdict of the tree at HEAD, as one sentence for a `build` handover.
 pub(crate) fn build_base_verdict_text(repo: &Repo, dir: &Path) -> Option<String> {
     let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
@@ -255,6 +263,7 @@ pub(crate) fn decorate_build_handover(
     };
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let base = build_base_evidence(repo, st, Some(facts));
+    let verdict_at_head = current_base_verdict(repo, &dir);
     let move_possible = crate::base_move::prepare(repo, &dir, st, false).is_ok();
     let scope = fix_scope_for_build(repo, st, Some(facts));
     let later = later_steps(repo, st);
@@ -333,6 +342,11 @@ pub(crate) fn decorate_build_handover(
 
     let recommended = if plan_revision {
         None
+    } else if offer_fix && verdict_at_head.as_deref() == Some("passes-on-base") {
+        Some((
+            "fix".to_string(),
+            "The failed tests pass on the run base with the same git setup, so this change causes them. Fix the change in this run.".to_string(),
+        ))
     } else {
         recommendation_for(&base, can_continue && !red_suite, move_possible)
     };

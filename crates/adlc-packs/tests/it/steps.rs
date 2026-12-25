@@ -6916,11 +6916,11 @@ fn unchanged_tree_rows() {
         .lines()
         .count();
     let (second, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
-    let Verdict::NotReady { message, .. } = second else {
+    let Verdict::NotReady { message, next } = second else {
         panic!("the second build must refuse");
     };
     assert!(
-        trace.causes.contains(&steps::UNCHANGED_FAILURE_CAUSE),
+        !trace.causes.contains(&steps::UNCHANGED_FAILURE_CAUSE),
         "{:?}",
         trace.causes
     );
@@ -6939,6 +6939,12 @@ fn unchanged_tree_rows() {
     assert!(
         message.contains("The base verdict is `passes-on-base`"),
         "{message}"
+    );
+    assert!(message.contains("this change can cause them"), "{message}");
+    assert!(
+        next.contains("Fix the change, not the test")
+            && next.contains("do not change or skip a test outside the change"),
+        "{next}"
     );
     let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
     assert_eq!(

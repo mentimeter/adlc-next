@@ -810,6 +810,14 @@ pub struct RunState {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub unrelated_tests: BTreeMap<usize, Vec<Value>>,
+    /// The head failures of a retroactive run that `build` repaired, the entries of the run
+    /// record's `headFailures` (contract §7.2, "The run record").
+    #[serde(
+        default,
+        rename = "headFailures",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub head_failures: Vec<Value>,
     /// The best-effort plan warnings of the approved plan, as the run record keeps them in
     /// `planWarnings` (contract §7.2, "The run record").
     #[serde(
@@ -2466,6 +2474,7 @@ pub(crate) mod tests {
             related_tests: BTreeMap::new(),
             flaky_tests: BTreeMap::new(),
             unrelated_tests: BTreeMap::new(),
+            head_failures: Vec::new(),
             plan_warnings: Vec::new(),
             stats: None,
             review_level: None,

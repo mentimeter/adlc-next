@@ -1568,6 +1568,10 @@ pub const SPECS: &[Spec] = &[
             // The record's `flakyTests` and `unrelatedTests` lists, in position order.
             opt("expectFlakyTests", Ty::List),
             opt("expectUnrelatedTests", Ty::List),
+            // The repaired head failures of a retroactive run, as run state keeps them for
+            // the record's `headFailures` (contract §6, "`base-proof`: a red head").
+            opt("headFailures", Ty::List),
+            opt("expectHeadFailures", Ty::List),
             // The best-effort plan warnings, as run state keeps them for the record's
             // `planWarnings` (contract §7.2, "The run record").
             opt("planWarnings", Ty::StrList),

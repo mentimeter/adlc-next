@@ -15,6 +15,7 @@ pub mod external;
 pub mod failed_tests;
 mod go_imports;
 pub mod go_results;
+pub mod head_failures;
 pub mod kept_folder;
 pub mod learned_lint;
 pub mod measure_check;
