@@ -1502,6 +1502,9 @@ For a retroactive run, the planner writes an as-built spec from `B..H`.
 - After approval, `base-proof` takes the new tests for that work. The run of the base plus these tests must fail.
 - When the approved spec has a `Not built yet:` line and a test path changed after the recorded head `H`, the selected
   command must also fail at HEAD ("`base-proof`: Run C"). This happens before `build` makes it pass.
+- When the commits' own tests fail at the recorded head `H` and the pack names each failed test, `base-proof` records
+  them as the head failures of the run. Step `build` must make each head failure pass. The run record and the pull
+  request list each head failure that the run repaired, with the commit that repaired it.
 - The planner never adds behavior that nobody asked for. It always plans the quality repairs that
   `quality-repairs.md` and the practice prose call for.
 - Before the core dispatches the planner at `plan`, `questions` or a retroactive revision, it writes
@@ -3500,7 +3503,11 @@ refusals. Without planned repair tests, the guard "No changed test file still ex
 says to dispatch the builder with the repair brief.
 
 When Run C does not apply and a test path changed in `H..HEAD`, the core runs those tests, narrowed, at HEAD. A
-nonzero exit refuses `base-proof-repair-red-at-head`:
+nonzero exit whose whole log names each failed test records those tests as the head failures of the run, with their
+log, and the run goes on. The builder can change the code of the commits, or change a test of the commits only when
+that test is wrong, by the rules of `existing-test-change` (§5). Step `build` must make each head failure pass.
+
+A nonzero exit whose log does not name each failed test refuses `base-proof-repair-red-at-head`:
 
 > The repair tests fail at HEAD, so they do not check what the commits do.
 
@@ -3579,7 +3586,15 @@ So the new tests must fail on the tree of `H`, where the own tests of `H` pass. 
 not proof. C1 and C2 use the same remaining step budget, with no new timeout. They log to
 `output/base-proof/run-c1.log` and `output/base-proof/run-c2.log`.
 
-A nonzero C1 exit refuses `base-proof-red-at-head`:
+When C1 fails and its whole log names each failed test, the core records those tests as the head failures of the run,
+with their log, and the run goes on. Run C then compares names, as a red base does. C2 runs the tests of the commits
+as well as the new tests, with `--no-fail-fast` for Cargo, and it must fail each head failure and one more named
+test. A head failure is never proof for a new test. C2 that fails each head failure without one more named test
+refuses `base-proof-red-at-head`. The refusal names the head failures and their log, and its next action is: "Make
+each new test fail on its own, apart from the head failures, commit, then call done. The head failures are recorded
+and step `build` must fix them." The head-failure record stays.
+
+When C1 fails and its log does not name each failed test, a nonzero C1 exit refuses `base-proof-red-at-head`:
 
 > The commits' own tests fail at their head, so a new test's failure cannot be told apart from theirs.
 
@@ -3615,7 +3630,11 @@ proof. Other intent sources never use Run C.
 | Tests are not required and no request test changed after H | Neither run executes | `no-tests-required`; lock the ticket, with no test claim |
 | The config-only exception applies | Neither run executes | `config-only-no-test`; lock the ticket, with no test claim |
 | A planned repair test is missing at HEAD or unchanged in its range | Not run | Refused `base-proof-repair-missing`; list the missing paths and ask for the planned repair tests |
-| Run C does not apply, repair tests changed in `H..HEAD` fail at HEAD | Not run | Refused `base-proof-repair-red-at-head`; the repair tests must check the commits' behavior |
+| Run C does not apply, repair tests changed in `H..HEAD` fail at HEAD, and the pack names each failed test | As for the named rows | The failed tests are head failures of the run; the run goes on and `build` must make each pass |
+| Run C does not apply, repair tests changed in `H..HEAD` fail at HEAD, and the log names no failed test | Not run | Refused `base-proof-repair-red-at-head`; the repair tests must check the commits' behavior |
+| Run C applies, C1 fails with named head failures, C2 fails each head failure and one more named test | As for the numbered rows | Proof; the head failures are recorded and `build` must make each pass |
+| Run C applies, C1 fails with named head failures, C2 fails no new named test | Not proof | Refused `base-proof-red-at-head`; the head failures stay recorded and the builder makes each new test fail on its own |
+| Run C applies, C1 fails and its log names no failed test | Not run | Refused `base-proof-red-at-head`; today's next action to start again |
 
 On a red base whose base failures are known, the core first runs the red-base rerun below before Run B. Its result is the outcome in the table. When it makes the base green, Run B follows the green-base rows.
 
@@ -4185,6 +4204,11 @@ A test that the run did not write or change can fail at `build`. The change can 
 fail on the base branch or on this machine. The owner decides which, and no check is skipped. When the core verifies
 the failure on the exact run base, the run goes on instead ("Tests that fail the same way on the run base").
 
+When the base verdict is `passes-on-base`, the failed tests pass on the run base with the same git setup, so the
+change causes the failure. The refusal says so. Its next action is to fix the change, and not to change or skip the
+test. A repeat on an unchanged tree does not open `handover-build`: the core asks the builder again with that proof.
+`test.ownerAfterSeconds` still ends the loop, and that owner question recommends `fix` and shows the proof.
+
 The core records which test targets failed. The record is `build-test-failure.json` in the run folder:
 
 - A failed test command at `build` writes it when the language pack names the failed integration test targets or the
@@ -4319,10 +4343,12 @@ The question `handover-build`:
   and names `adlc-next move` when available. Otherwise it recommends nothing and names no made-up cause. The core
   asks only after such tests failed again on their rerun alone, when the pack could name them ("`build`: a failed
   test command");
+- recommends `fix` and shows the proof when the base verdict of the failed tests is `passes-on-base`;
 - says that no answer skips a check: `build` passes only when its test command and every done-when check pass;
 - offers `fix` (with an explicit scope naming the failing tests, files or command that replying `fix` approves),
   `retry` (only when a fix reaches this run), or `stop` (to end the run; `adlc-next resume` can resume it later).
-  The core never offers `continue` while a test suite is red, and does not recommend `fix` for untouched tests;
+  The core never offers `continue` while a test suite is red, and does not recommend `fix` for untouched tests
+  unless the base verdict is `passes-on-base`;
 - says that the owner can give their reason in their own words, and that the run record keeps them.
 
 The owner's own words are the answer's `reply` (§7.2, "The run record"). A `retry` with a `reply` keeps its own
@@ -4560,6 +4586,9 @@ A test passes on the base only when its output shows that it ran and passed. The
 The narrow run without a complete report logs to `output/build/<id>-base-narrow.log`. The base run for a complete
 report logs to `output/build/<id>-base.log`. When no budget is left, the verdict is `no-verdict`.
 
+With `passes-on-base`, the change causes each named failure. The builder fixes the change in the same run, and never
+changes or skips the test.
+
 #### Tests that fail the same way on the run base
 
 A test outside the change can already fail on the run base. The builder cannot fix such a test, and a retry fails the
@@ -4695,7 +4724,8 @@ at once ([`steps.rs`](../crates/adlc-packs/src/steps.rs) and [`engine.rs`](../cr
   key of a selected test command. The rerun of only the named failed tests fails again, and every failed test is
   outside the change. Another try cannot give new evidence. The core runs no full test command. When the run has no
   base verdict for that tree, it runs only the failed tests on the exact run base first and saves `base-verdict.json`,
-  so the question carries the verdict. The question offers `fix`, `rerun`, `retry` and `stop`.
+  so the question carries the verdict. The question offers `fix`, `rerun`, `retry` and `stop`. This event does not
+  apply when the verdict is `passes-on-base`: the core dispatches the builder again with that proof.
 - **Failed `build` checks use more time than `test.ownerAfterSeconds`.** The core adds the time of each failed `build`
   check that the core cannot verify on the run base. When the total is more than `test.ownerAfterSeconds`, the core
   asks the owner. The message gives the total and the limit, and the question names the base verdict for the tree.
@@ -4704,7 +4734,8 @@ at once ([`steps.rs`](../crates/adlc-packs/src/steps.rs) and [`engine.rs`](../cr
   reads the key from the config at the run base only, as `test.budgetSeconds`. The config reader refuses a value
   outside the bounds and names the range. A pass of `build`, a base move, an owner `retry`, `fix`, `rerun` or
   `continue`, and an automatic round reset the total. A failure that the core verifies on the run base passes `build`
-  instead ("Tests that fail the same way on the run base") and asks nothing.
+  instead ("Tests that fail the same way on the run base") and asks nothing. When the verdict is `passes-on-base`,
+  the question recommends `fix` and shows the proof.
 
 `adlc-next doctor` shows the active value in an `owner-after` line. `test.ownerAfterSeconds` is the ninth key of
 `test` (§11, "Repository `test` settings").
@@ -9269,6 +9300,10 @@ When the latest `build` statement after the base boundary has valid `build-failu
 | Step | The line |
 |---|---|
 | `build` | `` ⚠️ Build failed …; the owner chose `continue` to run the remaining safe phases. `` Says that build did not pass and that the gate stays red until the failure is fixed. |
+
+When the run repaired head failures of a retroactive run (§6, "`base-proof`: a red head"), the block adds one line
+for each head failure: `- 🔧 The run repaired head failure \`<test>\` from the commits at \`<head>\` in commit
+\`<commit>\`.` The two commits are their first 7 characters.
 
 The block and the description say nothing about mutation: no line for a mutation that did not complete, a mutation
 that was off, or a mutation with nothing to test. The run report and the gate still do (§10).
@@ -16290,6 +16325,7 @@ know about a run. Only the core writes it, from run state and the run folder. It
 | `relatedTests` | The related-test plans that the run's checks ran (§11.1, "Related test selection"), and the step-tests records of the later steps that reused a plan (§11.1, "One selection per tree") |
 | `flakyTests` | The flaky passes of the run's checks |
 | `unrelatedTests` | The failures of passing builds that fail the same way on the run base |
+| `headFailures` | Each head failure that the run repaired, with the commit that repaired it |
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
 | `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
@@ -16303,7 +16339,8 @@ know about a run. Only the core writes it, from run state and the run folder. It
 The record is a JSON object `{"schema":"adlc.run-record/1","run":"<run>","decisions":[…]}`, with `followUps` when
 the run has findings that it does not fix (see "Follow-ups in the record"), `relatedTests` when a check ran a
 related-test plan (see "Related tests in the record"), `flakyTests` and `unrelatedTests` when a check passed with
-tests that failed outside the change (see "Tests outside the change"), `runFiles` once a record commit folds run
+tests that failed outside the change (see "Tests outside the change"), `headFailures` when the run repaired head
+failures of a retroactive run, `runFiles` once a record commit folds run
 files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), `reviewLevel` once a review
 check passed while the run was `light` (see "Review level in the record"), `level` once the run recorded its level
 (see "Level in the record"), and `planWarnings` when the plan has warnings. It has one entry for each recorded answer,
@@ -16395,6 +16432,20 @@ run base"). The run spends no try and asks the owner nothing for them. So the co
 - The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl)
   `run-record.tests-outside-the-change-keep-position-order` and
   `run-record.empty-tests-outside-the-change-are-omitted` pin the order and the absence.
+
+Repaired head failures:
+
+When `build` repairs the head failures that `base-proof` recorded (§6, "`base-proof`: a red head"), the core keeps
+each repaired test in the run record's `headFailures`:
+
+| Where | What |
+|---|---|
+| `headFailures` | One entry for each repaired test: `head` (the recorded head commit), `commit` (the commit of the passing `build`), `command`, `test` and `log` (the path of the head-failure log) |
+| The ADLC block of the pull request | One line for each distinct entry, with the test and the short commit |
+
+- Run state keeps the entries in `headFailures`, in repair order, and the core scrubs secrets from each value.
+- The key is absent when the list is empty. It is an optional key of version 2, as `stats` is.
+- The `run-record.repaired-head-failures-are-listed` vector pins the entries.
   `a_flaky_test_outside_the_change_passes_build_and_is_in_the_run_record` and
   `a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_run_goes_on` in
   [`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs) pin the entries and the events.
@@ -18860,7 +18911,8 @@ Some refusals add no try and open `handover-<step>` at once. `retry` gives the a
 | `static-checks` | `static-check-failed-on-base` | "Static checks that failed on the base" |
 
 The repair refusals `base-proof-repair-missing` and `base-proof-repair-red-at-head` count a try. They do not hand over
-at once.
+at once. `base-proof-repair-red-at-head` refuses only when the log names no failed test. When the pack names each
+failed test, `base-proof` records them as head failures and `build` fixes them.
 
 #### Rules for `done`: the automatic retry
 
@@ -25450,6 +25502,8 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | `runC` | Optional. `{"base":<C1 exit>,"withTests":<C2 exit>}`, or null when not run |
 | `kind` | `test-report`, `no-test-report`, `new-failure-on-red-base`, `no-tests-required` or `config-only-no-test` |
 | `baseFailures` | Only with kind `new-failure-on-red-base`. The failed tests of Run A, scrubbed ([a red base](#base-proof-a-red-base)) |
+| `headFailures` | Optional. The failed tests at the head that `build` must fix, scrubbed ([a red head](#base-proof-run-c)) |
+| `headFailureLog` | Optional. The log of the head failure |
 
 - Raw command output is not in this JSON.
 - A passing `base-proof` statement can also carry one `flaky-test` evidence entry when a red-base rerun made the

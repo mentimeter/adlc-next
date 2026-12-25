@@ -16,6 +16,7 @@ enum BaseTest {
     None,
     Red,
     Flaky,
+    BrokenLegacy,
 }
 pub struct Run {
     pub repo: Repo,
@@ -44,7 +45,8 @@ impl Run {
             BaseTest::None
         };
         Self::open_options(
-            behavior, base, hollow, scoped, request, false, true, false, false, false, false, false,
+            behavior, base, hollow, scoped, request, false, true, false, false, false, false,
+            false, false,
         )
     }
     pub fn open_config_only(approve: bool) -> Self {
@@ -56,6 +58,7 @@ impl Run {
             None,
             true,
             approve,
+            false,
             false,
             false,
             false,
@@ -78,6 +81,7 @@ impl Run {
             false,
             false,
             false,
+            false,
         )
     }
     /// A behavior change with no test in `B..H`, and a plan that names a repair test.
@@ -92,6 +96,7 @@ impl Run {
             approve,
             true,
             true,
+            false,
             false,
             false,
             false,
@@ -112,6 +117,7 @@ impl Run {
             true,
             true,
             false,
+            false,
         )
     }
     /// A retroactive run with an enforced practice that has a plan record.
@@ -124,6 +130,43 @@ impl Run {
             None,
             false,
             true,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+        )
+    }
+    /// Commits break one existing test that passes on the base, so build sees `passes-on-base`.
+    pub fn open_broken_legacy() -> Self {
+        Self::open_options(
+            true,
+            BaseTest::BrokenLegacy,
+            false,
+            false,
+            None,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        )
+    }
+    /// Extra work at base-proof, with the commits' own test failing at the recorded head.
+    pub fn open_extra_red_head() -> Self {
+        Self::open_options(
+            true,
+            BaseTest::None,
+            false,
+            false,
+            Some("Also return seven from an extra answer"),
+            false,
+            true,
+            false,
             false,
             false,
             false,
@@ -145,6 +188,7 @@ impl Run {
         stop_before_plan_done: bool,
         auto_approval: bool,
         practice: bool,
+        red_head: bool,
     ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
@@ -158,6 +202,7 @@ impl Run {
         );
         repo.commit(".gitignore", "/target/\n");
         repo.commit("src/lib.rs", "pub fn answer() -> u32 { 0 }\n");
+        let broken_legacy = matches!(base, BaseTest::BrokenLegacy);
         match base {
             BaseTest::None => {}
             BaseTest::Red => {
@@ -170,6 +215,16 @@ impl Run {
                 repo.commit(
                     "tests/flaky.rs",
                     "#[test]\nfn flaky_once() {\n    let marker = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"flaky-once\");\n    if !marker.exists() {\n        std::fs::write(&marker, \"\").unwrap();\n        panic!(\"synthetic flaky failure\");\n    }\n}\n",
+                );
+            }
+            BaseTest::BrokenLegacy => {
+                repo.commit(
+                    "src/lib.rs",
+                    "pub fn answer() -> u32 { 0 }\npub fn legacy() -> u32 { 0 }\n",
+                );
+                repo.commit(
+                    "tests/legacy.rs",
+                    "#[test]\nfn legacy() { assert_eq!(synthetic_answer::legacy(), 0); }\n",
                 );
             }
         }
@@ -228,7 +283,15 @@ impl Run {
             repo.commit(
                 "src/lib.rs",
                 if request.is_some() {
-                    "pub fn answer() -> u32 { 42 }\npub fn extra() -> u32 { 0 }\n"
+                    if red_head {
+                        "pub fn answer() -> u32 { 41 }\npub fn extra() -> u32 { 0 }\n"
+                    } else {
+                        "pub fn answer() -> u32 { 42 }\npub fn extra() -> u32 { 0 }\n"
+                    }
+                } else if red_head {
+                    "pub fn answer() -> u32 { 41 }\n"
+                } else if broken_legacy {
+                    "pub fn answer() -> u32 { 42 }\npub fn legacy() -> u32 { 1 }\n"
                 } else {
                     "pub fn answer() -> u32 { 42 }\n"
                 },

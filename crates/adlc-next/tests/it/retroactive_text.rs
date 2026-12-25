@@ -452,67 +452,121 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
     ) {
         return;
     }
-    let run = existing_steps::Run::open_with_request(
-        true,
-        false,
-        false,
-        false,
-        Some("Also return seven from an extra answer"),
-    );
-    let packet = run.call(&["next"]);
-    assert!(packet["instruction"].as_str().unwrap().contains("If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base."), "{packet}");
-    let test = "#[test]\nfn extra() { assert_eq!(synthetic_answer::extra(), 7); }\n";
-    assert_eq!(run.call(&["next"])["step"], "base-proof");
-    run.repo.commit("tests/extra.rs", test);
-    let prove = run.prove();
-    assert_eq!(prove["step"], "build");
-    assert_eq!(prove["dispatch"]["role"], "builder", "{prove}");
-    let spec = format!(
-        ".adlc/changes/{}/spec.md",
-        adlc_evidence::run_folder::name(&run.id, None)
-    );
-    for brief in [&prove["instruction"], &prove["dispatch"]["brief"]] {
-        let brief = brief.as_str().unwrap();
-        assert!(brief.starts_with("Call done. Only change code to make a failing check pass."));
-        assert!(brief.contains(&spec), "{prove}");
-        assert!(brief.contains("git commit -m"), "{brief}");
+    let cases = [
+        (
+            false,
+            existing_steps::Run::open_with_request(
+                true,
+                false,
+                false,
+                false,
+                Some("Also return seven from an extra answer"),
+            ),
+        ),
+        (true, existing_steps::Run::open_extra_red_head()),
+    ];
+    for (red_head, mut run) in cases {
+        let packet = run.call(&["next"]);
+        assert!(packet["instruction"].as_str().unwrap().contains("If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base."), "{packet}");
+        let test = "#[test]\nfn extra() { assert_eq!(synthetic_answer::extra(), 7); }\n";
+        assert_eq!(run.call(&["next"])["step"], "base-proof");
+        run.repo.commit("tests/extra.rs", test);
+        let prove = run.prove();
+        assert_eq!(prove["step"], "build", "{prove}");
+        assert_eq!(prove["dispatch"]["role"], "builder", "{prove}");
+        let spec = format!(
+            ".adlc/changes/{}/spec.md",
+            adlc_evidence::run_folder::name(&run.id, None)
+        );
+        for brief in [&prove["instruction"], &prove["dispatch"]["brief"]] {
+            let brief = brief.as_str().unwrap();
+            assert!(brief.starts_with("Call done. Only change code to make a failing check pass."));
+            assert!(brief.contains(&spec), "{prove}");
+            assert!(brief.contains("git commit -m"), "{brief}");
+            assert!(
+                brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+                "{brief}"
+            );
+        }
+        let proof = run.evidence("base-proof", "base-proof");
+        assert_eq!(proof["runA"], 0);
+        assert_ne!(proof["runB"], 0);
+        if red_head {
+            assert_ne!(proof["runC"]["base"], 0, "{proof}");
+            assert_eq!(proof["headFailures"], json!(["expected"]), "{proof}");
+            let (_, names, _) =
+                adlc_packs::head_failures::summary(&run.dir()).expect("head failure record");
+            assert_eq!(names, ["expected"]);
+        } else {
+            assert_eq!(proof["runC"]["base"], 0);
+            assert!(proof.get("headFailures").is_none(), "{proof}");
+        }
+        assert!(proof["runC"]["withTests"].as_i64().is_some_and(|n| n != 0));
+        let log = std::fs::read_to_string(run.dir().join("output/base-proof/run-c2.log")).unwrap();
+        assert!(log.contains("test extra ... FAILED"), "{log}");
+        assert_eq!(
+            run.evidence("base-proof", "retroactive")["intent"]["source"],
+            "request"
+        );
+        let refused = run.call(&["done"]);
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        if red_head {
+            assert!(
+                refused["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("expected"),
+                "{refused}"
+            );
+        }
+        let blocked = run.call(&["next"]);
         assert!(
-            brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
-            "{brief}"
+            blocked["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("Only change code to make a failing check pass")
+        );
+        run.repo.commit(
+            "src/lib.rs",
+            "pub fn answer() -> u32 { 42 }\npub fn extra() -> u32 { 7 }\n",
+        );
+        let fix = git(&run.repo.0, &["rev-parse", "HEAD"]);
+        assert_eq!(run.call(&["done"])["step"], "static-checks");
+        assert_eq!(
+            std::fs::read_to_string(run.repo.0.join("tests/extra.rs")).unwrap(),
+            test
+        );
+        assert!(run.chain().iter().any(|s| s.predicate.step == "build"));
+        if !red_head {
+            continue;
+        }
+        assert!(
+            adlc_packs::head_failures::summary(&run.dir()).is_none(),
+            "the record is cleared after the repair is recorded"
+        );
+        let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
+        let record = adlc_core::run_record::build(&state);
+        let repaired = record["headFailures"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(repaired.len(), 1, "{record}");
+        assert_eq!(repaired[0]["test"], "expected", "{record}");
+        assert_eq!(repaired[0]["commit"], fix, "{record}");
+        run.tail = true;
+        assert_eq!(run.call(&["done"])["step"], "mutation");
+        assert_eq!(run.call(&["done"])["step"], "review");
+        assert_eq!(run.call(&["done"])["step"], "pull-request");
+        run.pull_request();
+        let short = fix.get(..7).unwrap_or(&fix);
+        let body = std::fs::read_to_string(run.dir().join("pull-request-body.md")).unwrap();
+        assert!(
+            body.contains("<!-- adlc-next:footer -->")
+                && body.contains("repaired head failure `expected`")
+                && body.contains(&format!("`{short}`")),
+            "the ADLC block names the repaired head failure and its commit: {body}"
         );
     }
-    assert_eq!(run.evidence("base-proof", "base-proof")["runA"], 0);
-    assert_ne!(run.evidence("base-proof", "base-proof")["runB"], 0);
-    assert_eq!(run.evidence("base-proof", "base-proof")["runC"]["base"], 0);
-    assert!(
-        run.evidence("base-proof", "base-proof")["runC"]["withTests"]
-            .as_i64()
-            .is_some_and(|n| n != 0)
-    );
-    let log = std::fs::read_to_string(run.dir().join("output/base-proof/run-c2.log")).unwrap();
-    assert!(log.contains("test extra ... FAILED"), "{log}");
-    assert_eq!(
-        run.evidence("base-proof", "retroactive")["intent"]["source"],
-        "request"
-    );
-    assert_eq!(run.call(&["done"])["refusal"]["code"], "not-ready");
-    let blocked = run.call(&["next"]);
-    assert!(
-        blocked["instruction"]
-            .as_str()
-            .unwrap()
-            .contains("Only change code to make a failing check pass")
-    );
-    run.repo.commit(
-        "src/lib.rs",
-        "pub fn answer() -> u32 { 42 }\npub fn extra() -> u32 { 7 }\n",
-    );
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join("tests/extra.rs")).unwrap(),
-        test
-    );
-    assert!(run.chain().iter().any(|s| s.predicate.step == "build"));
 }
 
 #[test]

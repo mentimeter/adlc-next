@@ -617,6 +617,7 @@ pub(crate) fn body_with_footer(
     // Each flaky pass of the run (contract §7.2, "Tests outside the change").
     if let Ok(state) = crate::state::load_from_dir(dir, run) {
         incomplete.extend(crate::run_record::flaky_lines(&state));
+        incomplete.extend(crate::run_record::head_failure_lines(&state));
     }
     // Each leader answer, in the core's own block, so no author text can drop it (contract
     // §12, "Leader answers"). The line stays when the footer compacts.

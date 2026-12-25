@@ -517,6 +517,8 @@ fn base_proof_vectors_run_in_process() {
             serde_json::from_value(v.get("failedTests")?.clone()).ok()
         };
         let (failed_a, failed_b) = (failed(&v["runA"]), failed(&v["runB"]));
+        let failed_c1 = v.get("runC").and_then(|c| failed(&c["base"]));
+        let failed_c2 = v.get("runC").and_then(|c| failed(&c["withTests"]));
         assert_eq!(
             base_proof::decide_with_head(
                 v["testsRequired"].as_bool().unwrap(),
@@ -528,6 +530,10 @@ fn base_proof_vectors_run_in_process() {
                 base_proof::Named {
                     run_a: failed_a.as_deref(),
                     run_b: failed_b.as_deref(),
+                },
+                base_proof::HeadNamed {
+                    base: failed_c1.as_deref(),
+                    with_tests: failed_c2.as_deref(),
                 }
             )
             .to_json(),
@@ -1652,16 +1658,17 @@ fn head_run_signal_is_not_proof() {
 #[cfg(unix)]
 #[test]
 fn red_commits_refuse_head_proof_with_next_action() {
-    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
-    s.change();
-    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let refused = scripted("if test -f tests/new.rs; then exit 1; fi");
+    refused.change();
+    let head = support::git(&refused.top, &["rev-parse", "HEAD"]);
     write(
-        &s.top,
+        &refused.top,
         "tests/extra.rs",
         "#[test] fn hollow() { assert!(true); }\n",
     );
-    support::commit(&s.top);
-    let err = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap_err();
+    support::commit(&refused.top);
+    let err =
+        base_proof::check(&head_context(&refused, &head, "request"), &refused.base).unwrap_err();
     assert_eq!(err.code(), "base-proof-red-at-head");
     assert_eq!(
         err.message,
@@ -1671,8 +1678,68 @@ fn red_commits_refuse_head_proof_with_next_action() {
         err.next,
         "Make the commits' tests pass, commit, then ask the owner to stop this run with the `confirm` action, kind `stop`, and start again, or drop the request's extra work."
     );
-    assert!(s.state.join("output/base-proof/run-c1.log").exists());
-    assert!(!s.state.join("output/base-proof/run-c2.log").exists());
+    assert!(refused.state.join("output/base-proof/run-c1.log").exists());
+    assert!(!refused.state.join("output/base-proof/run-c2.log").exists());
+
+    // A named head failure is recorded and the run goes on when C2 fails a new named test.
+    let named = scripted(
+        "if test -f tests/new.rs && ! test -f tests/extra.rs; then\n  echo 'test old ... FAILED'\n  exit 1\nfi\nif test -f tests/extra.rs; then\n  echo 'test old ... FAILED'\n  echo 'test extra ... FAILED'\n  exit 1\nfi",
+    );
+    named.change();
+    let head = support::git(&named.top, &["rev-parse", "HEAD"]);
+    write(
+        &named.top,
+        "tests/extra.rs",
+        "#[test] fn hollow() { assert!(true); }\n",
+    );
+    support::commit(&named.top);
+    let proof = base_proof::check(&head_context(&named, &head, "request"), &named.base).unwrap();
+    assert_eq!(proof.evidence()["headFailures"], json!(["old"]));
+    assert!(
+        proof.evidence()["headFailureLog"]
+            .as_str()
+            .is_some_and(|log| log.ends_with("output/base-proof/run-c1.log")),
+        "{}",
+        proof.evidence()
+    );
+    let (recorded_head, names, log) =
+        adlc_packs::head_failures::summary(&named.state).expect("head failure record");
+    assert_eq!(recorded_head, head);
+    assert_eq!(names, ["old"]);
+    assert!(log.ends_with("output/base-proof/run-c1.log"), "{log}");
+    assert!(named.state.join("output/base-proof/run-c1.log").exists());
+    assert!(named.state.join("output/base-proof/run-c2.log").exists());
+
+    // A new test that fails only together with the head failure is no proof, and the next
+    // action does not send the owner to start again.
+    let together = scripted(
+        "if test -f tests/new.rs && ! test -f tests/extra.rs; then\n  echo 'test old ... FAILED'\n  exit 1\nfi\nif test -f tests/extra.rs; then\n  echo 'test old ... FAILED'\n  exit 1\nfi",
+    );
+    together.change();
+    let head = support::git(&together.top, &["rev-parse", "HEAD"]);
+    write(
+        &together.top,
+        "tests/extra.rs",
+        "#[test] fn hollow() { assert!(true); }\n",
+    );
+    support::commit(&together.top);
+    let err =
+        base_proof::check(&head_context(&together, &head, "request"), &together.base).unwrap_err();
+    assert_eq!(err.code(), "base-proof-red-at-head");
+    assert!(
+        err.message.contains("Head failures: `old`")
+            && err.message.contains("output/base-proof/run-c1.log"),
+        "{err}"
+    );
+    assert!(
+        err.next.contains("Make each new test fail on its own")
+            && !err.next.contains("start again")
+            && !err.next.contains("stop this run"),
+        "{err}"
+    );
+    let (_, names, _) =
+        adlc_packs::head_failures::summary(&together.state).expect("head failure record");
+    assert_eq!(names, ["old"]);
 }
 
 #[cfg(unix)]

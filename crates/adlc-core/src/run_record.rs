@@ -334,6 +334,12 @@ pub fn build(st: &RunState) -> Value {
             );
         }
     }
+    if !st.head_failures.is_empty() {
+        record.insert(
+            "headFailures".into(),
+            Value::Array(st.head_failures.clone()),
+        );
+    }
     if !st.run_files.is_empty() {
         record.insert(
             adlc_evidence::run_data::FOLDED_KEY.into(),
@@ -388,6 +394,21 @@ pub(crate) fn flaky_lines(st: &RunState) -> Vec<String> {
     }))
 }
 
+/// One line for each head failure that the run repaired, as the run record lists them in
+/// `headFailures` (contract §6, "`base-proof`: a red head").
+pub(crate) fn head_failure_lines(st: &RunState) -> Vec<String> {
+    distinct(st.head_failures.iter().map(|entry| {
+        let head = entry["head"].as_str().unwrap_or_default();
+        let commit = entry["commit"].as_str().unwrap_or_default();
+        format!(
+            "🔧 The run repaired head failure {} from the commits at {} in commit {}.",
+            code(&entry["test"]),
+            code(&json!(head.get(..7).unwrap_or(head))),
+            code(&json!(commit.get(..7).unwrap_or(commit))),
+        )
+    }))
+}
+
 /// One warning line for each distinct failure that fails the same way on the run base, as the
 /// run record lists them in `unrelatedTests`.
 pub(crate) fn unrelated_lines(st: &RunState) -> Vec<String> {
@@ -427,6 +448,7 @@ pub fn has_entries(st: &RunState) -> bool {
             "relatedTests",
             "flakyTests",
             "unrelatedTests",
+            "headFailures",
         ]
         .iter()
         .any(|key| {

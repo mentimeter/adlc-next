@@ -6157,8 +6157,33 @@ mod tests {
         adlc_packs::trace::cause("test-failed");
         adlc_packs::trace::cause(adlc_packs::steps::UNCHANGED_FAILURE_CAUSE);
         Outcome::NotReady {
-            message: "Nothing changed since the last build check on this tree. The core ran only the named failed tests of `./cargo test` again (`./cargo test -- --exact lock::tests::free`), and they failed with exit code 101. The base verdict is `passes-on-base`: the failed tests pass on the run base.".into(),
+            message: "Nothing changed since the last build check on this tree. The core ran only the named failed tests of `./cargo test` again (`./cargo test -- --exact lock::tests::free`), and they failed with exit code 101. The base verdict is `differs`: the run base gives another failure line or result for the failed tests.".into(),
             next: "The core asked the owner to decide how to go on.".into(),
+        }
+    }
+
+    fn build_fails_passes_on_base(ctx: &CheckCtx) -> Outcome {
+        if !ctx.on_done {
+            return Outcome::Continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        adlc_packs::trace::cause("test-failed");
+        let tree = crate::testutil::git(ctx.top, &["rev-parse", "HEAD^{tree}"]).unwrap_or_default();
+        let verdict = json!({
+            "schema": "adlc.base-verdict/1",
+            "tree": tree.trim(),
+            "command": "./cargo test",
+            "verdict": "passes-on-base",
+            "reason": null,
+            "tests": ["lock::tests::free"],
+        });
+        let _ = std::fs::write(
+            ctx.state_dir.join(adlc_packs::base_failures::VERDICT_FILE),
+            verdict.to_string(),
+        );
+        Outcome::NotReady {
+            message: "Test command (`./cargo test`) failed with exit code 101. The base verdict is `passes-on-base`: the failed tests pass on the run base with the same git setup, so this change can cause them.".into(),
+            next: "Fix the change, not the test: do not change or skip a test outside the change, then call done.".into(),
         }
     }
 
@@ -6573,6 +6598,76 @@ mod tests {
                 question.text
             );
         }
+        // A failure that the base passes is work for the builder: an unchanged tree asks no
+        // owner and dispatches the builder with the proof, until `test.ownerAfterSeconds`.
+        let top = temp_repo("passes-on-base-unchanged");
+        let engine = custom_step(&top, "build", build_fails_passes_on_base);
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap().to_string();
+        let repo = git::discover(&top).unwrap();
+        let reply = ask(&engine, "done", json!({}));
+        assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("The base verdict is `passes-on-base`"),
+            "{reply}"
+        );
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("Fix the change, not the test"),
+            "{reply}"
+        );
+        let st = state::load(&repo.common_dir, &run).unwrap();
+        assert!(st.questions.is_empty(), "{:?}", st.questions);
+        assert_eq!(st.waiting_for, WaitingFor::Agent);
+        assert_eq!(st.flail.get("build").copied(), Some(1));
+        let packet = ask(&engine, "next", json!({}));
+        assert!(packet["questions"].is_null(), "{packet}");
+        assert_eq!(packet["waitingFor"], "agent", "{packet}");
+
+        let top = temp_repo("passes-on-base-owner-after");
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":"./cargo test","ownerAfterSeconds":0}}).to_string(),
+        )
+        .unwrap();
+        crate::testutil::git(&top, &["add", ".adlc/config.json"]).unwrap();
+        crate::testutil::git(&top, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]).unwrap();
+        let engine = custom_step(&top, "build", build_fails_passes_on_base);
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap().to_string();
+        let repo = git::discover(&top).unwrap();
+        let reply = ask(&engine, "done", json!({}));
+        assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+        let st = state::load(&repo.common_dir, &run).unwrap();
+        assert_eq!(st.waiting_for, WaitingFor::Owner, "{reply}");
+        let question = st
+            .questions
+            .iter()
+            .find(|q| q.id == "handover-build")
+            .expect("the owner question is open");
+        assert_eq!(question.options, ["fix", "retry", "stop"]);
+        assert_eq!(question.recommended.as_deref(), Some("fix"));
+        assert!(
+            question
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("pass on the run base")),
+            "{question:?}"
+        );
+        assert!(
+            question
+                .text
+                .contains("The base verdict is `passes-on-base`")
+                && question.text.contains("this change can cause them"),
+            "{}",
+            question.text
+        );
     }
 
     #[test]

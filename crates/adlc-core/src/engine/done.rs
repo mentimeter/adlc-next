@@ -2296,6 +2296,24 @@ impl Engine {
                     st.build_fix_scope = None;
                     st.build_failure_ms = 0;
                 }
+                if open.id == "build"
+                    && matches!(pass, Outcome::Pass | Outcome::FailedOnBase { .. })
+                {
+                    let dir = state::run_dir(&repo.common_dir, &st.run);
+                    let commit = adlc_evidence::subject(&repo.top, "HEAD", None)
+                        .map(|subject| subject.git_commit)
+                        .unwrap_or_default();
+                    let entries = adlc_packs::head_failures::repaired_entries(&dir, &commit);
+                    if !entries.is_empty() {
+                        for entry in entries.into_iter().filter_map(scrubbed_step_tests) {
+                            if !st.head_failures.contains(&entry) {
+                                st.head_failures.push(entry);
+                            }
+                        }
+                        adlc_packs::head_failures::clear(&dir)
+                            .map_err(|error| Refusal::new("state-io", error.message, error.next))?;
+                    }
+                }
                 st.setup_refusals.remove(open.id);
                 st.plan_problems.remove(open.id);
                 st.waits.remove(open.id);
