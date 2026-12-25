@@ -81,6 +81,10 @@ Commit the file before you start a run.
   asks the owner at the first failure that the core cannot verify on the run base.
   The run reads it from the base branch only, so a change cannot raise its own limit.
   [The contract](contract.md#build-failure-the-owner-after-the-time-limit) has the exact rule.
+- `test.knownBaseFailures` is optional. It sets what `build` and the exported base check do when every failed test is
+  a known base failure that the base passes or fails with other lines in the current check. `"warn"` is the default:
+  the run goes on with a warning record. `"ask"` keeps the earlier refusal or owner question. The run reads it from
+  the run base only. [The contract](contract.md#repository-test-settings) has the exact rule.
 - `test.broadTests` is optional. With `"ci"`, `build` runs only the test targets of the changed tests and the
   done-when checks, and leaves the broad tests to CI. It needs `test.ciChecks`, the names of the CI checks that run
   the broad tests, such as `"ciChecks": ["tests (ubuntu-latest)"]`. The run's statements record them. The gate

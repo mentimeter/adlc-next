@@ -12,6 +12,7 @@ mod exempt;
 mod flaky;
 pub mod git;
 pub mod github_approval;
+mod known_base;
 mod mode;
 pub mod policy;
 pub mod practices;
@@ -212,6 +213,7 @@ fn verify_scoped(
         changed_checks,
         flaky,
         unproven,
+        known_base,
         reviews,
         rounds,
         practices,
@@ -431,6 +433,7 @@ fn verify_scoped(
     for line in flaky
         .iter()
         .chain(&unproven)
+        .chain(&known_base)
         .chain(&reviews)
         .chain(&rounds)
         .chain(&practices)

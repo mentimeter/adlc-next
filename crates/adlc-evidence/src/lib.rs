@@ -17,6 +17,7 @@ mod github;
 mod grant;
 mod identity;
 pub mod ignore_baseline;
+mod known_base_failures;
 pub mod measure;
 mod memo;
 mod mutation_off;
@@ -125,6 +126,10 @@ pub use grant::{
     read_grant, sign_remote_decision, verify_grant_signature, verify_remote_signature, write_grant,
 };
 pub use identity::*;
+pub use known_base_failures::{
+    KNOWN_BASE_FAILURES_EVIDENCE, KNOWN_BASE_FAILURES_LOG_BYTES, KNOWN_BASE_FAILURES_SCHEMA,
+    KnownBaseFailure, KnownBaseFailureCommand, KnownBaseFailures, built_with_known_base_failures,
+};
 #[cfg(feature = "test-trace")]
 #[doc(hidden)]
 pub use memo::request_resource_counts;

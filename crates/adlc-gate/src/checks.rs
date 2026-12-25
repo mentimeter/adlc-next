@@ -179,6 +179,8 @@ pub(crate) struct Checked {
     /// One comment line per statement that records frozen tests that the core did not
     /// prove to run, in chain order.
     pub unproven: Vec<String>,
+    /// One comment line per build that passed with known base failures, in chain order.
+    pub known_base: Vec<String>,
     /// The "Reviews" section, the missing capabilities and the vacuous mutation line
     /// (contract §10, "Reviews and missing capabilities"). Notices; they never fail.
     pub reviews: Vec<String>,
@@ -1878,6 +1880,7 @@ pub(crate) fn check(
     crate::capabilities::base_failures(reader, top, id, &statements, &mut findings);
     crate::deferred::check(reader, top, id, &statements, &mut findings);
     let unproven = crate::unproven::check(reader, top, id, &statements, secret, &mut findings);
+    let known_base = crate::known_base::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
     let practices =
         crate::practices::check(reader, view, id, folder, diff, &statements, &mut findings);
@@ -2001,6 +2004,7 @@ pub(crate) fn check(
         changed_checks,
         flaky,
         unproven,
+        known_base,
         reviews,
         rounds,
         practices,

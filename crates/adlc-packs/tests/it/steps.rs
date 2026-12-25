@@ -6423,7 +6423,7 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
             Some("boom"),
             &[],
             &[("fail.txt", "bang\n")],
-            false,
+            true,
         ),
         (
             "a base that passes",
@@ -6478,7 +6478,7 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
                 ("tests/support/helper.rs", "pub fn help() {}\n"),
                 ("fail.txt", "bang\n"),
             ],
-            false,
+            true,
         ),
         (
             "a shared test helper that defines a function of the failed test's name",
@@ -6547,7 +6547,8 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
             trace.causes
         );
         assert_eq!(
-            message.contains("also fails the same way on the run base"),
+            message.contains("also fails the same way on the run base")
+                || message.contains("Each failed test is a known base failure"),
             verified,
             "{name}: {message}"
         );
@@ -6583,7 +6584,24 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
             assert!(failure.tests.untouched.is_empty(), "{name}: {failure:?}");
         }
         let record = adlc_packs::base_failures::statement_record(&s.state, "build", &tree);
-        assert_eq!(record.is_some(), verified, "{name}");
+        let known = adlc_packs::base_failures::known_statement_record(&s.state, "build", &tree);
+        let changed_lines = matches!(
+            name,
+            "another failure on the base" | "a shared test helper and another failure on the base"
+        );
+        assert_eq!(record.is_some() || known.is_some(), verified, "{name}");
+        assert_eq!(known.is_some(), verified && changed_lines, "{name}");
+        if let Some(known) = known {
+            let known_command = &known.commands[0];
+            assert_eq!(known_command.command, command);
+            let tests: Vec<_> = known_command
+                .failures
+                .iter()
+                .map(|test| (test.target.as_str(), test.name.as_str()))
+                .collect();
+            assert_eq!(tests, [("-p shipping --test passing", "lock::free")]);
+            assert_eq!(known.base, support::git(&s.top, &["rev-parse", "HEAD~1"]));
+        }
         if let Some(record) = record {
             let [command_record] = record.commands.as_slice() else {
                 panic!("{name}: one command: {record:?}");
@@ -6633,6 +6651,7 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
     fail_fast_rows();
     cheapest_evidence_rows();
     unchanged_tree_rows();
+    known_base_rows();
 }
 
 /// [`BASE_FAILURE_CARGO`] for a command that stops at its first failed target. With
@@ -6968,6 +6987,169 @@ fn unchanged_tree_rows() {
     );
     assert_eq!(added[1].1, added[0].1);
     assert_ne!(added[1].0, added[0].0, "the second run is on the run base");
+}
+
+/// A failed test that the core saw fail on the run base earlier in the run. Each row: the
+/// case, whether a run-base failure was recorded, whether the head change edits the test,
+/// the setting, the test script, and whether build passes with the known-failure record.
+#[cfg(unix)]
+fn known_base_rows() {
+    const PASSES_ON_BASE: &str = r#"#!/bin/sh
+[ -f src/flag ] || { printf '%s\n' 'running 1 test' 'test lock::free ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
+printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" 'head failure' '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'
+exit 101
+"#;
+    const OTHER_LINES: &str = r#"#!/bin/sh
+if [ -f src/flag ]; then
+  printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" 'head failure' '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'
+else
+  printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" 'other failure on the base' '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'
+fi
+exit 101
+"#;
+    type Row<'a> = (&'a str, bool, bool, &'a str, &'a str, bool);
+    let rows: [Row; 5] = [
+        (
+            "known base failure, the narrow base run passes",
+            true,
+            false,
+            "warn",
+            PASSES_ON_BASE,
+            true,
+        ),
+        (
+            "known base failure, the narrow base run fails with other lines",
+            true,
+            false,
+            "warn",
+            OTHER_LINES,
+            true,
+        ),
+        (
+            "a base that never failed the test",
+            false,
+            false,
+            "warn",
+            PASSES_ON_BASE,
+            false,
+        ),
+        (
+            "a failed test that the change edits",
+            true,
+            true,
+            "warn",
+            PASSES_ON_BASE,
+            false,
+        ),
+        (
+            "the setting asks the owner",
+            true,
+            false,
+            "ask",
+            PASSES_ON_BASE,
+            false,
+        ),
+    ];
+    let command = "./cargo test --offline -p shipping --test passing";
+    for (name, recorded, edit_test, setting, script, passed_known) in rows {
+        let s = Scenario::new(
+            &format!("known-base-{}", name.replace([' ', ','], "-")),
+            false,
+            command,
+        );
+        evidence_repo::write_executable(&s.top.join("cargo"), script, 0o755);
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{"command":command,"selection":"configured","knownBaseFailures":setting}})
+                .to_string(),
+        )
+        .unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join("src/flag"), "changed\n").unwrap();
+        if edit_test {
+            std::fs::write(s.top.join("tests/passing.rs"), "// Synthetic change.\n").unwrap();
+        }
+        support::commit(&s.top);
+        if recorded {
+            adlc_packs::base_failures::record_known(
+                &s.state,
+                "base-proof",
+                "output/base-proof/run-a.log",
+                &[adlc_evidence::BaseFailedTest {
+                    target: "-p shipping --test passing".into(),
+                    name: "lock::free".into(),
+                    lines: vec![
+                        "thread 'lock::free' (0) panicked at tests/passing.rs:0:0:".into(),
+                        "head failure".into(),
+                    ],
+                }],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+        assert!(
+            matches!(verdict, Verdict::NotReady { .. }),
+            "{name}: {verdict:?}"
+        );
+        assert_eq!(
+            trace
+                .causes
+                .contains(&adlc_packs::base_failures::BUILD_CAUSE),
+            passed_known,
+            "{name}: {:?}",
+            trace.causes
+        );
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let known = adlc_packs::base_failures::known_statement_record(&s.state, "build", &tree);
+        assert_eq!(known.is_some(), passed_known, "{name}");
+        if let Some(known) = known {
+            let failure = &known.commands[0].failures[0];
+            assert_eq!(failure.target, "-p shipping --test passing");
+            assert_eq!(failure.name, "lock::free");
+            assert_eq!(failure.source_step, "base-proof");
+            assert_eq!(failure.source_log, "output/base-proof/run-a.log");
+            if name.contains("other lines") {
+                assert_eq!(failure.base_run, "other-lines");
+                assert_eq!(failure.source_step, "base-proof");
+            } else {
+                assert_eq!(failure.base_run, "passed");
+                assert_eq!(failure.base_exit, 0);
+            }
+            assert_eq!(
+                adlc_packs::base_failures::verdict_at(&s.state, &tree)
+                    .map(|(verdict, _)| verdict)
+                    .as_deref(),
+                Some("seen-on-base"),
+                "{name}"
+            );
+        }
+        if !passed_known {
+            let Verdict::NotReady { ref message, .. } = verdict else {
+                unreachable!()
+            };
+            if edit_test {
+                assert!(!message.contains("known base failure"), "{name}: {message}");
+            }
+        }
+        if setting == "ask" && recorded {
+            let Verdict::NotReady { ref message, .. } = verdict else {
+                unreachable!()
+            };
+            assert!(
+                adlc_packs::base_failures::verdict_at(&s.state, &tree)
+                    .map(|(verdict, _)| verdict)
+                    .as_deref()
+                    == Some("passes-on-base"),
+                "{name}: {message}"
+            );
+        }
+    }
 }
 
 /// A fake `cargo`, committed at the run base, modelled on a review rerun of a kept related

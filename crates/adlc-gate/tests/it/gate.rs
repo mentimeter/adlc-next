@@ -6123,6 +6123,77 @@ fn a_passing_build_with_base_failures_needs_a_matching_record() {
             report.text
         );
     }
+    // A passing build that carries tests known to fail on the run base keeps the gate green
+    // with a warning that names them. Its record must match the statement's digest, step and
+    // tree.
+    type KnownEdit = fn(&mut serde_json::Value);
+    let known_rows: [(&str, KnownEdit, bool, Verdict); 4] = [
+        ("matching", |_| {}, false, Verdict::Pass),
+        (
+            "another tree",
+            |r| r["tree"] = json!("0".repeat(40)),
+            false,
+            Verdict::Fail,
+        ),
+        (
+            "another step",
+            |r| {
+                r["step"] = json!("mutation");
+                r["commands"][0]["command"] = json!("pnpm run test");
+            },
+            false,
+            Verdict::Fail,
+        ),
+        ("another digest", |_| {}, true, Verdict::Fail),
+    ];
+    for (case, edit, wrong_digest, expected) in known_rows {
+        let f = Fixture::standard();
+        let tree = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().git_tree;
+        let mut record = json!({
+            "schema":"adlc.known-base-failures/1", "step":"build", "tree":tree,
+            "base":"c".repeat(40), "baseTree":"d".repeat(40),
+            "commands":[{"command":"pnpm run test","exit":1,"log":"head log",
+                "failures":[{"target":"packages/feed/src/feed.test.ts","name":"feed > orders posts",
+                    "lines":["expected 1 to be 2"],"sourceStep":"base-proof",
+                    "sourceLog":"output/base-proof/run-a.log","sourceLines":["expected 1 to be 2"],
+                    "baseRun":"passed","baseExit":0}]}]
+        });
+        edit(&mut record);
+        let mut evidence = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .unwrap();
+        evidence.name = "known-base-failures".into();
+        if wrong_digest {
+            evidence.digest = format!("sha256:{}", "f".repeat(64));
+        }
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "build" {
+                st.predicate.evidence.push(evidence.clone());
+            }
+        });
+        let report = f.report(Mode::Enforce);
+        assert_eq!(report.verdict, expected, "{case}: {}", report.text);
+        assert_eq!(
+            report.text.contains(
+                "Step `build` passed with a warning: 1 test failed on the run base `ccccccc` earlier in this run and also failed at HEAD: `feed > orders posts`. The CI of the pull request runs these tests again. The `known-base-failures` evidence lists each test."
+            ),
+            expected == Verdict::Pass,
+            "{case}: {}",
+            report.text
+        );
+        assert_eq!(
+            report.text.contains(
+                "records tests known to fail on the run base, but its `known-base-failures` evidence"
+            ),
+            expected == Verdict::Fail,
+            "{case}: {}",
+            report.text
+        );
+    }
 }
 
 /// A full passing chain on a base with `config`. Each of `build`, `static-checks` and
