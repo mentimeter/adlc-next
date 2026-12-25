@@ -11,12 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Why a selected test command could not be narrowed to the changed test files.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum NarrowFallback {
     /// The command is not a runner form that the core can narrow.
     RunnerForm,
     /// A changed file is not a test file of the runner form.
     FileCategory,
+    /// The command covers one or more changed test data files.
+    DataFile(Vec<String>),
     /// The changed test files are in no workspace package, or in more than one.
     NotOnePackage,
     /// The configured command does not select the package that owns a changed file.
@@ -27,13 +29,26 @@ pub enum NarrowFallback {
 
 impl NarrowFallback {
     /// The reason in the `testNarrowFallback` log field.
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::RunnerForm => "runner-form",
             Self::FileCategory => "file-category",
+            Self::DataFile(_) => "data-file",
             Self::NotOnePackage => "not-one-package",
             Self::PackageNotSelected => "package-not-selected",
             Self::Unquotable => "unquotable",
+        }
+    }
+
+    /// The entries in the `testNarrowFallback` log field. A changed test data file adds its
+    /// path after the reason, so the log names the file that stopped narrowing.
+    pub fn log_entries(&self) -> Vec<String> {
+        match self {
+            Self::DataFile(files) => files
+                .iter()
+                .map(|file| format!("{}:{file}", self.as_str()))
+                .collect(),
+            other => vec![other.as_str().to_owned()],
         }
     }
 }
@@ -53,7 +68,7 @@ fn fallback_reason(first: NarrowFallback, next: NarrowFallback) -> NarrowFallbac
 /// `test-first` uses it at HEAD, and `build` uses it when CI runs the broad tests.
 pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) -> SelectedTest {
     let before = |_: &str| None;
-    for_changed_tests_with(top, selected, tests, &before, true).0
+    for_changed_tests_with(top, selected, tests, &[], &before, true).0
 }
 
 /// [`for_changed_tests`], reading a changed Cargo test harness at `base`: a harness that
@@ -65,7 +80,21 @@ pub fn for_changed_tests_at(
     base: &str,
 ) -> SelectedTest {
     let before = |file: &str| -> Option<String> { harness_before(top, base, file) };
-    for_changed_tests_with(top, selected, tests, &before, true).0
+    for_changed_tests_with(top, selected, tests, &[], &before, true).0
+}
+
+/// [`for_changed_tests_at`] with the changed test data files. A command that covers one stays
+/// as configured and records which data file stopped its narrowing; other commands narrow on
+/// their own changed test files.
+pub fn for_changed_tests_with_data_at(
+    top: &Path,
+    selected: &SelectedTest,
+    tests: &[String],
+    data_files: &[String],
+    base: &str,
+) -> SelectedTest {
+    let before = |file: &str| -> Option<String> { harness_before(top, base, file) };
+    for_changed_tests_with(top, selected, tests, data_files, &before, true).0
 }
 
 /// [`for_changed_tests_at`] without the run log side effect, with each reason a command
@@ -77,7 +106,20 @@ pub fn for_changed_tests_fallback_at(
     base: &str,
 ) -> (SelectedTest, Vec<NarrowFallback>) {
     let before = |file: &str| -> Option<String> { harness_before(top, base, file) };
-    for_changed_tests_with(top, selected, tests, &before, false)
+    for_changed_tests_with(top, selected, tests, &[], &before, false)
+}
+
+/// [`for_changed_tests_with_data_at`] without the run log side effect, with each reason a
+/// command could not be narrowed.
+pub fn for_changed_tests_with_data_fallback_at(
+    top: &Path,
+    selected: &SelectedTest,
+    tests: &[String],
+    data_files: &[String],
+    base: &str,
+) -> (SelectedTest, Vec<NarrowFallback>) {
+    let before = |file: &str| -> Option<String> { harness_before(top, base, file) };
+    for_changed_tests_with(top, selected, tests, data_files, &before, false)
 }
 
 fn harness_before(top: &Path, base: &str, file: &str) -> Option<String> {
@@ -92,6 +134,7 @@ fn for_changed_tests_with(
     top: &Path,
     selected: &SelectedTest,
     tests: &[String],
+    data_files: &[String],
     harness_before: &dyn Fn(&str) -> Option<String>,
     record: bool,
 ) -> (SelectedTest, Vec<NarrowFallback>) {
@@ -102,15 +145,35 @@ fn for_changed_tests_with(
             .iter()
             .find(|(run, _)| *run == command)
             .and_then(|(_, paths)| paths.clone());
+        let matches_paths = |file: &str| {
+            paths.as_ref().is_none_or(|paths| {
+                let paths: Vec<String> = paths.iter().map(|p| (*p).to_string()).collect();
+                adlc_paths::glob::any_match(&paths, file)
+            })
+        };
+        // A changed test data file has no test target of its own. Its scope command runs as
+        // configured; other selected commands narrow on their own changed test files.
+        let covered_data: Vec<String> = data_files
+            .iter()
+            .filter(|file| matches_paths(file))
+            .cloned()
+            .collect();
+        if !covered_data.is_empty() {
+            let reason = NarrowFallback::DataFile(covered_data);
+            if record {
+                for entry in reason.log_entries() {
+                    crate::trace::narrow_fallback(entry);
+                }
+            }
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+            return command.to_string();
+        }
         let covered: Vec<&str> = tests
             .iter()
             .map(String::as_str)
-            .filter(|file| {
-                paths.as_ref().is_none_or(|paths| {
-                    let paths: Vec<String> = paths.iter().map(|p| (*p).to_string()).collect();
-                    adlc_paths::glob::any_match(&paths, file)
-                })
-            })
+            .filter(|file| matches_paths(file))
             .collect();
         if covered.is_empty() {
             return command.to_string();
@@ -129,7 +192,9 @@ fn for_changed_tests_with(
             Err(reason) => {
                 // The narrow form was rejected; the broad command runs. Record why this pass is slow.
                 if record {
-                    crate::trace::narrow_fallback(reason.as_str());
+                    for entry in reason.log_entries() {
+                        crate::trace::narrow_fallback(entry);
+                    }
                 }
                 if !reasons.contains(&reason) {
                     reasons.push(reason);
@@ -4382,7 +4447,14 @@ mod tests {
             for_changed_tests(&top, &full, &["crates/core/tests/support/mod.rs".into()])
         });
         assert_eq!(kept.command, full.command);
-        assert_eq!(trace.narrow_fallbacks, vec!["file-category"]);
+        assert_eq!(
+            trace
+                .narrow_fallbacks
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["file-category"]
+        );
         assert!(trace.causes.contains(&"test-narrow-fallback"));
         let two = SelectedTest {
             command: "cargo test --offline -p demo-gate -p demo-core".into(),

@@ -43,8 +43,9 @@ pub struct Trace {
     pub causes: Vec<&'static str>,
     /// Why a related selection ran every tested package, for the run log.
     pub every_package: Vec<&'static str>,
-    /// Why a selected test command was not narrowed to its changed test files.
-    pub narrow_fallbacks: Vec<&'static str>,
+    /// Why a selected test command was not narrowed to its changed test files. A changed test
+    /// data file adds its path after the reason, such as `data-file:path/to/cases.jsonl`.
+    pub narrow_fallbacks: Vec<String>,
     /// The mode and timing of a check that resolved `test.selection: "auto"`.
     pub test_selection: Option<TestSelectionTrace>,
     /// The test commands of this request that did not pass. Only the owner's handover text
@@ -229,8 +230,9 @@ pub fn every_package(id: &'static str) {
 
 /// Notes why a selected test command was not narrowed to its changed test files, and
 /// records the cause `test-narrow-fallback`.
-pub fn narrow_fallback(reason: &'static str) {
+pub fn narrow_fallback(reason: impl Into<String>) {
     cause("test-narrow-fallback");
+    let reason = reason.into();
     ACTIVE.with(|active| {
         if let Some(trace) = active.borrow_mut().as_mut()
             && !trace.narrow_fallbacks.contains(&reason)

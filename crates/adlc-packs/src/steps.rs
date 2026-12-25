@@ -765,8 +765,19 @@ pub fn review_selected(
             }
         }
         tests.sort();
+        let data_files: Vec<String> = tests
+            .iter()
+            .filter(|path| data.covers(path))
+            .cloned()
+            .collect();
         let base = changes::base(ctx.run_dir)?;
-        crate::test_targets::for_changed_tests_at(ctx.top, &selected, &tests, &base)
+        crate::test_targets::for_changed_tests_with_data_at(
+            ctx.top,
+            &selected,
+            &tests,
+            &data_files,
+            &base,
+        )
     };
     add_upfront_no_fail_fast(ctx, at, &mut selected)?;
     Ok(Some(selected))
@@ -5893,14 +5904,31 @@ fn narrow_for_ci_with(
         }
     }
     tests.sort();
+    let data_files: Vec<String> = tests
+        .iter()
+        .filter(|path| data.covers(path))
+        .cloned()
+        .collect();
     let base = changes::base(ctx.run_dir)?;
     if record {
-        let narrowed = crate::test_targets::for_changed_tests_at(ctx.top, &selected, &tests, &base);
+        let narrowed = crate::test_targets::for_changed_tests_with_data_at(
+            ctx.top,
+            &selected,
+            &tests,
+            &data_files,
+            &base,
+        );
         Ok((narrowed, Vec::new()))
     } else {
-        Ok(crate::test_targets::for_changed_tests_fallback_at(
-            ctx.top, &selected, &tests, &base,
-        ))
+        Ok(
+            crate::test_targets::for_changed_tests_with_data_fallback_at(
+                ctx.top,
+                &selected,
+                &tests,
+                &data_files,
+                &base,
+            ),
+        )
     }
 }
 
@@ -5951,9 +5979,15 @@ pub fn whole_suite_build_notice(ctx: &Ctx) -> Option<String> {
         return None;
     }
     let reason = reasons.first()?;
-    let reason = reason.as_str();
+    let reason = match reason {
+        crate::test_targets::NarrowFallback::DataFile(files) => {
+            let files = backticked(files);
+            format!("`{}` for {files}", reason.as_str())
+        }
+        other => format!("`{}`", other.as_str()),
+    };
     Some(format!(
-        "The selected `build` test command `{command}` is the whole suite: narrowing fell back with `{reason}`. To narrow it, add a `test.scopes` entry on the base branch that covers the changed test files with a command the core can narrow, such as `cargo test -p <package>` or `cargo test --test <target>`."
+        "The selected `build` test command `{command}` is the whole suite: narrowing fell back with {reason}. To narrow it, add a `test.scopes` entry on the base branch that covers the changed test files with a command the core can narrow, such as `cargo test -p <package>` or `cargo test --test <target>`."
     ))
 }
 
