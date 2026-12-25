@@ -3241,6 +3241,14 @@ fn a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proo
         );
         assert_eq!(p["step"], "plan", "{name}: {p}");
         let id = p["run"].as_str().unwrap().to_owned();
+        // The planner's notes name the rule so the plan can meet it the first time.
+        let brief_path = r
+            .repo
+            .join(format!(".git/adlc-next/runs/{id}/practices-brief.md"));
+        let brief = std::fs::read_to_string(&brief_path)
+            .unwrap_or_else(|e| panic!("{name}: {brief_path:?}: {e}"));
+        assert!(brief.contains("New proof is required"), "{name}: {brief}");
+        assert!(brief.contains("`docs/**`"), "{name}: {brief}");
         // A plan that only reuses proof, or lacks proof for the planned path, is refused at the
         // plan step, before any question.
         write_plan_with(&r, &id, Some(&reuse_text), Some(&reuse));
