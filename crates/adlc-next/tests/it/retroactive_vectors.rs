@@ -1,4 +1,4 @@
-use adlc_core::retroactive::{entry, intent, owner};
+use adlc_core::retroactive::{entry, intent, owner, repairs};
 use serde_json::Value;
 
 fn vectors(name: &str) -> Vec<Value> {
@@ -77,5 +77,76 @@ fn intent_vectors_pass() {
             "{}",
             v["id"]
         );
+    }
+}
+
+fn string_list(value: &Value, key: &str) -> Vec<String> {
+    serde_json::from_value(
+        value
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([])),
+    )
+    .unwrap()
+}
+
+#[test]
+fn quality_repairs_vectors_pass() {
+    for v in vectors("quality-repairs") {
+        let id = &v["id"];
+        if adlc_conformance::schema::check_vector("retroactive/quality-repairs.jsonl", &v).is_err()
+        {
+            panic!("{id}: schema check failed");
+        }
+        let expect = &v["expect"];
+        match v["step"].as_str().unwrap() {
+            "plan" => {
+                let input: repairs::PlanInput = serde_json::from_value(v.clone()).unwrap();
+                let outcome = repairs::plan_outcome(&input);
+                assert_eq!(outcome.pass, expect["result"] == "pass", "{id}");
+                assert_eq!(
+                    outcome.missing,
+                    expect["result"] == "retro-repair-tests-missing",
+                    "{id}"
+                );
+                if expect.get("repairTests").is_some() {
+                    assert_eq!(
+                        outcome.repair_tests,
+                        string_list(expect, "repairTests"),
+                        "{id}"
+                    );
+                }
+            }
+            "base-proof" => {
+                let head_regular = string_list(&v, "headRegularFiles");
+                let missing = adlc_packs::base_proof::repair_missing(
+                    &string_list(&v, "repairTests"),
+                    &string_list(&v, "repairEdits"),
+                    &head_regular,
+                    &string_list(&v, "changedInRange"),
+                    &string_list(&v, "changedAfterHead"),
+                );
+                let run_c = v["runC"].as_bool().unwrap_or(false);
+                let after = string_list(&v, "changedAfterHead");
+                let head_run = adlc_packs::base_proof::repair_head_run(run_c, &after);
+                let failed = v["headFailed"].as_bool().unwrap_or(false);
+                let red = adlc_packs::base_proof::repair_red_at_head(run_c, &after, failed);
+                let result = if !missing.is_empty() {
+                    "base-proof-repair-missing"
+                } else if red {
+                    "base-proof-repair-red-at-head"
+                } else {
+                    "base-proof-proceed"
+                };
+                assert_eq!(result, expect["result"], "{id}");
+                if expect.get("missing").is_some() {
+                    assert_eq!(missing, string_list(expect, "missing"), "{id}");
+                }
+                if let Some(expected) = expect.get("headRun") {
+                    assert_eq!(head_run, *expected, "{id}");
+                }
+            }
+            other => panic!("{id}: unknown step {other}"),
+        }
     }
 }

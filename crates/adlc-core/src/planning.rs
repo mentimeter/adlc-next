@@ -304,7 +304,7 @@ Keep one distinct Check N, runnable from repo root, under ### Checks per Done-wh
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
     r#"Revise retroactive plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{folder}/ticket.json, spec.md and practices.json as needed. Preserve every decision answer exactly. If the ticket is locked, edit only spec.md and practices.json. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
+Update .adlc/changes/{folder}/ticket.json, spec.md and practices.json. Preserve every answer exactly. If the ticket is locked, edit only spec.md and practices.json. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps. Read `{qualityRepairsFile}`.
 "#,
     request_check_plan!(),
     r#"
@@ -909,6 +909,11 @@ fn check_with_ticket_write(
     // before advancing or exposing a question, including an approval request.
     if checked.is_ok()
         && let Err(error) = crate::signals::check_planned_existing_tests(ctx)
+    {
+        return Outcome::Refused(error);
+    }
+    if checked.is_ok()
+        && let Err(error) = crate::retroactive::repairs::check_plan(ctx)
     {
         return Outcome::Refused(error);
     }

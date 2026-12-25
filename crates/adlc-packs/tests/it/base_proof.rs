@@ -249,6 +249,8 @@ fn verified_config_only_proof_passes_without_claiming_a_test() {
         head: head.clone(),
         intent_source: "commits".into(),
         extra_work: true,
+        repair_tests: Vec::new(),
+        repair_edits: Vec::new(),
     });
     assert!(
         base_proof::check(&ctx, &s.base)
@@ -285,6 +287,8 @@ fn stale_config_flag_cannot_exempt_new_or_mixed_work() {
             head,
             intent_source: "request".into(),
             extra_work: true,
+            repair_tests: Vec::new(),
+            repair_edits: Vec::new(),
         });
         assert!(
             base_proof::check(&ctx, &s.base)
@@ -317,6 +321,8 @@ fn config_only_proof_refuses_new_work_even_after_it_is_reverted() {
             head,
             intent_source: "request".into(),
             extra_work: true,
+            repair_tests: Vec::new(),
+            repair_edits: Vec::new(),
         });
         assert!(
             base_proof::check(&ctx, &s.base)
@@ -363,6 +369,8 @@ fn config_only_proof_checks_reverted_work_on_merged_side_branches() {
         head,
         intent_source: "request".into(),
         extra_work: true,
+        repair_tests: Vec::new(),
+        repair_edits: Vec::new(),
     });
     assert!(
         base_proof::check(&ctx, &s.base)
@@ -427,6 +435,8 @@ fn pre_head_side_branch_allows_metadata_but_not_reverted_source() {
             head,
             intent_source: "commits".into(),
             extra_work: true,
+            repair_tests: Vec::new(),
+            repair_edits: Vec::new(),
         });
         let proof = base_proof::check(&ctx, &s.base);
         if source_work {
@@ -451,6 +461,8 @@ fn verified_config_only_proof_refuses_symlinked_metadata() {
         head,
         intent_source: "commits".into(),
         extra_work: true,
+        repair_tests: Vec::new(),
+        repair_edits: Vec::new(),
     });
     std::fs::rename(
         s.top.join(".adlc/config.json"),
@@ -1256,7 +1268,7 @@ fn deleting_the_only_changed_test_is_refused_before_running() {
     let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
     assert_eq!(
         error.next,
-        "Add or keep a test that fails without the change, commit it, then call done."
+        "Dispatch the builder with the repair brief to write a repair test, commit it, then call done."
     );
     assert!(!s.state.join("output/base-proof").exists());
 }
@@ -1278,6 +1290,8 @@ fn head_context<'a>(s: &'a Scenario, head: &str, source: &str) -> Ctx<'a> {
         head: head.into(),
         intent_source: source.into(),
         extra_work: true,
+        repair_tests: Vec::new(),
+        repair_edits: Vec::new(),
     });
     ctx
 }

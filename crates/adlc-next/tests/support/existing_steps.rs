@@ -33,11 +33,28 @@ impl Run {
         scoped: bool,
         request: Option<&str>,
     ) -> Self {
-        Self::open_options(behavior, base_red, hollow, scoped, request, false, true)
+        Self::open_options(
+            behavior, base_red, hollow, scoped, request, false, true, false, false, false, false,
+        )
     }
     pub fn open_config_only(approve: bool) -> Self {
-        Self::open_options(true, false, false, false, None, true, approve)
+        Self::open_options(
+            true, false, false, false, None, true, approve, false, false, false, false,
+        )
     }
+    /// A behavior change with no test in `B..H`, and a plan that names a repair test.
+    pub fn open_untested(approve: bool) -> Self {
+        Self::open_options(
+            true, false, false, false, None, false, approve, true, true, false, false,
+        )
+    }
+    /// A behavior change with no test in `B..H`, plan files committed without a repair test.
+    pub fn open_untested_plan_refused() -> Self {
+        Self::open_options(
+            true, false, false, false, None, false, false, true, false, true, true,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
     fn open_options(
         behavior: bool,
         base_red: bool,
@@ -46,6 +63,10 @@ impl Run {
         request: Option<&str>,
         config_only: bool,
         approve: bool,
+        untested: bool,
+        plan_test: bool,
+        stop_before_plan_done: bool,
+        auto_approval: bool,
     ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
@@ -104,14 +125,16 @@ impl Run {
                     "pub fn answer() -> u32 { 42 }\n"
                 },
             );
-            repo.commit(
-                "tests/expected.rs",
-                if hollow {
-                    "#[test]\nfn expected() { assert!(true); }\n"
-                } else {
-                    TEST
-                },
-            );
+            if !untested {
+                repo.commit(
+                    "tests/expected.rs",
+                    if hollow {
+                        "#[test]\nfn expected() { assert!(true); }\n"
+                    } else {
+                        TEST
+                    },
+                );
+            }
         } else {
             repo.commit("guide.md", "# Synthetic existing guide\n");
         }
@@ -125,9 +148,16 @@ impl Run {
                 "Document verified answer behavior for callers",
             ],
         );
-        let judge = adlc_conformance::core::HarnessJudge::answering([json!({"verdicts":[
-            {"signal":"behavior-change","verdict":if behavior {"add"} else {"none"},"reason":"synthetic diff"}
-        ]})]);
+        let judge = adlc_conformance::core::HarnessJudge::answering([if auto_approval {
+            json!({"verdicts":[
+                {"signal":"behavior-change","verdict":"add","reason":"synthetic diff"},
+                {"signal":"unclear-request","verdict":"none","reason":"clear request"}
+            ]})
+        } else {
+            json!({"verdicts":[
+                {"signal":"behavior-change","verdict":if behavior {"add"} else {"none"},"reason":"synthetic diff"}
+            ]})
+        }]);
         let mut responses = Vec::new();
         responses.extend((0..8).map(|_| {
             Response::json(
@@ -140,6 +170,19 @@ impl Run {
         }));
         let models = Stub::start(responses);
         let host = pull_server::Server::new();
+        if auto_approval {
+            host.respond_path("/user", 200, json!({"login":"runner"}));
+            host.respond(json!([]));
+            git(
+                &repo.0,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "https://github.com/example/project.git",
+                ],
+            );
+        }
         let mut run = Self {
             repo,
             base,
@@ -168,6 +211,16 @@ impl Run {
             ticket["tests"] = json!({"required":false,"skipReason":"Documentation only"});
         }
         std::fs::write(path, ticket.to_string()).unwrap();
+        let with_test = |spec: String| {
+            if plan_test {
+                spec.replace(
+                    "### Test plan\n",
+                    "### Test plan\nTest: `tests/repair.rs`\n",
+                )
+            } else {
+                spec
+            }
+        };
         std::fs::write(
             folder.join("spec.md"),
             // A request that names an extra answer plans it as extra work; any other request
@@ -177,7 +230,7 @@ impl Run {
             } else if request.is_some() {
                 "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\n\n## Out of scope\n- Other answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\n".into()
             } else {
-                support::planning::SPEC.replace("cargo test", "git version")
+                with_test(support::planning::SPEC.replace("cargo test", "git version"))
             }.replace("\n---", "\n## Known gaps\nNone.\n\n---")
                 .replace("- Rows export as plain text.", if config_only {
                     "- Rows export as plain text.\n- No new test: The existing checks cover the configuration."
@@ -187,6 +240,9 @@ impl Run {
         )
         .unwrap();
         run.commit_all();
+        if stop_before_plan_done {
+            return run;
+        }
         assert_eq!(run.call(&["done"])["step"], "questions");
         assert_eq!(run.call(&["done"])["step"], "plan-approval");
         if approve {

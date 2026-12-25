@@ -106,7 +106,7 @@ Some examples:
 | `ownership-change` | The change edits CODEOWNERS beyond lines for new paths. | Plan approval by a person. With no other trust-root file, no second opinion. |
 | `unclear-request` | The request is ambiguous, or the planner has low confidence. | Questions for the owner, plan approval. The level is at least full. |
 | `owner-decision` | The planner asks the owner a question. | Questions for the owner, plan approval. It leaves the level as it is. |
-| `retroactive` | The work is already on the branch, made without `adlc-next`. | An automatic plan approval by the pull request author, a base proof instead of failing tests first, a review against the spec. |
+| `retroactive` | The work is already on the branch, made without `adlc-next`. | An automatic plan approval by the pull request author, a base proof instead of failing tests first, planned repair tests when the commits have none, a review against the spec. |
 | `wide-change` | The counted diff has more than 500 lines, 20 files or 3 modules. A repository can lower these limits. | A review against the spec; the level is at least full. |
 | `wide-change-deep` | The counted diff has more than 2,000 lines or 40 files. A moved file counts once, with only its edited lines. A move without edits between production paths counts nothing. It comes with `wide-change`. | A premortem; size is deep. |
 | `dependency-change` | Each changed file only moves dependency versions: a lockfile, a version in a manifest, a pnpm catalog or an override. | A lookup of known advisories. No plan and no failing test. |
@@ -162,7 +162,7 @@ up. The [contract](contract.md#wide-change) gives the full counting rules.
 | `questions` | Relays the core's questions to the owner. At the default question level, when `plan-approval` comes later, the core takes each recommended answer, and the owner sees the choices with the plan. | Each option says what it does for users. Each question has one recommended answer. Each answer changes the spec, confirms a section that already states it, or is marked as no change. |
 | `plan-approval` | Shows the plan and its recommended answers once in the chat and asks an approval question that explains itself. The approval accepts the recommended answers. | The owner's signature covers the exact plan text. No build step runs before it. |
 | `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. No failing test is needed after a `build` that changed no production code, or when the owner approved "No new test" for a change that keeps behavior, such as a refactor. |
-| `base-proof` | Calls the check and repairs tests if needed. | The base passes and the changed tests fail on it. For supported config-only work, the owner may approve a reason for no new test. |
+| `base-proof` | Calls the check; writes the planned repair tests when the commits have none. | The base passes and the changed tests fail on it; repair tests pass at HEAD. For supported config-only work, the owner may approve a reason for no new test. |
 | `build` | Changes the code, and may fix a test that `test-first` wrote. | The tests and every current Appendix check pass. |
 | `static-checks` | Nothing. | The language pack's type checks and lint pass. |
 | `removal-check` | Deletes or rewrites tests of removed behavior. | No new test uses a removed name or file, unless it asserts that the behavior is gone. |

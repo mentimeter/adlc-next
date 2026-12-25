@@ -225,6 +225,8 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                     "base-proof-passes-on-base",
                     "base-proof-passes-at-head",
                     "base-proof-red-at-head",
+                    "base-proof-repair-missing",
+                    "base-proof-repair-red-at-head",
                     "base-proof-base-red",
                     "base-proof-command-failed",
                     "base-proof-no-test-ran",
@@ -250,4 +252,53 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
         return Err("only proof has a kind".into());
     }
     Ok(())
+}
+
+pub(super) fn quality_repairs(v: &Value) -> Result<(), String> {
+    match v["step"].as_str() {
+        Some("plan") => {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("result", Ty::OneOf(&["pass", "retro-repair-tests-missing"])),
+                    opt("repairTests", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("repairTests").is_some() && v["expect"]["result"] != "pass" {
+                return Err("only a passing plan names repairTests".into());
+            }
+            Ok(())
+        }
+        Some("base-proof") => {
+            check_fields(
+                &v["expect"],
+                &[
+                    req(
+                        "result",
+                        Ty::OneOf(&[
+                            "base-proof-proceed",
+                            "base-proof-repair-missing",
+                            "base-proof-repair-red-at-head",
+                        ]),
+                    ),
+                    opt("missing", Ty::StrList),
+                    opt("headRun", Ty::Bool),
+                ],
+                "expect",
+            )?;
+            if (v["expect"]["result"] == "base-proof-repair-missing")
+                != v["expect"].get("missing").is_some()
+            {
+                return Err("only base-proof-repair-missing names the missing paths".into());
+            }
+            if (v["expect"]["result"] == "base-proof-repair-missing")
+                && v["expect"].get("headRun").is_some()
+            {
+                return Err("base-proof-repair-missing runs no head test".into());
+            }
+            Ok(())
+        }
+        _ => Err("step must be plan or base-proof".into()),
+    }
 }

@@ -77,11 +77,16 @@ impl Dispatch {
         let path = crate::path_text::run_path(request_file);
         let path = path.to_string_lossy();
         let premortem = request_file.with_file_name(crate::premortem_step::ITEMS_FILE);
+        let quality_repairs = request_file.with_file_name(crate::retroactive::repairs::BRIEF_FILE);
         let template = fill(template, run, folder)
             .replace("{requestFile}", &path)
             .replace(
                 "{premortemFile}",
                 &crate::path_text::run_path(&premortem).to_string_lossy(),
+            )
+            .replace(
+                "{qualityRepairsFile}",
+                &crate::path_text::run_path(&quality_repairs).to_string_lossy(),
             );
         // Insert the shape last: signal reasons are data, not placeholders.
         let render = |request: &str| {
