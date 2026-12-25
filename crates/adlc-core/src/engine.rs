@@ -1334,6 +1334,8 @@ impl Engine {
             st.nudges.remove(step);
             let before_change = adlc_packs::trace::noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE);
             let timed_out = adlc_packs::trace::noted(adlc_packs::steps::TIMED_OUT_CAUSE);
+            let unchanged = adlc_packs::trace::noted(adlc_packs::steps::UNCHANGED_FAILURE_CAUSE);
+            let owner_after = adlc_packs::trace::noted(adlc_packs::steps::OWNER_AFTER_CAUSE);
             let message = if before_change {
                 format!(
                     "{message}\n{}",
@@ -1379,7 +1381,9 @@ impl Engine {
                 }
             }
             let (text, options) = immediate.text(&message, &facts);
-            let (id, text) = if step == "build" && (before_change || timed_out) {
+            let (id, text) = if step == "build"
+                && (before_change || timed_out || unchanged || owner_after)
+            {
                 let can_continue =
                     crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
                 // Save the refusal so `continue` or `fix` carries its exact failure facts.
@@ -1397,9 +1401,9 @@ impl Engine {
                     text,
                     &facts,
                     can_continue,
-                    before_change,
+                    before_change || unchanged || owner_after,
                     !before_change,
-                    false,
+                    unchanged,
                 );
                 Self::open_handover_recommended(
                     st,
@@ -1514,6 +1518,9 @@ impl Engine {
             }
             Counted::Saved => next,
             Counted::AutoRetried => {
+                if step == "build" {
+                    st.build_failure_ms = 0;
+                }
                 if let Err(error) = Self::log_auto_retry(
                     &run_dir,
                     step,
@@ -1826,6 +1833,7 @@ impl Engine {
         .map_err(|e| state_io(&dir, &e))?;
         st.build_fix_scope = None;
         st.retried = None;
+        st.build_failure_ms = 0;
         Ok(recorded.notice)
     }
 
@@ -2066,6 +2074,16 @@ impl Engine {
                 "- Fix the tests on the base branch in a separate pull request.\n- If this machine or its setup is the cause, fix it.\n- When the fix is on the default branch, move the run onto the newer base: on the core's page in a chat (`confirm` kind `move`), or with `adlc-next move`. The run goes back to plan-approval.",
                 "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
+            "build" if noted(adlc_packs::steps::UNCHANGED_FAILURE_CAUSE) => Some(immediate(
+                "Step `build` failed in the same tests outside the change again on the unchanged tree. Another try cannot give new evidence.",
+                "- Fix the failure in this run if the change causes it.\n- Fix the base branch or the machine if the failure is outside the change.",
+                "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
+            )),
+            "build" if noted(adlc_packs::steps::OWNER_AFTER_CAUSE) => Some(immediate(
+                "The failed build checks at step `build` have taken more time than `test.ownerAfterSeconds` allows before the owner decides how to go on.",
+                "- Decide whether to fix the failure in this run, retry, or stop.\n- If the failure is outside the change, fix the base branch or the machine in a separate pull request.",
+                "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
+            )),
             "static-checks" if noted(adlc_packs::steps::STATIC_BASE_CAUSE) => Some(immediate(
                 "Step `static-checks` failed only in static checks that already fail the same way on the run base, before the change. The change did not cause them, so the agent has nothing to fix.",
                 "- Fix the static checks on the base branch in a separate pull request.\n- If this machine or its setup is the cause, fix it.",
@@ -2182,6 +2200,9 @@ impl Engine {
         let refusal = match counted {
             Counted::Saved => Refusal::new("not-ready", saved.message.clone(), saved.next.clone()),
             Counted::AutoRetried => {
+                if step == "build" {
+                    st.build_failure_ms = 0;
+                }
                 if let Err(error) = Self::log_auto_retry(
                     &run_dir,
                     step,
@@ -3336,6 +3357,7 @@ impl Engine {
             .map_err(|e| state_io(&dir, &e))?;
             st.retried = None;
             st.flail.remove("build");
+            st.build_failure_ms = 0;
         }
         if id == crate::test_command::QUESTION {
             crate::test_command::answer(repo, st, text)?;
@@ -3420,6 +3442,9 @@ impl Engine {
                     st.setup_refusals.remove(step);
                     st.plan_problems.remove(step);
                     st.waits.remove(step);
+                    if step == "build" {
+                        st.build_failure_ms = 0;
+                    }
                 }
                 "stop" => st.status = RunStatus::Stopped,
                 _ => {}
@@ -6024,6 +6049,26 @@ mod tests {
         ))
     }
 
+    fn build_fails_on_unchanged_tree(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause("test-failed");
+        adlc_packs::trace::cause(adlc_packs::steps::UNCHANGED_FAILURE_CAUSE);
+        Outcome::NotReady {
+            message: "Nothing changed since the last build check on this tree. The core ran only the named failed tests of `./cargo test` again (`./cargo test -- --exact lock::tests::free`), and they failed with exit code 101. The base verdict is `passes-on-base`: the failed tests pass on the run base.".into(),
+            next: "The core asked the owner to decide how to go on.".into(),
+        }
+    }
+
+    fn build_fails_with_test_failed(ctx: &CheckCtx) -> Outcome {
+        if !ctx.on_done {
+            return Outcome::Continue;
+        }
+        adlc_packs::trace::cause("test-failed");
+        Outcome::NotReady {
+            message: "Test command (`./cargo test`) failed with exit code 101.".into(),
+            next: "Dispatch the builder to fix every failed check, then call done.".into(),
+        }
+    }
+
     fn static_check_fails_on_the_base(_: &CheckCtx) -> Outcome {
         adlc_packs::trace::cause("static-check-failed");
         adlc_packs::trace::cause(adlc_packs::steps::STATIC_BASE_CAUSE);
@@ -6042,7 +6087,7 @@ mod tests {
             fn(&CheckCtx) -> Outcome,
             &'static str,
         );
-        let rows: [Row; 5] = [
+        let rows: [Row; 6] = [
             (
                 "build-test-timeout",
                 "build",
@@ -6066,6 +6111,12 @@ mod tests {
                 "build",
                 build_fails_before_the_change,
                 "`lock::tests::free`",
+            ),
+            (
+                "build-unchanged-outside-change",
+                "build",
+                build_fails_on_unchanged_tree,
+                "lock::tests::free",
             ),
             (
                 "static-check-failed-on-base",
@@ -6109,10 +6160,10 @@ mod tests {
                 .iter()
                 .find(|q| q.id == format!("{HANDOVER_PREFIX}{step}"))
                 .expect("the handover is open");
-            let expected_options: &[&str] = if name == "build-failed-before-change" {
-                &["fix", "retry", "stop"]
-            } else {
-                &["retry", "stop"]
+            let expected_options: &[&str] = match name {
+                "build-failed-before-change" => &["fix", "retry", "stop"],
+                "build-unchanged-outside-change" => &["fix", "rerun", "retry", "stop"],
+                _ => &["retry", "stop"],
             };
             assert_eq!(question.options, expected_options, "{name}");
             assert!(question.text.contains(named), "{name}: {}", question.text);
@@ -6122,6 +6173,49 @@ mod tests {
                 "{name}: {again}"
             );
         }
+    }
+
+    #[test]
+    fn failed_build_checks_past_owner_after_seconds_ask_the_owner_before_the_third_try() {
+        let top = temp_repo("owner-after-seconds");
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            r#"{"test":{"command":"./cargo test","ownerAfterSeconds":1}}"#,
+        )
+        .unwrap();
+        crate::testutil::git(&top, &["add", ".adlc/config.json"]).unwrap();
+        crate::testutil::git(&top, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]).unwrap();
+        let engine = custom_step(&top, "build", build_fails_with_test_failed);
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap().to_string();
+        let repo = git::discover(&top).unwrap();
+        let first = ask(&engine, "done", json!({}));
+        assert_eq!(first["refusal"]["code"], "not-ready", "{first}");
+        let st = state::load(&repo.common_dir, &run).unwrap();
+        assert_eq!(st.flail.get("build").copied(), Some(1));
+        assert!(st.questions.is_empty(), "{:?}", st.questions);
+        // The earlier failed check took the owner wait limit. The next failure crosses it
+        // and asks the owner instead of spending the second try.
+        let mut st = state::load(&repo.common_dir, &run).unwrap();
+        st.build_failure_ms = 1001;
+        state::save_atomic(&state::run_dir(&repo.common_dir, &run), &st).unwrap();
+        let second = ask(&engine, "done", json!({}));
+        assert_eq!(second["refusal"]["code"], "not-ready", "{second}");
+        let st = state::load(&repo.common_dir, &run).unwrap();
+        assert_eq!(st.flail.get("build").copied(), Some(1), "no try is spent");
+        assert_eq!(st.waiting_for, WaitingFor::Owner);
+        let question = st
+            .questions
+            .iter()
+            .find(|q| q.id == "handover-build")
+            .expect("the owner question is open");
+        assert_eq!(question.options, ["fix", "retry", "stop"]);
+        assert!(
+            question.text.contains("test.ownerAfterSeconds") && question.text.contains("more than"),
+            "{}",
+            question.text
+        );
     }
 
     #[test]

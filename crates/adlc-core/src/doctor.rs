@@ -2437,6 +2437,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         for line in crate::ci_tests::doctor_lines(&repo.top) {
             writeln!(out, "{line}")?;
         }
+        writeln!(out, "{}", test_owner_after_line(&repo.top))?;
         writeln!(
             out,
             "{}",
@@ -2608,6 +2609,50 @@ pub fn shallow_line(top: &Path) -> Option<String> {
     (out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true").then(|| {
         "git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin".into()
     })
+}
+
+/// Doctor's line for the active `test.ownerAfterSeconds` value in the working repository
+/// config (contract §6, "Build failure: the owner after the time limit").
+pub fn test_owner_after_line(top: &Path) -> String {
+    let path = top.join(".adlc/config.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return format!(
+                "owner-after: warning: .adlc/config.json: Cannot read the file: {error}. Fix: make .adlc/config.json readable, then run adlc-next doctor again"
+            );
+        }
+    };
+    let Some(text) = text else {
+        return format!(
+            "owner-after: {} s (default)",
+            adlc_packs::steps::STEP_BUDGET.as_secs()
+        );
+    };
+    match adlc_packs::config::owner_after_seconds_from(&text) {
+        Ok(value) => {
+            let configured = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|config| config.get("test")?.get("ownerAfterSeconds").map(|_| ()))
+                .is_some();
+            if configured {
+                format!(
+                    "owner-after: {} s (test.ownerAfterSeconds)",
+                    value.as_secs()
+                )
+            } else {
+                format!(
+                    "owner-after: {} s (default from test.budgetSeconds)",
+                    value.as_secs()
+                )
+            }
+        }
+        Err(error) => format!(
+            "owner-after: warning: {} Fix: {}",
+            error.message, error.next
+        ),
+    }
 }
 
 /// The doctor line for a clone that has origin but no local ref of origin's default branch,
@@ -2839,6 +2884,41 @@ mod tests {
         let line = shallow_line(top).unwrap();
         assert!(line.contains("this clone is shallow"), "{line}");
         assert!(line.contains("git fetch --unshallow origin"), "{line}");
+    }
+
+    #[test]
+    fn owner_after_line_shows_the_active_value_and_refuses_bad_values() {
+        let scratch = crate::testutil::temp_dir("doctor-owner-after");
+        let top: &Path = &scratch;
+        assert_eq!(test_owner_after_line(top), "owner-after: 1500 s (default)");
+        let rows = [
+            (
+                r#"{"test":{"command":"cargo test","budgetSeconds":600}}"#,
+                "owner-after: 600 s (default from test.budgetSeconds)",
+            ),
+            (
+                r#"{"test":{"command":"cargo test","ownerAfterSeconds":0}}"#,
+                "owner-after: 0 s (test.ownerAfterSeconds)",
+            ),
+            (
+                r#"{"test":{"command":"cargo test","ownerAfterSeconds":7200}}"#,
+                "owner-after: 7200 s (test.ownerAfterSeconds)",
+            ),
+        ];
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        for (text, expected) in rows {
+            std::fs::write(top.join(".adlc/config.json"), text).unwrap();
+            assert_eq!(test_owner_after_line(top), expected, "{text}");
+        }
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            r#"{"test":{"command":"cargo test","ownerAfterSeconds":7201}}"#,
+        )
+        .unwrap();
+        let line = test_owner_after_line(top);
+        assert!(line.contains("warning"), "{line}");
+        assert!(line.contains("test.ownerAfterSeconds"), "{line}");
+        assert!(line.contains("from 0 to 7200"), "{line}");
     }
 
     #[test]

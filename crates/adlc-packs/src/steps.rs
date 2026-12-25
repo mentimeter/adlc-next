@@ -27,6 +27,22 @@ pub fn step_budget(top: &Path, run_dir: &Path) -> Duration {
         .and_then(|base| config::step_budget(top, Some(&base)))
         .unwrap_or(STEP_BUDGET)
 }
+/// The time that failed `build` checks may add up to before the core asks the owner
+/// (contract §6, "Build failure: the owner after the time limit"). It is
+/// `test.ownerAfterSeconds` of the config at the run base, or the step budget when absent.
+pub fn owner_after_seconds(top: &Path, run_dir: &Path) -> Duration {
+    changes::config_base(run_dir)
+        .and_then(|base| config::owner_after_seconds(top, Some(&base)))
+        .unwrap_or_else(|_| step_budget(top, run_dir))
+}
+/// The trace cause of a `build` failure that repeats on an unchanged tree after the failed
+/// tests alone failed again. The core asks the owner at once (contract §6, "`build`: the
+/// named failed tests first on a retry").
+pub const UNCHANGED_FAILURE_CAUSE: &str = "test-failed-on-unchanged-tree";
+/// The trace cause of failed `build` checks whose time adds up to more than
+/// `test.ownerAfterSeconds`. The core asks the owner at once (contract §6, "Build failure:
+/// the owner after the time limit").
+pub const OWNER_AFTER_CAUSE: &str = "build-owner-after-seconds";
 pub struct Retroactive {
     pub head: String,
     pub intent_source: String,
@@ -5316,20 +5332,31 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
 /// retry").
 const FAILED_FIRST_NEXT: &str = "Dispatch the builder to fix the failed tests, then call done. The core runs only the named failed tests first; when they pass, it runs every build check and test command again.";
 
+/// The result of the failed-tests-first rerun at `build`.
+enum FailedFirst {
+    /// The step refuses with this error.
+    Refuse(PackError),
+    /// The failures are verified on the run base, so the step passes with the record and
+    /// the run goes on (contract §6, "Tests that fail the same way on the run base").
+    OnBase(PackError),
+}
+
 /// After a `build` refusal that named failed tests, run only those named failed tests first
-/// (contract §6, "`build`: the named failed tests first on a retry"). Returns `Ok(Some(error))`
-/// when the build must refuse at once: cause `test-failed` and a failed-test record when a
-/// test of the run still fails, or the timeout refusal when the rerun stops at the time
-/// limit. Returns `Ok(None)` when every named test passes, when the record names no test
-/// that the core can rerun by name, or when only tests outside the run's change failed on
-/// another tree or command. The full build then decides on a flaky rerun, the run base or
-/// `test-first`. On the same tree and command key, a rerun that fails again reuses the earlier
-/// failure and runs no full command.
+/// (contract §6, "`build`: the named failed tests first on a retry"). Returns `Ok(Some(..))`
+/// when the build refuses at once: cause `test-failed` and a failed-test record when a test
+/// of the run still fails, or the timeout refusal when the rerun stops at the time limit.
+/// Returns `Ok(None)` when every named test passes, when the record names no test that the
+/// core can rerun by name, or when only tests outside the run's change failed on another
+/// tree or command. The full build then decides on a flaky rerun, the run base or
+/// `test-first`. On the same tree and command key, a rerun that fails again runs no full
+/// command: when every failure is outside the change, the core asks the owner at once with
+/// the base verdict, or passes the build when the base fails the same way ("Tests that fail
+/// the same way on the run base").
 fn failed_tests_first(
     ctx: &Ctx,
     reruns: &mut Reruns,
     selected_keys: &[String],
-) -> Result<Option<PackError>, PackError> {
+) -> Result<Option<FailedFirst>, PackError> {
     let Some(record) = crate::failed_tests::last(ctx.run_dir) else {
         return Ok(None);
     };
@@ -5376,13 +5403,13 @@ fn failed_tests_first(
                 facts.push(progress.text());
                 facts.push(TIMED_OUT_CAUSE_TEXT.into());
                 crate::trace::cause(TIMED_OUT_CAUSE);
-                return Ok(Some(
+                return Ok(Some(FailedFirst::Refuse(
                     PackError::new(facts.join("\n"), TIMED_OUT_NEXT.to_owned())
                         .with_cause(TIMED_OUT_CAUSE),
-                ));
+                )));
             }
             crate::trace::cause("test-failed");
-            return Ok(Some(PackError::new(
+            return Ok(Some(FailedFirst::Refuse(PackError::new(
                 format!(
                     "{} (`{}`) failed with a timeout.\n{}",
                     check.label,
@@ -5390,7 +5417,7 @@ fn failed_tests_first(
                     shown_output(ctx, "build", &check, &ran)
                 ),
                 FAILED_FIRST_NEXT.to_owned(),
-            )));
+            ))));
         }
         let exit = exit_text(ran.exit);
         let output = saved_output(ctx, "build", &check.id, &ran);
@@ -5403,7 +5430,10 @@ fn failed_tests_first(
         if same_tree && selected_keys.contains(&crate::command::running::key(&named.command)) {
             let earlier = crate::failed_tests::recorded_failure(&record, &named.command)
                 .unwrap_or_else(|| failed.clone());
-            crate::trace::cause("test-failed");
+            let outside_only = !own
+                && reruns.failed.unclassified.is_empty()
+                && (!reruns.failed.tests.untouched.is_empty()
+                    || !reruns.failed.untouched.is_empty());
             let mut next = FAILED_FIRST_NEXT.to_owned();
             if matches!(ran.exit, Exit::Code(_))
                 && let Some((targets, rerun)) = crate::test_targets::cargo_failed_rerun(
@@ -5419,11 +5449,72 @@ fn failed_tests_first(
             }
             let text =
                 crate::failed_tests::refusal_text(ctx.run_dir, std::slice::from_ref(&earlier));
-            let message = format!(
+            let base = if outside_only {
+                let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+                    .ok()
+                    .map(|subject| subject.git_tree);
+                let mut verifier = crate::base_failures::Verifier::new();
+                let outcome = verifier.verify_narrow_repeat(
+                    ctx,
+                    "build",
+                    &check.id,
+                    &named.command,
+                    &check.command,
+                    &ran,
+                    &output,
+                    &|test| {
+                        !own && reruns.kind_of(
+                            ctx,
+                            &crate::test_targets::FailedTest {
+                                target: test.target.clone(),
+                                name: test.name.clone(),
+                            },
+                        ) == (false, false)
+                    },
+                );
+                let verdict = verifier.verdict();
+                crate::base_failures::save_verdict(
+                    ctx.run_dir,
+                    tree.as_deref().unwrap_or_default(),
+                    verifier.records(),
+                    &verdict,
+                )?;
+                if outcome.verified {
+                    verifier.save(ctx, "build")?;
+                    crate::trace::cause(crate::base_failures::BUILD_CAUSE);
+                    let message = format!(
+                        "Nothing changed since the last build check on this tree. The core ran only the named failed tests of `{}` again (`{}`), and they failed with {exit}. Each failed test also fails the same way on the run base, before the change: the core ran only those failed tests there, and the same tests failed with the same failure lines.\nThe earlier failure was:\n{}\n{}",
+                        named.command, check.command, earlier.tail, text
+                    );
+                    return Ok(Some(FailedFirst::OnBase(
+                        PackError::new(message, ON_BASE_NEXT.to_owned())
+                            .with_cause(crate::base_failures::BUILD_CAUSE),
+                    )));
+                }
+                Some((verdict, verifier))
+            } else {
+                None
+            };
+            crate::trace::cause("test-failed");
+            crate::trace::cause(UNCHANGED_FAILURE_CAUSE);
+            let mut message = format!(
                 "Nothing changed since the last build check on this tree. The core ran only the named failed tests of `{}` again (`{}`), and they failed with {exit}.\nThe earlier failure was:\n{}\n{}",
                 named.command, check.command, earlier.tail, text
             );
-            return Ok(Some(PackError::new(message, next)));
+            if let Some((verdict, _)) = base {
+                message.push_str(&format!(
+                    "\nThe base verdict is `{}`: {}",
+                    verdict.as_str(),
+                    base_verdict_sentence(&verdict)
+                ));
+                next = format!(
+                    "The core asked the owner to decide how to go on. The question names the base verdict `{}`.",
+                    verdict.as_str()
+                );
+            }
+            return Ok(Some(FailedFirst::Refuse(
+                PackError::new(message, next).with_cause(UNCHANGED_FAILURE_CAUSE),
+            )));
         }
         if !own {
             // The full build classifies the failure again from its own command.
@@ -5463,9 +5554,26 @@ fn failed_tests_first(
             shown_output(ctx, "build", &check, &ran),
             crate::failed_tests::refusal_text(ctx.run_dir, std::slice::from_ref(&failed)),
         );
-        return Ok(Some(PackError::new(message, next)));
+        return Ok(Some(FailedFirst::Refuse(PackError::new(message, next))));
     }
     Ok(None)
+}
+
+/// A sentence for a base verdict in a refusal message or owner question.
+pub fn base_verdict_sentence(verdict: &crate::base_failures::BaseVerdict) -> String {
+    use crate::base_failures::BaseVerdict;
+    match verdict {
+        BaseVerdict::SameComplete | BaseVerdict::SameNarrow => {
+            "the failed tests fail the same way on the run base, before the change.".into()
+        }
+        BaseVerdict::PassesOnBase => {
+            "the failed tests pass on the run base with the same git setup, so this change can cause them.".into()
+        }
+        BaseVerdict::Differs => {
+            "the run base gives another failure line or result for the failed tests.".into()
+        }
+        BaseVerdict::NoVerdict(reason) => format!("the core has no usable base verdict: {reason}."),
+    }
 }
 
 fn build_check(
@@ -7846,9 +7954,26 @@ fn build_checked<'a>(
             .into_iter()
             .map(crate::command::running::key)
             .collect();
-        if let Some(refusal) = failed_tests_first(ctx, &mut reruns, &selected_keys)? {
-            crate::test_failure::save(ctx.top, ctx.run_dir, std::mem::take(&mut reruns.failed))?;
-            return Err(refusal);
+        match failed_tests_first(ctx, &mut reruns, &selected_keys)? {
+            Some(FailedFirst::Refuse(refusal)) => {
+                crate::test_failure::save(
+                    ctx.top,
+                    ctx.run_dir,
+                    std::mem::take(&mut reruns.failed),
+                )?;
+                return Err(refusal);
+            }
+            Some(FailedFirst::OnBase(error)) => {
+                crate::test_failure::save(
+                    ctx.top,
+                    ctx.run_dir,
+                    std::mem::take(&mut reruns.failed),
+                )?;
+                crate::failed_tests::clear(ctx.run_dir)?;
+                let snapshot = changed.snapshot()?;
+                return Ok((snapshot, changed, Some(error)));
+            }
+            None => {}
         }
         crate::failed_tests::clear(ctx.run_dir)?;
     }

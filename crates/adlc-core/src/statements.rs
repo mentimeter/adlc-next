@@ -246,7 +246,7 @@ pub(crate) fn base_failure_line(record: &adlc_evidence::BaseFailures) -> String 
         )
     } else {
         format!(
-            "⚠️ Build failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command there and compared the failures. The build passes with this record. Fix those tests on the base branch."
+            "⚠️ Build failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command or its failed tests there and compared the failures. The build passes with this record. Fix those tests on the base branch."
         )
     };
     if !rest.is_empty() {
@@ -2747,7 +2747,7 @@ pub(crate) fn on_base_notice(step: &str, record: &adlc_evidence::BaseFailures) -
         "records `build` as passed with the record of those tests, so the gate names them in a notice"
     };
     format!(
-        "{what}, only in tests that fail the same way on the run base `{}`: {tests}. The core ran the same command there and compared the failures. The run goes on and {result}. Fix those tests on the base branch in a separate pull request.",
+        "{what}, only in tests that fail the same way on the run base `{}`: {tests}. The core ran the same command or its failed tests there and compared the failures. The run goes on and {result}. Fix those tests on the base branch in a separate pull request.",
         record.base
     )
 }

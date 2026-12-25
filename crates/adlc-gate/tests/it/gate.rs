@@ -5212,7 +5212,7 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         assert_eq!(report.verdict, expected, "{case}: {}", report.text);
         assert_eq!(
             report.text.contains(
-                "Step `mutation` failed in 1 test that fails the same way on the run base `ccccccc`: `pipe::case`. The core reran the same command there; the `base-test-failures` evidence lists each test. The step still fails the gate."
+                "Step `mutation` failed in 1 test that fails the same way on the run base `ccccccc`: `pipe::case`. The core ran the same command or its failed tests there; the `base-test-failures` evidence lists each test. The step still fails the gate."
             ),
             case == "base failures",
             "{case}: {}",
@@ -6073,7 +6073,7 @@ fn a_passing_build_with_base_failures_needs_a_matching_record() {
         assert_eq!(report.verdict, expected, "{case}: {}", report.text);
         assert_eq!(
             report.text.contains(
-                "Step `build` failed in 1 test that fails the same way on the run base `ccccccc`: `feed > orders posts`. The core reran the same command there; the `base-test-failures` evidence lists each test. The step passes with this record."
+                "Step `build` failed in 1 test that fails the same way on the run base `ccccccc`: `feed > orders posts`. The core ran the same command or its failed tests there; the `base-test-failures` evidence lists each test. The step passes with this record."
             ),
             expected == Verdict::Pass,
             "{case}: {}",

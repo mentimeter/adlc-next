@@ -1166,6 +1166,7 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             "dataFiles",
             "files",
             "budgetSeconds",
+            "ownerAfterSeconds",
             "broadTests",
             "ciChecks",
             "selection",
@@ -1177,12 +1178,13 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks, selection, gitConfig and broadCommand, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig and broadCommand, then call done."
                 ),
             ));
         }
     }
     step_budget_of(test.get("budgetSeconds"))?;
+    owner_after_seconds_in(test)?;
     ci_checks_of(test)?;
     test_selection_of(test)?;
     broad_command_of(test)?;
@@ -1547,6 +1549,73 @@ pub fn step_budget(top: &Path, base: Option<&str>) -> Result<std::time::Duration
     text.map_or(Ok(crate::steps::STEP_BUDGET), |text| {
         step_budget_from(&text)
     })
+}
+
+/// The least and the most seconds that `test.ownerAfterSeconds` may set.
+pub const OWNER_AFTER_SECONDS: std::ops::RangeInclusive<u64> = 0..=7200;
+
+/// `test.ownerAfterSeconds` in the text of a `.adlc/config.json`: the time that failed
+/// `build` checks may add up to before the core asks the owner. Absent means the step budget.
+pub fn owner_after_seconds_from(text: &str) -> Result<std::time::Duration, PackError> {
+    let config: Value = serde_json::from_str(text)
+        .map_err(|e| owner_after_error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;
+    let test = config.get("test").and_then(Value::as_object);
+    if let Some(seconds) = test.map(owner_after_seconds_in).transpose()?.flatten() {
+        return Ok(seconds);
+    }
+    step_budget_of(test.and_then(|test| test.get("budgetSeconds")))
+}
+
+/// The owner wait of the config at the commit `base`, or of the file in the working tree
+/// when `base` is `None`. A missing config means the default.
+pub fn owner_after_seconds(
+    top: &Path,
+    base: Option<&str>,
+) -> Result<std::time::Duration, PackError> {
+    let text = match base {
+        Some(base) => {
+            crate::team_rules::base_text(top, base, ".adlc/config.json").map_err(|message| {
+                PackError::new(
+                    message,
+                    "Check that the run base commit is in the repository, then call done again.",
+                )
+            })?
+        }
+        None => config_text(top, At::Worktree).map_err(|e| {
+            owner_after_error(format!(".adlc/config.json: Cannot read the file: {e}."))
+        })?,
+    };
+    text.map_or(Ok(crate::steps::STEP_BUDGET), |text| {
+        owner_after_seconds_from(&text)
+    })
+}
+
+fn owner_after_seconds_in(
+    test: &serde_json::Map<String, Value>,
+) -> Result<Option<std::time::Duration>, PackError> {
+    let Some(value) = test.get("ownerAfterSeconds") else {
+        return Ok(None);
+    };
+    value
+        .as_u64()
+        .filter(|seconds| OWNER_AFTER_SECONDS.contains(seconds))
+        .map(|seconds| Some(std::time::Duration::from_secs(seconds)))
+        .ok_or_else(|| {
+            owner_after_error(format!(
+                ".adlc/config.json: test.ownerAfterSeconds is {value}."
+            ))
+        })
+}
+
+fn owner_after_error(message: String) -> PackError {
+    PackError::new(
+        message,
+        format!(
+            "Set test.ownerAfterSeconds to a whole number of seconds from {} to {}, or remove it for the default of the step budget, then call done.",
+            OWNER_AFTER_SECONDS.start(),
+            OWNER_AFTER_SECONDS.end()
+        ),
+    )
 }
 
 /// The CI checks that verify the broad tests, when `test.broadTests` is `ci` (contract

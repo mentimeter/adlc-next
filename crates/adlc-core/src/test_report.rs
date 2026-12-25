@@ -200,6 +200,30 @@ pub(crate) fn build_base_evidence(
     crate::base_tests::handover_evidence(&dir, &targets, &tests)
 }
 
+/// The base verdict of the tree at HEAD, as one sentence for a `build` handover.
+pub(crate) fn build_base_verdict_text(repo: &Repo, dir: &Path) -> Option<String> {
+    let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
+        .ok()?
+        .git_tree;
+    let (verdict, reason) = adlc_packs::base_failures::verdict_at(dir, &tree)?;
+    let sentence = match verdict.as_str() {
+        "same-complete" | "same-narrow" => {
+            "the failed tests fail the same way on the run base, before the change.".to_string()
+        }
+        "passes-on-base" => {
+            "the failed tests pass on the run base with the same git setup, so this change can cause them.".to_string()
+        }
+        "differs" => {
+            "the run base gives another failure line or result for the failed tests.".to_string()
+        }
+        _ => match reason {
+            Some(reason) => format!("the core has no usable base verdict: {reason}."),
+            None => "the core has no usable base result.".to_string(),
+        },
+    };
+    Some(format!("The base verdict is `{verdict}`: {sentence}"))
+}
+
 /// Rewrites a standard `handover-build` question to include combined base evidence (when
 /// `include_base_evidence` is true), explicit-scope `fix` (when `offer_fix` is true), and
 /// `continue` through remaining safe phases (when `can_continue` is true), plus an
@@ -240,12 +264,24 @@ pub(crate) fn decorate_build_handover(
         .collect::<Vec<_>>()
         .join(", ");
 
-    let red_suite = facts.cause.as_deref() == Some("test-failed");
+    let red_suite = matches!(
+        facts.cause.as_deref(),
+        Some("test-failed")
+            | Some(adlc_packs::steps::UNCHANGED_FAILURE_CAUSE)
+            | Some(adlc_packs::steps::OWNER_AFTER_CAUSE)
+    );
     let plan_revision = facts.cause.as_deref() == Some(crate::round_scope::PLAN_CAUSE);
     let mut out = body;
     if include_base_evidence && !out.contains(&base.text) {
         out.push_str("\n\n");
         out.push_str(&base.text);
+    }
+    if include_base_evidence
+        && let Some(verdict) = build_base_verdict_text(repo, &dir)
+        && !out.contains(&verdict)
+    {
+        out.push_str("\n\n");
+        out.push_str(&verdict);
     }
     let mut options = Vec::new();
     let mut bullets = Vec::new();
