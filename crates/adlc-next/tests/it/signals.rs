@@ -3293,7 +3293,8 @@ fn a_practice_with_a_plan_section_needs_records_for_committed_paths() {
 | E1 | 1 | update | | `evals/old.txt` | Old proof now covers the new case. |
 ";
     // (name, the change to the committed file)
-    let rows: [(&str, fn(&Run)); 2] = [
+    type Change = fn(&Run);
+    let rows: [(&str, Change); 2] = [
         ("plan-require-new-deleted", |r| {
             // The branch deletes a file that the list names, and its only record for it deletes the file.
             std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
