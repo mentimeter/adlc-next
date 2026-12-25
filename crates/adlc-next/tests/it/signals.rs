@@ -3155,6 +3155,106 @@ fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measur
     assert_eq!(records["digest"], format!("sha256:{hex}"), "{records}");
 }
 
+/// A run of [`plan_started`] whose pack also lists `require_new`, the JSON of
+/// `plan.requireNew`. `name` must name `require_new`.
+fn require_new_started(label: &str, name: &str, require_new: &str) -> (Run, Value) {
+    Run::prepared(name, label, "builtin", docs_answers(2), || {
+        let answers = docs_answers(2);
+        let mut r = Run::with_judge("signals-plan-pack-template", answers[0].clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering(answers));
+        r.table = "builtin";
+        commit_plan_pack(&r);
+        let pack = r.repo.join("tools/sample-pack/pack.json");
+        let text = std::fs::read_to_string(&pack).unwrap().replace(
+            r#""actions": ["create", "reuse", "update", "delete"]}"#,
+            &format!(
+                r#""actions": ["create", "reuse", "update", "delete"], "requireNew": {require_new}}}"#
+            ),
+        );
+        assert!(text.contains("requireNew"), "{text}");
+        std::fs::write(&pack, text).unwrap();
+        r.commit_all();
+        let p = r.call(&["start", "Edit docs/product.txt"]);
+        (r, p)
+    })
+}
+
+#[test]
+fn a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proof() {
+    if signing_fixture::isolated(
+        "signals::a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proof",
+    ) {
+        return;
+    }
+    let reuse_only =
+        json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
+            {"id": "E1", "outcome": 1, "action": "reuse", "target": "scenario:new"},
+            {"id": "E2", "outcome": 2, "action": "reuse", "target": "batch:core"}
+        ]}]})
+        .to_string();
+    let reuse_section = "## Evidence
+| Id | Outcome | Action | Target | File | Expectation or reason |
+|---|---|---|---|---|---|
+| E1 | 1 | reuse | `scenario:new` | | |
+| E2 | 2 | reuse | `batch:core` | | |
+";
+    let with_update = {
+        let mut records: Value = serde_json::from_str(&evidence_records()).unwrap();
+        records["practices"][0]["records"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "E4", "outcome": 1, "action": "update",
+                "target": "docs/product.txt", "expect": "Product text is good."}));
+        records.to_string()
+    };
+    let update_section = format!(
+        "{EVIDENCE_SECTION}| E4 | 1 | update | `docs/product.txt` | | Product text is good. |\n"
+    );
+    // (name, `plan.requireNew`, the first records and section, the refusal, the records and
+    // section that pass)
+    let path = r#"[{"paths": ["docs/**"], "per": "path"}]"#;
+    let practice = r#"[{"paths": ["docs/**"], "per": "practice"}]"#;
+    let rows = [
+        (
+            "plan-require-new-path",
+            path,
+            (evidence_records(), EVIDENCE_SECTION.to_owned()),
+            "`docs/product.txt`",
+            (with_update, update_section),
+        ),
+        (
+            "plan-require-new-practice",
+            practice,
+            (reuse_only, reuse_section.to_owned()),
+            "`sample/proof`",
+            (evidence_records(), EVIDENCE_SECTION.to_owned()),
+        ),
+    ];
+    for (index, (name, require_new, (reuse, reuse_text), part, (proof, proof_text))) in
+        rows.into_iter().enumerate()
+    {
+        let (r, p) = require_new_started(
+            &format!("signals-plan-require-new-{index}"),
+            name,
+            require_new,
+        );
+        assert_eq!(p["step"], "plan", "{name}: {p}");
+        let id = p["run"].as_str().unwrap().to_owned();
+        // A plan that only reuses proof, or lacks proof for the planned path, is refused at the
+        // plan step, before any question.
+        write_plan_with(&r, &id, Some(&reuse_text), Some(&reuse));
+        let refused = r.call(&["done"]);
+        assert_eq!(refused["ok"], false, "{name}: {refused}");
+        assert_ne!(refused["step"], "plan-approval", "{name}: {refused}");
+        assert!(text_of(&refused).contains(part), "{name}: {refused}");
+        assert!(refused.get("questions").is_none(), "{name}: {refused}");
+        // The same plan passes with a new or updated record.
+        write_plan_with(&r, &id, Some(&proof_text), Some(&proof));
+        let done = r.call(&["done"]);
+        assert_eq!(done["step"], "plan-approval", "{name}: {done}");
+    }
+}
+
 #[test]
 fn a_measure_check_names_a_practice_that_the_run_raises_and_measures() {
     if signing_fixture::isolated(
