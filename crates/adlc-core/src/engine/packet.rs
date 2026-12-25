@@ -1206,6 +1206,18 @@ impl Engine {
             packet["eval"] = json!(true);
             packet["notice"] = json!(crate::eval::notice(st));
         }
+        if step == "build"
+            && st.status == RunStatus::Open
+            && st.waiting_for == WaitingFor::Agent
+            && st.questions.is_empty()
+            && let Some(notice) = crate::build_notice::packet_notice(repo, &ctx, st)
+        {
+            let combined = match packet["notice"].as_str() {
+                Some(earlier) if !earlier.is_empty() => format!("{earlier} {notice}"),
+                _ => notice,
+            };
+            packet["notice"] = json!(combined);
+        }
         if let Some(stop) = &st.stopped {
             packet["status"] = json!("stopped");
             packet["stopped"] = stop.clone();

@@ -15,6 +15,7 @@ mod base_tests;
 mod blocker_report;
 mod branch_rename;
 pub mod build_info;
+mod build_notice;
 mod build_steps;
 mod chat_approval;
 mod check_times;

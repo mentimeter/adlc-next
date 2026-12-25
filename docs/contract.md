@@ -4159,10 +4159,10 @@ The core records which test targets failed. The record is `build-test-failure.js
   is `frozen` when a Rust test of test-first defines a function of its name, and `changed` when a changed Rust file
   does. A
   record without `tests` names no test. A name that is not letters, digits, `_` and `::` voids the record.
-- A test of test-first or a changed Rust file under a `tests/` folder that is no test target of its own can be part
-  of any target. When the file is a **standalone test module** (below), its tests are the failed tests of its target
-  whose names start with `<module>::`. They have the kind of the file. The other failed tests of that target keep the
-  kind of the target.
+- A test of test-first or a changed Rust file under a `tests/` folder that is no test target of its own can belong only
+  to the integration test targets of its own crate. When the file is a **standalone test module** (below), its tests
+  are the failed tests of its target whose names start with `<module>::`. They have the kind of the file. The other
+  failed tests of that target keep the kind of the target.
 - The core sorts the failed tests of a standalone test module only from a complete report. The full log is under its
   size limit, the core holds the whole standard error, no process held the output open after the exit, and each
   `failures:` list has the count of its `test result: FAILED` line. The core reads the names with the rules of §11.1,
@@ -4175,13 +4175,17 @@ The core records which test targets failed. The record is `build-test-failure.js
   At `build`, the failed tests of its target whose names start with `<module>::` have the kind of the file. Every
   other failed test of that target keeps the kind of the target, also a test of a module that names the used module.
   The core sorts them only from a complete report, as for a standalone test module.
-- Any other such file, such as `tests/common/mod.rs`, can be used by any target. The core then calls no failed
-  target untouched. A failed test command then writes the record with `unclassified`, the list of those files, and no
-  failed target or test. So does a standalone or used test module without a complete report. A record without
-  `unclassified` sorted its tests. The core still compares such a failure with the run base, with a stricter name
-  rule ("Tests that fail the same way on the run base"). A path in it that is not a relative path under a `tests/`
-  folder ending in `.rs`, or that holds a `.` or `..` part, a backtick, a backslash or a control character, voids the
-  record.
+- Any other such file, such as `tests/common/mod.rs`, can be used by the integration test targets of its own crate. A
+  failed test in another crate, or in the library or binary target of the same crate, keeps its normal kind
+  (`untouched`, `changed` or `frozen`). Only failures in targets of its own crate that can include the file stay
+  unclassified. A failed test command then writes the record with `unclassified`, the list of those files, and no
+  failed target or test for those failures. Other failed targets and tests of the command keep their kinds. So does a
+  standalone or used test module without a complete report. A record without `unclassified` sorted its tests. The
+  core still compares such a failure with the run base, with a stricter name rule ("Tests that fail the same way on
+  the run base"). A path in it that is not a relative path under a `tests/` folder ending in `.rs`, or that holds a
+  `.` or `..` part, a backtick, a backslash or a control character, voids the record. The crate's package and
+  integration test targets come from its `Cargo.toml` and `tests/` folder
+  ([`crate_test_targets`](../crates/adlc-packs/src/test_targets.rs)).
 
 A **standalone test module** is a test module of a target (§11.1, "Scoped test commands") for which all of these
 hold (`standalone_test_module` in [`steps.rs`](../crates/adlc-packs/src/steps.rs)):
@@ -4222,6 +4226,12 @@ outside the approved plan. When such a test still fails, the builder ends its tu
 in its turn-end report. It says not to ask the owner to change their settings or machine so that tests pass. The text
 is `unclassified_text` and `UNCLASSIFIED_NEXT` in
 [`steps.rs`](../crates/adlc-packs/src/steps.rs).
+
+**The outside-failure notice.** After the first failed `build` check whose failure is only in tests outside the
+change, the core adds one line to the `build` packet, once per run. The line names the failed tests, the base verdict
+(`base-verdict.json`) and, when the run has one, the required CI result on the run base (`base-ci.json`). The main
+agent relays the line to the owner. It is not a question. The run folder's `build-notices.json` keeps the notices
+already shown ([`build_notice.rs`](../crates/adlc-core/src/build_notice.rs)).
 
 When a failed target or a failed unit test is untouched, the refusal names those targets and tests and says that they
 are tests that this run did not write or change. The next action tells the builder to check first that the change does
@@ -4274,9 +4284,12 @@ The pinning tests are `report_of_a_failed_test_asks_the_owner_with_words_that_fi
 `a_failed_unit_test_outside_the_change_that_fails_alone_too_is_named_and_recorded`,
 `a_failed_unit_test_that_the_run_wrote_or_changed_is_never_rerun` and
 `a_failed_test_outside_the_change_is_named_and_recorded`,
-`a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files` and
+`a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files`,
+`unclassified_failures_are_limited_to_test_targets_of_the_files_crate` and
 `a_failed_test_of_test_first_is_recorded_as_such_and_a_pass_clears_the_record` in
-[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The `run-record.handover-retry-with-a-reason-keeps-its-entry`
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs), and
+`build_packet_announces_the_whole_suite_and_the_first_outside_failure_once` in
+[`build_steps.rs`](../crates/adlc-next/tests/it/build_steps.rs). The `run-record.handover-retry-with-a-reason-keeps-its-entry`
 vector pins the record entry. `cargo_failed_tests_names_each_failed_test_by_target_and_name` and
 `cargo_failed_tests_refuses_what_it_cannot_name` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs)
 pin the names of a narrowed command.
@@ -29427,6 +29440,12 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   file exists, `test.command` stays the selected command and only its mutants fall back to it.
 - With `"related"`, the related-test plan replaces this limit. With `"auto"`, `ci` makes `build` run the configured
   commands with this limit ("Automatic test selection", row 1).
+- Before the first `build` check, the core adds one line to the `build` packet, once per run, when the selected test
+  command is the whole suite. The line names the reason: no `test.scopes` entry covers `<path>`, or narrowing fell
+  back with `<reason>` in `ci` mode. It names the config change that fixes it: add a `test.scopes` entry in
+  `.adlc/config.json` on the base branch that covers the path with a narrower command. The main agent relays the line
+  to the owner. It is not a question. This notice also applies in `local` mode when no `test.scopes` entry covers
+  `<path>` ([`whole_suite_build_notice`](../crates/adlc-packs/src/steps.rs)).
 
 `ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is
 nonempty, has at most 255 bytes and has no control characters. `test.ciChecks` without `ci` refuses. So does a
@@ -29440,10 +29459,13 @@ scope") instead of the run base. Frozen tests and the tests of test-first stay i
 `ADLC_TEST_BASE` and `ADLC_TEST_FILES` the same way. Without `ci`, without an ancestor baseline, or when the certified
 build passed through a flaky rerun, the round selects from the run base as before.
 
-The checks are `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` in
-[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
+The checks are `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` and
+`unclassified_failures_are_limited_to_test_targets_of_the_files_crate` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
 `the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests` in
-[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs), and
+`build_packet_announces_the_whole_suite_and_the_first_outside_failure_once` in
+[`build_steps.rs`](../crates/adlc-next/tests/it/build_steps.rs).
 
 #### Detect broad tests in CI
 

@@ -53,7 +53,7 @@ fn fallback_reason(first: NarrowFallback, next: NarrowFallback) -> NarrowFallbac
 /// `test-first` uses it at HEAD, and `build` uses it when CI runs the broad tests.
 pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) -> SelectedTest {
     let before = |_: &str| None;
-    for_changed_tests_with(top, selected, tests, &before)
+    for_changed_tests_with(top, selected, tests, &before, true).0
 }
 
 /// [`for_changed_tests`], reading a changed Cargo test harness at `base`: a harness that
@@ -64,15 +64,28 @@ pub fn for_changed_tests_at(
     tests: &[String],
     base: &str,
 ) -> SelectedTest {
-    let before = |file: &str| -> Option<String> {
-        let out =
-            crate::changes::git(top, &["cat-file", "blob", &format!("{base}:{file}")]).ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        String::from_utf8(out.stdout).ok()
-    };
-    for_changed_tests_with(top, selected, tests, &before)
+    let before = |file: &str| -> Option<String> { harness_before(top, base, file) };
+    for_changed_tests_with(top, selected, tests, &before, true).0
+}
+
+/// [`for_changed_tests_at`] without the run log side effect, with each reason a command
+/// could not be narrowed. The core uses the reasons for the first-time build notice.
+pub fn for_changed_tests_fallback_at(
+    top: &Path,
+    selected: &SelectedTest,
+    tests: &[String],
+    base: &str,
+) -> (SelectedTest, Vec<NarrowFallback>) {
+    let before = |file: &str| -> Option<String> { harness_before(top, base, file) };
+    for_changed_tests_with(top, selected, tests, &before, false)
+}
+
+fn harness_before(top: &Path, base: &str, file: &str) -> Option<String> {
+    let out = crate::changes::git(top, &["cat-file", "blob", &format!("{base}:{file}")]).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout).ok()
 }
 
 fn for_changed_tests_with(
@@ -80,9 +93,11 @@ fn for_changed_tests_with(
     selected: &SelectedTest,
     tests: &[String],
     harness_before: &dyn Fn(&str) -> Option<String>,
-) -> SelectedTest {
+    record: bool,
+) -> (SelectedTest, Vec<NarrowFallback>) {
     let runs = selected.runs();
-    let narrowed = |command: &str| -> String {
+    let mut reasons = Vec::new();
+    let mut narrowed = |command: &str| -> String {
         let paths = runs
             .iter()
             .find(|(run, _)| *run == command)
@@ -113,12 +128,17 @@ fn for_changed_tests_with(
             Ok(narrowed) => narrowed,
             Err(reason) => {
                 // The narrow form was rejected; the broad command runs. Record why this pass is slow.
-                crate::trace::narrow_fallback(reason.as_str());
+                if record {
+                    crate::trace::narrow_fallback(reason.as_str());
+                }
+                if !reasons.contains(&reason) {
+                    reasons.push(reason);
+                }
                 command.to_string()
             }
         }
     };
-    SelectedTest {
+    let narrowed = SelectedTest {
         command: narrowed(&selected.command),
         paths: selected.paths.clone(),
         more: selected
@@ -133,7 +153,8 @@ fn for_changed_tests_with(
         uncovered: selected.uncovered.clone(),
         partial: selected.partial.clone(),
         derived: selected.derived,
-    }
+    };
+    (narrowed, reasons)
 }
 
 /// The built-in pack whose related tests take a file, the pack of Vitest and Jest.
@@ -3462,6 +3483,101 @@ pub(crate) fn cargo_runs_package(command: &str, dir: &str, package: &str) -> boo
         Some(Selection::Current) => dir.is_empty(),
         None => false,
     }
+}
+
+/// The integration test targets of the crate that owns a Rust file under its `tests/`
+/// folder (contract §6, "A test outside the change fails").
+pub(crate) struct CrateTestTargets {
+    pub package: String,
+    pub targets: BTreeSet<String>,
+}
+
+impl CrateTestTargets {
+    /// Whether a failed Cargo target, such as `-p shipping --test it` or `--test passing`,
+    /// can be a test target of this crate that includes a file under its `tests/` folder.
+    pub(crate) fn can_include(&self, target: &str) -> bool {
+        let words: Vec<&str> = target.split(' ').collect();
+        match words.as_slice() {
+            ["-p", package, "--test", name] => {
+                *package == self.package
+                    && (self.targets.is_empty() || self.targets.contains(*name))
+            }
+            ["--test", name] => self.targets.contains(*name),
+            // `cargo_failed_test_targets` names the target without its package.
+            [name] => self.targets.contains(*name) || self.targets.is_empty(),
+            _ => false,
+        }
+    }
+}
+
+/// The crate folder that holds a Rust file under a `tests/` folder, such as `crates/web`
+/// or `""` for the repository root.
+pub(crate) fn crate_dir_of(file: &str) -> Option<&str> {
+    if let Some((dir, _)) = file.split_once("/tests/")
+        && !dir.contains("/tests/")
+    {
+        return Some(dir);
+    }
+    file.starts_with("tests/").then_some("")
+}
+
+/// The package and integration test targets of the crate folder `dir`, or `None` when the
+/// crate's package cannot be read.
+pub(crate) fn crate_test_targets(top: &Path, dir: &str) -> Option<CrateTestTargets> {
+    let root = if dir.is_empty() {
+        top.to_path_buf()
+    } else {
+        top.join(dir)
+    };
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
+    let package = manifest_package(&manifest)?;
+    let mut targets = BTreeSet::new();
+    let tests = root.join("tests");
+    if let Ok(entries) = std::fs::read_dir(&tests) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                    && let Some(target) = name.strip_suffix(".rs")
+                    && valid_target(target)
+                {
+                    targets.insert(target.to_string());
+                }
+            } else if path.is_dir()
+                && path.join("main.rs").is_file()
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && valid_target(name)
+            {
+                targets.insert(name.to_string());
+            }
+        }
+    }
+    // Explicit `[[test]]` tables name targets Cargo does not find by file name alone.
+    let mut in_test = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_test = line == "[[test]]";
+            continue;
+        }
+        if in_test
+            && let Some(rest) = line.strip_prefix("name")
+            && let Some(value) = rest.trim_start().strip_prefix('=')
+            && let Some(name) = value.trim().strip_prefix('"')
+            && let Some(name) = name.strip_suffix('"')
+            && valid_target(name)
+        {
+            targets.insert(name.to_string());
+        }
+    }
+    Some(CrateTestTargets { package, targets })
+}
+
+fn valid_target(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// The crate folder and test target of an integration test file.
