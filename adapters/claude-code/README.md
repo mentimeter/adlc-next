@@ -121,9 +121,9 @@ record must hold what Claude Code started with, not what the agent's shell holds
 
 The owner approves the plan in the chat, in their own words, and the agent relays them. Chat approval is on by
 default. The base closes it when it sets `humanGates.chatApproval` to `off`, or when it requires
-`humanGates.remoteApproval` or `humanGates.ownerCountersign`. Then, unless the base allows `humanGates.promptApproval`,
-the owner approves from their own clone: on the core's remote-decision page in an OpenCode chat, or with
-`adlc-next approve --remote`.
+`humanGates.remoteApproval` or `humanGates.ownerCountersign`. Prompt approval is on by default. Then, unless a file of
+the base sets `humanGates.promptApproval` to `off`, the owner approves from their own clone: on the core's
+remote-decision page in an OpenCode chat, or with `adlc-next approve --remote`.
 The signing key must be in `humanGates.grantKeys` of the run base. See
 [when only a remote approval is left](../../docs/contract.md#when-only-a-remote-approval-is-left).
 
@@ -270,19 +270,19 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   nothing, signs nothing and does not ask through the prompt again. The agent asks you in the chat, and you answer
   there in your own words. For plan approval, use `adlc-next approve --remote` or the approval page, or the chat
   where the base allows it (see below).
-- A dogfood repository can let a relayed proxy, such as an advisor session, answer planner questions in an
-  unattended run. Its trusted base sets `"humanGates": {"proxyAnswers": "allowed"}`. The agent then calls `adlc_next`
-  with action `answer` and `proxy` set to the proxy's name. The core records the answer as `proxy`, never as yours,
-  and the run shows it. A proxy cannot approve, reopen, stop, grant, waive or delegate. See
+- A relayed proxy, such as an advisor session, can answer planner questions in place of the owner. The agent calls
+  `adlc_next` with action `answer` and `proxy` set to the proxy's name. The core records the answer as `proxy`, never
+  as yours, and the run shows it. A proxy cannot approve, reopen, stop, grant, waive or delegate. See
   [the contract](../../docs/contract.md#proxy-answers).
 - A question that the prompt cannot show, such as a free-text question or one with more than four options, comes in
   the chat.
-- Plan approval: by default, the prompt only tells you that the plan waits. It approves nothing. Approve in the chat,
-  in your own words, and the agent relays them. The `approve --remote` command that the agent gives you and
-  `adlc-next approve` in a terminal are the last routes.
-- If you have no terminal and no signing key, for example in a cloud session from the Claude app, the run's trusted
-  base can set `"humanGates": {"promptApproval": "allowed"}` in `.adlc/config.json` or in the organisation policy
-  file. An `off` in either file wins. Then:
+- Plan approval: by default, the prompt asks `Approve this plan?` and signs your answer. A file of the run's trusted
+  base can set `"humanGates": {"promptApproval": "off"}` in `.adlc/config.json` or in the organisation policy file.
+  Then the prompt only tells you that the plan waits and approves nothing. Approve in the chat, in your own words,
+  and the agent relays them. The `approve --remote` command that the agent gives you and `adlc-next approve` in a
+  terminal are the last routes.
+- If you have no terminal and no signing key, for example in a cloud session from the Claude app, prompt approval
+  needs no setting in either file. When a file does not turn it off with `"humanGates": {"promptApproval": "off"}`:
   - The agent shows the plan once in the chat. The prompt asks `Approve this plan?`. Beside it, Claude Code's terminal
     shows a short message with the path of the full spec. The `Approve plan` option holds the plan's short digest.
   - `Approve plan` signs the plan approval as you, and `Stop the run` stops the run.

@@ -1832,29 +1832,27 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
 }
 
 #[test]
-fn doctor_says_only_the_tool_sends_a_proxy_answer_where_the_repository_allows_one() {
+fn doctor_has_no_proxy_answers_line_and_the_removed_key_is_a_config_error() {
     let root = scratch_repo("doctor-proxy-answers");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
-    let note = adlc_core::doctor::PROXY_ANSWERS_NOTE;
-    for (gates, shown) in [
-        (r#"{"level":"standard"}"#, false),
-        (r#"{"proxyAnswers":"off"}"#, false),
-        (r#"{"proxyAnswers":"allowed"}"#, true),
-    ] {
-        std::fs::write(
-            root.join(".adlc/config.json"),
-            format!(r#"{{"humanGates":{gates}}}"#),
-        )
-        .unwrap();
-        let output = model_doctor(&root);
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(text.contains(note), shown, "{gates}: {text}");
-        assert_eq!(
-            text.contains("human-gates proxyAnswers: allowed\n"),
-            shown,
-            "{gates}: {text}"
-        );
-    }
+    std::fs::write(
+        root.join(".adlc/config.json"),
+        r#"{"humanGates":{"level":"standard"}}"#,
+    )
+    .unwrap();
+    let text = String::from_utf8_lossy(&model_doctor(&root).stdout).into_owned();
+    assert!(!text.contains("proxy-answers:"), "{text}");
+    assert!(!text.contains("proxyAnswers"), "{text}");
+    // The key is removed, so a base that still sets it refuses config.
+    std::fs::write(
+        root.join(".adlc/config.json"),
+        r#"{"humanGates":{"proxyAnswers":"allowed"}}"#,
+    )
+    .unwrap();
+    let text = String::from_utf8_lossy(&model_doctor(&root).stdout).into_owned();
+    assert!(text.contains("human-gates: missing:"), "{text}");
+    assert!(text.contains("proxyAnswers"), "{text}");
+    assert!(!text.contains("proxy-answers:"), "{text}");
 }
 
 #[test]
@@ -1881,73 +1879,6 @@ fn doctor_names_obsolete_re_freeze_keys_and_the_config_still_parses() {
         assert!(text.contains(line), "{gates}: {text}");
         assert!(!text.contains("human-gates: missing"), "{gates}: {text}");
     }
-}
-
-#[test]
-fn doctor_reads_proxy_answers_from_the_default_branch_and_not_the_working_tree() {
-    let repo = scratch_repo("doctor-proxy-answers-base");
-    let home = support::tool_dir("doctor-proxy-answers-base-home");
-    let run = || {
-        let mut command = support::command();
-        command
-            .arg("doctor")
-            .current_dir(&repo.path)
-            .env("HOME", &home.path)
-            .env_remove("USERPROFILE")
-            .env("XDG_CONFIG_HOME", home.path.join("config"));
-        String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned()
-    };
-    let base = "refs/remotes/origin/master";
-    // Missing: the base does not set the key.
-    commit_config(&repo, r#"{"signing":{"mode":"unsigned"}}"#);
-    assert_eq!(
-        line_with(&run(), "proxy-answers:"),
-        format!("proxy-answers: off on {base}")
-    );
-    // A working tree that allows proxy answers does not change the base line.
-    std::fs::write(
-        repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed"}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        line_with(&run(), "proxy-answers:"),
-        format!("proxy-answers: off on {base}")
-    );
-    // Off: the line says off and suggests nothing.
-    commit_config(
-        &repo,
-        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"off"}}"#,
-    );
-    let text = run();
-    let line = line_with(&text, "proxy-answers:");
-    assert_eq!(line, format!("proxy-answers: off on {base}"));
-    assert!(!line.contains("Fix:"), "{line}");
-    assert_eq!(text.matches("proxy-answers:").count(), 1, "{text}");
-    // Allowed: the line says that a proxy answer never approves.
-    commit_config(
-        &repo,
-        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed"}}"#,
-    );
-    assert_eq!(
-        line_with(&run(), "proxy-answers:"),
-        format!(
-            "proxy-answers: allowed on {base}; a proxy answer never approves, stops, grants, waives or delegates"
-        )
-    );
-    // A config error in the setting is a config error, not off.
-    commit_config(
-        &repo,
-        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"sometimes"}}"#,
-    );
-    let line = line_with(&run(), "proxy-answers:").to_string();
-    assert!(
-        line.starts_with(&format!("proxy-answers: config error on {base}: ")),
-        "{line}"
-    );
-    assert!(line.contains("proxyAnswers"), "{line}");
-    assert!(line.contains(" Fix: "), "{line}");
-    assert!(!line.contains("proxy-answers: off"), "{line}");
 }
 
 #[test]
@@ -2207,11 +2138,11 @@ fn synthetic_grant_key() -> String {
 fn doctor_says_it_cannot_read_the_base_when_there_is_no_default_branch_ref() {
     let repo = scratch_repo("doctor-unread-base");
     let home = support::tool_dir("doctor-unread-base-home");
-    // A working tree that allows both settings does not change a base that cannot be read.
+    // A working tree that allows the setting does not change a base that cannot be read.
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed","chatApproval":"allowed"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"allowed"}}"#,
     )
     .unwrap();
     for cloud in [false, true] {
@@ -2229,18 +2160,16 @@ fn doctor_says_it_cannot_read_the_base_when_there_is_no_default_branch_ref() {
                 .env("CLAUDE_CODE_REMOTE", "true");
         }
         let text = String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned();
-        for label in ["proxy-answers", "chat-approval"] {
-            let line = line_with(&text, &format!("{label}:"));
-            assert_eq!(
-                line,
-                format!(
-                    "{label}: cannot read the base (no default branch ref), so it counts as off"
-                ),
-                "{text}"
-            );
-            assert!(!line.contains("allowed"), "{line}");
-            assert_eq!(text.matches(&format!("\n{label}:")).count(), 1, "{text}");
-        }
+        assert!(!text.contains("proxy-answers:"), "{text}");
+        let label = "chat-approval";
+        let line = line_with(&text, &format!("{label}:"));
+        assert_eq!(
+            line,
+            format!("{label}: cannot read the base (no default branch ref), so it counts as off"),
+            "{text}"
+        );
+        assert!(!line.contains("allowed"), "{line}");
+        assert_eq!(text.matches(&format!("\n{label}:")).count(), 1, "{text}");
     }
 }
 
@@ -2266,10 +2195,11 @@ fn commit_config(repo: &Path, config: &str) {
 fn doctor_says_when_a_cloud_session_has_no_route_to_approve_a_plan() {
     let repo = scratch_repo("doctor-remote-approval");
     let home = support::tool_dir("doctor-remote-approval-home");
-    // Chat approval is on by default, so the base turns it off to leave no route.
+    // Chat approval and prompt approval are on by default, so the base turns both off
+    // to leave no route.
     commit_config(
         &repo,
-        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","promptApproval":"off"}}"#,
     );
     let run = |cloud: bool| {
         let mut command = support::command();
@@ -2303,13 +2233,13 @@ fn doctor_says_when_a_cloud_session_has_no_route_to_approve_a_plan() {
     assert!(line.contains("Fix: Add the owner's SSH public key to humanGates.grantKeys in .adlc/config.json on the default branch"), "{line}");
     assert!(line.contains("stop this run and start a new one"), "{line}");
     assert!(
-        line.contains("set humanGates.promptApproval to allowed on the default branch"),
+        line.contains("remove humanGates.promptApproval off from the default branch"),
         "{line}"
     );
 
     commit_config(
         &repo,
-        &serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","grantKeys":[synthetic_grant_key()]}})
+        &serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","promptApproval":"off","grantKeys":[synthetic_grant_key()]}})
             .to_string(),
     );
     assert_eq!(
@@ -2436,11 +2366,11 @@ fn doctor_remote_key_reads_the_git_signing_key_under_home() {
             "remote-key: warning:",
         ),
         (
-            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off"}}),
+            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","promptApproval":"off"}}),
             "remote-key: warning:",
         ),
         (
-            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","promptApproval":"allowed"}}),
+            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off"}}),
             "remote-key: note:",
         ),
         (

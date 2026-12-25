@@ -389,7 +389,7 @@ pub fn chat_approval() -> bool {
 }
 
 /// Whether the Claude Code adapter reports the native question prompt, which can approve a
-/// plan when the base allows `humanGates.promptApproval`.
+/// plan unless a file of the base sets `humanGates.promptApproval` to `off`.
 pub fn native_question() -> bool {
     capabilities()["nativeQuestion"] == true
 }

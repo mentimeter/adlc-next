@@ -148,8 +148,8 @@ pub enum AnswerBy {
     Express,
     /// The human gate policy decided (contract §12).
     Policy,
-    /// A relayed proxy answered a planner question in a dogfood run (contract §12,
-    /// "Proxy answers"). Never a person's answer.
+    /// A relayed proxy answered a planner question (contract §12, "Proxy answers"). Never a
+    /// person's answer.
     Proxy,
     /// The run's own agent reported the owner's earlier answer to a question that it asked
     /// itself (contract §4, "Questions the agent asked"). Never a person's answer.

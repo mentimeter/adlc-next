@@ -168,7 +168,7 @@ published JSON Schema.
   - `recommended` records a recommendation that the core took for the plan approval (§7.2, "Recommended answers").
   - `eval` records a process-owned simulated answer (§7.5).
   - `policy` records a recommendation that the human gate policy took (§12).
-  - `proxy` records a relayed proxy's answer under `humanGates.proxyAnswers` (§12, "Proxy answers").
+  - `proxy` records a relayed proxy's answer (§12, "Proxy answers").
   - `leader` records a leader chat's answer under `humanGates.leaderAnswers` (§12, "Leader answers").
   - `agent` records the earlier answer that the run's agent reported (§4, "Questions the agent asked").
   - `context` records a decision that the start context lists with the owner's answer (§7.2, "Agreed decisions").
@@ -10344,31 +10344,14 @@ effective human gate table after the static-check lines. Without the section, do
   a person settles the others`.
 - Each human gate prints `human-gate <gate>: <value>; decider <decider>; source <source>`.
 - Then lines for `paths`, `floorPaths` and the number of `grantKeys`, when set.
-- Where `proxyAnswers` is `allowed`, a `human-gates proxyAnswers: note:` line follows. It says that only the Claude Code
-  `adlc_next` tool can send a proxy answer, and that the shell `answer` verb and the OpenCode tool cannot (§12, "Proxy
-  answers").
+- Where `promptApproval` is `off`, a `human-gates promptApproval: off` line follows. Prompt approval is on by default
+  (§12).
 - Each obsolete key prints `human-gates obsolete: <key> (<file>) changes nothing; remove it`, such as
   `human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it`. The obsolete keys are
   `promptRefreeze` and `gates.refreeze` (§12). The line does not fail doctor.
 - An invalid section prints `human-gates: missing: <what> Fix: <fix>`. The line does not fail doctor.
 
-**Proxy answers.** In a repository, doctor prints one `proxy-answers:` line after the human gate lines. It reads
-`humanGates.proxyAnswers` from the local default branch ref, as a run reads its trusted base, and never from the working
-tree (§12, "Proxy answers").
-
-| Line | When |
-|---|---|
-| `proxy-answers: allowed on <ref>; a proxy answer never approves, stops, grants, waives or delegates` | The base allows proxy answers. |
-| `proxy-answers: off on <ref>` | The base sets `off`, or does not set the key. |
-| `proxy-answers: cannot read the base (no default branch ref), so it counts as off` | No single default branch ref is found, or the refs cannot be read. |
-| `proxy-answers: cannot read <ref>, so it counts as off` | The default branch ref is found, but it cannot be read. |
-| `proxy-answers: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |
-
-- When this line and the working-tree `human-gates proxyAnswers` line disagree, this line decides: the core reads
-  the base.
-- An off line suggests nothing. The line does not fail doctor.
-
-**Chat approval.** In a repository, doctor prints one `chat-approval:` line after the `proxy-answers:` line. It reads
+**Chat approval.** In a repository, doctor prints one `chat-approval:` line after the human gate lines. It reads
 `humanGates.chatApproval` from the local default branch ref with the same resolver as the core, and never from the
 working tree (§8, "Plan approval in the chat under Claude Code").
 
@@ -13877,18 +13860,18 @@ an OpenCode chat on their own clone (§7.2, "Remote decisions from chat"), or wi
 - The session is a Claude Code cloud session (§8, "The `adlc_next` MCP tool"). The owner has no terminal on that
   machine. The run's adapter reports no chat approval: neither `approvalPage` nor `approvalPrompt` (§8). The base does
   not allow `humanGates.chatApproval` (§8, "Plan approval in the chat under Claude Code"). And the prompt cannot
-  approve: the adapter does not report `nativeQuestion`, or the base does not allow `humanGates.promptApproval` (§8,
-  "Plan approval through the prompt").
+  approve: the adapter does not report `nativeQuestion`, or a file of the base sets `humanGates.promptApproval` to
+  `off` (§8, "Plan approval through the prompt").
 
 In either case, a run base that lists no key in `humanGates.grantKeys` leaves no route, so the run cannot pass plan
 approval. A run that has commits cannot move to a newer base, so the only fix is to add a key and start a new run.
 
 - `start` adds a notice to its reply. The notice says why only a remote approval is left and that the run base lists
   no key. It names the fix: add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the
-  default branch, then stop the run and start a new one. In a cloud session, it also names the other fix: allow
-  `humanGates.promptApproval` on the default branch. And it names a third fix: remove `humanGates.chatApproval: off` from the
-  default branch. The command line and the `adlc_next` MCP tool check for a cloud session. The JSON-lines server does
-  not.
+  default branch, then stop the run and start a new one. In a cloud session, it also names the other fix: remove
+  `humanGates.promptApproval: off` from the default branch. And it names a third fix: remove
+  `humanGates.chatApproval: off` from the default branch. The command line and the `adlc_next` MCP tool check for a
+  cloud session. The JSON-lines server does not.
 - `doctor` prints a `remote-approval` line in either case, for the local default branch ref. It is `ok` with the
   number of keys when the ref lists one or more. It is a `warning` with the same fix when the ref lists none. In other
   cases, or without a default branch ref, doctor prints no line.
@@ -15744,7 +15727,7 @@ holds when the run's question level is `default` (§12, `questions.level`).
   that answers them, as before:
   - the run is an eval run;
   - no `plan-approval` step comes after `questions`;
-  - the run base has a `humanGates` section, or it allows proxy answers;
+  - the run base has a `humanGates` section;
   - the run is retroactive, so a GitHub approval can settle its plan approval (§6, "Who settles `plan-approval`");
   - the personal setting `owner.away` is not `off`, or the personal settings cannot be read;
   - the run's question level is `close-calls` or `every-choice`. The owner sets it in the personal settings, or for
@@ -20912,10 +20895,10 @@ The binding of answers never signs a plan approval:
 ##### Plan approval through the prompt
 
 An owner with no terminal and no signing key, such as one who uses the Claude app on a phone, can approve a plan in the
-native question prompt. This is off by default. It needs all of these:
+native question prompt. This is on by default; a file of the base can turn it off. It needs all of these:
 
-- The run's trusted base sets `humanGates.promptApproval` to `allowed`, no file of the base sets it to `off`, and
-  `humanGates.remoteApproval` is not `required` (§12). The core reads the base, never the working tree.
+- No file of the run's trusted base sets `humanGates.promptApproval` to `off`, and `humanGates.remoteApproval` is not
+  `required` (§12). The core reads the base, never the working tree.
 - The adapter reported `nativeQuestion`, the run is open and outside eval mode, and the open step is `plan-approval`
   with the approval question of the current covered plan open.
 
@@ -21003,21 +20986,22 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
   plan signs nothing new: it publishes the signed approval again and returns its commit.
 - A used code never signs again. The next packet carries a new code.
 
-**Known limits.** The owner opts in knowingly. The record is provenance, not proof of a person, so it is weaker than
-`approve --remote`:
+**Known limits.** The record is provenance, not proof of a person, so it is weaker than `approve --remote`. The owner
+can turn prompt approval off with `humanGates.promptApproval: off`.
 
 - The guard denies agent commands that run the hook, and the step `plan-approval` lets the agent run only reads. But a
   process in the container that the guard does not see, such as one left running from an earlier step, can read the
   code and run both hooks with a forged input, the call id included. The core then signs.
-- The opt-in gives that route a signature that the agent cannot otherwise get under Claude Code, unless the base also
-  allows `humanGates.chatApproval`, as it does by default: without it, the `adlc_next` tool's `approve` action signs nothing, and the guard
-  denies `adlc-next approve`.
-- The gate checks the source and the opt-in, not the binding. Only the run's signer and `signing.emailDomain` decide
+- Prompt approval gives that route a signature that the agent cannot otherwise get under Claude Code, unless the base
+  also allows `humanGates.chatApproval`, as it does by default: without it, the `adlc_next` tool's `approve` action
+  signs nothing, and the guard denies `adlc-next approve`.
+- The gate checks the source and the setting, not the binding. Only the run's signer and `signing.emailDomain` decide
   whether it certifies the signature (§10, "Prompt approvals").
 - In a cloud session, the agent's container holds the owner's host token.
 - A harness permission handler without a prompt can answer in place of the person (see "Owner questions under Claude
   Code").
-- The gate accepts the source only where the trusted base allows it (§10, "Prompt approvals").
+- The gate accepts the source unless a file of the trusted base sets `humanGates.promptApproval` to `off` (§10,
+  "Prompt approvals").
 - `Approve plan` is the first option. If a Claude Code build or host turns on auto-resolve for this prompt, the prompt
   picks the first option after its countdown, and that approves the plan. The tool's result and the hook input are
   the same as for a person's pick, so the hook cannot tell them apart, and no setting shows that auto-resolve is on.
@@ -25018,7 +25002,8 @@ has these fields:
 It contains no brief, model reply or key path.
 
 A real run's closing statement carries one `gate-record` evidence entry when the run's base holds a `humanGates`
-section (§12), when the human gate policy decided for the run, or when a leader chat decided for it. Its JSON has these fields:
+section (§12), when the human gate policy decided for the run, when a leader chat decided for it, or when a proxy
+answered for it. Its JSON has these fields:
 
 - `schema: "adlc.gate-record/1"`.
 - `counts`: `{person, policy, grant, proxy, leader}`. `person` counts the answers by the owner and away answers. `policy`
@@ -26543,9 +26528,6 @@ The gate checks each decision of the human gate policy (§12) against the effect
   opens `trustRoot`.
 - A decision of an older run on the obsolete gate `refreeze` changes nothing. The gate skips it
   (`OBSOLETE_GATES` in [`gates.rs`](../crates/adlc-signals/src/gates.rs)).
-- A ticket decision `by: proxy`, or a `gate-record` whose `proxy` count is above zero, needs a trusted base whose
-  effective `humanGates.proxyAnswers` is `allowed` (§12, "Proxy answers"). Otherwise the finding ends with "the owner
-  must answer in a new run".
 - A ticket decision `by: leader`, or a `gate-record` whose `leader` count is above zero, needs a trusted base whose
   effective `humanGates.leaderAnswers` is `allowed` (§12, "Leader answers"). Otherwise the finding ends with "the
   owner must answer in a new run".
@@ -26692,9 +26674,9 @@ signature is judged as for any statement (§9.3). The
 
 #### Prompt approvals
 
-A plan approval with `Adlc-Approval-Source: prompt` holds only when the trusted base allows prompt approvals: its
-effective `humanGates.promptApproval` is `allowed` (§12). Otherwise it is a violation, in `warn` and in `enforce`. The
-finding names the statement and `humanGates.promptApproval`.
+A plan approval with `Adlc-Approval-Source: prompt` holds unless a file of the trusted base sets effective
+`humanGates.promptApproval` to `off` (§12). Otherwise it is a violation, in `warn` and in `enforce`. The finding names
+the statement and `humanGates.promptApproval`.
 
 - A prompt approval is not a remote approval. When the trusted base sets `humanGates.remoteApproval` to `required`, a
   prompt approval is a violation too, and the core offers no approval prompt.
@@ -26709,7 +26691,8 @@ finding names the statement and `humanGates.promptApproval`.
 - The source is a record of how the core signed, not a proof of a person. A process in the agent's container that the
   guard does not see, such as one left running from an earlier step, can run the hooks with a forged input and get a
   `prompt` approval (§8, "Plan approval through the prompt"). Under Claude Code, the agent has no other way to sign a
-  plan approval, so the opt-in gives that process a route. Allow prompt approvals only where that risk is acceptable.
+  plan approval, so prompt approval gives that process a route by default. Set `humanGates.promptApproval` to `off`
+  where that risk is not acceptable.
 - The [gate test](../crates/adlc-gate/tests/it/gate.rs)
   `a_prompt_approval_holds_only_where_the_trusted_base_allows_it_contract` covers these rules.
 
@@ -31901,10 +31884,9 @@ optional.
 | `onPersonNeeded` | `wait` or `stop`: what a run does when a human gate needs a person | `wait` |
 | `remoteApproval` | `optional` or `required`. `required` lets the gate accept a person's plan approval only from a remote decision (§10, "Remote approvals"). Either file can require it | `optional` |
 | `ownerCountersign` | `off` or `required`. `required` lets the gate certify a chain only with the owner's countersignature of its closing statement, and counts only remote decisions as a person's statements (§10, "Owner countersignature"). It also requires remote approvals, as `remoteApproval: required` does. Either file can require it, and `off` in the other file does not turn it off | `off` |
-| `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
+| `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds unless a file of the base or the organisation policy sets `off` | `allowed` |
 | `promptRefreeze` | Obsolete. It still parses as `off` or `allowed`, and it changes nothing. `doctor` prints `human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it` | None |
-| `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
-| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer the planner questions, plan approval, handovers, not-run questions and stop of a child run ("Leader answers" below). A leader approval never counts as a person's. It holds as `promptApproval` does | `off` |
+| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer the planner questions, plan approval, handovers, not-run questions and stop of a child run ("Leader answers" below). A leader approval never counts as a person's. It holds only when one file sets `allowed` and no file sets `off` | `off` |
 | `chatApproval` | `off` or `allowed`. Chat approval lets the agent relay the owner's chat approval of a plan under Claude Code (§8, "Plan approval in the chat under Claude Code"). It holds unless a file of the base or the organisation policy sets `off`, and never where `remoteApproval` or `ownerCountersign` is `required` | `allowed` |
 
 Values, from the most to the least supervised:
@@ -32101,15 +32083,15 @@ The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*
 `gates.owner-countersign-*` vectors pin `ownerCountersign`. The
 `gates.prompt-approval-*` vectors pin `promptApproval`, and the `gates.prompt-refreeze-*` and
 `gates.refreeze-gate-obsolete` vectors pin the obsolete `promptRefreeze` and `gates.refreeze`.
-The `gates.proxy-answers-*` vectors pin `proxyAnswers`. The `gates.leader-answers-*` vectors pin `leaderAnswers`.
+The `gates.proxy-answers-*` vectors pin that the removed `proxyAnswers` key refuses config. The
+`gates.leader-answers-*` vectors pin `leaderAnswers`.
 
 #### Proxy answers
 
-A **proxy answer** is an answer that a relayed proxy gives in place of the owner, such as an advisor session in an
-unattended dogfood run. It is never the owner's answer. The core accepts one only when all of these hold:
+A **proxy answer** is an answer that a relayed proxy gives in place of the owner, such as an advisor session. It is
+never the owner's answer. There is no `humanGates` key for proxy answers, and eval runs never take one. The core
+accepts one only when all of these hold:
 
-- The run's trusted base sets `humanGates.proxyAnswers` to `allowed`, and no file of the base sets it to `off`. The core
-  reads it only from the trusted base, never from the working tree. Eval runs never take one.
 - The request is `answer` with `source: proxy` and `proxy`: the proxy's name, one line of 1 to 100 characters.
 - The request has no `reply`. `reply` holds only the owner's own words, and a proxy is not the owner.
 - The request may have `proxyNote`: the proxy's own note on its answer, such as a condition that it adds to an
@@ -32121,7 +32103,6 @@ Otherwise the core records nothing:
 
 | Case | Refusal |
 |---|---|
-| The trusted base does not allow proxy answers | `proxy-answer-off` |
 | Any other question, the answer `stop`, or a question that is not open | `proxy-answer-not-allowed` |
 | Any other op with `source: proxy` or `proxy`, such as `approve`, `confirm` or `stop` | `proxy-answer-not-allowed` |
 | `source: proxy` without a valid `proxy`, or `proxy` without `source: proxy` | `bad-request` |
@@ -32131,9 +32112,8 @@ Otherwise the core records nothing:
 So a proxy answer can never approve a plan, reopen a run, stop a run, grant, waive or delegate. It never makes a run
 certify: plan approval and every decision after the plan still need a person, the policy or a person's grant.
 
-The core does not verify the proxy's name, and the agent itself can be the source of a proxy answer. On a base with
-the opt-in and a policy that may approve plans, a run can finish with no person involved; the gate summary shows the
-proxy count.
+The core does not verify the proxy's name, and the agent itself can be the source of a proxy answer. When the policy
+may approve plans, a run can finish with no person involved; the gate summary shows the proxy count.
 
 A recorded proxy answer is marked everywhere:
 
@@ -32147,16 +32127,13 @@ A recorded proxy answer is marked everywhere:
   words", inside the proxy's mark.
 - The run record entry has `proxyNote` when the proxy gave a note.
 - The `gate-record` of the closing statement counts it in `proxy`, apart from `person` (§9.2, "Close evidence").
-- The gate fails a run with a proxy answer when the trusted base does not allow proxy answers (§10, "Human gate
-  decisions").
 
 The Claude Code `adlc_next` tool takes `proxy` and `proxyNote` for `answer` and sends `source: proxy` with them (§8).
 The OpenCode tool has no such field.
 The shell `answer` verb takes no `source` and no `proxy`, so only the tool can send a proxy answer.
 
 The questions packet tells the agent how to send one. The core adds a note to the `instruction` only when all of these
-hold: the run is open and not an eval run, the step is `questions`, an open planner question remains, and the run's
-trusted base allows proxy answers.
+hold: the run is open and not an eval run, the step is `questions`, and an open planner question remains.
 
 - Under Claude Code, the note names the tool action and its fields: `adlc_next` with action `answer`, `question`,
   `text` and `proxy`. It says that the shell `answer` verb cannot send one, and that a proxy answer never approves,

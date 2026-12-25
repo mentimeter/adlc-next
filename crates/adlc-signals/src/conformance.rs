@@ -335,6 +335,7 @@ pub fn gates_reply(v: &Value) -> Value {
         "values": values,
         "remoteApprovalRequired": table.remote_approval_required,
         "ownerCountersignRequired": table.owner_countersign_required,
+        "promptApprovalAllowed": table.prompt_approval_allowed,
         "chatApprovalAllowed": table.chat_approval_allowed,
         "leaderAnswersAllowed": table.leader_answers_allowed,
         "githubApproval": gates::github_approval(

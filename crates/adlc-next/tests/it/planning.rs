@@ -1342,7 +1342,8 @@ fn a_session_whose_permission_mode_is_unknown_gets_no_prompt() {
 
 #[test]
 fn the_approval_notice_shows_only_while_the_session_is_attended() {
-    let (mut model, _run, reply) = prompt_approval_model("approval-notice-mode", json!({}));
+    let (mut model, _run, reply) =
+        prompt_approval_model("approval-notice-mode", json!({"promptApproval":"off"}));
     assert_eq!(reply["step"], "plan-approval", "{reply}");
     assert_eq!(reply["nativeQuestion"]["answeredBy"], "agent", "{reply}");
     attend(&model, "bypassPermissions");
@@ -3207,23 +3208,6 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             questions: one(),
             settings: Some(json!({"planReview":{"team":true}})),
             gates: None,
-            overrides: None,
-            taken: &[],
-            asked: &[("D1", "TSV")],
-            other: &[],
-            form: None,
-            late: None,
-            added: None,
-            only_questions: true,
-            decisions: &[],
-            wakes: 1,
-        },
-        // The run base allows proxy answers. The core takes no recommendation.
-        Recommended {
-            label: "rec-proxy-answers",
-            questions: one(),
-            settings: None,
-            gates: Some(json!({"proxyAnswers":"allowed"})),
             overrides: None,
             taken: &[],
             asked: &[("D1", "TSV")],
@@ -5470,8 +5454,7 @@ fn an_approval_prompt_that_no_person_may_have_answered_signs_nothing() {
 
 #[test]
 fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code() {
-    let (model, run, reply) =
-        prompt_approval_model("prompt-approval", json!({"promptApproval":"allowed"}));
+    let (model, run, reply) = prompt_approval_model("prompt-approval", json!({}));
     let ask = &reply["nativeQuestion"];
     assert_eq!(ask["approval"], true, "{reply}");
     assert_eq!(ask["answeredBy"], "hook");
@@ -5563,10 +5546,6 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
 #[test]
 fn without_the_opt_in_the_prompt_only_notifies_and_never_signs() {
     for (label, gates) in [
-        (
-            "prompt-approval-unset",
-            json!({"remoteApproval":"optional"}),
-        ),
         ("prompt-approval-off", json!({"promptApproval":"off"})),
         // The gate would refuse a prompt approval where remote approvals are required.
         (
@@ -6098,23 +6077,8 @@ fn answers_of(model: &Model, run: &str) -> Vec<Value> {
 }
 
 #[test]
-fn a_proxy_answer_is_refused_without_the_base_opt_in() {
-    for (label, gates) in [
-        ("proxy-off-missing", None),
-        ("proxy-off-no-key", Some(json!({"level":"strict"}))),
-        ("proxy-off-off", Some(json!({"proxyAnswers":"off"}))),
-    ] {
-        let (mut model, run) = proxy_model(label, gates, two_formats());
-        assert_refusal(&proxy_answer(&mut model, "D1", "CSV"), "proxy-answer-off");
-        assert!(answers_of(&model, &run).is_empty(), "{label}");
-    }
-    // The opt-in on the run branch is the agent's own tree, not the trusted base.
-    let (mut model, run) = proxy_model("proxy-off-working-tree", None, two_formats());
-    let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":{"proxyAnswers":"allowed"}});
-    std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
-    support::planning::commit(&model.repo, ".adlc/config.json");
-    assert_refusal(&proxy_answer(&mut model, "D1", "CSV"), "proxy-answer-off");
-    assert!(answers_of(&model, &run).is_empty());
+fn a_proxy_answer_needs_no_base_setting() {
+    let (mut model, run) = proxy_model("proxy-no-setting", None, two_formats());
     // A request that half names a proxy, or names another source, stays a bad request.
     for request in [
         json!({"question":"D1","text":"CSV","source":"proxy"}),
@@ -6128,19 +6092,18 @@ fn a_proxy_answer_is_refused_without_the_base_opt_in() {
         );
     }
     assert!(answers_of(&model, &run).is_empty());
+    // With no humanGates section, the proxy answer records as the proxy's.
+    assert_eq!(proxy_answer(&mut model, "D1", "CSV")["ok"], true);
+    assert_eq!(answers_of(&model, &run)[0]["by"], "proxy");
     // The owner's own answer still records as the owner's.
-    assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
-    assert_eq!(answers_of(&model, &run)[0]["by"], "owner");
+    assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
+    assert_eq!(answers_of(&model, &run)[1]["by"], "owner");
 }
 
 #[test]
 fn a_proxy_answer_keeps_its_own_note_apart_from_the_owners_reply() {
     const NOTE: &str = "CSV only if the export stays under 10 MB";
-    let (mut model, run) = proxy_model(
-        "proxy-note",
-        Some(json!({"proxyAnswers":"allowed"})),
-        two_formats(),
-    );
+    let (mut model, run) = proxy_model("proxy-note", None, two_formats());
     let proxy = |extra: Value| {
         let mut request =
             json!({"question":"D1","text":"CSV","source":"proxy","proxy":"advisor session"});
@@ -6212,11 +6175,7 @@ fn a_proxy_answer_keeps_its_own_note_apart_from_the_owners_reply() {
 
 #[test]
 fn a_proxy_answer_is_recorded_as_proxy_and_the_run_shows_it() {
-    let (mut model, run) = proxy_model(
-        "proxy-recorded",
-        Some(json!({"proxyAnswers":"allowed"})),
-        two_formats(),
-    );
+    let (mut model, run) = proxy_model("proxy-recorded", None, two_formats());
     let reply = proxy_answer(&mut model, "D1", "2");
     assert_eq!(reply["ok"], true, "{reply}");
     let state = run_state(&model, &run);
@@ -6285,11 +6244,7 @@ fn a_proxy_answer_cannot_approve_reopen_stop_grant_waive_or_delegate() {
         {"label": "Stop", "effect": "The run stops."}
     ]);
     questions[0]["recommended"] = json!("Keep going");
-    let (mut model, run) = proxy_model(
-        "proxy-limits",
-        Some(json!({"proxyAnswers":"allowed"})),
-        questions,
-    );
+    let (mut model, run) = proxy_model("proxy-limits", None, questions);
     let proxy = |request: Value| {
         let mut request = request;
         request["source"] = json!("proxy");
@@ -6360,11 +6315,7 @@ fn a_proxy_answer_cannot_approve_reopen_stop_grant_waive_or_delegate() {
 
 #[test]
 fn a_proxy_answer_rewritten_to_another_author_in_the_ticket_is_refused_at_done() {
-    let (mut model, run) = proxy_model(
-        "proxy-rewritten",
-        Some(json!({"proxyAnswers":"allowed"})),
-        two_formats(),
-    );
+    let (mut model, run) = proxy_model("proxy-rewritten", None, two_formats());
     assert_eq!(proxy_answer(&mut model, "D1", "CSV")["ok"], true);
     assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
     assert_eq!(ticket(&model, &run)["decisions"][0]["by"], "proxy");

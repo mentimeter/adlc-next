@@ -2175,9 +2175,9 @@ fn run_grant(
     }
 }
 
-/// A plan approval with `Adlc-Approval-Source: prompt` holds only when the trusted base's
-/// `humanGates.promptApproval` is `allowed` (and `off` in no file). A person plan approval
-/// whose source cannot be read is a violation too, so an unknown source never passes.
+/// A plan approval with `Adlc-Approval-Source: prompt` holds unless a file of the trusted
+/// base sets `humanGates.promptApproval` to `off`. A person plan approval whose source
+/// cannot be read is a violation too, so an unknown source never passes.
 fn prompt_approvals(
     top: &Path,
     statements: &[Statement],
@@ -2189,7 +2189,7 @@ fn prompt_approvals(
     let allowed = policy
         .human_gates
         .as_ref()
-        .is_some_and(|table| table.prompt_approval_allowed);
+        .is_none_or(|table| table.prompt_approval_allowed);
     for (statement, (sha, _)) in statements.iter().zip(entries) {
         if statement.predicate.step != "plan-approval" {
             continue;
@@ -2848,24 +2848,6 @@ fn human_gate_record(
         .filter(|decision| decision["by"] == "policy")
         .filter_map(|decision| decision["id"].as_str())
         .collect();
-    // A proxy answer counts only where the trusted base allows it (contract §12, "Proxy
-    // answers"). It is never a person's answer.
-    let by_proxy = ticket["decisions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|decision| decision["by"] == "proxy");
-    if (by_proxy
-        || record
-            .as_ref()
-            .is_some_and(|record| record.counts.proxy > 0))
-        && !policy
-            .human_gates
-            .as_ref()
-            .is_some_and(|table| table.proxy_answers_allowed)
-    {
-        violations.push("A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.".into());
-    }
     // A leader answer counts only where the trusted base allows it (contract §12, "Leader
     // answers"). It is never a person's answer.
     let by_leader = ticket["decisions"]

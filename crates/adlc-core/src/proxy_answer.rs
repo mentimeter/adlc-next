@@ -1,7 +1,6 @@
-//! Proxy answers for dogfood runs (contract §12, "Proxy answers"). A relayed proxy, such as
-//! an advisor session, may answer an open planner question only where the run's trusted base
-//! sets `humanGates.proxyAnswers` to `allowed`. The answer is recorded as `proxy`, with the
-//! source it names, and never as the owner's.
+//! Proxy answers (contract §12, "Proxy answers"). A relayed proxy, such as an advisor
+//! session, may answer an open planner question. The answer is recorded as `proxy`, with the
+//! source it names, and never as the owner's. Eval runs never take one.
 use crate::{
     engine::{Engine, HANDOVER_PREFIX},
     git::Repo,
@@ -26,69 +25,19 @@ pub const NOTE_FIELD: &str = "proxyNote";
 /// The most characters of a proxy note.
 pub const NOTE_CHARS: usize = 500;
 
-/// Whether the run's trusted base allows proxy answers. Never the working tree, and never
-/// in an eval run.
-pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
-    if st.eval {
-        return false;
-    }
-    crate::signals::trusted_run_base(repo, st)
-        .ok()
-        .flatten()
-        .and_then(|base| adlc_gate::policy::BasePolicy::read(&repo.top, &base, None).ok())
-        .and_then(|policy| policy.human_gates)
-        .is_some_and(|table| table.proxy_answers_allowed)
+/// Whether the run takes proxy answers. Eval runs never take one.
+pub fn allowed(st: &RunState) -> bool {
+    !st.eval
 }
 
-/// Doctor's `proxy-answers` line (contract §7.1, "Check the setup"). It reads the setting from the
-/// local default branch ref, as a run reads its trusted base, and never from the working tree.
-/// `claude_code` only picks the route text of a config error.
-pub(crate) fn doctor_line(top: &std::path::Path, claude_code: bool) -> String {
-    let adlc_evidence::DefaultBase::Found(reference) =
-        adlc_evidence::default_base(top).unwrap_or(adlc_evidence::DefaultBase::Missing)
-    else {
-        return crate::doctor::unread_base_line("proxy-answers", None);
-    };
-    let Ok(commit) = crate::git::git(
-        top,
-        &["rev-parse", "--verify", "--end-of-options", reference],
-    ) else {
-        return crate::doctor::unread_base_line("proxy-answers", Some(reference));
-    };
-    match adlc_gate::policy::BasePolicy::read(top, commit.trim(), None) {
-        Ok(policy)
-            if policy
-                .human_gates
-                .as_ref()
-                .is_some_and(|t| t.proxy_answers_allowed) =>
-        {
-            format!(
-                "proxy-answers: allowed on {reference}; a proxy answer never approves, stops, grants, waives or delegates"
-            )
-        }
-        Ok(_) => format!("proxy-answers: off on {reference}"),
-        Err(error) => {
-            let error = crate::stale_core::explain(
-                Refusal::new("config", error.message, error.next),
-                top,
-                claude_code,
-            );
-            format!(
-                "proxy-answers: config error on {reference}: {} Fix: {}",
-                error.message, error.next
-            )
-        }
-    }
-}
-
-/// The packet note at the `questions` step for a run whose trusted base allows proxy answers
-/// and whose adapter is Claude Code: how to send one through the `adlc_next` tool. It leads
-/// the instruction, and it keeps the owner's route for every question that no proxy answers.
-pub const TOOL_NOTE: &str = "The run base allows proxy answers (humanGates.proxyAnswers). When a relayed proxy, such as an advisor session, answers an open planner question in place of the owner, send its answer with the adlc_next tool: action answer, the question id as question, the proxy's answer as text, and the proxy's name as proxy. Put the proxy's own words, such as a condition it adds to an option, in proxyNote, never in reply: reply holds only the owner's words. Only the tool can send a proxy answer: the shell answer verb cannot. The core records it as the proxy's answer, never the owner's. A proxy answer never approves a plan, stops the run, grants, waives or delegates; those stay with the owner. For everything else, never answer for the owner: relay each question that no proxy answers to the owner, as follows.";
+/// The packet note at the `questions` step for a run whose adapter is Claude Code: how to
+/// send a proxy answer through the `adlc_next` tool. It leads the instruction, and it keeps
+/// the owner's route for every question that no proxy answers.
+pub const TOOL_NOTE: &str = "A relayed proxy, such as an advisor session, may answer an open planner question in place of the owner. Send its answer with the adlc_next tool: action answer, the question id as question, the proxy's answer as text, and the proxy's name as proxy. Put the proxy's own words, such as a condition it adds to an option, in proxyNote, never in reply: reply holds only the owner's words. Only the tool can send a proxy answer: the shell answer verb cannot. The core records it as the proxy's answer, never the owner's. A proxy answer never approves a plan, stops the run, grants, waives or delegates; those stay with the owner. For everything else, never answer for the owner: relay each question that no proxy answers to the owner, as follows.";
 
 /// The packet note for the same run under an adapter without the `proxy` field, such as
 /// OpenCode.
-pub const NO_TOOL_NOTE: &str = " The run base allows proxy answers (humanGates.proxyAnswers), but only the Claude Code adlc_next tool can send one. This harness's tool and the shell answer verb cannot, so relay each question to the owner.";
+pub const NO_TOOL_NOTE: &str = " Only the Claude Code adlc_next tool can send a proxy answer. This harness's tool and the shell answer verb cannot, so relay each question to the owner.";
 
 /// Where [`packet_note`] goes in the instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,8 +49,8 @@ pub(crate) enum NotePlace {
 }
 
 /// The note on a proxy answer for the packet of `step`, or `None`. It shows only at the
-/// `questions` step of an open run, with an open planner question, where the run's trusted
-/// base allows proxy answers. It changes no rule: the core checks every proxy answer again.
+/// `questions` step of an open run, with an open planner question, outside an eval run. It
+/// changes no rule: the core checks every proxy answer again.
 pub(crate) fn packet_note(
     repo: &Repo,
     st: &RunState,
@@ -115,7 +64,7 @@ pub(crate) fn packet_note(
             && !q.id.starts_with(HANDOVER_PREFIX)
             && planner_question(repo, st, &q.id)
     });
-    if !open || !allowed_by_base(repo, st) {
+    if !open || !allowed(st) {
         return None;
     }
     Some(if crate::engine::no_approve_action(st) {
@@ -226,8 +175,8 @@ fn checked_note(obj: &Map<String, Value>) -> Result<Option<String>, Refusal> {
 }
 
 impl Engine {
-    /// Refuses a proxy answer unless the trusted base allows it and the question is an open
-    /// planner question at the `questions` step, and the chosen answer is not `stop`.
+    /// Refuses a proxy answer unless the question is an open planner question at the
+    /// `questions` step and the chosen answer is not `stop`.
     pub(crate) fn check_proxy_answer(
         &self,
         st: &RunState,
@@ -235,13 +184,6 @@ impl Engine {
         id: &str,
         text: &str,
     ) -> Result<(), Refusal> {
-        if !allowed_by_base(repo, st) {
-            return Err(Refusal::new(
-                "proxy-answer-off",
-                "The run's trusted base does not allow proxy answers (humanGates.proxyAnswers).",
-                "Relay the question to the owner and record the owner's own words with answer, without source. To allow proxy answers in a dogfood repository, a maintainer sets humanGates.proxyAnswers to allowed in .adlc/config.json on the base branch.",
-            ));
-        }
         if id.starts_with("approval-") {
             return Err(not_allowed("approve a plan"));
         }

@@ -15,9 +15,6 @@ pub const PR_ARTIFACT_SKILL: [(&str, &str); 2] = [
         include_str!("../../../adapters/opencode/skills/adlc-pr-artifact/assets/starter.html"),
     ),
 ];
-/// How a proxy answer is sent where the repository allows proxy answers (contract §12,
-/// "Proxy answers").
-pub const PROXY_ANSWERS_NOTE: &str = "human-gates proxyAnswers: note: only the Claude Code adlc_next tool can send a proxy answer, with action answer and the proxy's name as proxy, for an open planner question. The shell answer verb and the OpenCode tool cannot. A proxy answer never approves, stops, grants, waives or delegates.";
 pub const SIGNING_KEY_NOTE: &str = "signing: note: a process started earlier (in a build step, in the background, or outside a run) can still drive adlc-next approve or answer the chat approval prompt. Use a signing key that needs a touch or a passphrase for each signature to close that.";
 /// Where the signing note sends the reader for key setup.
 pub const SIGNING_KEYS_DOC: &str = "docs/signing-keys.md";
@@ -2252,9 +2249,6 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
                 for line in table.lines() {
                     writeln!(out, "{line}")?;
                 }
-                if table.proxy_answers_allowed {
-                    writeln!(out, "{PROXY_ANSWERS_NOTE}")?;
-                }
             }
             Ok(None) => {}
             Err(error) => {
@@ -2267,11 +2261,6 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
                 )?
             }
         }
-        writeln!(
-            out,
-            "{}",
-            crate::proxy_answer::doctor_line(&repo.top, claude_code)
-        )?;
         let cloud_relay = crate::claude_code::cloud_session(&|name| std::env::var(name).ok())
             && crate::claude_code::native_question();
         writeln!(
@@ -2650,10 +2639,10 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-/// Doctor's `proxy-answers` or `chat-approval` line when it cannot read the base (contract
-/// §7.1, "Check the setup"): `reference` is `None` when no default branch ref is found, and
-/// the ref when it is found but cannot be read. The line says that the base was not read and
-/// that the setting counts as off. It never says that the setting is allowed.
+/// Doctor's `chat-approval` line when it cannot read the base (contract §7.1, "Check the
+/// setup"): `reference` is `None` when no default branch ref is found, and the ref when it
+/// is found but cannot be read. The line says that the base was not read and that the
+/// setting counts as off. It never says that the setting is allowed.
 pub(crate) fn unread_base_line(label: &str, reference: Option<&str>) -> String {
     match reference {
         None => {

@@ -172,14 +172,12 @@ pub struct HumanGates {
     /// countersignature").
     pub owner_countersign: Option<bool>,
     /// `promptApproval: "allowed"` or `"off"`: whether a person may approve a plan through
-    /// the harness's native question prompt (contract §10, "Prompt approvals").
+    /// the harness's native question prompt (contract §10, "Prompt approvals"). On unless a
+    /// file sets `off`.
     pub prompt_approval: Option<bool>,
     /// Keys that older files may still hold, such as `promptRefreeze` and `gates.refreeze`.
     /// They parse and change nothing.
     pub obsolete: Vec<String>,
-    /// `proxyAnswers: "allowed"` or `"off"`: whether a relayed proxy answer may settle a
-    /// planner question in this repository's dogfood runs (contract §12, "Proxy answers").
-    pub proxy_answers: Option<bool>,
     /// `leaderAnswers: "allowed"` or `"off"`: whether a leader chat may answer the waits of
     /// a child run after the owner's own opt-in (contract §12, "Leader answers").
     pub leader_answers: Option<bool>,
@@ -267,7 +265,7 @@ impl HumanGates {
         let fields = section.as_object().ok_or_else(|| {
             fix(
                 "",
-                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, proxyAnswers, leaderAnswers and chatApproval",
+                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, leaderAnswers and chatApproval",
             )
         })?;
         let names = gate_names();
@@ -361,13 +359,6 @@ impl HumanGates {
                     }
                     gates.obsolete.push("promptRefreeze".into());
                 }
-                "proxyAnswers" => {
-                    gates.proxy_answers = Some(match value.as_str() {
-                        Some("off") => false,
-                        Some("allowed") => true,
-                        _ => return Err(fix("proxyAnswers", "off or allowed")),
-                    })
-                }
                 "leaderAnswers" => {
                     gates.leader_answers = Some(match value.as_str() {
                         Some("off") => false,
@@ -411,7 +402,7 @@ impl HumanGates {
                 other => {
                     return Err(ConfigError {
                         message: format!(
-                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, proxyAnswers, leaderAnswers and chatApproval."
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, leaderAnswers and chatApproval."
                         ),
                     });
                 }
@@ -685,8 +676,8 @@ pub struct Counts {
     /// keeps its bytes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub grant: u64,
-    /// Answers that a relayed proxy gave under `proxyAnswers`. Never a person's. Omitted
-    /// when zero, so a record without one keeps its bytes.
+    /// Answers that a relayed proxy gave. Never a person's. Omitted when zero, so a record
+    /// without one keeps its bytes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub proxy: u64,
     /// Answers that an opted-in leader chat gave under `leaderAnswers`. Never a person's.
@@ -776,26 +767,16 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub owner_countersign_required: bool,
-    /// Whether a person may approve a plan through the native question prompt. It needs
-    /// `allowed` in one file and `off` in neither, so the organisation can forbid it.
-    #[serde(
-        rename = "promptApprovalAllowed",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
+    /// Whether a person may approve a plan through the native question prompt. On unless a
+    /// file sets `off`.
+    #[serde(rename = "promptApprovalAllowed", skip_serializing_if = "is_true")]
     pub prompt_approval_allowed: bool,
     /// Keys of either file that change nothing any more, such as `promptRefreeze`, each
     /// with the file's origin.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub obsolete: Vec<String>,
-    /// Whether a relayed proxy answer may settle a planner question. Like
-    /// `prompt_approval_allowed`: `allowed` in one file and `off` in neither.
-    #[serde(
-        rename = "proxyAnswersAllowed",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
-    pub proxy_answers_allowed: bool,
-    /// Whether an opted-in leader chat may answer the waits of a child run. Like
-    /// `proxy_answers_allowed`: `allowed` in one file and `off` in neither.
+    /// Whether an opted-in leader chat may answer the waits of a child run. It needs
+    /// `allowed` in one file and `off` in neither.
     #[serde(
         rename = "leaderAnswersAllowed",
         skip_serializing_if = "std::ops::Not::not"
@@ -910,14 +891,11 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
             .into_iter()
             .chain(organisation)
             .any(|g| g.owner_countersign == Some(true)),
-        prompt_approval_allowed: repository
+        // Prompt approval is on unless a file turns it off.
+        prompt_approval_allowed: !repository
             .into_iter()
             .chain(organisation)
-            .any(|g| g.prompt_approval == Some(true))
-            && !repository
-                .into_iter()
-                .chain(organisation)
-                .any(|g| g.prompt_approval == Some(false)),
+            .any(|g| g.prompt_approval == Some(false)),
         obsolete: repository
             .into_iter()
             .flat_map(|g| {
@@ -931,14 +909,6 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
                     .map(|key| format!("{KEY}.{key} (organisation)"))
             }))
             .collect(),
-        proxy_answers_allowed: repository
-            .into_iter()
-            .chain(organisation)
-            .any(|g| g.proxy_answers == Some(true))
-            && !repository
-                .into_iter()
-                .chain(organisation)
-                .any(|g| g.proxy_answers == Some(false)),
         leader_answers_allowed: repository
             .into_iter()
             .chain(organisation)
@@ -1171,16 +1141,13 @@ impl Effective {
         if self.owner_countersign_required {
             lines.push("human-gates ownerCountersign: required".into());
         }
-        if self.prompt_approval_allowed {
-            lines.push("human-gates promptApproval: allowed".into());
+        if !self.prompt_approval_allowed {
+            lines.push("human-gates promptApproval: off".into());
         }
         for key in &self.obsolete {
             lines.push(format!(
                 "human-gates obsolete: {key} changes nothing; remove it"
             ));
-        }
-        if self.proxy_answers_allowed {
-            lines.push("human-gates proxyAnswers: allowed".into());
         }
         if self.leader_answers_allowed {
             lines.push("human-gates leaderAnswers: allowed".into());
@@ -1229,8 +1196,9 @@ mod tests {
         ] {
             let table = effective(repository, organisation);
             assert_eq!(table.chat_approval_allowed, holds, "{table:?}");
-            // It changes no gate value and turns on no other opt-in.
-            assert!(!table.prompt_approval_allowed && !table.proxy_answers_allowed);
+            // It changes no gate value. Prompt approval is also on by default.
+            assert!(table.prompt_approval_allowed);
+            assert!(!table.leader_answers_allowed);
             let values = |t: &Effective| -> Vec<(String, GateValue)> {
                 t.gates
                     .iter()

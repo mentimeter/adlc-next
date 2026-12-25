@@ -610,8 +610,12 @@ pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<adlc_signals::gates::
         .answers
         .iter()
         .any(|answer| answer.by == AnswerBy::Policy);
-    // A leader decision always writes the record, so the gate sees it on any base.
-    if st.eval || !(decided || !st.leader_decisions.is_empty() || base_has_section(repo, st)) {
+    // A leader decision and a proxy answer always write the record, so the gate sees
+    // them on any base.
+    let has_proxy = st.answers.iter().any(|answer| answer.by == AnswerBy::Proxy);
+    if st.eval
+        || !(decided || !st.leader_decisions.is_empty() || has_proxy || base_has_section(repo, st))
+    {
         return None;
     }
     let count = |by: &[AnswerBy]| st.answers.iter().filter(|a| by.contains(&a.by)).count() as u64;
@@ -1888,7 +1892,7 @@ mod tests {
         for (label, gates, by, counts, without) in [
             (
                 "gate-record-proxy",
-                json!({"proxyAnswers":"allowed"}),
+                Value::Null,
                 AnswerBy::Proxy,
                 json!({"person":1,"policy":0,"proxy":1}),
                 None,

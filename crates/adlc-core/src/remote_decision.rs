@@ -1203,11 +1203,11 @@ fn remote_route(top: &Path, commit: &str) -> Result<RemoteRoute, String> {
             chat: crate::chat_approval::base_setting(Some(&table))
                 == crate::chat_approval::BaseSetting::Allowed,
         },
-        // Without humanGates, chat approval is on (contract §12).
+        // Without humanGates, chat approval and prompt approval are on (contract §12).
         None => RemoteRoute {
             keys: 0,
             required: false,
-            prompt: false,
+            prompt: true,
             chat: true,
         },
     })
@@ -1231,8 +1231,9 @@ fn only_remote(required: bool, chat: bool, prompt: bool, cloud: bool) -> Option<
     }
 }
 
-/// The other fix in a cloud session: let the owner approve in Claude's own question prompt.
-const PROMPT_APPROVAL_FIX: &str = " Or, if the owner accepts prompt approvals, set humanGates.promptApproval to allowed on the default branch. Or, if the owner accepts that the agent relays their approval from the chat, remove humanGates.chatApproval off from the default branch.";
+/// The other fixes in a cloud session: let the owner approve in Claude's own question
+/// prompt, or relay their approval from the chat.
+const PROMPT_APPROVAL_FIX: &str = " Or, if the owner accepts prompt approvals, remove humanGates.promptApproval off from the default branch. Or, if the owner accepts that the agent relays their approval from the chat, remove humanGates.chatApproval off from the default branch.";
 
 /// The `start` notice when the owner has no route to approve the plan (contract §7.1, "Act
 /// on a run from another machine"): only a remote approval can approve it, and the run base

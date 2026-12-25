@@ -33,10 +33,10 @@ impl Section {
             "curl" | "git" | "git-signing" | "gateway" | "gh-auth" | "completion" => Self::Tools,
             _ if first.starts_with("cargo") => Self::Tools,
             "repository" | "run-documents" | "formatter" | "publication" | "pack-tools"
-            | "node" | "static-check" | "covers" | "proxy-answers" | "chat-approval"
-            | "human-gates" | "human-gate" | "runs" | "worktrees" | "kept-builds" | "learn-ci"
-            | "verify-ci" | "core" | "shallow" | "base" | "origin" | "run-branch"
-            | "base-tests" | "broad-tests" => Self::Repository,
+            | "node" | "static-check" | "covers" | "chat-approval" | "human-gates"
+            | "human-gate" | "runs" | "worktrees" | "kept-builds" | "learn-ci" | "verify-ci"
+            | "core" | "shallow" | "base" | "origin" | "run-branch" | "base-tests"
+            | "broad-tests" => Self::Repository,
             "model" => Self::Models,
             "signing" | "signing-email" => Self::Signing,
             _ => return None,

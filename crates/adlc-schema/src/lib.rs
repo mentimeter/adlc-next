@@ -4545,6 +4545,7 @@ pub const SPECS: &[Spec] = &[
                     opt("values", Ty::Obj),
                     opt("remoteApprovalRequired", Ty::Bool),
                     opt("ownerCountersignRequired", Ty::Bool),
+                    opt("promptApprovalAllowed", Ty::Bool),
                     opt("chatApprovalAllowed", Ty::Bool),
                     opt("leaderAnswersAllowed", Ty::Bool),
                     opt("githubApproval", Ty::Bool),

@@ -91,16 +91,13 @@ impl Engine {
 
 /// Whether the run keeps its planner questions for the owner, or for another rule that
 /// answers them:
-/// - the run base has a `humanGates` section, or it allows proxy answers;
+/// - the run base has a `humanGates` section;
 /// - the run is retroactive, so a GitHub approval can settle its plan approval;
 /// - the personal settings cannot be read, or away answers are on;
 /// - the run's question level is not `default`, also for one run in the owner's words;
 /// - express approval or team review can decide the plan approval without the owner.
 fn skipped(repo: &Repo, st: &RunState, dir: &std::path::Path) -> bool {
-    if crate::human_gates::Policy::of_run(repo, st).is_some()
-        || crate::proxy_answer::allowed_by_base(repo, st)
-        || st.retroactive.is_some()
-    {
+    if crate::human_gates::Policy::of_run(repo, st).is_some() || st.retroactive.is_some() {
         return true;
     }
     let Ok(settings) = Settings::load_for_state(false, dir) else {

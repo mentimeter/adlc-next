@@ -1,6 +1,6 @@
 //! Plan approval through the harness's native question prompt (contract §8, "Plan
-//! approval through the prompt"). It is off unless the run's trusted base sets
-//! `humanGates.promptApproval` to `allowed`.
+//! approval through the prompt"). It is on unless a file of the run's trusted base sets
+//! `humanGates.promptApproval` to `off`.
 //!
 //! The core binds one prompt to one plan through a one-time code in a core-owned
 //! file. The agent can read the code, so the code is not a secret. It makes a prompt
@@ -115,7 +115,9 @@ pub fn run_base(repo: &Repo, st: &RunState) -> String {
         .unwrap_or_default()
 }
 
-/// Whether the run's trusted base allows prompt approvals. Never the working tree.
+/// Whether the run's trusted base allows prompt approvals. Never the working tree. It is
+/// on unless a file sets `off`; a base that requires remote approvals accepts no prompt
+/// approval at the gate.
 pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
     if st.eval {
         return false;
@@ -124,9 +126,11 @@ pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
         .ok()
         .flatten()
         .and_then(|base| adlc_gate::policy::BasePolicy::read(&repo.top, &base, None).ok())
-        .and_then(|policy| policy.human_gates)
-        // A base that requires remote approvals accepts no prompt approval at the gate.
-        .is_some_and(|table| table.prompt_approval_allowed && !table.remote_approval_required)
+        .is_some_and(|policy| {
+            policy.human_gates.as_ref().is_none_or(|table| {
+                table.prompt_approval_allowed && !table.remote_approval_required
+            })
+        })
 }
 
 /// The open approval of the current covered plan: the plan and its question id.

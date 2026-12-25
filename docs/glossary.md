@@ -65,7 +65,7 @@ maintainers use them to talk about a run. They are **spec**, **plan approval**, 
 | **Phase** | A display label for a step in session titles, such as `P3 Test` for `test-first`. It uses the numbers of the ADLC phases and changes no step or check. See [the contract](contract.md#phases-in-titles). |
 | **Planner** | An AI subagent that writes the ticket and the spec. |
 | **Policy** | The organisation's settings. A policy can set a value and lock it. |
-| **Proxy answer** | An answer that a relayed proxy, such as an advisor session, gives to a planner question in place of the owner. Only a dogfood repository that allows it takes one, and it never counts as a person's answer. See [the contract](contract.md#proxy-answers). |
+| **Proxy answer** | An answer that a relayed proxy, such as an advisor session, gives to a planner question in place of the owner. A non-eval run takes one, and it never counts as a person's answer. See [the contract](contract.md#proxy-answers). |
 | **Refusal** | The core's answer when a check fails. It always comes with a next action. |
 | **Related-test plan** | The test commands that `build` runs when `test.selection` is `"related"`. Each command has a reason and lists the tests that it covers. The core makes the plan itself when only tests or only Rust files changed. Otherwise an agent writes it for the checked tree. See [the contract](contract.md#related-test-selection). |
 | **Fix review** | One reviewer that reads only the diff of a fix against its confirmed findings. It runs when the fix diff is not minimal. Its tier is `cheap` for a `light` fix with no carried risk and no `full` reason, else `mid`, unless `models.roles` sets it. See [the contract](contract.md#review-the-fix-review). |
