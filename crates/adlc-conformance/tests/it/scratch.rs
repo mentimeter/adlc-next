@@ -525,4 +525,18 @@ fn cargo_in_a_target_scratch_folder_does_not_find_the_enclosing_workspace() {
     let plain_tmp = root.path().join("plain-folder").join("tmp");
     let _plain = Scratch::under(&plain_tmp, "no-fence");
     assert!(!plain_tmp.join("Cargo.toml").exists());
+    for (folder, marker) in [
+        ("cache-marker", "CACHEDIR.TAG"),
+        ("rustc-marker", ".rustc_info.json"),
+    ] {
+        let target = root.path().join(folder);
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join(marker), "").unwrap();
+        let tmp = target.join("tmp");
+        let marked = Scratch::under(&tmp, "cargo-fence");
+        assert_eq!(
+            plain_canonical(cargo_workspace_of(marked.path())),
+            plain_canonical(tmp.join("Cargo.toml"))
+        );
+    }
 }

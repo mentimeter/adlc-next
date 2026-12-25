@@ -37,13 +37,15 @@ const CARGO_FENCE: &str = "# Written by the adlc-next test fixtures. A cargo com
 
 /// Whether `base` looks like Cargo's scratch folder (`CARGO_TARGET_TMPDIR`):
 /// `tmp` in a folder named `target`, or in a folder that Cargo marked with
-/// `CACHEDIR.TAG`.
+/// `CACHEDIR.TAG` or `.rustc_info.json`.
 fn is_cargo_target_tmp(base: &Path) -> bool {
     let target = base
         .parent()
         .filter(|_| base.file_name() == Some("tmp".as_ref()));
     target.is_some_and(|target| {
-        target.file_name() == Some("target".as_ref()) || target.join("CACHEDIR.TAG").is_file()
+        target.file_name() == Some("target".as_ref())
+            || target.join("CACHEDIR.TAG").is_file()
+            || target.join(".rustc_info.json").is_file()
     })
 }
 
