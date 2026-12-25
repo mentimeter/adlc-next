@@ -4663,10 +4663,10 @@ at once ([`steps.rs`](../crates/adlc-packs/src/steps.rs) and [`engine.rs`](../cr
 The pinning tests are the unchanged-tree row of
 `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
-`failed_build_checks_past_owner_after_seconds_ask_the_owner_before_the_third_try` and the
-`build-unchanged-outside-change` row of `a_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
-[`engine.rs`](../crates/adlc-core/src/engine.rs), and
-`owner_after_line_shows_the_active_value_and_refuses_bad_values` in [`doctor.rs`](../crates/adlc-core/src/doctor.rs).
+the `build-unchanged-outside-change`, `owner-after-zero` and `owner-after-before-third-try` rows of
+`a_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
+[`engine.rs`](../crates/adlc-core/src/engine.rs), and the `owner-after` rows of
+`kept_builds_lines_name_sizes_and_gone_checkouts` in [`doctor.rs`](../crates/adlc-core/src/doctor.rs).
 
 #### Build failure: fix or continue
 
@@ -10277,8 +10277,8 @@ after the time limit").
 | `owner-after: 1500 s (default)` | No `.adlc/config.json` exists. |
 | `owner-after: warning: <refusal> Fix: <fix>` | The config or the key is invalid. |
 
-The line does not fail doctor. The check is `owner_after_line_shows_the_active_value_and_refuses_bad_values` in
-[`doctor.rs`](../crates/adlc-core/src/doctor.rs).
+The line does not fail doctor. The check is the `owner-after` rows of
+`kept_builds_lines_name_sizes_and_gone_checkouts` in [`doctor.rs`](../crates/adlc-core/src/doctor.rs).
 
 **Verify job.** Doctor prints one `verify-ci` line after the `broad-tests` lines. When
 `.github/workflows/adlc-verify.yml` is present, it reads the single `ADLC_NEXT_VERSION` value of the file and lists the

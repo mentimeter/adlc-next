@@ -6062,6 +6062,8 @@ mod tests {
         if !ctx.on_done {
             return Outcome::Continue;
         }
+        // Give the failed check a nonzero time so `ownerAfterSeconds: 0` crosses the limit.
+        std::thread::sleep(std::time::Duration::from_millis(2));
         adlc_packs::trace::cause("test-failed");
         Outcome::NotReady {
             message: "Test command (`./cargo test`) failed with exit code 101.".into(),
@@ -6173,49 +6175,63 @@ mod tests {
                 "{name}: {again}"
             );
         }
-    }
-
-    #[test]
-    fn failed_build_checks_past_owner_after_seconds_ask_the_owner_before_the_third_try() {
-        let top = temp_repo("owner-after-seconds");
-        std::fs::create_dir_all(top.join(".adlc")).unwrap();
-        std::fs::write(
-            top.join(".adlc/config.json"),
-            r#"{"test":{"command":"./cargo test","ownerAfterSeconds":1}}"#,
-        )
-        .unwrap();
-        crate::testutil::git(&top, &["add", ".adlc/config.json"]).unwrap();
-        crate::testutil::git(&top, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]).unwrap();
-        let engine = custom_step(&top, "build", build_fails_with_test_failed);
-        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
-        let run = started["run"].as_str().unwrap().to_string();
-        let repo = git::discover(&top).unwrap();
-        let first = ask(&engine, "done", json!({}));
-        assert_eq!(first["refusal"]["code"], "not-ready", "{first}");
-        let st = state::load(&repo.common_dir, &run).unwrap();
-        assert_eq!(st.flail.get("build").copied(), Some(1));
-        assert!(st.questions.is_empty(), "{:?}", st.questions);
-        // The earlier failed check took the owner wait limit. The next failure crosses it
-        // and asks the owner instead of spending the second try.
-        let mut st = state::load(&repo.common_dir, &run).unwrap();
-        st.build_failure_ms = 1001;
-        state::save_atomic(&state::run_dir(&repo.common_dir, &run), &st).unwrap();
-        let second = ask(&engine, "done", json!({}));
-        assert_eq!(second["refusal"]["code"], "not-ready", "{second}");
-        let st = state::load(&repo.common_dir, &run).unwrap();
-        assert_eq!(st.flail.get("build").copied(), Some(1), "no try is spent");
-        assert_eq!(st.waiting_for, WaitingFor::Owner);
-        let question = st
-            .questions
-            .iter()
-            .find(|q| q.id == "handover-build")
-            .expect("the owner question is open");
-        assert_eq!(question.options, ["fix", "retry", "stop"]);
-        assert!(
-            question.text.contains("test.ownerAfterSeconds") && question.text.contains("more than"),
-            "{}",
-            question.text
-        );
+        // Failed build checks add up their time. Each row: name, `ownerAfterSeconds`, and
+        // the accumulated time before a second failed check, or `None` to cross on the first.
+        let rows: [(&str, u64, Option<u64>); 2] = [
+            ("owner-after-zero", 0, None),
+            ("owner-after-before-third-try", 1, Some(1001)),
+        ];
+        for (name, limit, preload) in rows {
+            let top = temp_repo(name);
+            std::fs::create_dir_all(top.join(".adlc")).unwrap();
+            std::fs::write(
+                top.join(".adlc/config.json"),
+                json!({"test":{"command":"./cargo test","ownerAfterSeconds":limit}}).to_string(),
+            )
+            .unwrap();
+            crate::testutil::git(&top, &["add", ".adlc/config.json"]).unwrap();
+            crate::testutil::git(&top, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"])
+                .unwrap();
+            let engine = custom_step(&top, "build", build_fails_with_test_failed);
+            let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+            let run = started["run"].as_str().unwrap().to_string();
+            let repo = git::discover(&top).unwrap();
+            let first = ask(&engine, "done", json!({}));
+            assert_eq!(first["refusal"]["code"], "not-ready", "{name}: {first}");
+            let st = state::load(&repo.common_dir, &run).unwrap();
+            if let Some(ms) = preload {
+                assert_eq!(st.flail.get("build").copied(), Some(1), "{name}");
+                assert!(st.questions.is_empty(), "{name}: {:?}", st.questions);
+                // The earlier failed check took the owner wait limit. The next failure
+                // crosses it and asks the owner instead of spending the second try.
+                let mut st = state::load(&repo.common_dir, &run).unwrap();
+                st.build_failure_ms = ms;
+                state::save_atomic(&state::run_dir(&repo.common_dir, &run), &st).unwrap();
+                let second = ask(&engine, "done", json!({}));
+                assert_eq!(second["refusal"]["code"], "not-ready", "{name}: {second}");
+            } else {
+                assert_eq!(st.flail.get("build").copied().unwrap_or(0), 0, "{name}");
+            }
+            let st = state::load(&repo.common_dir, &run).unwrap();
+            assert_eq!(
+                st.flail.get("build").copied().unwrap_or(0),
+                if preload.is_some() { 1 } else { 0 },
+                "{name}: no try is spent"
+            );
+            assert_eq!(st.waiting_for, WaitingFor::Owner, "{name}");
+            let question = st
+                .questions
+                .iter()
+                .find(|q| q.id == "handover-build")
+                .expect("the owner question is open");
+            assert_eq!(question.options, ["fix", "retry", "stop"], "{name}");
+            assert!(
+                question.text.contains("test.ownerAfterSeconds")
+                    && question.text.contains("more than"),
+                "{name}: {}",
+                question.text
+            );
+        }
     }
 
     #[test]

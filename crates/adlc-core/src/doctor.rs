@@ -2887,41 +2887,6 @@ mod tests {
     }
 
     #[test]
-    fn owner_after_line_shows_the_active_value_and_refuses_bad_values() {
-        let scratch = crate::testutil::temp_dir("doctor-owner-after");
-        let top: &Path = &scratch;
-        assert_eq!(test_owner_after_line(top), "owner-after: 1500 s (default)");
-        let rows = [
-            (
-                r#"{"test":{"command":"cargo test","budgetSeconds":600}}"#,
-                "owner-after: 600 s (default from test.budgetSeconds)",
-            ),
-            (
-                r#"{"test":{"command":"cargo test","ownerAfterSeconds":0}}"#,
-                "owner-after: 0 s (test.ownerAfterSeconds)",
-            ),
-            (
-                r#"{"test":{"command":"cargo test","ownerAfterSeconds":7200}}"#,
-                "owner-after: 7200 s (test.ownerAfterSeconds)",
-            ),
-        ];
-        std::fs::create_dir_all(top.join(".adlc")).unwrap();
-        for (text, expected) in rows {
-            std::fs::write(top.join(".adlc/config.json"), text).unwrap();
-            assert_eq!(test_owner_after_line(top), expected, "{text}");
-        }
-        std::fs::write(
-            top.join(".adlc/config.json"),
-            r#"{"test":{"command":"cargo test","ownerAfterSeconds":7201}}"#,
-        )
-        .unwrap();
-        let line = test_owner_after_line(top);
-        assert!(line.contains("warning"), "{line}");
-        assert!(line.contains("test.ownerAfterSeconds"), "{line}");
-        assert!(line.contains("from 0 to 7200"), "{line}");
-    }
-
-    #[test]
     fn base_line_reports_origin_without_a_default_branch_ref() {
         let repo = crate::testutil::temp_repo("doctor-base-line");
         let top: &Path = &repo;
@@ -3009,6 +2974,37 @@ mod tests {
         for (info, expected) in rows {
             assert_eq!(kept_builds_lines(std::slice::from_ref(&info)), [expected]);
         }
+        let scratch = crate::testutil::temp_dir("doctor-owner-after");
+        let top: &Path = &scratch;
+        assert_eq!(test_owner_after_line(top), "owner-after: 1500 s (default)");
+        let rows = [
+            (
+                r#"{"test":{"command":"cargo test","budgetSeconds":600}}"#,
+                "owner-after: 600 s (default from test.budgetSeconds)",
+            ),
+            (
+                r#"{"test":{"command":"cargo test","ownerAfterSeconds":0}}"#,
+                "owner-after: 0 s (test.ownerAfterSeconds)",
+            ),
+            (
+                r#"{"test":{"command":"cargo test","ownerAfterSeconds":7200}}"#,
+                "owner-after: 7200 s (test.ownerAfterSeconds)",
+            ),
+        ];
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        for (text, expected) in rows {
+            std::fs::write(top.join(".adlc/config.json"), text).unwrap();
+            assert_eq!(test_owner_after_line(top), expected, "{text}");
+        }
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            r#"{"test":{"command":"cargo test","ownerAfterSeconds":7201}}"#,
+        )
+        .unwrap();
+        let line = test_owner_after_line(top);
+        assert!(line.contains("warning"), "{line}");
+        assert!(line.contains("test.ownerAfterSeconds"), "{line}");
+        assert!(line.contains("from 0 to 7200"), "{line}");
     }
 
     #[test]
