@@ -3026,13 +3026,23 @@ fn read_checked_inner(
     }
     // `timeout <duration> <cmd>` writes what `<cmd>` writes (contract section 8, "Commands
     // under `timeout`"). Both readings drop the same words, so they stay in step.
-    let commands: Vec<Command> = commands.into_iter().map(without_timeout).collect();
-    let cdpath = commands.iter().any(sets_cd_search_path);
-    let glob_commands: Vec<Command> = tokenise(&crate::broad::mask_quoted_globs(command))
+    let raw_commands: Vec<Command> = commands.into_iter().map(without_timeout).collect();
+    let raw_glob_commands: Vec<Command> = tokenise(&crate::broad::mask_quoted_globs(command))
         .and_then(split_commands)?
         .into_iter()
         .map(without_timeout)
         .collect();
+    // A `for` loop over plain words writes what its body commands write.
+    let (commands, glob_commands) = match (
+        expand_for_loops(raw_commands.clone()),
+        expand_for_loops(raw_glob_commands.clone()),
+    ) {
+        (Some(expanded), Some(expanded_glob)) if expanded.len() == expanded_glob.len() => {
+            (expanded, expanded_glob)
+        }
+        _ => (raw_commands, raw_glob_commands),
+    };
+    let cdpath = commands.iter().any(sets_cd_search_path);
     // An unknown program must not hide a malformed link elsewhere in the line.
     for cmd in &commands {
         let words = skip_assignments(&cmd.words);

@@ -537,7 +537,14 @@ fn run_ab(
         if no_test_ran || decision == Decision::Refuse("base-proof-command-failed") {
             // When tests ran, the test-first base check keeps its existing fallback behavior.
             if step == "test-first" && !no_test_ran {
-                Decision::Refuse("base-proof-base-red").accepted()?;
+                return Err(base_red(
+                    ctx,
+                    step,
+                    &a_id,
+                    commands,
+                    Decision::Refuse("base-proof-base-red"),
+                    false,
+                ));
             }
             let mut error = decision.accepted().unwrap_err();
             let path = ctx
@@ -576,10 +583,13 @@ fn run_ab(
             }
             return Err(error);
         }
-        // Only the `base-proof` step names the failed base tests and runs Run B on a red
-        // base: the exported base check at `test-first` keeps its own refusal (contract §6,
-        // "`base-proof`: outcomes").
+        // The exported base check at `test-first` names the failed base tests and its log as
+        // `base-proof` does, but never runs Run B on a red base (contract §6, "`base-proof`:
+        // outcomes").
         if step != "base-proof" {
+            if decision == Decision::Refuse("base-proof-base-red") {
+                return Err(base_red(ctx, step, &a_id, commands, decision, false));
+            }
             decision.accepted()?;
         }
         if decision == Decision::Refuse("base-proof-base-red") {
@@ -671,6 +681,9 @@ fn base_red(
                 .join(", ")
         ));
     }
+    error
+        .message
+        .push_str(" No test run at HEAD changes this result.");
     if ran_b {
         error.message.push_str(
             " With the branch's tests, the base did not fail each of these tests and one more named test, so it proves nothing.",

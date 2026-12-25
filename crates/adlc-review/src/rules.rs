@@ -66,11 +66,15 @@ pub fn freshness(
 /// and the builder.
 pub const ROLE_FILE: &str = "team-rules.md";
 
+/// The builder working method that every builder reads in the role file.
+const BUILDER_METHOD: &str = "\n## Builder working method\n\n- Read the repository's testing guide and the helpers that a test calls before you write the first line.\n- Compile a small first part of a large test file before you write the rest.\n- Put a large set of new tests in more than one module of an existing test target. Do not add a new top-level test file: it is one more binary to build.\n- Change files with the edit tools, not with inline script code.\n";
+
 /// Render team rules as one Markdown file for the planner and the builder.
 pub fn render(base: &str, rules: &TeamRules) -> String {
     let mut out = format!(
         "# Team rules\n\nThese rules come from the run's base commit {base}. Edits to {RULE_FILE} or its imports in the working tree or on the branch do not apply to this run.\n"
     );
+    out.push_str(BUILDER_METHOD);
     if rules.guides.is_empty() {
         out.push_str(&format!("\nThe run base has no {RULE_FILE}.\n"));
     }

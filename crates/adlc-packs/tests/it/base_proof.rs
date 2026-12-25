@@ -164,7 +164,24 @@ fn red_base_is_refused_not_counted_as_proof() {
     s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
     changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
     s.change();
-    s.refused("The base commit's own tests fail, so failures cannot be told from the change's.");
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
+    assert!(
+        error.message.contains(
+            "The base commit's own tests fail, so failures cannot be told from the change's."
+        ),
+        "{error}"
+    );
+    assert!(
+        error.message.contains("output/base-proof/run-a.log"),
+        "{error}"
+    );
+    assert!(
+        error
+            .message
+            .contains("No test run at HEAD changes this result."),
+        "{error}"
+    );
     assert!(!s.state.join("output/base-proof/run-b.log").exists());
     // A failed Run A is never reused: a retry runs it again.
     let run_a = s.state.join("output/base-proof/run-a.log");
@@ -853,6 +870,16 @@ fn red_base_proves_a_new_failure_against_the_base_failures() {
             assert_eq!(error.cause, Some("base-proof-base-red"), "{name}: {error}");
             assert!(error.message.contains("`old`"), "{name}: {error}");
             assert!(
+                error.message.contains("output/base-proof/run-a.log"),
+                "{name}: {error}"
+            );
+            assert!(
+                error
+                    .message
+                    .contains("No test run at HEAD changes this result."),
+                "{name}: {error}"
+            );
+            assert!(
                 error.next.contains("is not one of these"),
                 "{name}: {error}"
             );
@@ -962,6 +989,17 @@ fn test_first_base_tree_missing_ignored_tool_is_a_counted_failure() {
                 "{error}"
             );
             assert!(!error.next.contains("ebase"), "{error}");
+        } else {
+            assert!(
+                error.message.contains("output/test-first/run-a.log"),
+                "{error}"
+            );
+            assert!(
+                error
+                    .message
+                    .contains("No test run at HEAD changes this result."),
+                "{error}"
+            );
         }
     }
 }

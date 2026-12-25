@@ -1170,13 +1170,14 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             "ciChecks",
             "selection",
             "gitConfig",
+            "broadCommand",
         ]
         .contains(&key.as_str())
         {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks, selection and gitConfig, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks, selection, gitConfig and broadCommand, then call done."
                 ),
             ));
         }
@@ -1184,6 +1185,7 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
     step_budget_of(test.get("budgetSeconds"))?;
     ci_checks_of(test)?;
     test_selection_of(test)?;
+    broad_command_of(test)?;
     let git_config = git_config_of(test)?;
     let command = match test.get("command") {
         None | Some(Value::Null) if !test.contains_key("scopes") => return Ok(None),
@@ -1325,6 +1327,23 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
         scopes,
         git_config,
     }))
+}
+
+fn broad_command_of(
+    test: &serde_json::Map<String, Value>,
+) -> Result<adlc_paths::config::BroadTestCommand, PackError> {
+    let error = |message: &str| {
+        PackError::new(
+            format!(".adlc/config.json: {message}"),
+            "Set test.broadCommand to \"skip\", \"warn\" or \"allow\", or remove it, then call done.",
+        )
+    };
+    match test.get("broadCommand") {
+        None | Some(Value::Null) => Ok(adlc_paths::config::BroadTestCommand::Skip),
+        Some(Value::String(value)) => adlc_paths::config::BroadTestCommand::parse(value)
+            .ok_or_else(|| error(&format!("test.broadCommand is \"{value}\"."))),
+        Some(value) => Err(error(&format!("test.broadCommand is {value}."))),
+    }
 }
 
 fn git_config_of(test: &serde_json::Map<String, Value>) -> Result<GitConfig, PackError> {

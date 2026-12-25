@@ -219,6 +219,7 @@ fn ordinary_runner_filters_are_not_split_on_whitespace() {
         "pytest -k \"test_x and not /tmp\"",
         "pytest -k \"not slow and not ~x\"",
         "cargo test -- --skip \"foo ~bar\"",
+        "for i in 1 2 3; do cargo nextest run -p package filter; done",
         "cargo test 'a ..'",
         r"cargo run -- --config 'value=some\thing'",
         r"cargo test '$\x2fx'",

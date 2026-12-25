@@ -29,7 +29,7 @@ fn repo() -> (Scratch, StepContext) {
 fn denied(ctx: &StepContext, command: &str) -> (String, String) {
     match decide(ctx, "bash", &json!({"command":command})) {
         Decision::Deny { reason, next } => (reason, next),
-        Decision::Allow => panic!("must deny {command}"),
+        Decision::Allow | Decision::AllowWithWarning { .. } => panic!("must deny {command}"),
     }
 }
 

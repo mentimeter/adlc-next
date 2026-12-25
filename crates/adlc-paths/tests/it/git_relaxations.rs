@@ -66,7 +66,9 @@ fn run(ctx: &StepContext, command: &str) -> Decision {
 fn denied(ctx: &StepContext, command: &str) -> String {
     match run(ctx, command) {
         Decision::Deny { reason, .. } => reason,
-        Decision::Allow => panic!("{} was allowed in {}", command, ctx.step),
+        Decision::Allow | Decision::AllowWithWarning { .. } => {
+            panic!("{} was allowed in {}", command, ctx.step)
+        }
     }
 }
 

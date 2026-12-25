@@ -3581,7 +3581,7 @@ proof. Other intent sources never use Run C.
 | Passes | Fails with a reported test failure | Proof, `test-report` |
 | Passes | Fails without a reported test failure, including a load or build failure | Proof that the tests need the change, `no-test-report`; not proof of an assertion failure |
 | Passes | Passes | Refused: "The tests pass on the base, so they prove nothing." Add or strengthen a failing test |
-| Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. The run opens `handover-base-proof` at once, with no try. The refusal and the question name the failed tests of Run A and its log |
+| Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. The run opens `handover-base-proof` at once, with no try. The refusal and the question name each failed test of Run A, at most 200, its log, and say that no test run at HEAD changes this result |
 | Fails with a reported test failure, and its whole log names the failed tests | Fails each failed test of Run A and one more named test | Proof, `new-failure-on-red-base`; see [a red base](#base-proof-a-red-base) |
 | Fails with a reported test failure, and its whole log names the failed tests | Any other result | Refused `base-proof-base-red`, as above. The refusal says that Run B proves nothing |
 | Fails, and its output shows no sign that a test ran | Not run | Refused `base-proof-no-test-ran`: fix the test command or what it needs in the export; no conclusion that the base is red |
@@ -3622,7 +3622,8 @@ the failed tests of Run A are known. These tests are the **base failures**.
 
 The base failures are known when all of these hold:
 
-- The step is `base-proof`. The exported base check at `test-first` never runs Run B on a red base.
+- The step is `base-proof`. The exported base check at `test-first` never runs Run B on a red base. Its refusal names
+  each failed test of Run A, at most 200, its log, and says that no test run at HEAD changes this result.
 - The whole Run A log is there. A log cut at its size limit gives no base failures.
 - The log names at least one failed test, and fewer than 200. A name comes from a failed-test line of a built-in pack
   (`mutation.stopAt`), as in [the failed tests of a step](#the-failed-tests-of-a-step).
@@ -3637,7 +3638,8 @@ A test runner can stop at its first failed unit. When Run B fails each base fail
 the other failed test also ran on the base, and passed there, or the branch added it. The core compares names only.
 
 Any other Run B result refuses `base-proof-base-red`, and the run opens `handover-base-proof` at once. The refusal
-names the base failures and says that Run B proves nothing. Next: "Commit a test that fails without the change and is
+names the base failures, at most 200, names the Run A log, says that no test run at HEAD changes this result, and
+says that Run B proves nothing. Next: "Commit a test that fails without the change and is
 not one of these, then call done. Or rebase onto a green base and start a new run, or ask the owner to stop this run
 with the `confirm` action, kind `stop`." A Run B timeout or signal refuses as in the table above.
 
@@ -8561,11 +8563,13 @@ outside run data and these records (§9.2). A reverted fix restores the earlier 
 
 #### Review: large files that grow
 
-A change can make a source file longer that is already very large. The core shows this as an advisory note. The note
-never blocks a step, and no check refuses on it.
+A change can add a large source file or make a source file longer that is already very large. The core shows this as
+an advisory note. The note tells the builder to split a large new file, never blocks a step, and no check refuses on
+it.
 
-- A file counts when the run base holds it over the limit, and the change gives it more lines. Both sides are regular
-  files, and the file is not renamed.
+- A file counts when the run base holds it over the limit and the change gives it more lines, or when the change adds
+  it with more non-blank lines than the limit. A modified file exists on both sides, its sides are regular files, and
+  it is not renamed.
 - The core counts **non-blank lines**: lines that hold a character other than white space.
 - The limit is `review.largeFileLines` in the run base's `.adlc/config.json`, an integer from 1 to 1000000. Without it,
   the limit is 1000. The branch never changes it.
@@ -23089,8 +23093,8 @@ reads. A proven line is a read in every step. The proof accepts only these forms
   `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[`, `diff` and `cut`;
 - a read form of `date`, `sed`, `awk`, `jq`, `rg`, `find`, `tree`, `python3 -I` or `node` ("Read forms"), with literal
   arguments. `rg` may also take expansions after a literal `--`, such as `rg -n foo -- $f`;
-- `git` with a read-only command, such as `diff`, `log`, `show`, `status` or `rev-parse`, with no option before the
-  command and no output file. Each argument is literal, or a whole word that is only a revision substitution, such as
+- `git` with a read-only command, such as `diff`, `log`, `show`, `status`, `rev-parse` or `merge-base`, with no option
+  before the command and no output file. Each argument is literal, or a whole word that is only a revision substitution, such as
   `git diff --stat $(git rev-parse HEAD) HEAD`. A revision substitution holds one command: `git rev-parse` with
   `--short`, `--verify`, `--quiet` or `--abbrev-ref`, and literal revisions that do not start with `-` and hold no
   blank. Its output never holds an option. The `tool-before.read-only-git-*` vectors pin this form;
@@ -23263,6 +23267,15 @@ escape, before any other program. Then it judges the command that the prefix wra
 Every other `timeout` command keeps the rule for unknown commands. A shell builtin such as `cd` does not change the
 shell under `timeout`, so `timeout 5 cd src` is not a move. A wrapped `cp`, `mv` or link keeps the denial of "Broad
 steps: command position and wrapped copies". The `tool-before.timeout-*` vectors pin these rules.
+
+#### `for` loops
+
+A `for NAME in WORDS; do LIST; done` loop over plain words is read as its body commands. The header is plain when its
+name is a plain identifier and every word after `in` is literal, with no expansion, quote or escape. The guard checks
+each body command as if it stood on its own line. The loop keeps the rule for unknown commands when the header has an
+expansion, the loop has no `do` or `done`, a redirect is on the loop or its `done`, the body is empty, or a body word
+has an expansion, escape or line continuation. The proof of "Read-only substitutions and loops" still reads a
+read-only loop.
 
 #### Inline interpreter writes
 
@@ -24057,7 +24070,8 @@ These are not plain calls. They stay unknown:
 - `eval`, `source` and `.`;
 - a builtin that changes later commands: `export`, `set`, `shopt`, `alias`, `unalias`, `declare`, `typeset`,
   `local`, `readonly`, `unset`, `trap`, `enable` and `hash`;
-- a shell control word, such as `if`, `for` or `while`;
+- a shell control word, such as `if`, `for` or `while`, except a `for` loop over plain words, which the guard reads as
+  its body commands ("`for` loops");
 - an interpreter with inline code or code from standard input, such as `bash -c`, `python3 -c`, `node -e`, an
   `awk` program, or `sh` after a pipe, unless the code is a read form ("Read-only inline code"). An interpreter with a
   script file is a plain call.
@@ -24089,6 +24103,20 @@ This rule accepts these limits:
 
 The `tool-before.unlisted-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+
+#### Configured test commands at builder steps
+
+In `test-first`, `build`, `static-checks` and `mutation`, the guard compares each configured test command with the
+changed test files of the run. When the pack has a limited form of a configured command for those files ("Supported narrowing"), the guard
+reads `test.broadCommand` from the run config:
+
+- `skip` (the default): the guard does not run the command. It answers that the command was skipped, names the limited
+  command for the changed tests, and says that the core runs the configured command itself at `done`. When
+  `test.broadTests` is `"ci"`, the answer also says that CI runs the broad tests. The builder continues.
+- `warn`: the command runs, and the answer carries a warning with the same words.
+- `allow`: the command runs as before.
+
+A command with a filter, a command that the pack cannot limit and a step without a limit on tests run as before.
 
 #### The Cargo test wrapper
 
@@ -30801,6 +30829,10 @@ edits on the branch and new files.
 - The core writes `team-rules.md` from the base each time it dispatches the planner or the builder. The last line
   of the brief names the file: ``Team rules (run base): `<path>`.``
 - The file names the base commit. It says that edits in the working tree or on the branch do not apply.
+- The file holds the builder working method: read the testing guide of the repository and the helpers of a test before
+  the first line, compile a small first part before a large test file, put many new tests in more than one module of
+  an existing test target, and change files with the edit tools. This keeps the builder briefs within their word
+  limit.
 - If the core cannot read the base, it refuses the dispatch with `state-io`. It never falls back to the working tree.
 
 Imports:
@@ -32118,7 +32150,7 @@ refuses these without changing them:
 #### Repository `test` settings
 
 Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles`, `budgetSeconds`, `broadTests`,
-`ciChecks` and `selection`. Each scope needs two keys:
+`ciChecks`, `selection`, `gitConfig` and `broadCommand`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
@@ -32147,6 +32179,10 @@ backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 `test.selection` is the eighth key of `test`. It is `"auto"`, the default, `"configured"` or `"related"`. Any other
 value, `null` included, refuses. The run reads it from the run's config commit only. See "Related test selection" and
 "Automatic test selection" in §11.1.
+
+`test.broadCommand` sets what the guard does when a builder runs a configured test command with no filter, and the
+pack has a limited form for the changed tests. It is `"skip"` (the default), `"warn"` or `"allow"`. Any other value,
+`null` included, refuses. See "Configured test commands at builder steps" in §8.
 
 Test-first validates these settings before it passes, even when test-first is skipped. Invalid settings
 refuse with `.adlc/config.json`, the key and the action to fix it.
