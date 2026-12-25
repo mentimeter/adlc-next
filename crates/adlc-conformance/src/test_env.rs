@@ -14,6 +14,43 @@
 use std::io::ErrorKind;
 use std::process::{Command, Output};
 
+/// Waits up to 5 s for the file lock at `path` to become free, and leaves it unlocked.
+/// Panics when the lock stays held for the whole wait.
+///
+/// A child process that another test thread forks holds a copy of an open file until it runs
+/// its program. On Unix that copy keeps a released `flock` lock for that moment, so a test
+/// that drops a lock and checks it at once can see it still held under load.
+pub fn wait_until_lock_free(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return,
+            Err(error) => panic!("cannot open {}: {error}", path.display()),
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                return;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(error)) => {
+                panic!("cannot lock {}: {error}", path.display())
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lock at {} must be free",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Set to `1` to make a missing `ssh-keygen` a test failure, not a skip.
 pub const REQUIRE_SSH_KEYGEN: &str = "ADLC_TEST_REQUIRE_SSH_KEYGEN";
 

@@ -587,37 +587,6 @@ fn name_of(record: &Value) -> String {
     record["name"].as_str().unwrap().to_owned()
 }
 
-fn wait_until_lock_free(path: &Path) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let file = match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-            Err(error) => panic!("cannot open {}: {error}", path.display()),
-        };
-        match file.try_lock() {
-            Ok(()) => {
-                let _ = file.unlock();
-                return;
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(error)) => {
-                panic!("cannot lock {}: {error}", path.display())
-            }
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the lock at {} must be free",
-            path.display()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
-
 #[test]
 fn the_stages_copy_build_measure_and_save_each_part() {
     let world = World::new("switched-stages");
@@ -1353,7 +1322,7 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
     assert!(work_dir(&world.state).join("src").is_dir());
     assert!(!dir.join(name_of(&busy)).exists());
     drop(held);
-    wait_until_lock_free(&root.join(crate::kept_folder::LOCK_FILE));
+    adlc_conformance::test_env::wait_until_lock_free(&root.join(crate::kept_folder::LOCK_FILE));
     assert_eq!(
         copy_dir(&world.top, &world.state).0,
         dir,
@@ -1413,7 +1382,7 @@ fn a_link_at_the_kept_switched_folder_is_replaced_without_touching_its_target() 
     let root = crate::kept_folder::root_for(&world.top);
     let _ = fs::remove_dir_all(&root);
     drop(crate::kept_folder::acquire(&world.top).unwrap());
-    wait_until_lock_free(&root.join(crate::kept_folder::LOCK_FILE));
+    adlc_conformance::test_env::wait_until_lock_free(&root.join(crate::kept_folder::LOCK_FILE));
     let elsewhere = world._scratch.path.join("elsewhere");
     fs::create_dir_all(elsewhere.join("src")).unwrap();
     fs::write(elsewhere.join("src/keep.txt"), "keep").unwrap();
