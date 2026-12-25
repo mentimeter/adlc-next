@@ -558,8 +558,13 @@ mod tests {
                 assert!(most.unwrap() <= total, "{name}: {seen:?}");
             }
             // A command in a slot tells the programs it starts, so a nested core takes none.
-            let marked = if limited { "1" } else { "none" };
-            assert!(read("held").iter().all(|held| held == marked), "{name}");
+            // A command outside a slot passes on the marker that the test process inherited.
+            let inherited = std::env::var(HELD_ENV)
+                .ok()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "none".to_owned());
+            let marked = if limited { "1".to_owned() } else { inherited };
+            assert!(read("held").iter().all(|held| held == &marked), "{name}");
         }
     }
 
