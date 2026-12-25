@@ -1,0 +1,322 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-correctness-1",
+      "verdict": "dismissed",
+      "reason": "Read changed_paths (practice_records.rs:794-809), ignore_baseline::drop_exempt, and adlc-evidence Baseline::exempt (ignore_baseline.rs:660-697). The baseline exempts only untracked files whose saved hash is unchanged since start (and files in tool-owned folders, which contract §9.2 excludes from changes). Tracked files stay in the diff, and a hidden file changed since start no longer matches its saved hash, so a file that the branch actually changes cannot be exempted. The practice vectors and the committed-path run test passed (exit 0).",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/src/practice_records.rs",
+          "crates/adlc-core/src/ignore_baseline.rs",
+          "crates/adlc-evidence/src/ignore_baseline.rs",
+          "crates/adlc-signals/src/diff.rs",
+          "docs/contract.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-next --test it signals::a_practice_with_a_plan_section_needs_records_for_committed_paths",
+            "exit": 0
+          }
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "not-confirmed",
+        "reason": "The claimed baseline-exemption bypass cannot occur because the baseline never exempts a changed file."
+      }
+    },
+    {
+      "id": "R1-correctness-2",
+      "verdict": "confirmed",
+      "reason": "Read practice_records.rs:792-809. changed_paths returns Vec::new() when base is None, when adlc_signals::read_diff fails, and when drop_exempt fails. plan_problems then treats no changed paths as no required proof and reports no error. Other core code (signals.rs:257,286) propagates read_diff failures via diff_failure, so an unreadable diff silently passes a reuse-only plan for a committed listed path that the spec does not name. The practice and signals tests passed but do not cover read errors.",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/src/practice_records.rs",
+          "crates/adlc-core/src/signals.rs",
+          "crates/adlc-signals/src/diff.rs",
+          "crates/adlc-core/src/ignore_baseline.rs",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-next --test it signals::a_practice_with_a_plan_section_needs_records_for_committed_paths",
+            "exit": 0
+          }
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "Silently failing to enforce the new public contract rule when the diff read fails breaks the contract's changed-file guarantee."
+      }
+    },
+    {
+      "id": "R1-correctness-3",
+      "verdict": "confirmed",
+      "reason": "Read practice_records.rs:749-768 and 840-850. Coverage.fresh is a flat Vec<String> collecting each create/update record's target and path; the per:path check is entry.fresh.contains(path). Record validation (practice_records.rs:306-360) allows a create/update record with both a valid target and a valid path, so one record with target src/ui/button.ts and path src/ui/card.ts puts both strings in fresh and satisfies both matching files. Contract §4 and §11.2 require each matching file to have its own record. The practice vectors passed (exit 0) but have no such case.",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/src/practice_records.rs",
+          "docs/contract.md",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          }
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "The implementation accepts one record as proof for two files, contrary to the new public contract's per:path rule."
+      }
+    },
+    {
+      "id": "R1-correctness-4",
+      "verdict": "confirmed",
+      "reason": "Read conformance/vectors/planning/practices.jsonl:107-122 (and the diff that added them), the vector helper planned_from (practice_records.rs:1260-1293), and the planning vector schema (adlc-schema/src/lib.rs:513-552). No added row tests a changed path matching requireNew.paths but outside the pack config entry's paths: the helper hardcodes ExternalRef paths [\"**\"], so the vector's files.paths (line 111) is the practice's files field, not pack config paths, and src/ui/button.ts is inside it anyway. The spec Quality repairs explicitly requires that row. practice_vectors_pass passed (exit 0) with the filter effectively untested.",
+      "checked": {
+        "paths": [
+          "conformance/vectors/planning/practices.jsonl",
+          "crates/adlc-core/src/practice_records.rs",
+          "crates/adlc-schema/src/lib.rs",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "R1-security-1",
+      "verdict": "confirmed",
+      "reason": "Read practice_records.rs:794-809. An unreadable base/diff or an error from drop_exempt becomes an empty changed list with no error to the caller, so a reuse-only plan passes for a committed listed path absent from the spec. Contract §4 requires refusal when only old proof exists; other core diff callers propagate read errors. The practice and committed-path tests passed (exit 0) but do not exercise a failed read.",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/src/practice_records.rs",
+          "crates/adlc-core/src/signals.rs",
+          "crates/adlc-signals/src/diff.rs",
+          "crates/adlc-core/src/ignore_baseline.rs",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-next --test it signals::a_practice_with_a_plan_section_needs_records_for_committed_paths",
+            "exit": 0
+          }
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "The proof check fails open on a diff-read error, which weakens the public contract's required refusal."
+      }
+    },
+    {
+      "id": "R1-security-2",
+      "verdict": "confirmed",
+      "reason": "Read practice_records.rs:753-768 and 840-850. Both target and path of every create/update record are flattened into Coverage.fresh, and per:path only checks membership of each matching path in that flat list. One record with target naming file A and path naming file B is valid record syntax (practice_records.rs:306-360) and marks both A and B covered, even though contract §11.2 says each matching file needs its own record. The practice vectors passed (exit 0) without a shared-path case.",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/src/practice_records.rs",
+          "docs/contract.md",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          }
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "The flat coverage list lets one record satisfy two files, violating the new public contract's per:path rule."
+      }
+    },
+    {
+      "id": "R1-spec-diff-1",
+      "verdict": "confirmed",
+      "reason": "Read practice_records.rs:753-768 and 840-850. The code flattens target and path of every create/update record into one fresh list and checks path membership only, losing which record supplied a match. A single record with target src/ui/button.ts and path src/ui/card.ts satisfies per:path for both matching files, contrary to contract §11.2 requiring a record for each matching file. The practice vectors passed (exit 0) with no such row.",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/src/practice_records.rs",
+          "docs/contract.md",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          }
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "The per:path check can be satisfied for two files by one record, against the new public contract clause."
+      }
+    },
+    {
+      "id": "R1-spec-diff-2",
+      "verdict": "confirmed",
+      "reason": "Read changed_paths and require_new_problems (practice_records.rs:792-867) and planned_paths (1016-1037). changed_paths drops files with Status::Deleted, losing the deletion status, while require_new_problems adds all planned_paths(spec, empty) from the spec. A listed file that the branch deletes and the spec's Changes/Test plan mentions is therefore added back and demands a create/update record, though contract §4 and Done when 2 say a deleted file needs no new proof. In signals.rs:3298-3320 the deletion test's spec only plans docs/product.txt (write_plan_with at 2938-2947), so it never exercises this overlap. Both run tests passed (exit 0).",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/src/practice_records.rs",
+          "crates/adlc-next/tests/it/signals.rs",
+          "docs/contract.md",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-next --test it signals::a_practice_with_a_plan_section_needs_records_for_committed_paths",
+            "exit": 0
+          }
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "The public contract says a deleted file needs no new proof, but a deleted file planned in the spec is still refused."
+      }
+    },
+    {
+      "id": "R1-spec-diff-3",
+      "verdict": "confirmed",
+      "reason": "Read the planning vector schema in adlc-schema/src/lib.rs:513-552, planned_from in practice_records.rs:1260-1293, and conformance/vectors/planning/practices.jsonl:107-122. The schema added only optional changed; it has no field for pack config paths, and planned_from still hardcodes ExternalRef paths [\"**\"]. No added vector puts a changed path inside requireNew.paths but outside pack config paths, and the outside-list row (line 115) only tests requireNew.paths mismatch so it would still pass if the config-path filter were removed. The spec Changes section promised both the schema field and helper support for the repair row. practice_vectors_pass passed (exit 0).",
+      "checked": {
+        "paths": [
+          "crates/adlc-schema/src/lib.rs",
+          "crates/adlc-core/src/practice_records.rs",
+          "conformance/vectors/planning/practices.jsonl",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "R1-spec-diff-4",
+      "verdict": "confirmed",
+      "reason": "Read crates/adlc-next/tests/it/signals.rs:3252-3259. The refusal check only asserts refused[\"ok\"] == false, refused[\"step\"] != \"plan-approval\", message contains part, and no questions. Asserting not plan-approval does not assert the Done when 3 requirement to refuse at the plan step: a refusal produced at the questions step (step \"questions\") would still satisfy the assertion. The test passed (exit 0).",
+      "checked": {
+        "paths": [
+          "crates/adlc-next/tests/it/signals.rs",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-next --test it signals::a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proof",
+            "exit": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "R1-spec-diff-5",
+      "verdict": "confirmed",
+      "reason": "Read crates/adlc-next/tests/it/signals.rs:3160-3339 and searched the repository for requireNew tests. Both require_new_started tests run `start Edit docs/product.txt` (normal runs), and the committed-path row commits its edit only after start (lines 3308-3326). No test starts a retroactive run with the matching commit already present, so the tests do not catch a regression that skips the rule or records the wrong base for retroactive runs, although the spec Behavior choices says the rule applies to normal and retroactive runs. Both tests passed (exit 0).",
+      "checked": {
+        "paths": [
+          "crates/adlc-next/tests/it/signals.rs",
+          "crates/adlc-core/src/planning.rs",
+          "crates/adlc-core/src/signals.rs",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-next --test it signals::a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proof",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-next --test it signals::a_practice_with_a_plan_section_needs_records_for_committed_paths",
+            "exit": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "R1-tests-1",
+      "verdict": "confirmed",
+      "reason": "Read conformance/vectors/planning/practices.jsonl:107-122 and the vector helper/schema (practice_records.rs:1260-1293, adlc-schema/src/lib.rs:513-552), against the spec Quality repairs line requiring a row for a file outside the pack config entry's paths. No vector sets pack config paths (the helper hardcodes [\"**\"]), and no changed path matches requireNew.paths while falling outside config paths. The outside-list row at line 115 misses requireNew.paths itself, so it would still pass if config_paths filtering were removed. practice_vectors_pass passed (exit 0).",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/src/practice_records.rs",
+          "conformance/vectors/planning/practices.jsonl",
+          "crates/adlc-schema/src/lib.rs",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "R1-tests-2",
+      "verdict": "confirmed",
+      "reason": "Read practice_records.rs:792-867 and signals.rs:2938-2947, 3298-3320. require_new_problems unions planned_paths with changed paths after changed_paths discards deleted files, so a listed file deleted by the branch and named in the spec still demands fresh proof. The deletion row deletes evals/old.txt while write_plan_with builds a spec that changes docs/product.txt and EVIDENCE_SECTION only lists evals/old.txt as a delete record, which require_new_problems does not pass to planned_paths. That row passed (exit 0) without covering the deleted-file-in-spec case.",
+      "checked": {
+        "paths": [
+          "crates/adlc-core/src/practice_records.rs",
+          "crates/adlc-next/tests/it/signals.rs",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-core --lib practice_records::tests::practice_vectors_pass",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-next --test it signals::a_practice_with_a_plan_section_needs_records_for_committed_paths",
+            "exit": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "R1-tests-3",
+      "verdict": "confirmed",
+      "reason": "Read signals.rs:3160-3339 and searched for requireNew tests across crates. Both added run tests call `start Edit docs/product.txt` as normal runs; the committed-path case edits and commits evals/old.txt after start. No test starts a retroactive run on an already-committed matching change, so the suite would not catch retroactive runs stopping enforcement or using the wrong base, despite the spec Behavior choices applying the rule to both run kinds. Both tests passed (exit 0).",
+      "checked": {
+        "paths": [
+          "crates/adlc-next/tests/it/signals.rs",
+          "crates/adlc-core/src/planning.rs",
+          ".adlc/changes/2760-7fk6yw/spec.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo test --offline -p adlc-next --test it signals::a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proof",
+            "exit": 0
+          },
+          {
+            "command": "cargo test --offline -p adlc-next --test it signals::a_practice_with_a_plan_section_needs_records_for_committed_paths",
+            "exit": 0
+          }
+        ]
+      }
+    }
+  ]
+}
