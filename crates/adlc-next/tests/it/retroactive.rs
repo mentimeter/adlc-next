@@ -145,6 +145,10 @@ impl Fixture {
             .repo
             .join(format!(".adlc/changes/{run_folder}/spec.md"));
         let text = std::fs::read_to_string(&spec).unwrap();
+        let text = text.replace(
+            "### Test plan\n",
+            "### Test plan\nTest: `tests/repair.rs`\n",
+        );
         std::fs::write(spec, text.replace("\n---", "\n## Known gaps\nNone.\n\n---")).unwrap();
         let path = self
             .repo
@@ -1661,14 +1665,14 @@ fn person_approval_opens_base_proof() {
     let reply = f.done_plan();
     assert_eq!(reply["step"], "base-proof", "{reply}");
     let reply = f.ask("done", json!({}));
-    refused(&reply, "not-ready");
+    refused(&reply, "base-proof-repair-missing");
     assert_eq!(
         reply["refusal"]["message"],
-        "No test file changed since the base commit."
+        "The planned repair tests are missing or not changed: `tests/repair.rs`."
     );
     assert_eq!(
         reply["refusal"]["next"],
-        "Add a test that fails without the change, commit it, then call done."
+        "Write and commit the planned repair tests, then call done."
     );
 }
 
@@ -1827,7 +1831,8 @@ fn a_read_only_old_machine_lock_file_does_not_refuse_the_step() {
     .unwrap();
     let reply = f.ask("done", json!({}));
     assert_eq!(
-        reply["refusal"]["message"], "No test file changed since the base commit.",
+        reply["refusal"]["message"],
+        "The planned repair tests are missing or not changed: `tests/repair.rs`.",
         "{reply}"
     );
 }

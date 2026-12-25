@@ -105,6 +105,14 @@ impl Decision {
                 error.kind = crate::ErrorKind::Refusal("base-proof-red-at-head");
                 Err(error)
             }
+            Self::Refuse("base-proof-repair-red-at-head") => {
+                let mut error = PackError::new(
+                    "The repair tests fail at HEAD, so they do not check what the commits do.",
+                    "Make each repair test check the commits' behavior; base-proof writes only tests. If the commits are wrong, call done with `reason`.",
+                );
+                error.kind = crate::ErrorKind::Refusal("base-proof-repair-red-at-head");
+                Err(error)
+            }
             Self::Refuse(_) => Err(PackError::new(
                 "The base proof timed out or was stopped by a signal; this is not proof.",
                 "Fix the test command or reduce its runtime, then call done.",
@@ -765,6 +773,81 @@ pub fn only_run_metadata_between(
     Ok(true)
 }
 
+/// The planned repair tests that are missing at HEAD or changed in the wrong range.
+/// `head_regular_tests` are the planned `Test:` paths that are regular files at HEAD.
+pub fn repair_missing(
+    repair_tests: &[String],
+    repair_edits: &[String],
+    head_regular_tests: &[String],
+    changed_in_range: &[String],
+    changed_after_head: &[String],
+) -> Vec<String> {
+    let head_regular: BTreeSet<&str> = head_regular_tests.iter().map(String::as_str).collect();
+    let range: BTreeSet<&str> = changed_in_range.iter().map(String::as_str).collect();
+    let after: BTreeSet<&str> = changed_after_head.iter().map(String::as_str).collect();
+    let mut missing = BTreeSet::new();
+    for path in repair_tests {
+        if !head_regular.contains(path.as_str()) || !range.contains(path.as_str()) {
+            missing.insert(path.clone());
+        }
+    }
+    for path in repair_edits {
+        if !after.contains(path.as_str()) {
+            missing.insert(path.clone());
+        }
+    }
+    missing.into_iter().collect()
+}
+
+/// Whether the core runs the changed test paths at HEAD when Run C does not apply.
+pub fn repair_head_run(head_run: bool, changed_after_head: &[String]) -> bool {
+    !head_run && !changed_after_head.is_empty()
+}
+
+/// Whether the repair tests at HEAD refuse the proof.
+pub fn repair_red_at_head(
+    head_run: bool,
+    changed_after_head: &[String],
+    head_failed: bool,
+) -> bool {
+    repair_head_run(head_run, changed_after_head) && head_failed
+}
+
+fn repair_missing_error(missing: &[String]) -> PackError {
+    let paths = missing
+        .iter()
+        .map(|path| format!("`{path}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut error = PackError::new(
+        format!("The planned repair tests are missing or not changed: {paths}."),
+        "Write and commit the planned repair tests, then call done.",
+    );
+    error.kind = crate::ErrorKind::Refusal("base-proof-repair-missing");
+    error
+}
+
+fn paths_of(files: &[adlc_signals::FileChange]) -> Vec<String> {
+    let mut paths = BTreeSet::new();
+    for file in files {
+        if let adlc_signals::Status::Renamed { from } = &file.status {
+            paths.insert(from.clone());
+        }
+        paths.insert(file.path.clone());
+    }
+    paths.into_iter().collect()
+}
+
+fn diff_files(
+    top: &std::path::Path,
+    from: &str,
+    to: &str,
+) -> Result<Vec<adlc_signals::FileChange>, PackError> {
+    adlc_signals::diff_between(top, from, to)
+        .map(|diff| diff.files)
+        .map_err(|e| error(format!("Cannot read base-proof paths: {e}.")))
+}
+
 /// The core supplies its checked merge-base and the same context as test-first.
 pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
@@ -828,6 +911,44 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         steps::without_tests(ctx, &ticket)?;
         return Ok(proof);
     }
+    let mut after_head_tests: Vec<String> = Vec::new();
+    if let Some(work) = &ctx.retroactive {
+        let after_files = if work.head == proof.head {
+            Vec::new()
+        } else {
+            diff_files(ctx.top, &work.head, &proof.head)?
+        };
+        let after_paths = paths_of(&after_files);
+        if !work.repair_tests.is_empty() || !work.repair_edits.is_empty() {
+            let range_paths = paths_of(&diff_files(ctx.top, &proof.base, &proof.head)?);
+            let head_paths: Vec<&str> = work.repair_tests.iter().map(String::as_str).collect();
+            let head_files = crate::changes::BaseFiles::read(ctx.top, &proof.head, &head_paths)?;
+            let head_regular: Vec<String> = work
+                .repair_tests
+                .iter()
+                .filter(|path| head_files.is_file(path))
+                .cloned()
+                .collect();
+            let missing = repair_missing(
+                &work.repair_tests,
+                &work.repair_edits,
+                &head_regular,
+                &range_paths,
+                &after_paths,
+            );
+            if !missing.is_empty() {
+                return Err(repair_missing_error(&missing));
+            }
+        }
+        if head_run.is_none() {
+            after_head_tests = after_files
+                .iter()
+                .filter(|file| file.status != adlc_signals::Status::Deleted)
+                .map(|file| file.path.clone())
+                .filter(|path| crate::test_data::is_test_or_data(packs, &data, path))
+                .collect();
+        }
+    }
     let diff = adlc_signals::diff_between(ctx.top, &proof.base, &proof.head)
         .map_err(|e| error(format!("Cannot read base-proof paths: {e}.")))?;
     let has_live_test = diff.files.iter().any(|file| {
@@ -859,7 +980,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     if !has_live_test {
         return Err(PackError::new(
             "No changed test file still exists at HEAD.",
-            "Add or keep a test that fails without the change, commit it, then call done.",
+            "Dispatch the builder with the repair brief to write a repair test, commit it, then call done.",
         ));
     }
     let selected = steps::selected_test(ctx.top, ctx.run_dir, &paths)?;
@@ -895,6 +1016,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     }
     // Before the slow proof runs, try the new tests alone at HEAD. When they already pass,
     // the outcome is the same refusal in seconds instead of four full runs.
+    let run_c = head_run.is_some();
     if let Some((_, head_tests)) = &head_run {
         let narrowed = crate::test_targets::for_changed_tests(ctx.top, &selected, head_tests);
         let narrowed_commands = narrowed.commands();
@@ -917,6 +1039,31 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             }
             if passed {
                 Decision::Refuse("base-proof-passes-at-head").accepted()?;
+            }
+        }
+    } else if repair_head_run(run_c, &after_head_tests) {
+        let narrowed =
+            crate::test_targets::for_changed_tests(ctx.top, &selected, &after_head_tests);
+        let narrowed_commands = narrowed.commands();
+        let every_narrowed = narrowed_commands.len() == commands.len()
+            && narrowed_commands
+                .iter()
+                .zip(&commands)
+                .all(|(narrow, full)| narrow != full);
+        if every_narrowed {
+            let mut failed = false;
+            for (index, command) in narrowed_commands.iter().enumerate() {
+                let id = steps::command_id("head-precheck", index);
+                let limits = steps::limits(ctx, "base-proof", &id)?;
+                let ran =
+                    crate::trace::without_tree(|| steps::run_scoped_test(ctx, command, &limits))?;
+                if ran.exit != Exit::Code(0) {
+                    failed = true;
+                    break;
+                }
+            }
+            if repair_red_at_head(run_c, &after_head_tests, failed) {
+                Decision::Refuse("base-proof-repair-red-at-head").accepted()?;
             }
         }
     }
@@ -1107,8 +1254,17 @@ pub struct ProofCommand {
 
 /// The selected proof command and collected file globs for `top` and `run_dir`.
 pub fn proof_command(top: &std::path::Path, run_dir: &std::path::Path) -> Option<ProofCommand> {
+    proof_command_for(top, run_dir, &[])
+}
+
+/// [`proof_command`] that also selects from `extra` planned paths, such as repair tests that
+/// are not committed yet.
+pub fn proof_command_for(
+    top: &std::path::Path,
+    run_dir: &std::path::Path,
+    extra: &[String],
+) -> Option<ProofCommand> {
     let packs = manifest::builtin().ok()?;
-    let data = crate::test_data::TestData::of_run(top, run_dir);
     let base = crate::changes::base(run_dir).ok()?;
     let diff = adlc_signals::diff_between(top, &base, "HEAD").ok()?;
     let mut paths = BTreeSet::new();
@@ -1118,15 +1274,10 @@ pub fn proof_command(top: &std::path::Path, run_dir: &std::path::Path) -> Option
         }
         paths.insert(file.path);
     }
-    let paths: Vec<String> = paths.into_iter().collect();
-    let tests: Vec<String> = paths
-        .iter()
-        .filter(|path| crate::test_data::is_test_or_data(packs, &data, path))
-        .cloned()
-        .collect();
-    if tests.is_empty() {
-        return None;
+    for path in extra {
+        paths.insert(path.clone());
     }
+    let paths: Vec<String> = paths.into_iter().collect();
     let selected = steps::selected_test(top, run_dir, &paths).ok()?;
     let commands: Vec<String> = selected.commands().into_iter().map(str::to_owned).collect();
     let refs: Vec<&str> = commands.iter().map(String::as_str).collect();

@@ -14,7 +14,9 @@ The contract also describes designed behaviour that the binary does not have yet
 | Adapter | The small files that connect one agent harness to the core: a shim and the command text. |
 | Run | One change, from request to reviewed pull request. A run has one ticket and one spec. |
 | Eval run | A run with a process-owned simulated owner, not a person's approval (§7.5). Its evidence is always marked. It never certifies a real change. |
-| Retroactive mode | A run that checks committed branch work that no run has checked. It starts with or without a request. It proves tests against the merge-base, not their order of writing. |
+| Retroactive mode | A run that checks committed branch work that no run has checked. It starts with or without a request. It proves tests against the merge-base, not their order of writing, and adds the tests and practice proof that the repository requires. |
+| Quality repair | A test or a practice proof file that a retroactive run adds so that the commits meet the repository's checks. It checks the commits as built. It never changes behavior. |
+| Enforced practice | An active practice whose signal the run has and that has a `plan` section, or a `measure` section with `mode: enforce` (the default). A `report`-mode practice, a `review`-only practice and a practice with neither is not enforced. The run adds no repair for it. |
 | Step | One unit of work that the core hands to the agent. The core checks it before the next step. |
 | Signal | A fact about a change that adds steps to its run. For example, the change touches sensitive code. |
 | Statement | A small signed record that one step ran on one change, with its result. |
@@ -1201,6 +1203,7 @@ the packs in use and says that new tests go only there.
   `testFiles` globs.
 
 - Under `### Test plan`, the planner names each new test file as ``Test: `<path>` ``.
+- A retroactive run's `Test:` lines are written at `base-proof` (§6, "Retroactive mode").
 - At `plan`, `questions` and `plan-approval`, the core refuses each such path that matches no pack's `testFiles`
   globs, is no repository test file ("Repository test files") and is not test data by the config at the run base
   ("Test data files"). The refusal's next action names the allowed globs, the `test.files` and `test.dataFiles` globs
@@ -1493,7 +1496,23 @@ For a retroactive run, the planner writes an as-built spec from `B..H`.
 - After approval, `base-proof` takes the new tests for that work. The run of the base plus these tests must fail.
 - When the approved spec has a `Not built yet:` line and a test path changed after the recorded head `H`, the selected
   command must also fail at HEAD ("`base-proof`: Run C"). This happens before `build` makes it pass.
-- The planner never adds work that nobody asked for.
+- The planner never adds behavior that nobody asked for. It always plans the quality repairs that
+  `quality-repairs.md` and the practice prose call for.
+- Before the core dispatches the planner at `plan`, `questions` or a retroactive revision, it writes
+  `quality-repairs.md` in the run's state folder. The file holds the test facts: whether the run has
+  `behavior-change`, whether `B..H` has a changed test that still exists at `H`, the test globs and selected test
+  command, and the behavior files without a changed test next to them. It also says that lint, static checks and
+  mutation survivors are not repairs.
+- A repair test is a new test file named as ``Test: `<path>` `` under `### Test plan`, or a `## Changed tests` entry
+  for an existing test file that `B..H` did not change. Each `Done when` outcome whose behavior no changed test checks
+  gets a repair test.
+- A repair is never a decision. The planner never asks whether to add one, and `questions.level: every-choice` does not
+  make it one. A repair is never a `## Known gaps` line.
+- At `plan`, `questions` and `plan-approval`, the core refuses `retro-repair-tests-missing` when the run is retroactive,
+  has `behavior-change`, `B..H` has no changed test that still exists at `H`, and the plan names no repair test. The
+  approved config-only reason (`- No new test: <reason>`) is the only exception. The refusal names the test globs and
+  the collecting command, and its next action is: "Name a repair test under ### Test plan as Test: `<path>`, then call
+  done." It is a plan refusal that the planner fixes, never an owner question.
 
 These are planner instructions. The owner's approval and `spec-diff` check them. They are not a proof of what the diff
 means.
@@ -2944,7 +2963,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the builder | `behavior-change` except a light change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` |
-| `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `retroactive`; replaces `test-first` |
+| `base-proof` | Calls `done`; writes the planned repair tests, then calls done | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; planned repair tests exist at HEAD and pass there; then the core locks the ticket | `retroactive`; replaces `test-first` |
 | `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1); the changed proof files match the approved records of each practice that has `files` and a `plan` section (§11.2, "Proof files and the inventory") | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the practices that measure `at` `static-checks` (§11.2, "The `measure` step"); a passing static check from an earlier step on the same tree is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
@@ -3333,8 +3352,10 @@ author of the pull request on GitHub settles it automatically, without a questio
 person approves the plan (§6, "`plan-approval`: GitHub approval of a retroactive run").
 
 When the request asks for extra work, the agent adds and commits its tests during `base-proof`, after approval. These
-tests join the changed tests that the core proves against the base. `build` then makes them pass. The agent also adds
-and commits tests there when the commits have none. Those tests check the commits and pass at HEAD.
+tests join the changed tests that the core proves against the base. `build` then makes them pass. The planner also
+plans the test repairs that `quality-repairs.md` calls for: a new test file as ``Test: `<path>` `` under
+`### Test plan`, or a test added to an existing test file under `## Changed tests`. The agent writes and commits those
+repair tests at `base-proof`. They check the commits, pass at HEAD and fail on the base.
 
 `build` starts with "Call done. Only change code to make a failing check pass."
 
@@ -3417,8 +3438,26 @@ Before any export, the core refuses a changed test file that no selected command
 command, the file, the file globs that the runner form collects and the log `output/base-proof/collect.log`, which
 records them. The next action is to move the test into a file that the command collects, such as the existing test
 file of that runner, or to name a Check that runs it. The `base-proof` packet names the selected command, its collected
-file globs and the log folder when the request asks for extra work. The step allows writes only to test files:
+file globs and the log folder for every retroactive run with repairs. The step allows writes only to test files:
 `testFiles` and `test.dataFiles` globs.
+
+Before any export, the core also checks the repair tests that the approved plan names. Each planned ``Test: `<path>` ``
+exists at HEAD as a regular test file and changed in `B..HEAD`; each planned addition to an existing test file
+changed in `H..HEAD`. A missing path refuses `base-proof-repair-missing`. The refusal lists the missing paths and its
+next action is: "Write and commit the planned repair tests, then call done." It counts a try, as other `base-proof`
+refusals. Without planned repair tests, the guard "No changed test file still exists at HEAD." stays; its next action
+says to dispatch the builder with the repair brief.
+
+When Run C does not apply and a test path changed in `H..HEAD`, the core runs those tests, narrowed, at HEAD. A
+nonzero exit refuses `base-proof-repair-red-at-head`:
+
+> The repair tests fail at HEAD, so they do not check what the commits do.
+
+Next: "Make each repair test check the commits' behavior; base-proof writes only tests. If the commits are wrong, call
+done with `reason`." Run A and Run B still decide the base proof, so a repair set that passes on the base refuses
+`base-proof-passes-on-base`. The builder brief for a repair run is: "Write the repair tests that the approved plan
+names, in those files. They check what the commits do: they must pass at HEAD and fail on the base. Change only test
+files..." The step action in child session titles is `Write tests`.
 
 - **Run A** uses the base alone. It runs the changed test files that the base has. When the base has none of them, it
   runs the selected command.
@@ -3523,6 +3562,8 @@ proof. Other intent sources never use Run C.
 | Passes | Times out or receives a signal | Refused; no proof |
 | Tests are not required and no request test changed after H | Neither run executes | `no-tests-required`; lock the ticket, with no test claim |
 | The config-only exception applies | Neither run executes | `config-only-no-test`; lock the ticket, with no test claim |
+| A planned repair test is missing at HEAD or unchanged in its range | Not run | Refused `base-proof-repair-missing`; list the missing paths and ask for the planned repair tests |
+| Run C does not apply, repair tests changed in `H..HEAD` fail at HEAD | Not run | Refused `base-proof-repair-red-at-head`; the repair tests must check the commits' behavior |
 
 The failed-test reports that count for mutation also count for `base-proof`, vitest included (see mutation outcomes,
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
@@ -18569,6 +18610,9 @@ Some refusals add no try and open `handover-<step>` at once. `retry` gives the a
 | `build` | `test-failed-before-change` | "Tests that failed before the change" |
 | `static-checks` | `static-check-failed-on-base` | "Static checks that failed on the base" |
 
+The repair refusals `base-proof-repair-missing` and `base-proof-repair-red-at-head` count a try. They do not hand over
+at once.
+
 #### Rules for `done`: the automatic retry
 
 After planning, a try handover does not wait for the owner while the round limits allow a new round. The core
@@ -33132,7 +33176,7 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | `plan-approval` | `judge` | `Read approval`: the judge of words that the owner typed in the approval prompt |
 | `premortem` | `premortem` | `List risks` |
 | `test-first` | `builder` | `Write tests` |
-| `base-proof` | `builder` | `Repair tests` |
+| `base-proof` | `builder` | `Write tests` |
 | `build` | `builder` | `Write code` |
 | `static-checks` | `builder` | `Fix checks` |
 | `mutation` | `builder` | `Harden tests` |
@@ -33893,6 +33937,8 @@ For a retroactive run, `state.json` stores `retroactive`.
   of the core's GitHub token when the owner read named one pull request. The core does not copy these three fields to
   the ticket or to retroactive evidence.
 - `intent.txt` holds the capped, quoted source text (§7.2).
+- `quality-repairs.md` holds the test facts and the quality repairs that the planner must plan (§4, "The spec of a
+  retroactive run"). The core writes it before it dispatches the retroactive planner.
 - `base-proof.json` holds structured proof evidence, not output.
 
 Before it returns a packet, the core refuses with `signals-state` when:

@@ -124,6 +124,10 @@ impl Fixture {
             .repo
             .join(format!(".adlc/changes/{run_folder}/spec.md"));
         let text = std::fs::read_to_string(&spec).unwrap();
+        let text = text.replace(
+            "### Test plan\n",
+            "### Test plan\nTest: `tests/repair.rs`\n",
+        );
         std::fs::write(spec, text.replace("\n---", "\n## Known gaps\nNone.\n\n---")).unwrap();
         let path = self
             .repo

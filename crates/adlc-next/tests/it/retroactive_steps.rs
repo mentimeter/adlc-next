@@ -91,23 +91,128 @@ fn retroactive_steps_are_a_superset_of_normal_checks() {
 }
 
 #[test]
-fn base_proof_dispatches_a_test_author_only_for_extra_work() {
+fn base_proof_dispatches_a_test_author_only_when_tests_are_missing() {
     if fixture::isolated(
-        "retroactive_steps::base_proof_dispatches_a_test_author_only_for_extra_work",
+        "retroactive_steps::base_proof_dispatches_a_test_author_only_when_tests_are_missing",
     ) {
         return;
     }
-    let run = Run::open_with_request(
-        true,
-        false,
-        false,
-        false,
-        Some("Also return seven from an extra answer"),
+    for label in ["extra work", "planned repair test", "tests in the commits"] {
+        let run = match label {
+            "extra work" => Run::open_with_request(
+                true,
+                false,
+                false,
+                false,
+                Some("Also return seven from an extra answer"),
+            ),
+            "planned repair test" => Run::open_untested(true),
+            _ => Run::open(true, false, false, false),
+        };
+        let packet = run.call(&["next"]);
+        match label {
+            "extra work" => {
+                assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+                let brief = packet["dispatch"]["brief"].as_str().unwrap_or_default();
+                assert!(brief.contains("Write the failing test"), "{packet}");
+            }
+            "planned repair test" => {
+                assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+                let brief = packet["dispatch"]["brief"].as_str().unwrap_or_default();
+                assert!(
+                    brief.contains("Write the repair tests that the approved plan names"),
+                    "{packet}"
+                );
+                assert!(
+                    packet["instruction"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("cargo test --offline"),
+                    "{packet}"
+                );
+            }
+            _ => assert!(packet["dispatch"].is_null(), "{packet}"),
+        }
+    }
+}
+
+#[test]
+fn untested_branch_plans_writes_and_proves_repair_tests_without_owner_questions() {
+    if fixture::isolated(
+        "retroactive_steps::untested_branch_plans_writes_and_proves_repair_tests_without_owner_questions",
+    ) {
+        return;
+    }
+    let run = Run::open_untested_plan_refused();
+    git(
+        &run.repo.0,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            run.repo.0.join(".git/remote.git").to_str().unwrap(),
+        ],
     );
-    let packet = run.call(&["next"]);
-    assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
-    let brief = packet["dispatch"]["brief"].as_str().unwrap_or_default();
-    assert!(brief.contains("Write the failing test"), "{packet}");
+    let mut packets = Vec::new();
+    let reply = run.call(&["done"]);
+    packets.push(reply.clone());
+    assert_eq!(
+        reply["refusal"]["code"], "retro-repair-tests-missing",
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Name a repair test under ### Test plan as Test: `<path>`, then call done."),
+        "{reply}"
+    );
+    let folder = adlc_evidence::run_folder::name(&run.id, None);
+    let spec_path = run.repo.0.join(format!(".adlc/changes/{folder}/spec.md"));
+    let text = std::fs::read_to_string(&spec_path).unwrap();
+    std::fs::write(
+        &spec_path,
+        text.replace(
+            "### Test plan\n",
+            "### Test plan\nTest: `tests/repair.rs`\n",
+        ),
+    )
+    .unwrap();
+    run.commit_all();
+    let mut reply = run.call(&["done"]);
+    packets.push(reply.clone());
+    for _ in 0..8 {
+        if reply["step"] == "base-proof" {
+            break;
+        }
+        reply = run.call(&["done"]);
+        packets.push(reply.clone());
+    }
+    assert_eq!(reply["step"], "base-proof", "{reply}");
+    let next = run.call(&["next"]);
+    packets.push(next.clone());
+    assert_eq!(next["dispatch"]["role"], "builder", "{next}");
+    assert!(
+        next["dispatch"]["brief"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Write the repair tests that the approved plan names"),
+        "{next}"
+    );
+    run.repo.commit(
+        "tests/repair.rs",
+        "#[test]\nfn repair() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    let reply = run.call(&["done"]);
+    packets.push(reply.clone());
+    assert_eq!(reply["step"], "build", "{reply}");
+    for packet in &packets {
+        assert!(packet.get("question").is_none(), "{packet}");
+        assert!(
+            packet["questions"].as_array().is_none_or(Vec::is_empty),
+            "{packet}"
+        );
+    }
 }
 
 #[test]
@@ -144,24 +249,70 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
     {
         return;
     }
-    let run = Run::open(true, false, true, false);
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("The tests pass on the base, so they prove nothing."),
-        "{reply}"
-    );
-    assert!(
-        reply["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("fails without the change"),
-        "{reply}"
-    );
-    assert_eq!(run.state()["flail"]["base-proof"], 1);
+    for label in ["passes on base", "repair missing", "repair red at head"] {
+        let run = match label {
+            "passes on base" => Run::open(true, false, true, false),
+            _ => Run::open_untested(true),
+        };
+        if label == "repair red at head" {
+            run.repo.commit(
+                "tests/repair.rs",
+                "#[test]\nfn repair() { assert_eq!(synthetic_answer::answer(), 99); }\n",
+            );
+        }
+        let reply = run.call(&["done"]);
+        match label {
+            "passes on base" => {
+                assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+                assert!(
+                    reply["refusal"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("The tests pass on the base, so they prove nothing."),
+                    "{reply}"
+                );
+                assert!(
+                    reply["refusal"]["next"]
+                        .as_str()
+                        .unwrap()
+                        .contains("fails without the change"),
+                    "{reply}"
+                );
+            }
+            "repair missing" => {
+                assert_eq!(
+                    reply["refusal"]["code"], "base-proof-repair-missing",
+                    "{reply}"
+                );
+                assert!(
+                    reply["refusal"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("tests/repair.rs"),
+                    "{reply}"
+                );
+                assert_eq!(
+                    reply["refusal"]["next"],
+                    "Write and commit the planned repair tests, then call done."
+                );
+            }
+            _ => {
+                assert_eq!(
+                    reply["refusal"]["code"], "base-proof-repair-red-at-head",
+                    "{reply}"
+                );
+                assert_eq!(
+                    reply["refusal"]["message"],
+                    "The repair tests fail at HEAD, so they do not check what the commits do."
+                );
+                assert_eq!(
+                    reply["refusal"]["next"],
+                    "Make each repair test check the commits' behavior; base-proof writes only tests. If the commits are wrong, call done with `reason`."
+                );
+            }
+        }
+        assert_eq!(run.state()["flail"]["base-proof"], 1, "{label}");
+    }
 }
 
 #[test]

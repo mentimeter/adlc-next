@@ -10,5 +10,6 @@ pub(crate) mod planner;
 pub(crate) mod planning_read;
 pub(crate) mod rebase;
 pub(crate) mod relation;
+pub mod repairs;
 pub(crate) mod setup;
 pub(crate) mod ticket;

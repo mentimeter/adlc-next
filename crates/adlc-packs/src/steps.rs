@@ -33,6 +33,11 @@ pub struct Retroactive {
     /// The approved spec marks extra work `Not built yet:`, so tests changed after `head` must
     /// fail at `head` (contract §6, "`base-proof`: Run C"). True when the core cannot tell.
     pub extra_work: bool,
+    /// The new test files that the approved plan names under `### Test plan`.
+    pub repair_tests: Vec<String>,
+    /// The existing test files that the approved plan adds a test to under `## Changed tests`,
+    /// where `B..H` did not change them.
+    pub repair_edits: Vec<String>,
 }
 
 /// The run file of the passing check results of the last `build` or `static-checks` check.

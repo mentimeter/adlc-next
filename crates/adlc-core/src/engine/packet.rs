@@ -563,8 +563,13 @@ impl Engine {
                 ),
             );
         }
-        if step == "base-proof" && existing_request {
-            let proof = adlc_packs::base_proof::proof_command(&repo.top, &state_dir);
+        if step == "base-proof" && st.retroactive.is_some() {
+            let repair_paths: Vec<String> = crate::build_steps::planned_repairs(&ctx)
+                .all()
+                .cloned()
+                .collect();
+            let proof =
+                adlc_packs::base_proof::proof_command_for(&repo.top, &state_dir, &repair_paths);
             let names = proof.map_or_else(String::new, |proof| {
                 format!(
                     " The selected test command is {}. It collects files that match {}. Its log is `{}`.",
@@ -587,7 +592,11 @@ impl Engine {
                     proof.log
                 )
             });
-            instruction.push_str(&format!(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. When the approved spec marks that work `Not built yet:`, the selected test command must also fail at HEAD until build writes it. Other new tests check the commits and must pass at HEAD. Write tests only in files that the selected test command collects; the core refuses a file the runner does not collect and names the command, the file and the log.{names}"));
+            if existing_request {
+                instruction.push_str(&format!(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. When the approved spec marks that work `Not built yet:`, the selected test command must also fail at HEAD until build writes it. Other new tests check the commits and must pass at HEAD. Write tests only in files that the selected test command collects; the core refuses a file the runner does not collect and names the command, the file and the log.{names}"));
+            } else if crate::build_steps::repair_tests_needed(&ctx) {
+                instruction.push_str(&names);
+            }
         }
         let issue_question = st
             .questions
