@@ -3520,10 +3520,10 @@ A passing Run A or C1 is kept for the next try of the step, in `output/base-proo
 
 - The key is the run, the git tree of its commit and its commands.
 - A later try with the same key does not run it again. The next run uses its export, which no command changed.
-- A failed run is never kept, so it always runs again.
+- A failed run is never kept, so it always runs again. A flaky base rerun that makes the base green is not kept.
 
 The core refuses test symlinks and symlinked parents. On non-Unix hosts, it refuses a base that contains any symlink.
-Both runs share the step budget.
+Run A, Run B and the red-base reruns share the step budget.
 
 Dependencies in each export come from the checkout. A pack names its dependency folder in `setup.dependencies` (see
 Tool setup, §11). Next to each `setup.packageFile` of the base, the core copies the checkout's installed dependency
@@ -3604,6 +3604,7 @@ proof. Other intent sources never use Run C.
 | Passes | Fails with a reported test failure | Proof, `test-report` |
 | Passes | Fails without a reported test failure, including a load or build failure | Proof that the tests need the change, `no-test-report`; not proof of an assertion failure |
 | Passes | Passes | Refused: "The tests pass on the base, so they prove nothing." Add or strengthen a failing test |
+| Fails with a reported test failure, and its whole log names the failed tests, then passes a rerun of those tests alone and a whole rerun of Run A | As for a passing Run A | Proof as for a passing Run A, with `flaky-test` evidence; see [a red base](#base-proof-a-red-base) |
 | Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. The run opens `handover-base-proof` at once, with no try. The refusal and the question name each failed test of Run A, at most 200, its log, and say that no test run at HEAD changes this result |
 | Fails with a reported test failure, and its whole log names the failed tests | Fails each failed test of Run A and one more named test | Proof, `new-failure-on-red-base`; see [a red base](#base-proof-a-red-base) |
 | Fails with a reported test failure, and its whole log names the failed tests | Any other result | Refused `base-proof-base-red`, as above. The refusal says that Run B proves nothing |
@@ -3615,6 +3616,8 @@ proof. Other intent sources never use Run C.
 | The config-only exception applies | Neither run executes | `config-only-no-test`; lock the ticket, with no test claim |
 | A planned repair test is missing at HEAD or unchanged in its range | Not run | Refused `base-proof-repair-missing`; list the missing paths and ask for the planned repair tests |
 | Run C does not apply, repair tests changed in `H..HEAD` fail at HEAD | Not run | Refused `base-proof-repair-red-at-head`; the repair tests must check the commits' behavior |
+
+On a red base whose base failures are known, the core first runs the red-base rerun below before Run B. Its result is the outcome in the table. When it makes the base green, Run B follows the green-base rows.
 
 The failed-test reports that count for mutation also count for `base-proof`, vitest included (see mutation outcomes,
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
@@ -3640,8 +3643,9 @@ structured evidence.
 
 #### `base-proof`: a red base
 
-A red base is a Run A that fails with a reported test failure. The core can still prove the change on a red base when
-the failed tests of Run A are known. These tests are the **base failures**.
+A red base is a Run A that fails with a reported test failure. The core can still prove the
+change on a red base when the failed tests of Run A are known. These tests are the **base
+failures**.
 
 The base failures are known when all of these hold:
 
@@ -3651,6 +3655,28 @@ The base failures are known when all of these hold:
 - The log names at least one failed test, and fewer than 200. A name comes from a failed-test line of a built-in pack
   (`mutation.stopAt`), as in [the failed tests of a step](#the-failed-tests-of-a-step).
 
+Before it calls the base red, the core tries to prove the base green again when it can rerun
+the base failures alone with the same form that `build` uses for named failed tests.
+
+1. The core runs only the base failures of the failed Run A command on the same base tree. Its log is
+   `output/base-proof/run-a-rerun.log`. The rerun shares the step budget.
+2. When the named rerun fails or does not run, the base stays red.
+3. When the named rerun passes, the core runs the whole Run A command that failed once more, with fewer test
+   threads as `build` does (`--test-threads=<n>`). Its log is `output/base-proof/run-a-full.log`. It runs only
+   when the time left in the step budget is at least the expected time. The expected time is the last recorded time
+   of the whole rerun command in `check-command-times.json`, or of the failed Run A command when the whole rerun
+   command has no recorded time. When it does not fit, the core does not run it or Run B, and refuses
+   `base-proof-base-red` with a sentence that gives its last run time and the time left in the step budget.
+4. When the whole rerun passes, the base is green. The core records a `flaky-test` evidence entry on the
+   `base-proof` statement with schema `adlc.flaky-test/1`, step `base-proof` and the statement's checked tree.
+   The record holds the failed Run A command, its first exit code, the sorted unique base failure names as `failed`,
+   the rerun command `<named rerun> && <whole command>`, the end of the Run A log and the end of the whole rerun log.
+   The core saves it in `flaky-tests.json`; a new `base-proof` check removes the old record first. Run B then runs
+   the changed tests and Run C follows the green-base rows of [outcomes](#base-proof-outcomes). The `base-proof`
+   evidence records Run A as passed (`runA` 0).
+5. When the whole rerun fails or does not run, the base stays red.
+
+A named rerun that fails or does not run, and a whole rerun that fails, keep the rules below.
 Then Run B runs. It proves the change, with kind `new-failure-on-red-base`, when all of these hold:
 
 - Run B fails at the same command as Run A, when the step selects several commands.
@@ -3666,8 +3692,8 @@ says that Run B proves nothing. Next: "Commit a test that fails without the chan
 not one of these, then call done. Or rebase onto a green base and start a new run, or ask the owner to stop this run
 with the `confirm` action, kind `stop`." A Run B timeout or signal refuses as in the table above.
 
-The evidence records the base failures under `baseFailures` (§9.2). Run C, when it applies, decides as it does after a
-green base.
+The evidence records the base failures under `baseFailures` when the proof kind is `new-failure-on-red-base` (§9.2).
+Run C, when it applies, decides as it does after a green base.
 
 #### `base-proof`: no recognized test run
 
@@ -4995,8 +5021,8 @@ holds a second `--`, runs as configured. The check is `cargo_fewer_threads_sets_
 
 A flaky pass is recorded, not hidden:
 
-- The core saves the record in `flaky-tests.json` in the run folder. A new `build` or `static-checks` check removes
-  the old record first.
+- The core saves the record in `flaky-tests.json` in the run folder. A new `build`, `static-checks` or
+  `base-proof` check removes the old record first.
 - The statement of the step that ran the tests carries one `flaky-test` evidence entry with schema
   `adlc.flaky-test/1`. It holds the step, the checked tree and, for each flaky command, the command, its first exit
   code, the failed test files, the rerun command and the end of both logs, at most 64 KiB each.
@@ -5038,9 +5064,10 @@ A whole-command rerun must pass as a whole, and its results prove the tests of t
 with the failed test names in `failed`. The pinning test is `a_javascript_test_failure_outside_the_change_reruns_once`
 in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
-Only the test commands of `build` get a rerun, including identifiable Cargo failures in a related-test plan. The same
-build checks that `static-checks` runs on a moved tree get it too. `test-first`, `base-proof`, mutation, the quick test
-rerun after a fix and the done-when checks never rerun.
+Only the test commands of `build` get this rerun, including identifiable Cargo failures in a related-test plan. The
+same build checks that `static-checks` runs on a moved tree get it too. `test-first`, mutation, the quick test rerun
+after a fix and the done-when checks never rerun. On a red base, `base-proof` has its own rerun of the failed tests
+alone and the whole command once more (§6, "`base-proof`: a red base").
 
 The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
 `a_failed_test_outside_the_change_is_named_and_recorded`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
@@ -8323,8 +8350,9 @@ The check is `tests_reviewer_runs_on_explained_survivors_and_gets_each_reason` i
 
 #### `tests` reviewer: `flakyTests`
 
-The `tests` reviewer's packet lists in `flakyTests` each flaky pass that a passing `build` or `static-checks`
-statement records (see "`build`: a failed test command"). The list is in chain order and keeps the last 20 entries.
+The `tests` reviewer's packet lists in `flakyTests` each flaky pass that a passing `build`, `static-checks` or
+`base-proof` statement records (see "`build`: a failed test command" and "`base-proof`: a red base"). The list is in
+chain order and keeps the last 20 entries.
 
 - Each entry has `step`, `command`, `failed`, `rerun` and `tail`. `tail` is the end of the failed run's output, at most
   4 KiB. The core scrubs each field like other packet text.
@@ -25424,6 +25452,8 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | `baseFailures` | Only with kind `new-failure-on-red-base`. The failed tests of Run A, scrubbed ([a red base](#base-proof-a-red-base)) |
 
 - Raw command output is not in this JSON.
+- A passing `base-proof` statement can also carry one `flaky-test` evidence entry when a red-base rerun made the
+  base green (§6, "`base-proof`: a red base").
 - The statement records a selected `test-scope` entry and notice by the same rule as `test-first`, except for
   `config-only-no-test`, where no test command ran.
 
@@ -26650,13 +26680,15 @@ The `continued failure` row of `not_run_step_without_a_waiver_fails_enforce_and_
 
 #### Flaky passes
 
-A flaky pass at `build` (§6) does not fail the gate. The status comment names each one in its own line: the step, the
-failed test files, the test command and the rerun command. The line says that it spent no try.
+A flaky pass at `build` or `static-checks` (§6) and a flaky pass at `base-proof` (§6, "`base-proof`: a red base") do
+not fail the gate. The status comment names each one in its own line: the step, the failed test names or test files,
+the test command and the rerun command. The line says that it spent no try.
 
-The gate reads the `flaky-test` evidence of each passing `build` and `static-checks` statement. Each entry must be
-present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
-the gate reports a finding. The checks are `gate_comment_names_a_flaky_pass_at_build` and
-`flaky_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
+The gate reads the `flaky-test` evidence of each passing `build`, `static-checks` and `base-proof` statement. Each
+entry must be present in the evidence ref, match its digest, have a valid shape, and name the statement's step and
+tree. Otherwise the gate reports a finding. The checks are `gate_comment_names_a_flaky_pass_at_build` and
+`flaky_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs), and
+`base_proof_flaky_evidence_needs_a_matching_record` in [`retroactive.rs`](../crates/adlc-gate/tests/it/retroactive.rs).
 
 #### Tests of test-first not proven
 

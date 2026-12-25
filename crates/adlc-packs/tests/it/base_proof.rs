@@ -893,6 +893,126 @@ fn red_base_proves_a_new_failure_against_the_base_failures() {
     assert!(!s.state.join("output/base-proof/run-b.log").exists());
 }
 
+/// Before it calls the base red, `base-proof` reruns the failed tests of Run A alone and
+/// then the whole command once more (contract §6, "`base-proof`: a red base"). Each row:
+/// the case, the fake `cargo`, whether the recorded time makes the whole rerun not fit, and
+/// whether the base becomes green.
+#[cfg(unix)]
+#[test]
+fn red_base_reruns_failed_tests_before_calling_the_base_red() {
+    use std::os::unix::fs::PermissionsExt;
+    const COMMAND: &str = "./cargo test --offline --quiet";
+    const FAIL_ADDED: &str = "if [ -f tests/new.rs ]; then\n  printf 'test added ... FAILED\\n'\n  printf 'test result: FAILED. 0 passed; 1 failed\\n'\n  exit 101\nfi\n";
+    let green = format!(
+        "#!/bin/sh\n{FAIL_ADDED}case \" $* \" in\n  *' --exact '*) printf 'test old ... ok\\n'; exit 0 ;;\nesac\nif [ ! -e \"$CARGO_TARGET_DIR/flaky-once\" ]; then\n  mkdir -p \"$CARGO_TARGET_DIR\"\n  : > \"$CARGO_TARGET_DIR/flaky-once\"\n  printf 'test old ... FAILED\\n'\n  printf 'test result: FAILED. 0 passed; 1 failed\\n'\n  exit 101\nfi\nprintf 'test old ... ok\\n'\nexit 0\n"
+    );
+    let named_fails = format!(
+        "#!/bin/sh\n{FAIL_ADDED}printf 'test old ... FAILED\\n'\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101\n"
+    );
+    let whole_fails = format!(
+        "#!/bin/sh\n{FAIL_ADDED}case \" $* \" in\n  *' --exact '*) printf 'test old ... ok\\n'; exit 0 ;;\nesac\nprintf 'test old ... FAILED\\n'\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101\n"
+    );
+    for (case, script, over_budget, green_base) in [
+        ("passes alone and whole rerun passes", &green, false, true),
+        ("named test fails alone again", &named_fails, false, false),
+        (
+            "named test passes alone but whole rerun fails",
+            &whole_fails,
+            false,
+            false,
+        ),
+        ("whole rerun does not fit the budget", &green, true, false),
+    ] {
+        let mut s = Scenario::new(COMMAND, true);
+        write(&s.top, "cargo", script);
+        std::fs::set_permissions(s.top.join("cargo"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        support::commit(&s.top);
+        s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+        changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+        s.change();
+        if over_budget {
+            let whole = adlc_packs::test_targets::cargo_fewer_threads(
+                COMMAND,
+                adlc_packs::test_targets::fewer_test_threads(),
+            );
+            let times = json!({
+                COMMAND: {"ms": 9_000_000, "exit": 101, "at": 0},
+                whole: {"ms": 9_000_000, "exit": 101, "at": 0}
+            });
+            std::fs::write(
+                s.state.join(adlc_packs::command::running::TIMES_FILE),
+                times.to_string(),
+            )
+            .unwrap();
+        }
+        let output = s.state.join("output/base-proof");
+        let result = base_proof::check(&s.ctx(), &s.base);
+        if green_base {
+            let proof = result.unwrap().evidence();
+            assert_eq!(proof["kind"], "test-report", "{case}: {proof}");
+            assert_eq!(proof["runA"], 0, "{case}: {proof}");
+            assert_eq!(proof["runB"], 101, "{case}: {proof}");
+            for log in [
+                "run-a.log",
+                "run-a-rerun.log",
+                "run-a-full.log",
+                "run-b.log",
+            ] {
+                assert!(output.join(log).exists(), "{case}: {log}");
+            }
+            let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+            let bytes = steps::statement_flaky(&s.state, "base-proof", &tree)
+                .unwrap()
+                .expect("base-proof carries its flaky-test record");
+            let record: adlc_evidence::FlakyEvidence = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(record.shape_problem(), None, "{case}: {record:?}");
+            assert_eq!(record.step, "base-proof", "{case}");
+            assert_eq!(record.tree, tree, "{case}");
+            let [rerun] = record.reruns.as_slice() else {
+                panic!("{case}: one flaky command: {record:?}");
+            };
+            assert_eq!(rerun.command, COMMAND, "{case}");
+            assert_eq!(rerun.exit, 101, "{case}");
+            assert_eq!(rerun.failed, ["old"], "{case}");
+            assert!(rerun.rerun.contains("--exact old"), "{case}: {rerun:?}");
+            assert!(rerun.rerun.contains("--test-threads="), "{case}: {rerun:?}");
+            assert!(rerun.first_log.contains("test old ... FAILED"), "{case}");
+            assert!(rerun.rerun_log.contains("test old ... ok"), "{case}");
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.cause, Some("base-proof-base-red"), "{case}: {error}");
+            assert!(error.message.contains("`old`"), "{case}: {error}");
+            assert!(
+                !s.state.join(steps::FLAKY_FILE).exists(),
+                "{case}: a red base has no flaky record"
+            );
+            assert!(output.join("run-a-rerun.log").exists(), "{case}");
+            assert_eq!(
+                output.join("run-a-full.log").exists(),
+                !over_budget && case.contains("whole rerun fails"),
+                "{case}"
+            );
+            if over_budget {
+                for part in [
+                    "skipped the whole test command once more",
+                    "its last run took 9000.0 s",
+                    "step budget was left",
+                ] {
+                    assert!(error.message.contains(part), "{case}: {part}: {error}");
+                }
+                assert!(!output.join("run-b.log").exists(), "{case}");
+            } else {
+                assert!(output.join("run-b.log").exists(), "{case}");
+                assert!(
+                    error.message.contains("so it proves nothing"),
+                    "{case}: {error}"
+                );
+            }
+        }
+    }
+}
+
 /// A jest failure of a test is a red base; a suite that fails to load is a failed command.
 #[cfg(unix)]
 #[test]

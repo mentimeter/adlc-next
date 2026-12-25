@@ -1549,7 +1549,8 @@ fn tests_reviewer_packet_names_a_flaky_pass_at_build() {
         step::advance(&context(&repo, &config)).unwrap(),
         Action::Continue
     );
-    let rule = "Each entry in `flakyTests` failed at build";
+    let rule =
+        "Each entry in `flakyTests` failed in a test run at build, static-checks or base-proof";
     for id in ["correctness", "tests"] {
         let packet =
             std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();

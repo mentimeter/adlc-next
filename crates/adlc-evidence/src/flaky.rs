@@ -1,11 +1,12 @@
-//! A flaky pass at `build`: the test command failed, then one rerun of only the
-//! failed test files passed (contract §6, §11.1). Shared by the core, the review
-//! packet and the gate.
+//! A flaky pass at `build`, `static-checks` or `base-proof`: a test command failed, then a
+//! rerun of only the failed tests passed, or for `base-proof` a whole rerun after that also
+//! passed (contract §6, §11.1). Shared by the core, the review packet and the gate.
 use crate::{Error, EvidenceRef};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// The schema of the `flaky-test` evidence on a `build` or `static-checks` statement.
+/// The schema of the `flaky-test` evidence on a `build`, `static-checks` or `base-proof`
+/// statement.
 pub const FLAKY_SCHEMA: &str = "adlc.flaky-test/1";
 /// The evidence name of a flaky pass.
 pub const FLAKY_EVIDENCE: &str = "flaky-test";
@@ -17,9 +18,9 @@ pub const FLAKY_LOG_BYTES: usize = 64 * 1024;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FlakyEvidence {
     pub schema: String,
-    /// The step whose check ran the tests: `build` or `static-checks`.
+    /// The step whose check ran the tests: `build`, `static-checks` or `base-proof`.
     pub step: String,
-    /// The git tree that both runs tested.
+    /// The statement's checked tree.
     pub tree: String,
     pub reruns: Vec<FlakyRerun>,
 }
@@ -47,7 +48,7 @@ impl FlakyEvidence {
     pub fn shape_problem(&self) -> Option<&'static str> {
         if self.schema != FLAKY_SCHEMA {
             Some("it has an unknown schema")
-        } else if !matches!(self.step.as_str(), "build" | "static-checks") {
+        } else if !matches!(self.step.as_str(), "build" | "static-checks" | "base-proof") {
             Some("it names a step that does not run the test command")
         } else if self.reruns.is_empty() {
             Some("it names no rerun")
@@ -144,6 +145,9 @@ mod tests {
         for bad in [passed_first, no_failed, unsorted, other_step, none] {
             assert!(bad.shape_problem().is_some(), "{bad:?}");
         }
+        let mut base_proof = record();
+        base_proof.step = "base-proof".into();
+        assert_eq!(base_proof.shape_problem(), None);
     }
 
     #[test]
