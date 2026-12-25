@@ -937,6 +937,10 @@ pub const SPECS: &[Spec] = &[
             opt("pattern", Ty::NonEmptyStr),
             // `question` only: the question id.
             opt("sample", Ty::Str),
+            // The refusal cause of a handover question, for the check-cause rows.
+            opt("cause", Ty::NonEmptyStr),
+            // The test.onFailure setting: `flag` (default) or `ask`.
+            opt("setting", Ty::OneOf(&["flag", "ask"])),
             // The run's step list.
             req("steps", Ty::StrList),
             // The open step's index. A `question` row without it is at a step after planning

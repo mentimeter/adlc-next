@@ -93,6 +93,9 @@ pub(crate) struct Report {
     /// The flaky passes and the failures that fail the same way on the run base, one line each
     /// (contract §7.2, "Tests outside the change").
     pub tests_outside_change: Vec<String>,
+    /// The failed checks that the core flagged and continued under `test.onFailure: "flag"`,
+    /// with their failed tests, commands and failure detail.
+    pub flagged_failures: Vec<adlc_evidence::ContinuedFailure>,
     /// The last `build` or `static-checks` check that resolved `test.selection: "auto"`, from
     /// its `test-selection` evidence (contract §6, "`pull-request`: artifacts"). `None` without
     /// the entry; `Some(None)` when the entry cannot be read; `Some(Some((mode, reason)))`
@@ -400,6 +403,10 @@ impl Report {
                 })
                 .unwrap_or_default(),
             overrides: state.map(|state| state.overrides).unwrap_or_default(),
+            flagged_failures: crate::statements::current_continued_failures(top, run)
+                .into_iter()
+                .filter(|record| record.flagged)
+                .collect(),
             ..Self::default()
         };
         let spec_path = super::guide::spec_path(&folder);
@@ -773,6 +780,53 @@ impl Report {
             );
             findings_list(out, e, &self.disputed, "Verifier reason");
             out.push_str("</div></details></section>");
+        }
+        if !self.flagged_failures.is_empty() {
+            let _ = write!(
+                out,
+                "<section class=\"warning\"><h2>⚠️ Flagged failures ({})</h2><p class=\"muted\">The core flagged these failed checks and continued. The gate stays red and CI decides.</p>",
+                number(self.flagged_failures.len() as u64)
+            );
+            for record in &self.flagged_failures {
+                let _ = write!(
+                    out,
+                    "<details><summary><b>{}</b>{}{}</summary><div class=\"details-body\">",
+                    e(&record.step),
+                    record
+                        .cause
+                        .as_deref()
+                        .map(|cause| format!(" · <code>{}</code>", e(cause)))
+                        .unwrap_or_default(),
+                    if record.tests.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", number(record.tests.len() as u64))
+                    }
+                );
+                if !record.tests.is_empty() {
+                    out.push_str("<p><strong>Failed tests:</strong> ");
+                    let tests: Vec<String> = record
+                        .tests
+                        .iter()
+                        .map(|name| format!("<code>{}</code>", e(name)))
+                        .collect();
+                    out.push_str(&tests.join(", "));
+                    out.push_str("</p>");
+                }
+                if let Some(command) = record.command.as_deref() {
+                    let _ = write!(
+                        out,
+                        "<p><strong>Command:</strong> <code>{}</code></p>",
+                        e(command)
+                    );
+                }
+                let _ = write!(
+                    out,
+                    "<pre style=\"white-space:pre-wrap\">{}</pre></div></details>",
+                    e(&record.summary)
+                );
+            }
+            out.push_str("</section>");
         }
         if !self.questions.is_empty() {
             let _ = write!(
@@ -1568,9 +1622,30 @@ mod tests {
             }),
             tool_owned: vec![".husky/_/".into(), format!("{hostile}/")],
             tests_outside_change: vec![format!("⚠️ Flaky pass at `build`: `{hostile}` failed.")],
+            flagged_failures: vec![adlc_evidence::ContinuedFailure {
+                schema: adlc_evidence::CONTINUED_FAILURE_SCHEMA.into(),
+                step: "build".into(),
+                tree: "a".repeat(40),
+                base: "b".repeat(40),
+                cause: Some("test-failed".into()),
+                tests: vec![hostile.into()],
+                summary: format!("Failed: {hostile}"),
+                owner_reply: None,
+                command: Some("./cargo test".into()),
+                flagged: true,
+            }],
             ..Report::default()
         };
         let html = report.render();
+        // A flagged failure shows its failed tests, command and detail in the report artifact.
+        assert!(
+            html.contains("<h2>⚠️ Flagged failures (1)</h2>")
+                && html.contains("&lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp;")
+                && html.contains("<strong>Failed tests:</strong>")
+                && html.contains("<strong>Command:</strong> <code>./cargo test</code>")
+                && html.contains("Failed: &lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp;"),
+            "{html}"
+        );
         // The tests outside the change show in the summary as a warning, escaped.
         assert!(
             html.contains("<h2>⚠️ Tests outside the change (1)</h2>")

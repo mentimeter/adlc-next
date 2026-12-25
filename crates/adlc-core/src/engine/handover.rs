@@ -2,9 +2,99 @@
 //! that decide whether a plan refusal adds a try.
 
 use crate::state::RefusalFacts;
+use adlc_packs::config::OnFailureSetting;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::time::Duration;
+
+/// The refusal causes of a failed check command. Under `test.onFailure: "flag"` the core
+/// settles each of these instead of asking the owner about the check.
+pub(crate) const CHECK_CAUSES: &[&str] = &[
+    adlc_packs::steps::TIMED_OUT_CAUSE,
+    "test-timed-out",
+    "environment-timed-out",
+    "budget-exhausted",
+    adlc_packs::steps::BEFORE_CHANGE_CAUSE,
+    adlc_packs::steps::UNCHANGED_FAILURE_CAUSE,
+    adlc_packs::steps::OWNER_AFTER_CAUSE,
+    adlc_packs::steps::STATIC_BASE_CAUSE,
+    "base-proof-base-red",
+    "base-proof-command-failed",
+    "base-proof-no-test-ran",
+    "base-proof-timeout",
+    "base-proof-signal",
+    "test-failed",
+    "test-failed-outside-run",
+    "check-failed",
+    "static-check-failed",
+    "static-failed",
+    "lint-failed",
+    "format-failed",
+    "baseline-failed",
+    "mutants-survived",
+    "mutants-pending",
+];
+
+/// A check cause that the agent cannot repair: the core flags it and continues at once.
+const FLAG_AT_ONCE_CAUSES: &[&str] = &[
+    adlc_packs::steps::TIMED_OUT_CAUSE,
+    "test-timed-out",
+    "environment-timed-out",
+    "budget-exhausted",
+    adlc_packs::steps::BEFORE_CHANGE_CAUSE,
+    adlc_packs::steps::UNCHANGED_FAILURE_CAUSE,
+    adlc_packs::steps::OWNER_AFTER_CAUSE,
+    adlc_packs::steps::STATIC_BASE_CAUSE,
+    "base-proof-base-red",
+    "base-proof-command-failed",
+    "base-proof-no-test-ran",
+    "base-proof-timeout",
+    "base-proof-signal",
+];
+
+/// Whether `cause` is the cause of a failed check command.
+pub(crate) fn check_cause(cause: &str) -> bool {
+    CHECK_CAUSES.contains(&cause)
+}
+
+/// What the core does with a failed check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settlement {
+    /// Keep the repair path: tries, automatic rounds, or the owner question under `ask`.
+    Repair,
+    /// Record the failure as `fail` with `build-failure-continued` evidence and go on.
+    ContinueFlagged,
+}
+
+/// The one decision for a failed check after plan approval.
+///
+/// Under `ask`, every check keeps the earlier path. Under `flag`, a check cause that the
+/// agent cannot repair, a check that has used more than the allowed time, and a check whose
+/// tries or rounds are spent (`exhausted`) are flagged and the run goes on. `mutation-runaway`
+/// is a cost decision, not a check cause, so it keeps its owner question.
+pub(crate) fn settle(
+    cause: Option<&str>,
+    elapsed: Duration,
+    limit: Duration,
+    exhausted: bool,
+    setting: OnFailureSetting,
+) -> Settlement {
+    let Some(cause) = cause.filter(|cause| check_cause(cause)) else {
+        return Settlement::Repair;
+    };
+    if setting != OnFailureSetting::Flag {
+        return Settlement::Repair;
+    }
+    if exhausted
+        || FLAG_AT_ONCE_CAUSES.contains(&cause)
+        || (limit > Duration::ZERO && elapsed > limit)
+    {
+        Settlement::ContinueFlagged
+    } else {
+        Settlement::Repair
+    }
+}
 
 /// The refusal causes that the handover text names, most specific first, each with the
 /// clause that says what went wrong. A request can note several causes: the first one in

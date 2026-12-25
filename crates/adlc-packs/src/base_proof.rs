@@ -907,8 +907,8 @@ fn run_ab(
 /// keeps the earlier behaviour.
 fn known_warn(ctx: &Ctx) -> Result<bool, PackError> {
     Ok(!matches!(
-        crate::config::test_known_base_failures(ctx.top, crate::config::At::Run(ctx.run_dir))?,
-        crate::config::KnownBaseFailuresSetting::Ask
+        crate::config::test_on_failure(ctx.top, crate::config::At::Run(ctx.run_dir))?,
+        crate::config::OnFailureSetting::Ask
     ))
 }
 

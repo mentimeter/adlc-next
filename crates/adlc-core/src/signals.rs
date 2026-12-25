@@ -3824,7 +3824,7 @@ fn deferred_checks_pending(repo: &Repo, st: &RunState) -> Result<bool, Refusal> 
         }
         if statement.predicate.result != adlc_evidence::StepResult::Pass
             && !adlc_evidence::built_with_base_failures(&statement)
-            && !adlc_evidence::built_with_continued_failure(&statement)
+            && !adlc_evidence::failed_and_continued(&statement)
         {
             continue;
         }
@@ -3960,7 +3960,7 @@ fn checked_tree(
         // checked its tree too.
         if statement.predicate.result != adlc_evidence::StepResult::Pass
             && !adlc_evidence::built_with_base_failures(&statement)
-            && !adlc_evidence::built_with_continued_failure(&statement)
+            && !adlc_evidence::failed_and_continued(&statement)
         {
             continue;
         }
