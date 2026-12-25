@@ -299,7 +299,7 @@ mod tests {
         put(
             &top,
             "crates/demo/tests/it/flow.rs",
-            "#[test]\nfn flow() { support::f(); }\n",
+            "#[test]\nfn flow() { crate::support::f(); }\n",
         );
         put(&top, "crates/demo/tests/it/support.rs", "pub fn f() {}\n");
         put(&top, "crates/demo/tests/plan.rs", "#[test]\nfn plan() {}\n");
@@ -375,9 +375,9 @@ mod tests {
                 json!([{"command": "cargo test --offline -p demo --test it -- flow::", "paths": [flow]}]),
             ),
             (
-                "a shared support module has no narrowed form",
+                "a shared support module runs its whole target",
                 &[support],
-                json!([]),
+                json!([{"command": "cargo test --offline -p demo --test it", "paths": [support]}]),
             ),
             (
                 "each scope gets its own command",
