@@ -28733,8 +28733,8 @@ refuses because no test failed. The core never adds a filter whose module subtre
 
 A changed test data file has no target of its own. At `test-first`, when changed pack tests or test modules allow
 narrowing the command, the core runs the narrowed command first and falls back to the configured command only if the
-narrowed command passes. When only test data changed, or at `build` with `broadTests: ci`, the command runs as
-configured.
+narrowed command passes. When only test data changed, the command runs as configured. At `build` with `broadTests: ci`,
+a changed test data file limits only the scope command that covers it ("Broad tests in CI").
 
 Otherwise the command runs as configured. A missing target would make Cargo exit with an error, and that error must
 never count as the failing test. `build` and mutation always run the selected command as configured. The base proof
@@ -29244,7 +29244,8 @@ starts turbo through its package manager: `pnpm exec turbo`, `yarn turbo`, `npx 
 The files are relative to the package folder, after `--runTestsByPath` for Jest. Files in more than one package get no
 narrowing: a file filter of one package can match no file in another, and the runner then fails. Any other case runs
 the configured command, logs the cause `test-narrow-fallback` and records the reason in the `done` line field
-`testNarrowFallback`: `runner-form`, `file-category`, `not-one-package`, `package-not-selected` or `unquotable`.
+`testNarrowFallback`: `runner-form`, `file-category`, `data-file`, `not-one-package`, `package-not-selected` or
+`unquotable`. A changed test data file gives one `data-file:<path>` entry for each such file.
 
 The pinning tests are `check_accepts_literal_quoted_characters` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs),
@@ -29522,8 +29523,15 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   include a changed shared test file, and Vitest (`vitest run`) or Jest (`jest`, directly or through a plain
   `package.json` script) to the changed JS/TS test files. A `turbo run` command narrows to one workspace package
   ("Supported narrowing"). The changed tests are the changed test and test data files and the tests of test-first.
-- A command that the pack cannot limit runs as configured. Examples are a command of another pack, a change to a test
-  data file, and a library source file or shared test file whose module path the core cannot read.
+- When a `test.scopes` entry covers a changed test data file, the command of that entry runs as configured. Each other
+  selected command still narrows on its own changed test files. A changed data file that the entry does not cover does
+  not stop its narrowing.
+- A changed test data file that no `test.scopes` entry covers keeps the rule of "Scoped test commands": `test.command`
+  runs as configured.
+- A command that the pack cannot limit runs as configured. Examples are a command of another pack, and a library source
+  file or shared test file whose module path the core cannot read.
+- A command that runs as configured because it covers a changed test data file records the entry `data-file:<path>` in
+  `testNarrowFallback` ([`for_changed_tests_with_data_at`](../crates/adlc-packs/src/test_targets.rs)).
 - When rule 8 of "Scoped test commands" selects `test.command` and every uncovered file is inert, `build` runs the
   entries that cover the other files instead, and limits them as above. CI runs the tests for the inert files.
 - `build` still runs every done-when check. `test-first` narrows Cargo, Vitest and Jest commands to changed test files
@@ -34382,9 +34390,9 @@ A `done` line has these fields:
   `dependents`, `program-starters`, `package-reaches-change` or `reader-outside-packages`, as in "Rust changes"
   (§11.1, "Related test selection"). The field is absent when the selection ran fewer packages.
 - `testNarrowFallback`: the reasons that a selected test command ran as configured instead of narrowed to its
-  changed test files. An entry is `runner-form`, `file-category`, `not-one-package`, `package-not-selected` or
-  `unquotable`, as in "Supported narrowing" (§11.1, "Related test selection"). The field is absent when every
-  selected command narrowed, and on lines other than `done`.
+  changed test files. An entry is `runner-form`, `file-category`, `data-file`, `not-one-package`, `package-not-selected`
+  or `unquotable`, as in "Supported narrowing" (§11.1, "Related test selection"). A changed test data file gives
+  `data-file:<path>`. The field is absent when every selected command narrowed, and on lines other than `done`.
 - `testSelection`: `{mode, reason, ms}` of a check that resolved `"auto"` (§11.1, "Automatic test selection").
   `mode` is `related` or `configured`; `reason` is the reason id of a `configured` mode, or `null`. `ms` is the time
   from the start of the resolution to the decision. The field is absent otherwise and on lines other than `done`.

@@ -582,6 +582,7 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
         let expected_command = format!("./cargo {expected}");
         assert_eq!(review.commands(), [expected_command.as_str()], "{name}");
     }
+    broad_ci_data_file_cases();
     selected_build_cases();
     selected_result_certainty_cases();
     selected_runner_wrapper_cases();
@@ -590,6 +591,144 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
     related_typescript_cases();
     run_time_path_cases();
     turbo_affected_cases();
+}
+
+/// With `test.broadTests` set to `ci`, a changed test data file stops narrowing only for the
+/// scope command that covers it. Another selected command narrows on its own changed test
+/// module. A data file that no scope covers keeps `test.command` as configured. With local
+/// broad tests, the selected commands run as configured. Each row: name, whether CI runs the
+/// broad tests, whether a scope covers the data file, the Cargo arguments of each run, the
+/// `testNarrowFallback` entries, and the data file named by the whole-suite notice.
+#[cfg(unix)]
+fn broad_ci_data_file_cases() {
+    type Row<'a> = (
+        &'a str,
+        bool,
+        bool,
+        &'a [&'a str],
+        &'a [&'a str],
+        Option<&'a str>,
+    );
+    let rows: [Row; 3] = [
+        (
+            "a covered data file limits only its own scope",
+            true,
+            true,
+            &[
+                "test --offline",
+                "test --offline -p shipping --test it -- signals::",
+            ],
+            &["data-file:testdata/cases.jsonl"],
+            None,
+        ),
+        (
+            "an uncovered data file runs test.command as configured",
+            true,
+            false,
+            &["test --no-fail-fast"],
+            &["data-file:testdata/cases.jsonl"],
+            Some("testdata/cases.jsonl"),
+        ),
+        (
+            "local broad tests keep the selected commands as configured",
+            false,
+            true,
+            &["test --offline", "test --offline -p shipping"],
+            &[],
+            None,
+        ),
+    ];
+    for (name, ci, covered, expected_runs, expected_fallbacks, notice_file) in rows {
+        let s = Scenario::new(
+            &format!("broad-ci-data-{}", name.replace(' ', "-")),
+            false,
+            "./cargo test",
+        );
+        let mut test = json!({
+            "command": "./cargo test",
+            "selection": "configured",
+            "dataFiles": ["testdata/*.jsonl"],
+            "scopes": [
+                {"paths": ["tests/it/**"], "command": "./cargo test --offline -p shipping"}
+            ]
+        });
+        if covered {
+            test["scopes"].as_array_mut().unwrap().insert(
+                0,
+                json!({"paths": ["testdata/**"], "command": "./cargo test --offline"}),
+            );
+        }
+        if ci {
+            test["broadTests"] = json!("ci");
+            test["ciChecks"] = json!(["tests"]);
+        }
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({ "test": test }).to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+        std::fs::write(s.top.join("tests/it/main.rs"), "mod signals;\n").unwrap();
+        std::fs::write(
+            s.top.join("tests/it/signals.rs"),
+            "#[test]\nfn signals() {}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(s.top.join("testdata")).unwrap();
+        std::fs::write(s.top.join("testdata/cases.jsonl"), "{\"id\":\"base\"}\n").unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/cargo-args\necho 'test missing ... ok'\nexit 0\n",
+            0o755,
+        );
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{name}");
+        let _ = std::fs::remove_file(s.top.join(".git/cargo-args"));
+        std::fs::write(
+            s.top.join("testdata/cases.jsonl"),
+            "{\"id\":\"base\"}\n{\"id\":\"new\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            s.top.join("tests/it/signals.rs"),
+            "#[test]\nfn signals() { assert_eq!(1, 2); }\n",
+        )
+        .unwrap();
+        support::commit(&s.top);
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+        assert_eq!(verdict, Verdict::Pass, "{name}");
+        let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
+        let runs: Vec<&str> = args.lines().collect();
+        assert_eq!(runs, expected_runs, "{name}");
+        assert_eq!(
+            trace
+                .narrow_fallbacks
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            expected_fallbacks,
+            "{name}"
+        );
+        if !expected_fallbacks.is_empty() {
+            assert!(
+                trace.causes.contains(&"test-narrow-fallback"),
+                "{name}: {:?}",
+                trace.causes
+            );
+        }
+        let notice = steps::whole_suite_build_notice(&s.ctx());
+        if let Some(file) = notice_file {
+            let notice = notice.unwrap_or_else(|| panic!("{name}: expected a whole-suite notice"));
+            assert!(
+                notice.contains("no `test.scopes` entry covers")
+                    && notice.contains(&format!("`{file}`")),
+                "{name}: {notice}"
+            );
+        } else {
+            assert_eq!(notice, None, "{name}");
+        }
+    }
 }
 
 /// A changed test harness that only gains a plain `mod` line narrows the Cargo command to
