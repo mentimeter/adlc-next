@@ -635,7 +635,16 @@ fn lifecycle_commands_refuse_symlinked_integration_directories() {
             symlink(&external, &destination).unwrap();
             let before = snapshot(&external);
             let output = bed.run(verb);
-            if verb != ["doctor"] || link.starts_with("plugins") {
+            if verb == ["doctor"] && link.starts_with("plugins") {
+                assert!(output.status.success(), "{verb:?} {link}: {output:?}");
+                assert!(
+                    !fs::symlink_metadata(&destination)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink(),
+                    "{verb:?} {link}"
+                );
+            } else if verb != ["doctor"] || link.starts_with("plugins") {
                 assert!(!output.status.success(), "{verb:?} {link}: {output:?}");
             }
             assert_eq!(snapshot(&external), before, "{verb:?} {link}");
@@ -672,10 +681,36 @@ fn lifecycle_commands_refuse_a_symlinked_agents_skill() {
             }
             let before = snapshot(&external);
             let output = bed.run(verb);
-            assert!(
-                !output.status.success(),
-                "{verb:?} file={link_file}: {output:?}"
-            );
+            if verb == ["doctor"] {
+                assert!(
+                    output.status.success(),
+                    "{verb:?} file={link_file}: {output:?}"
+                );
+                assert_eq!(
+                    fs::read_to_string(&skill_file).unwrap(),
+                    adlc_core::doctor::NEXT_SKILL,
+                    "{verb:?} file={link_file}"
+                );
+                assert!(
+                    !fs::symlink_metadata(&skill_dir)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink(),
+                    "{verb:?} file={link_file}"
+                );
+                assert!(
+                    !fs::symlink_metadata(&skill_file)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink(),
+                    "{verb:?} file={link_file}"
+                );
+            } else {
+                assert!(
+                    !output.status.success(),
+                    "{verb:?} file={link_file}: {output:?}"
+                );
+            }
             assert_eq!(snapshot(&external), before, "{verb:?}");
         }
     }
