@@ -146,6 +146,23 @@ fn quality_repairs_vectors_pass() {
                     assert_eq!(head_run, *expected, "{id}");
                 }
             }
+            "practice" => {
+                let input: repairs::PracticeInput =
+                    serde_json::from_value(v["practice"].clone()).unwrap();
+                let repair = repairs::practice_repair(&input);
+                assert_eq!(repair.enforced, expect["enforced"], "{id}");
+                match expect.get("hintContains").and_then(Value::as_str) {
+                    Some(part) => assert!(
+                        repair
+                            .hint
+                            .as_deref()
+                            .is_some_and(|hint| hint.contains(part)),
+                        "{id}: {:?}",
+                        repair.hint
+                    ),
+                    None => assert!(repair.hint.is_none(), "{id}: {:?}", repair.hint),
+                }
+            }
             other => panic!("{id}: unknown step {other}"),
         }
     }

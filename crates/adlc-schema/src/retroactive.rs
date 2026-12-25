@@ -299,6 +299,40 @@ pub(super) fn quality_repairs(v: &Value) -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err("step must be plan or base-proof".into()),
+        Some("practice") => {
+            check_fields(
+                &v["practice"],
+                &[
+                    req("id", Ty::NonEmptyStr),
+                    opt("hasPlan", Ty::Bool),
+                    opt("planHeading", Ty::NonEmptyStr),
+                    opt("planActions", Ty::StrList),
+                    opt("hasMeasure", Ty::Bool),
+                    opt("mode", Ty::OneOf(&["enforce", "report"])),
+                    opt("at", Ty::OneOf(&["after-review", "static-checks"])),
+                    opt("gate", Ty::OneOf(&["advisory", "require"])),
+                    opt("filesPaths", Ty::StrList),
+                    opt("filesRegistries", Ty::StrList),
+                    opt("proofFiles", Ty::StrList),
+                    opt("targets", Ty::StrList),
+                    opt("targetsAdded", Ty::Bool),
+                    opt("hasReview", Ty::Bool),
+                ],
+                "practice",
+            )?;
+            check_fields(
+                &v["expect"],
+                &[
+                    req("enforced", Ty::Bool),
+                    opt("hintContains", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if v["expect"]["enforced"] == false && v["expect"].get("hintContains").is_some() {
+                return Err("only an enforced practice has a hint".into());
+            }
+            Ok(())
+        }
+        _ => Err("step must be plan, base-proof or practice".into()),
     }
 }

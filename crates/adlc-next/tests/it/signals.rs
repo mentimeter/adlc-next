@@ -3769,6 +3769,51 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             assert_ne!(done["step"], "build", "{name}: {done}");
         }
     }
+
+    // Retroactive variant: the approved create record needs its proof file at build.
+    for (name, add_file) in [
+        (
+            "a retroactive create record whose file the build did not add",
+            false,
+        ),
+        (
+            "a retroactive create record whose file the build added",
+            true,
+        ),
+    ] {
+        let run = crate::existing_steps::Run::open_with_practice();
+        let built = run.call(&["done"]);
+        assert_eq!(built["step"], "build", "{name}: {built}");
+        let repair_sentence = "Add the proof files that the approved practice sections and ### Changes plan, in the planned shape.";
+        assert!(
+            built["instruction"]
+                .as_str()
+                .is_some_and(|text| text.contains(repair_sentence)),
+            "{name}: {built}"
+        );
+        assert!(
+            built["dispatch"]["brief"]
+                .as_str()
+                .is_some_and(|text| text.contains(repair_sentence)),
+            "{name}: {built}"
+        );
+        if add_file {
+            std::fs::create_dir_all(run.repo.0.join("evals")).unwrap();
+            run.repo.commit("evals/proof.txt", "proof\n");
+            let done = run.call(&["done"]);
+            assert_eq!(done["step"], "static-checks", "{name}: {done}");
+        } else {
+            let done = run.call(&["done"]);
+            assert_eq!(done["refusal"]["code"], "not-ready", "{name}: {done}");
+            assert!(
+                done["refusal"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("Record `E1` says `create` for `evals/proof.txt`, and the run did not change that file"),
+                "{name}: {done}"
+            );
+        }
+    }
 }
 
 #[test]

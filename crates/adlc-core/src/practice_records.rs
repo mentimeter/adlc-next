@@ -1000,10 +1000,15 @@ fn globs(list: &[String]) -> String {
 /// The text that the planner reads for the practices of the run that have a `plan` section: the
 /// heading, the actions, the rules of the records and their rendering. The pack's own planner
 /// guidance reaches the planner in the team rules file.
-fn brief_text(active: &[Planned], outcomes_hint: bool) -> String {
+fn brief_text(active: &[Planned], outcomes_hint: bool, retroactive: bool) -> String {
     let mut text = String::from(
         "# Practice records\n\nThe practices below apply to this run. For each one, write its records in `practices.json` next to `spec.md`. Then write its section in `spec.md`: after the last built-in section and before the `---` line, in the order of this list. The section is exactly the rendering of the records, and nothing else. The core refuses a plan that differs from its records by one character.\n\n",
     );
+    if retroactive {
+        text.push_str(
+            "Use `create` for proof the practice needs and the commits lack; `reuse` only for proof that exists.\n\n",
+        );
+    }
     text.push_str(
         "`practices.json`: `{\"schema\":\"adlc.practices/1\",\"practices\":[{\"id\":\"<pack>/<practice>\",\"records\":[{\"id\":\"E1\",\"outcome\":1,\"action\":\"<action>\",\"target\":\"<target>\",\"path\":\"<file>\",\"expect\":\"<text>\",\"reason\":\"<text>\"}]}]}`. Each record has `id`, `outcome` and `action`. Add `path`, `expect` and `reason` where the practice asks for them. A `create`, `update` or `delete` record with a valid `path` may omit `target` when the file has no inventory target. All other records need `target`, including `reuse`. Omit the key rather than writing an empty or null value.\n\n",
     );
@@ -1074,8 +1079,12 @@ pub(crate) fn brief_line(top: &Path, state_dir: &Path) -> Option<String> {
     if active.is_empty() {
         return None;
     }
+    let retroactive = crate::signals::load(state_dir)
+        .ok()
+        .flatten()
+        .is_some_and(|run| run.signals.contains(adlc_signals::SignalId::Retroactive));
     let path = state_dir.join(BRIEF_FILE);
-    std::fs::write(&path, brief_text(&active, true)).ok()?;
+    std::fs::write(&path, brief_text(&active, true, retroactive)).ok()?;
     Some(format!(
         "Practice records are due: read `{}` and write practices.json and the practice sections of spec.md as it says.",
         crate::path_text::run_path(&path).display()
