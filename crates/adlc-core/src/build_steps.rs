@@ -1101,17 +1101,16 @@ fn check_build_mode(
             Ok(false) => pack_outcome(scoped(pack)),
             Err(refusal) => Outcome::Refused(refusal),
         };
-        on_base(step, outcome, adlc_packs::base_failures::BUILD_CAUSE)
+        on_base(outcome, adlc_packs::base_failures::BUILD_CAUSE)
     })
 }
 
-/// A refusal of `step` whose only failures the pack verified on the run base becomes
+/// A refusal whose only failures the pack verified on the run base becomes
 /// [`Outcome::FailedOnBase`] (contract §6, "Tests that fail the same way on the run base").
-fn on_base(step: &str, outcome: Outcome, cause: &str) -> Outcome {
+/// The check's own cause decides, so every step that runs tests uses the same rule.
+fn on_base(outcome: Outcome, cause: &str) -> Outcome {
     match outcome {
-        Outcome::NotReady { message, next }
-            if matches!(step, "build" | "mutation") && adlc_packs::trace::noted(cause) =>
-        {
+        Outcome::NotReady { message, next } if adlc_packs::trace::noted(cause) => {
             Outcome::FailedOnBase { message, next }
         }
         other => other,
@@ -1146,7 +1145,6 @@ fn mutation(ctx: &CheckCtx) -> Outcome {
             }
             Err(verdict) => {
                 let outcome = on_base(
-                    "mutation",
                     pack_outcome(verdict),
                     adlc_packs::base_failures::MUTATION_CAUSE,
                 );
@@ -1903,9 +1901,10 @@ pub(crate) fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<S
                 message: format!("Cannot read the run's statement: {error}."),
                 next: "Restore the original certificate ref, then call done again.".into(),
             })?;
-        // A build that failed only in tests that fail the same way on the run base, or whose
-        // failure the owner continued through the remaining safe phases, built and checked its
-        // tree too. The chain check allows those records only on a failed build or mutation.
+        // A build or static-checks that failed only in tests that fail the same way on the run
+        // base, or a build whose failure the owner continued through the remaining safe
+        // phases, built and checked its tree too. The chain check allows those records only
+        // on the matching statements.
         let failed_continued = adlc_evidence::built_with_base_failures(&statement)
             || adlc_evidence::built_with_continued_failure(&statement);
         if statement.predicate.result != adlc_evidence::StepResult::Pass && !failed_continued {

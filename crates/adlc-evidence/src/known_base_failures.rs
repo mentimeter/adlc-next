@@ -1,7 +1,8 @@
-//! A passing `build` that failed only in tests that the core saw fail on the run base
-//! earlier in the run (contract §6, "Tests that fail on the run base"). The record rides
-//! on a `pass` statement of `build`. It is a warning: the gate stays green and names the
-//! tests.
+//! A passing `build` or `static-checks`, or a failing `mutation`, that failed only in tests
+//! that the core saw fail on the run base earlier in the run (contract §6, "Tests that fail
+//! on the run base"). The record rides on a `pass` statement of `build` or `static-checks`,
+//! or a `fail` statement of `mutation`. As a warning it keeps the gate green for a passing
+//! step and names the tests.
 use crate::{Statement, StepResult, object_id};
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +19,7 @@ pub const KNOWN_BASE_FAILURES_LOG_BYTES: usize = 16 * 1024;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KnownBaseFailures {
     pub schema: String,
-    /// Always `build`.
+    /// `build` or `static-checks`, or `mutation` for the failing baseline.
     pub step: String,
     /// The git tree that the check tested.
     pub tree: String,
@@ -50,8 +51,8 @@ pub struct KnownBaseFailure {
     pub name: String,
     /// The failure lines of the head run.
     pub lines: Vec<String>,
-    /// The step whose run on the base saw the test fail: `base-proof`, `test-first` or
-    /// `build`.
+    /// The step whose run on the base saw the test fail: `base-proof`, `test-first`,
+    /// `build` or `static-checks`.
     pub source_step: String,
     /// The log of that base run, from the run folder.
     pub source_log: String,
@@ -68,8 +69,8 @@ impl KnownBaseFailures {
     pub fn shape_problem(&self) -> Option<&'static str> {
         if self.schema != KNOWN_BASE_FAILURES_SCHEMA {
             Some("it has an unknown schema")
-        } else if self.step != "build" {
-            Some("it names a step other than build")
+        } else if !matches!(self.step.as_str(), "build" | "static-checks" | "mutation") {
+            Some("it names a step other than build, static-checks or mutation")
         } else if !object_id(&self.tree) || !object_id(&self.base) || !object_id(&self.base_tree) {
             Some("a tree or commit is not a full git object id")
         } else if self.commands.is_empty() {
@@ -90,7 +91,7 @@ impl KnownBaseFailures {
                         || failure.name.chars().any(char::is_control)
                         || !matches!(
                             failure.source_step.as_str(),
-                            "base-proof" | "test-first" | "build"
+                            "base-proof" | "test-first" | "build" | "static-checks"
                         )
                         || failure.source_log.trim().is_empty()
                         || failure.source_log.len() > 512
@@ -125,16 +126,22 @@ impl KnownBaseFailures {
     }
 }
 
-/// Whether `statement` is a passing `build` with the known-base-failures warning.
+/// Whether `statement` is a passing `build` or `static-checks` with the known-base-failures
+/// warning.
 pub fn built_with_known_base_failures(statement: &Statement) -> bool {
     valid_reference(statement)
 }
 
-/// The reserved evidence name occurs once, only on a `pass` statement of `build`.
+/// The reserved evidence name occurs once, only on a `pass` statement of `build` or
+/// `static-checks`, or a `fail` statement of `mutation`.
 pub(crate) fn valid_reference(statement: &Statement) -> bool {
     let predicate = &statement.predicate;
-    predicate.step == "build"
-        && predicate.result == StepResult::Pass
+    let result = match predicate.step.as_str() {
+        "build" | "static-checks" => StepResult::Pass,
+        "mutation" => StepResult::Fail,
+        _ => return false,
+    };
+    predicate.result == result
         && predicate
             .evidence
             .iter()
@@ -175,9 +182,15 @@ mod tests {
     #[test]
     fn a_record_needs_a_build_tree_named_failures_and_a_valid_base_run() {
         type Edit = fn(&mut KnownBaseFailures);
-        let rows: [(&str, Edit, bool); 8] = [
+        let rows: [(&str, Edit, bool); 10] = [
             ("as it is", |_| {}, true),
-            ("a mutation step", |r| r.step = "mutation".into(), false),
+            (
+                "a static-checks step",
+                |r| r.step = "static-checks".into(),
+                true,
+            ),
+            ("a mutation step", |r| r.step = "mutation".into(), true),
+            ("a review step", |r| r.step = "review".into(), false),
             ("a short tree", |r| r.tree = "a".into(), false),
             ("no command", |r| r.commands.clear(), false),
             ("no failed test", |r| r.commands[0].failures.clear(), false),

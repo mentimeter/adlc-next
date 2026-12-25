@@ -28,13 +28,14 @@ use std::{
 
 /// The record of the last check whose failures the core verified on the run base.
 pub const FILE: &str = "base-test-failures.json";
-/// The base verdict of the last failed `build` check.
+/// The base verdict of the last failed `build` or `static-checks` check.
 pub const VERDICT_FILE: &str = "base-verdict.json";
 /// The schema of [`VERDICT_FILE`].
 pub const VERDICT_SCHEMA: &str = "adlc.base-verdict/1";
 /// The record of the tests that the core saw fail on the exact run base in this run.
 pub const KNOWN_FILE: &str = "known-base-failures.json";
-/// The record of a build that passed with known base failures, for its statement evidence.
+/// The record of a checked step that passed with known base failures, for its statement
+/// evidence. The file name is kept for compatibility with earlier runs.
 pub const KNOWN_STATEMENT_FILE: &str = "known-base-failures-build.json";
 const KNOWN_SCHEMA: &str = "adlc.known-base-failures/1";
 
@@ -134,7 +135,10 @@ fn read_known(run_dir: &Path) -> Vec<KnownObservation> {
             return Vec::new();
         };
         if !plain_field(name)
-            || !matches!(step, "base-proof" | "test-first" | "build")
+            || !matches!(
+                step,
+                "base-proof" | "test-first" | "build" | "static-checks"
+            )
             || !plain_field(log)
         {
             return Vec::new();
@@ -277,7 +281,7 @@ impl BaseVerdict {
     }
 }
 
-/// The base verdict of one failed `build` check command.
+/// The base verdict of one failed `build` or `static-checks` test command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerdictRecord {
     pub command: String,
@@ -295,8 +299,8 @@ impl VerdictRecord {
         })
     }
 }
-/// The trace cause of a `build` check that failed only in verified base failures. The run
-/// records a `fail` statement and goes on.
+/// The trace cause of a `build` or `static-checks` check that failed only in verified base
+/// failures. The run records a passing statement with the record and goes on.
 pub const BUILD_CAUSE: &str = "test-failed-on-base";
 /// The trace cause of a review test rerun that failed only in verified base failures.
 pub const REVIEW_CAUSE: &str = "review-test-failed-on-base";
@@ -639,6 +643,42 @@ fn kept_log(output: &str) -> String {
     adlc_evidence::base_failures_log(&trimmed.text)
 }
 
+/// The shared decision of the run-base failure rule for a failed test command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rule {
+    /// Every failed test fails the same way on the run base.
+    SameOnBase,
+    /// Every failed test is a known base failure that the base passed or failed with other
+    /// lines in this check.
+    KnownOnBase,
+    /// The usual failure path: the change can cause the failure or the base gives no proof.
+    Refuse,
+}
+
+impl Rule {
+    /// Whether the check goes on past this failure.
+    pub(crate) fn continues(self) -> bool {
+        !matches!(self, Self::Refuse)
+    }
+}
+
+/// The shared decision for a check whose failed test commands were sorted. `verified` holds
+/// each command's decision. `known_seen` is whether any command used a known base failure.
+pub(crate) fn decide(decisions: &[Rule], known_seen: bool) -> Rule {
+    if !decisions.is_empty() && decisions.iter().all(|rule| *rule == Rule::SameOnBase) {
+        Rule::SameOnBase
+    } else if !decisions.is_empty()
+        && known_seen
+        && decisions
+            .iter()
+            .all(|rule| matches!(rule, Rule::SameOnBase | Rule::KnownOnBase))
+    {
+        Rule::KnownOnBase
+    } else {
+        Rule::Refuse
+    }
+}
+
 /// The result of verifying one failed test command on the run base.
 pub(crate) struct VerifyOutcome {
     /// Whether the failure is verified completely.
@@ -648,6 +688,19 @@ pub(crate) struct VerifyOutcome {
     pub(crate) seen_on_base: bool,
     /// A sentence for the refusal when the core skipped evidence, such as the completion run.
     pub(crate) note: Option<String>,
+}
+
+impl VerifyOutcome {
+    /// The shared rule's decision for this failed test command.
+    pub(crate) fn rule(&self) -> Rule {
+        if self.verified {
+            Rule::SameOnBase
+        } else if self.seen_on_base {
+            Rule::KnownOnBase
+        } else {
+            Rule::Refuse
+        }
+    }
 }
 
 /// A duration in seconds for a refusal.
@@ -811,8 +864,8 @@ impl Verifier {
     /// Verify the failed tests of a rerun on an unchanged tree. `command` is the command
     /// whose failure the run records, `rerun_command` is the command that reran only its
     /// failed tests, and `output` is the rerun output. It runs only the failed tests on the
-    /// exact run base and records the verdict for `command` (contract §6, "`build`: the
-    /// named failed tests first on a retry").
+    /// exact run base and records the verdict for `command` (contract §6, "the named failed
+    /// tests first on a retry").
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn verify_narrow_repeat(
         &mut self,
@@ -885,7 +938,7 @@ impl Verifier {
         });
     }
 
-    /// The verdict of the last failed build check's commands.
+    /// The verdict of the last failed check's commands.
     pub(crate) fn verdict(&self) -> BaseVerdict {
         if self
             .records
@@ -1625,9 +1678,9 @@ pub fn statement_record(run_dir: &Path, step: &str, tree: &str) -> Option<BaseFa
         .then_some(record)
 }
 
-/// The verified base failures of the latest `build` statement after the base boundary,
-/// when that statement failed with them and its evidence matches it.
-pub fn latest_build(top: &Path, run: &str) -> Option<BaseFailures> {
+/// The verified base failures of the latest passing `build` or `static-checks` statement
+/// after the base boundary, when its evidence matches it.
+pub fn latest_base_failures(top: &Path, run: &str) -> Option<BaseFailures> {
     let entries = adlc_evidence::checked_chain(top, run).ok()?;
     let statements: Vec<adlc_evidence::Statement> = entries
         .iter()
@@ -1638,10 +1691,14 @@ pub fn latest_build(top: &Path, run: &str) -> Option<BaseFailures> {
             .iter()
             .map(|statement| statement.predicate.step.as_str()),
     );
-    let statement = statements[start..]
-        .iter()
-        .rev()
-        .find(|statement| statement.predicate.step == "build")?;
+    let statement = statements[start..].iter().rev().find(|statement| {
+        matches!(statement.predicate.step.as_str(), "build" | "static-checks")
+            && statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|entry| entry.name == adlc_evidence::BASE_FAILURES_EVIDENCE)
+    })?;
     let entry = statement
         .predicate
         .evidence
@@ -1652,8 +1709,102 @@ pub fn latest_build(top: &Path, run: &str) -> Option<BaseFailures> {
     record.matches_statement(statement).then_some(record)
 }
 
+/// The latest passing `build` or `static-checks` statement after the base boundary with a
+/// valid known-base-failure record, when its evidence matches it.
+pub fn latest_known_base_failures(top: &Path, run: &str) -> Option<KnownBaseFailures> {
+    let entries = adlc_evidence::checked_chain(top, run).ok()?;
+    let statements: Vec<adlc_evidence::Statement> = entries
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice(bytes).ok())
+        .collect::<Option<_>>()?;
+    let start = adlc_evidence::after_base_move(
+        statements
+            .iter()
+            .map(|statement| statement.predicate.step.as_str()),
+    );
+    let statement = statements[start..].iter().rev().find(|statement| {
+        matches!(statement.predicate.step.as_str(), "build" | "static-checks")
+            && statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|entry| entry.name == adlc_evidence::KNOWN_BASE_FAILURES_EVIDENCE)
+    })?;
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == adlc_evidence::KNOWN_BASE_FAILURES_EVIDENCE)?;
+    let bytes = adlc_evidence::read_evidence(top, run, entry).ok()??;
+    let record: KnownBaseFailures = serde_json::from_slice(&bytes).ok()?;
+    record.matches_statement(statement).then_some(record)
+}
+
+/// The record of a mutation baseline that failed only in known base failures of the build
+/// or static-checks of the same tree (contract §6, "Mutation: a baseline that fails on the
+/// run base").
+pub fn mutation_incomplete_known(
+    top: &Path,
+    run: &str,
+    command: &str,
+    ran: &Ran,
+) -> Option<KnownBaseFailures> {
+    let exit = complete(ran)?;
+    let known = latest_known_base_failures(top, run)?;
+    let tree = adlc_evidence::subject(top, "HEAD", None).ok()?.git_tree;
+    if known.tree != tree {
+        return None;
+    }
+    let known_command = known.commands.iter().find(|c| c.command == command)?;
+    let tests = report(command, &ran.tail, &roots(top))?;
+    let failures: Vec<KnownBaseFailure> = tests
+        .iter()
+        .map(|test| {
+            let source = known_command
+                .failures
+                .iter()
+                .find(|failure| failure.target == test.target && failure.name == test.name)?;
+            Some(KnownBaseFailure {
+                target: test.target.clone(),
+                name: test.name.clone(),
+                lines: test.lines.clone(),
+                source_step: source.source_step.clone(),
+                source_log: source.source_log.clone(),
+                source_lines: source.source_lines.clone(),
+                base_run: source.base_run.clone(),
+                base_exit: source.base_exit,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if failures.is_empty() {
+        return None;
+    }
+    Some(KnownBaseFailures {
+        schema: adlc_evidence::KNOWN_BASE_FAILURES_SCHEMA.into(),
+        step: "mutation".into(),
+        tree,
+        base: known.base,
+        base_tree: known.base_tree,
+        commands: vec![KnownBaseFailureCommand {
+            command: command.to_owned(),
+            exit,
+            log: kept_log(&ran.tail),
+            failures,
+        }],
+    })
+}
+
+/// Save the known-base-failure record of an incomplete mutation.
+pub(crate) fn save_known_mutation(
+    run_dir: &Path,
+    record: &KnownBaseFailures,
+) -> Result<(), PackError> {
+    save_known(run_dir, record)
+}
+
 /// The record of a mutation baseline that failed only in the verified base failures of the
-/// build of the same tree (contract §6, "Mutation: a baseline that fails on the run base").
+/// build or static-checks of the same tree (contract §6, "Mutation: a baseline that fails on
+/// the run base").
 ///
 /// The baseline must be the same command as a verified build command, on the tree of that
 /// build, with a complete report whose failed tests and failure lines are each in the build's
@@ -1665,7 +1816,7 @@ pub fn mutation_incomplete(
     ran: &Ran,
 ) -> Option<BaseFailures> {
     let exit = complete(ran)?;
-    let build = latest_build(top, run)?;
+    let build = latest_base_failures(top, run)?;
     let tree = adlc_evidence::subject(top, "HEAD", None).ok()?.git_tree;
     if build.tree != tree {
         return None;

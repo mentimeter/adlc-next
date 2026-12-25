@@ -71,7 +71,7 @@ pub(crate) fn check(
         lines.extend(no_mutants(reader, top, run, statements, secret));
     }
     lines.extend(
-        ["build", "mutation"]
+        ["build", "static-checks", "mutation"]
             .into_iter()
             .filter_map(|step| on_base(reader, top, run, statements, step, secret)),
     );
@@ -227,10 +227,10 @@ fn on_base(
         names.push(format!("and {} more", count - NAMED_BASE_TESTS));
     }
     let base = record.base.get(..7).unwrap_or(&record.base);
-    let result = if step == "build" {
-        "The step passes with this record."
-    } else {
+    let result = if step == "mutation" {
         "The step still fails the gate."
+    } else {
+        "The step passes with this record."
     };
     Some(format!(
         "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`: {}. The core ran the same command or its failed tests there; the `{}` evidence lists each test. {result}",

@@ -3079,7 +3079,7 @@ pub fn cargo_rerun_tests(command: &str, tests: &[FailedTest]) -> String {
 /// The command that reruns only the named failed tests `names` of `command`: the Cargo test
 /// command with its earlier name filters and `--` tail left out, with its environment
 /// assignments and target, package and feature options kept, then `-- --exact` and each name
-/// once (contract §6, "`build`: the named failed tests first on a retry"). `None` when
+/// once (contract §6, "`build` and `static-checks`: the named failed tests first on a retry"). `None` when
 /// `command` is not a Cargo test command, has an option that the core does not know, has
 /// execution options in its `--` tail, or a name is not a libtest test name.
 pub fn cargo_rerun_named(command: &str, names: &[String]) -> Option<String> {

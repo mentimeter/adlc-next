@@ -283,7 +283,7 @@ pub(crate) fn named_rerun(command: &str, names: &[String]) -> Option<String> {
 
 /// The failed test commands of a failed-test `record` of `step` that the core can rerun
 /// alone, each with the command that reruns only its named failed tests (contract §6,
-/// "`build`: the named failed tests first on a retry"). Empty when the record is of another
+/// "`build` and `static-checks`: the named failed tests first on a retry"). Empty when the record is of another
 /// step, names no such tests, or names only tests that failed at `test-first` (`before`),
 /// which stay a failure for the owner ("Tests that failed before the change").
 pub fn named_reruns(record: &Value, step: &str, before: &[String]) -> Vec<NamedRerun> {

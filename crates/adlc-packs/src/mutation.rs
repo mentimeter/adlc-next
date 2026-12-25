@@ -1127,19 +1127,42 @@ fn baseline_watched(
             // fails on the run base"). No mutant runs on a red baseline.
             if let Some(run) = run
                 && let Some(ticket) = run.run
-                && let Some(record) =
-                    crate::base_failures::mutation_incomplete(top, ticket, command, &ran)
             {
-                crate::base_failures::save_mutation(run.run_dir, &record)?;
-                crate::trace::cause(crate::base_failures::MUTATION_CAUSE);
-                let tests = crate::base_failures::test_lines(&record, 10).join(", ");
-                return Err(PackError::new(
-                    format!(
-                        "The test command `{command}` fails without mutants, only in tests that fail the same way on the run base: {tests}. Mutation cannot tell which mutants the tests kill, so it is incomplete."
-                    ),
-                    "Do not change code or those tests for this. The run records mutation as incomplete and goes on.",
-                )
-                .with_cause(crate::base_failures::MUTATION_CAUSE));
+                if let Some(record) =
+                    crate::base_failures::mutation_incomplete(top, ticket, command, &ran)
+                {
+                    crate::base_failures::save_mutation(run.run_dir, &record)?;
+                    crate::trace::cause(crate::base_failures::MUTATION_CAUSE);
+                    let tests = crate::base_failures::test_lines(&record, 10).join(", ");
+                    return Err(PackError::new(
+                        format!(
+                            "The test command `{command}` fails without mutants, only in tests that fail the same way on the run base: {tests}. Mutation cannot tell which mutants the tests kill, so it is incomplete."
+                        ),
+                        "Do not change code or those tests for this. The run records mutation as incomplete and goes on.",
+                    )
+                    .with_cause(crate::base_failures::MUTATION_CAUSE));
+                }
+                if let Some(record) =
+                    crate::base_failures::mutation_incomplete_known(top, ticket, command, &ran)
+                {
+                    crate::base_failures::save_known_mutation(run.run_dir, &record)?;
+                    crate::trace::cause(crate::base_failures::MUTATION_CAUSE);
+                    let tests = record
+                        .commands
+                        .iter()
+                        .flat_map(|command| command.failures.iter())
+                        .take(10)
+                        .map(|failure| format!("`{}` in `{}`", failure.name, failure.target))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(PackError::new(
+                        format!(
+                            "The test command `{command}` fails without mutants, only in tests that are known base failures: {tests}. Mutation cannot tell which mutants the tests kill, so it is incomplete."
+                        ),
+                        "Do not change code or those tests for this. The run records mutation as incomplete and goes on.",
+                    )
+                    .with_cause(crate::base_failures::MUTATION_CAUSE));
+                }
             }
             let mut message = "The test command fails without mutants.".to_owned();
             // Only named failed tests can point at the new test files.

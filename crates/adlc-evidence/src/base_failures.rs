@@ -1,6 +1,6 @@
 //! Test failures that the core verified on the run base (contract §6, "Tests that fail the
-//! same way on the run base"). The record rides only on a `pass` statement of `build` or a
-//! `fail` statement of `mutation`.
+//! same way on the run base"). The record rides only on a `pass` statement of `build` or
+//! `static-checks`, or a `fail` statement of `mutation`.
 use crate::{Statement, StepResult, object_id};
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +14,8 @@ pub const BASE_FAILURES_LOG_BYTES: usize = 16 * 1024;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BaseFailures {
     pub schema: String,
-    /// `build`, or `mutation` when its unmutated baseline failed in the same tests.
+    /// `build` or `static-checks`, or `mutation` when its unmutated baseline failed in the
+    /// same tests.
     pub step: String,
     /// The git tree that the check tested.
     pub tree: String,
@@ -54,8 +55,8 @@ impl BaseFailures {
     pub fn shape_problem(&self) -> Option<&'static str> {
         if self.schema != BASE_FAILURES_SCHEMA {
             Some("it has an unknown schema")
-        } else if !matches!(self.step.as_str(), "build" | "mutation") {
-            Some("it names a step other than build or mutation")
+        } else if !matches!(self.step.as_str(), "build" | "static-checks" | "mutation") {
+            Some("it names a step other than build, static-checks or mutation")
         } else if !object_id(&self.tree) || !object_id(&self.base) || !object_id(&self.base_tree) {
             Some("a tree or commit is not a full git object id")
         } else if self.commands.is_empty() {
@@ -93,15 +94,16 @@ impl BaseFailures {
     }
 }
 
-/// Whether `statement` is a `build` that failed only in tests that fail the same way on the
-/// run base. Such a build built and tested its tree, and it passes.
+/// Whether `statement` is a `build` or `static-checks` that failed only in tests that fail the
+/// same way on the run base. Such a step built or checked its tree, and it passes.
 pub fn built_with_base_failures(statement: &Statement) -> bool {
-    statement.predicate.step == "build" && failed_on_base(statement)
+    matches!(statement.predicate.step.as_str(), "build" | "static-checks")
+        && failed_on_base(statement)
 }
 
-/// Whether `statement` is a `build` or `mutation` that failed only in tests that fail the same
-/// way on the run base, with its one record. The `build` statement passes; the `mutation`
-/// statement fails.
+/// Whether `statement` is a `build` or `static-checks` statement that passed, or a `mutation`
+/// statement that failed, only in tests that fail the same way on the run base, with its one
+/// record.
 pub fn failed_on_base(statement: &Statement) -> bool {
     valid_reference(statement)
 }
@@ -115,12 +117,12 @@ pub fn base_failures_log(text: &str) -> String {
     text[start..].to_string()
 }
 
-/// The reserved evidence name occurs once, only on a `pass` statement of `build` or a `fail`
-/// statement of `mutation`.
+/// The reserved evidence name occurs once, only on a `pass` statement of `build` or
+/// `static-checks`, or a `fail` statement of `mutation`.
 pub(crate) fn valid_reference(statement: &Statement) -> bool {
     let predicate = &statement.predicate;
     let result = match predicate.step.as_str() {
-        "build" => StepResult::Pass,
+        "build" | "static-checks" => StepResult::Pass,
         "mutation" => StepResult::Fail,
         _ => return false,
     };
@@ -162,8 +164,13 @@ mod tests {
     #[test]
     fn a_record_needs_failed_runs_on_both_sides_and_named_tests() {
         type Edit = fn(&mut BaseFailures);
-        let rows: [(&str, Edit, bool); 8] = [
+        let rows: [(&str, Edit, bool); 9] = [
             ("as it is", |_| {}, true),
+            (
+                "a static-checks step",
+                |r| r.step = "static-checks".into(),
+                true,
+            ),
             ("a passed step", |r| r.step = "review".into(), false),
             ("a short tree", |r| r.tree = "a".into(), false),
             ("no command", |r| r.commands.clear(), false),

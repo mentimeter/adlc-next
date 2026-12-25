@@ -6194,6 +6194,54 @@ fn a_passing_build_with_base_failures_needs_a_matching_record() {
             report.text
         );
     }
+    // `static-checks` carries the same records as `build` and keeps the gate green.
+    for (name, value, line) in [
+        (
+            "base-test-failures",
+            json!({
+                "schema":"adlc.base-test-failures/1", "step":"static-checks",
+                "base":"c".repeat(40), "baseTree":"d".repeat(40),
+                "commands":[{"command":"pnpm run test","exit":1,"baseExit":1,
+                    "tests":[{"target":"packages/feed/src/feed.test.ts","name":"feed > orders posts","lines":["expected 1 to be 2"]}],
+                    "log":"log","baseLog":"base log"}]
+            }),
+            "Step `static-checks` failed in 1 test that fails the same way on the run base `ccccccc`: `feed > orders posts`. The core ran the same command or its failed tests there; the `base-test-failures` evidence lists each test. The step passes with this record.",
+        ),
+        (
+            "known-base-failures",
+            json!({
+                "schema":"adlc.known-base-failures/1", "step":"static-checks",
+                "base":"c".repeat(40), "baseTree":"d".repeat(40),
+                "commands":[{"command":"pnpm run test","exit":1,"log":"head log",
+                    "failures":[{"target":"packages/feed/src/feed.test.ts","name":"feed > orders posts",
+                        "lines":["expected 1 to be 2"],"sourceStep":"base-proof",
+                        "sourceLog":"output/base-proof/run-a.log","sourceLines":["expected 1 to be 2"],
+                        "baseRun":"passed","baseExit":0}]}]
+            }),
+            "Step `static-checks` passed with a warning: 1 test failed on the run base `ccccccc` earlier in this run and also failed at HEAD: `feed > orders posts`. The CI of the pull request runs these tests again. The `known-base-failures` evidence lists each test.",
+        ),
+    ] {
+        let f = Fixture::standard();
+        let tree = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().git_tree;
+        let mut record = value;
+        record["tree"] = json!(tree);
+        let mut evidence = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .unwrap();
+        evidence.name = name.into();
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "static-checks" {
+                st.predicate.evidence.push(evidence.clone());
+            }
+        });
+        let report = f.report(Mode::Enforce);
+        assert_eq!(report.verdict, Verdict::Pass, "{name}: {}", report.text);
+        assert!(report.text.contains(line), "{name}: {}", report.text);
+    }
 }
 
 /// A full passing chain on a base with `config`. Each of `build`, `static-checks` and

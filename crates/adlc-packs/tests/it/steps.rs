@@ -5276,7 +5276,7 @@ fn failed_first_body(names: &[&str]) -> String {
 }
 
 /// After a `test-failed` refusal at `build`, the next `done` runs only the named failed
-/// tests first (contract §6, "`build`: the named failed tests first on a retry"). A failure
+/// tests first (contract §6, "`build` and `static-checks`: the named failed tests first on a retry"). A failure
 /// refuses at once with the same cause and record; a pass runs the full build. Each row:
 /// name and whether the second build passes.
 #[cfg(unix)]
@@ -6652,6 +6652,8 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
     cheapest_evidence_rows();
     unchanged_tree_rows();
     known_base_rows();
+    static_checks_rows();
+    static_checks_repeat_rows();
 }
 
 /// [`BASE_FAILURE_CARGO`] for a command that stops at its first failed target. With
@@ -7060,7 +7062,7 @@ exit 101
         evidence_repo::write_executable(&s.top.join("cargo"), script, 0o755);
         std::fs::write(
             s.top.join(".adlc/config.json"),
-            json!({"test":{"command":command,"selection":"configured","knownBaseFailures":setting}})
+            json!({"test":{"command":command,"selection":"configured","knownBaseFailures":setting},"staticChecks":{"rust/check":"true"}})
                 .to_string(),
         )
         .unwrap();
@@ -7150,6 +7152,238 @@ exit 101
             );
         }
     }
+}
+
+/// A fake `cargo`, committed at the run base, that passes until `head.txt` exists at HEAD.
+/// With `base-fail` at the base it fails on the base with the text of the base `fail.txt`;
+/// at HEAD it always fails with the text of the HEAD `fail.txt`. The test `lock::free` is
+/// outside the change.
+#[cfg(unix)]
+const STATIC_BASE_FAILURE_CARGO: &str = r#"#!/bin/sh
+pass() { printf '%s\n' 'running 1 test' 'test lock::free ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
+fail() { printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" "$(cat fail.txt)" '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'; exit 101; }
+[ -f .git/build-ok ] && pass
+[ -f head.txt ] && fail
+[ -f base-fail ] && fail
+pass
+"#;
+
+/// The `static-checks` rows of the run-base failure rule. A moved tree makes `static-checks`
+/// run the test command again. Each row: the case, whether the base fails, whether the base
+/// failure lines differ from the head ones, whether the run has a known base failure from
+/// `base-proof` or `static-checks`, the setting, whether the rule lets the step go on, and
+/// whether the record is a known-base-failure record.
+#[cfg(unix)]
+fn static_checks_rows() {
+    type Row<'a> = (&'a str, bool, bool, Option<&'a str>, &'a str, bool, bool);
+    let rows: [Row; 5] = [
+        (
+            "the same failure on the base",
+            true,
+            false,
+            None,
+            "warn",
+            true,
+            false,
+        ),
+        (
+            "a known base failure and the base passes",
+            false,
+            false,
+            Some("base-proof"),
+            "warn",
+            true,
+            true,
+        ),
+        (
+            "a known base failure and the base fails with other lines",
+            true,
+            true,
+            Some("static-checks"),
+            "warn",
+            true,
+            true,
+        ),
+        (
+            "a failed test that passes on the base",
+            false,
+            false,
+            None,
+            "warn",
+            false,
+            false,
+        ),
+        (
+            "the setting asks the owner",
+            false,
+            false,
+            Some("base-proof"),
+            "ask",
+            false,
+            false,
+        ),
+    ];
+    let command = "./cargo test --offline -p shipping --test passing";
+    for (name, base_fails, other_lines, recorded, setting, continues, known) in rows {
+        let s = Scenario::new(
+            &format!("static-base-{}", name.replace([' ', ','], "-")),
+            false,
+            command,
+        );
+        evidence_repo::write_executable(&s.top.join("cargo"), STATIC_BASE_FAILURE_CARGO, 0o755);
+        std::fs::write(s.top.join("fail.txt"), "base failure\n").unwrap();
+        if base_fails {
+            std::fs::write(s.top.join("base-fail"), "").unwrap();
+        }
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{"command":command,"selection":"configured","knownBaseFailures":setting},"staticChecks":{"rust/check":"true"}})
+                .to_string(),
+        )
+        .unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join(".git/build-ok"), "").unwrap();
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{name}");
+        std::fs::remove_file(s.top.join(".git/build-ok")).unwrap();
+        // The tree moves after build, so static-checks reruns the test command.
+        std::fs::write(s.top.join("head.txt"), "changed\n").unwrap();
+        if other_lines {
+            std::fs::write(s.top.join("fail.txt"), "head failure\n").unwrap();
+        }
+        support::commit(&s.top);
+        if let Some(source) = recorded {
+            adlc_packs::base_failures::record_known(
+                &s.state,
+                source,
+                "output/base-proof/run-a.log",
+                &[adlc_evidence::BaseFailedTest {
+                    target: "-p shipping --test passing".into(),
+                    name: "lock::free".into(),
+                    lines: vec!["base failure".into()],
+                }],
+            )
+            .unwrap();
+        }
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::static_checks(&s.ctx()));
+        assert!(
+            matches!(verdict, Verdict::NotReady { .. }),
+            "{name}: {verdict:?}"
+        );
+        assert_eq!(
+            trace
+                .causes
+                .contains(&adlc_packs::base_failures::BUILD_CAUSE),
+            continues,
+            "{name}: {:?}",
+            trace.causes
+        );
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let base_record =
+            adlc_packs::base_failures::statement_record(&s.state, "static-checks", &tree);
+        let known_record =
+            adlc_packs::base_failures::known_statement_record(&s.state, "static-checks", &tree);
+        assert_eq!(base_record.is_some(), continues && !known, "{name}");
+        assert_eq!(known_record.is_some(), continues && known, "{name}");
+        if continues {
+            assert!(s.state.join("built.json").exists(), "{name}");
+            let Verdict::NotReady { message, next } = verdict else {
+                unreachable!()
+            };
+            assert!(
+                message.contains("Each failed test also fails the same way on the run base")
+                    || message.contains("Each failed test is a known base failure"),
+                "{name}: {message}"
+            );
+            assert!(
+                next.contains("fail the same way on the run base"),
+                "{name}: {next}"
+            );
+        } else {
+            let Verdict::NotReady { message, .. } = verdict else {
+                unreachable!()
+            };
+            if name == "a failed test that passes on the base" {
+                assert!(
+                    message.contains("base verdict is `passes-on-base`"),
+                    "{name}: {message}"
+                );
+            }
+            assert!(
+                adlc_packs::base_failures::verdict_at(&s.state, &tree)
+                    .map(|(verdict, _)| verdict)
+                    .as_deref()
+                    != Some("same-complete"),
+                "{name}: {message}"
+            );
+        }
+    }
+}
+
+/// A repeated failure on an unchanged tree at `static-checks` runs only the named failed
+/// tests first and uses the same shared run-base rule.
+#[cfg(unix)]
+fn static_checks_repeat_rows() {
+    let command = "./cargo test --offline -p shipping --test passing";
+    let s = Scenario::new("static-base-repeat", false, command);
+    evidence_repo::write_executable(&s.top.join("cargo"), STATIC_BASE_FAILURE_CARGO, 0o755);
+    std::fs::write(s.top.join("fail.txt"), "base failure\n").unwrap();
+    std::fs::write(s.top.join("base-fail"), "").unwrap();
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":command,"selection":"configured"},"staticChecks":{"rust/check":"true"}}).to_string(),
+    )
+    .unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join(".git/build-ok"), "").unwrap();
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    std::fs::remove_file(s.top.join(".git/build-ok")).unwrap();
+    std::fs::write(s.top.join("head.txt"), "changed\n").unwrap();
+    support::commit(&s.top);
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    adlc_packs::failed_tests::save(
+        &s.state,
+        "static-checks",
+        Some(&tree),
+        &[adlc_packs::failed_tests::Failed {
+            command: command.into(),
+            exit: "exit code 101".into(),
+            tests: vec!["lock::free".into()],
+            tail: String::new(),
+        }],
+    );
+    let (verdict, trace) = adlc_packs::trace::recording(|| steps::static_checks(&s.ctx()));
+    assert!(
+        matches!(verdict, Verdict::NotReady { .. }),
+        "static-checks repeat: {verdict:?}"
+    );
+    assert!(
+        trace
+            .causes
+            .contains(&adlc_packs::base_failures::BUILD_CAUSE),
+        "{:?}",
+        trace.causes
+    );
+    assert!(
+        trace.commands.iter().any(|command| command["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("test-failed-first-"))),
+        "{:?}",
+        trace.commands
+    );
+    assert!(
+        adlc_packs::base_failures::statement_record(&s.state, "static-checks", &tree).is_some()
+            || adlc_packs::base_failures::known_statement_record(&s.state, "static-checks", &tree)
+                .is_some()
+    );
+    assert!(adlc_packs::failed_tests::last(&s.state).is_none());
 }
 
 /// A fake `cargo`, committed at the run base, modelled on a review rerun of a kept related
