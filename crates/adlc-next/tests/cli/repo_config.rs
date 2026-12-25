@@ -419,15 +419,12 @@ fn repository_config_is_accepted_by_every_reader() {
     );
 
     let models = ModelsConfig::from_config_json(Some(&text)).unwrap();
-    assert_eq!(
-        models.families(),
-        BTreeSet::from(["openai".into(), "vmc/adlc-mid".into()])
-    );
+    assert_eq!(models.families(), BTreeSet::from(["vmc/adlc-mid".into()]));
     let builder = resolve(&models, &Role::Builder);
     assert_eq!(builder.model.as_str(), "vmc/adlc-mid");
     let reviewer = resolve_reviewer(&models, &Role::Reviewer("correctness".into()), &builder);
-    assert_eq!(reviewer.family, "openai");
-    assert!(!reviewer.same_family);
+    assert_eq!(reviewer.family, "vmc/adlc-mid");
+    assert!(reviewer.same_family);
 
     adlc_review::config::parse(&value).unwrap();
     adlc_signals::RepoRules::from_config_json(Some(&text)).unwrap();
