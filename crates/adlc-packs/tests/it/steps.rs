@@ -5912,9 +5912,17 @@ fn standalone_module_failure_cases() {
         if row.label == "same name in two packages" {
             output.push_str("failures:\n    foo::broken\n\ntest result: FAILED. 0 passed; 1 failed\n\nerror: test failed, to rerun pass `-p elsewhere --test it`\nerror: 2 targets failed:\n    `-p shipping --test it`\n    `-p elsewhere --test it`\n");
         }
+        let closing = if row.label == "same name in two packages" {
+            String::new()
+        } else {
+            format!(
+                "case \"$*\" in *--no-fail-fast*) printf '%s\\n' 'error: 1 target failed:' '    `{}`' ;; esac\n",
+                row.target
+            )
+        };
         evidence_repo::write_executable(
             &s.top.join("cargo"),
-            &format!("#!/bin/sh\ncat <<'OUTPUT'\n{output}OUTPUT\nexit 101\n"),
+            &format!("#!/bin/sh\ncat <<'OUTPUT'\n{output}OUTPUT\n{closing}exit 101\n"),
             0o755,
         );
         let mut ctx = s.ctx();

@@ -48,7 +48,7 @@ fn build_refuses_a_cargo_test_of_test_first_without_a_result_line() {
     assert!(
         message.contains("The test output does not show that every test of test-first ran")
             && message.contains(
-                "`tests/new.rs`: `./cargo test` printed no result line for the test `missing`."
+                "`tests/new.rs`: `./cargo test --no-fail-fast` printed no result line for the test `missing`."
             ),
         "{message}"
     );
@@ -119,7 +119,7 @@ fn build_refuses_a_result_that_follows_other_text_on_a_line() {
     );
     refusal(
         steps::build(&s.ctx()),
-        "`tests/new.rs`: `./cargo test` printed no result line for the test `missing`.",
+        "`tests/new.rs`: `./cargo test --no-fail-fast` printed no result line for the test `missing`.",
     );
 }
 
@@ -146,7 +146,9 @@ fn build_refuses_quiet_output_that_the_change_sets() {
             panic!("quiet output that the change sets must refuse");
         };
         assert!(
-            message.contains("`./cargo test` printed no result line for the test `missing`."),
+            message.contains(
+                "`./cargo test --no-fail-fast` printed no result line for the test `missing`."
+            ),
             "{message}"
         );
         assert!(next.contains("the Cargo config (`term.quiet`"), "{next}");
@@ -261,7 +263,7 @@ fn member_scenario(label: &str) -> Scenario {
 
 #[test]
 fn build_reads_the_workspace_and_the_package_at_the_run_base() {
-    let missing = "`crates/extra/tests/new.rs`: `./cargo test --workspace` printed no result line for the test `missing`.";
+    let missing = "`crates/extra/tests/new.rs`: `./cargo test --no-fail-fast --workspace` printed no result line for the test `missing`.";
     // The change takes the crate out of the workspace, so Cargo no longer runs its tests.
     let s = member_scenario("lines-member-excluded");
     let manifest = s.top.join("Cargo.toml");
@@ -310,7 +312,7 @@ fn build_reads_a_crate_that_is_new_in_the_run_from_the_working_tree() {
     std::fs::write(&manifest, format!("{text}members = [\"crates/fresh\"]\n")).unwrap();
     refusal(
         steps::build(&s.ctx()),
-        "`crates/fresh/tests/new.rs`: `./cargo test --workspace` printed no result line for the test `missing`.",
+        "`crates/fresh/tests/new.rs`: `./cargo test --no-fail-fast --workspace` printed no result line for the test `missing`.",
     );
     prints(&s, &["test passes ... ok", "test missing ... ok", SUMMARY]);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
@@ -336,7 +338,7 @@ fn build_refuses_a_test_of_test_first_without_a_line_in_a_cut_log() {
     };
     assert!(
         message.contains(
-            "`tests/new.rs`: `./cargo test` printed no result line for the test `missing` in the first 1 MiB of its output. The output passed that limit, so the core cannot read the rest."
+            "`tests/new.rs`: `./cargo test --no-fail-fast` printed no result line for the test `missing` in the first 1 MiB of its output. The output passed that limit, so the core cannot read the rest."
         ),
         "{message}"
     );
