@@ -114,8 +114,28 @@ const ROWS: &[(&str, &[&str], &[&str], Want)] = &[
             "git diff -- --help",
             "git for-each-ref refs/heads/",
             "git show-ref",
+            "git merge-base HEAD origin/main",
+            "git merge-base --is-ancestor a b",
         ],
         Want::Allow,
+    ),
+    (
+        "for loops over plain words run their body commands",
+        &["test-first", "base-proof", "build", "mutation"],
+        &[
+            "for i in 1 2 3; do cargo test --test it -- filter; done",
+            "for i in 1 2 3; do echo hi; done",
+        ],
+        Want::Allow,
+    ),
+    (
+        "for loops whose body writes outside the write list stay denied",
+        &["test-first"],
+        &[
+            "for i in 1 2 3; do touch src/out; done",
+            "for i in $list; do touch src/out; done",
+        ],
+        DENY,
     ),
     (
         "worktree writers and unknown forms stay guarded in narrow steps",
@@ -236,6 +256,46 @@ fn git_and_cli_forms_get_the_right_decision_in_each_step() {
         }
     }
     report(failures);
+}
+
+/// Each row: step, write list, command, and whether the command passes.
+#[test]
+fn for_loops_run_their_body_commands_with_the_step_write_list() {
+    for (step, may_write, command, allowed) in [
+        (
+            "test-first",
+            &["tests/**"][..],
+            "for i in 1 2 3; do cargo nextest run -p package filter; done",
+            true,
+        ),
+        (
+            "base-proof",
+            &["tests/**"][..],
+            "for i in 1 2 3; do cargo nextest run -p package filter; done",
+            true,
+        ),
+        (
+            "test-first",
+            &["tests/**"][..],
+            "for i in 1 2 3; do touch src/out; done",
+            false,
+        ),
+        (
+            "test-first",
+            &["tests/**"][..],
+            "for i in $list; do touch src/out; done",
+            false,
+        ),
+    ] {
+        let mut ctx = context(step);
+        ctx.may_write = may_write.iter().map(|path| (*path).to_string()).collect();
+        let decision = run(&ctx, command);
+        assert_eq!(
+            decision == Decision::Allow,
+            allowed,
+            "{step}: {command}: {decision:?}"
+        );
+    }
 }
 
 #[test]

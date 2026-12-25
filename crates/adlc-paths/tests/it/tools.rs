@@ -64,7 +64,7 @@ fn deny(decision: Decision) -> (String, String) {
             assert!(!reason.is_empty() && !next.is_empty());
             (reason, next)
         }
-        Decision::Allow => panic!("expected a denial"),
+        Decision::Allow | Decision::AllowWithWarning { .. } => panic!("expected a denial"),
     }
 }
 

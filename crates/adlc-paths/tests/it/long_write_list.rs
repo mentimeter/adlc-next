@@ -35,7 +35,7 @@ fn context(scratch: &Scratch) -> StepContext {
 fn denied(decision: Decision) -> (String, String) {
     match decision {
         Decision::Deny { reason, next } => (reason, next),
-        Decision::Allow => panic!("expected a denial"),
+        Decision::Allow | Decision::AllowWithWarning { .. } => panic!("expected a denial"),
     }
 }
 

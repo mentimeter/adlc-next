@@ -1,4 +1,5 @@
-//! Large source files that a change makes longer (contract §6, "Review: large files that grow").
+//! Large source files that a change adds or makes longer (contract §6, "Review: large files
+//! that grow").
 //!
 //! The result is an advisory note for the reviewers and the owner. It never blocks a step.
 use serde::{Deserialize, Serialize};
@@ -9,9 +10,10 @@ use std::path::Path;
 pub const LINES: u64 = 1000;
 
 /// The words of the note. The files and the limit are in their own fields.
-pub const NOTE: &str = "Advisory: the change makes each listed source file longer, and each file was already over the limit of non-blank lines. The owner may want to split it. This note never blocks the run.";
+pub const NOTE: &str = "Advisory: each listed source file is new or longer, and is over the limit of non-blank lines. Split each large new file into smaller files. This note never blocks the run.";
 
-/// One source file that the change makes longer, with its non-blank lines before and after.
+/// One source file that the change adds or makes longer, with its non-blank lines before and
+/// after.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Grown {
@@ -72,7 +74,8 @@ pub fn non_blank_lines(bytes: &[u8]) -> Option<u64> {
     Some(text.lines().filter(|line| !line.trim().is_empty()).count() as u64)
 }
 
-/// The file at `path` when the change makes it longer and it was already over `limit`.
+/// The file at `path` when the change adds it over `limit` or makes a file over `limit`
+/// longer.
 ///
 /// `marked` is true when the run base marks the path `linguist-generated` or
 /// `linguist-vendored`. The check measures only source files of a known code type, so it
@@ -83,7 +86,7 @@ pub fn grown(path: &str, old: &[u8], new: &[u8], marked: bool, limit: u64) -> Op
     }
     let before = non_blank_lines(old)?;
     let after = non_blank_lines(new)?;
-    (before > limit && after > before).then(|| Grown {
+    ((before > limit && after > before) || (before == 0 && after > limit)).then(|| Grown {
         path: path.into(),
         before,
         after,
@@ -126,12 +129,20 @@ pub fn advisory(top: &Path, base: &str, from: &str, to: &str) -> Option<Advisory
             continue;
         };
         let regular = |mode: &str| mode == "100644" || mode == "100755";
-        if let [old_mode, new_mode, old, new, "M"] = parts[..]
-            && regular(old_mode)
-            && regular(new_mode)
-            && adlc_signals::code_file(&path)
-        {
-            modified.push((path, old.to_string(), new.to_string()));
+        if let Some((old, new)) = match parts[..] {
+            [old_mode, new_mode, old, new, "M"]
+                if regular(old_mode) && regular(new_mode) && adlc_signals::code_file(&path) =>
+            {
+                Some((Some(old.to_string()), new.to_string()))
+            }
+            [old_mode, new_mode, _, new, "A"]
+                if old_mode == "000000" && regular(new_mode) && adlc_signals::code_file(&path) =>
+            {
+                Some((None, new.to_string()))
+            }
+            _ => None,
+        } {
+            modified.push((path, old, new));
         }
     }
     if modified.is_empty() {
@@ -144,13 +155,11 @@ pub fn advisory(top: &Path, base: &str, from: &str, to: &str) -> Option<Advisory
     let files: Vec<Grown> = modified
         .into_iter()
         .filter_map(|(path, old, new)| {
-            grown(
-                &path,
-                &blob(&old)?,
-                &blob(&new)?,
-                marked.contains(&path),
-                limit,
-            )
+            let old = match old {
+                Some(id) => blob(&id)?,
+                None => Vec::new(),
+            };
+            grown(&path, &old, &blob(&new)?, marked.contains(&path), limit)
         })
         .collect();
     (!files.is_empty()).then(|| Advisory {

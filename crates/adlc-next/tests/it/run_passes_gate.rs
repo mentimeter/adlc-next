@@ -1216,9 +1216,15 @@ fn test_first_after_minimal_needs_a_red_head_after_moving_a_red_base_boundary() 
     // A green head cannot be told from a red base.
     let run = moved_boundary_with_red_base(MINIMAL_TEST);
     let packet = run.call(&["done"]);
-    assert_eq!(
-        packet["refusal"]["message"],
-        "The base commit's own tests fail, so failures cannot be told from the change's.",
+    let message = packet["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(
+            "The base commit's own tests fail, so failures cannot be told from the change's."
+        ),
+        "{packet}"
+    );
+    assert!(
+        message.contains("No test run at HEAD changes this result."),
         "{packet}"
     );
     let status = run.call(&["status"]);
@@ -1403,8 +1409,17 @@ fn test_first_after_minimal_hands_over_when_the_delayed_proof_starts_red() {
         repo.commit("tests/old.rs", MINIMAL_TEST);
     });
     let refused = run.call(&["done"]);
-    let message = "The base commit's own tests fail, so failures cannot be told from the change's.";
-    assert_eq!(refused["refusal"]["message"], message, "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(
+            "The base commit's own tests fail, so failures cannot be told from the change's."
+        ),
+        "{refused}"
+    );
+    assert!(
+        message.contains("No test run at HEAD changes this result."),
+        "{refused}"
+    );
     let engine = adlc_core::engine::Engine::new(run.repo.0.clone(), adlc_core::steps::builtin());
     let event = json!({"session":"cli","op":"turn-ended"});
     // A base whose own tests fail waits for the owner, so the turn end is held, with a wake

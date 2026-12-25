@@ -132,7 +132,7 @@ fn reserved_actions_inside_substitutions_stay_denied() {
     ] {
         match run(&ctx, json!({"command": command})) {
             Decision::Deny { .. } => {}
-            Decision::Allow => panic!("allowed {command}"),
+            Decision::Allow | Decision::AllowWithWarning { .. } => panic!("allowed {command}"),
         }
     }
 }

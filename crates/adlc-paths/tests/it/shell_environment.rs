@@ -352,7 +352,9 @@ fn a_path_prefix_adds_only_outside_folders() {
     ] {
         let decision = decide(&ctx, "bash", &json!({"command": command, "workdir": root}));
         match decision {
-            Decision::Allow => assert!(allowed, "{name}: {command} must be refused"),
+            Decision::Allow | Decision::AllowWithWarning { .. } => {
+                assert!(allowed, "{name}: {command} must be refused")
+            }
             Decision::Deny { reason, next } => {
                 assert!(!allowed, "{name}: {command} must pass: {reason}");
                 assert_eq!(
@@ -422,7 +424,9 @@ fn a_commit_never_skips_the_hooks() {
                         "{step}: {command}: {reason}"
                     )
                 }
-                Decision::Allow => assert!(!skips, "{step}: {command} must be refused"),
+                Decision::Allow | Decision::AllowWithWarning { .. } => {
+                    assert!(!skips, "{step}: {command} must be refused")
+                }
             }
         }
     }

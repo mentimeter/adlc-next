@@ -1519,6 +1519,8 @@ fn large_file_vectors_pass() {
     for path in ["src/big.rs", "gen/big.rs", "third/big.rs"] {
         repo.write(path, &lines(5));
     }
+    repo.write("src/new_big.rs", &lines(4));
+    repo.write("src/new_small.rs", &lines(2));
     // A mark that only the branch adds does not count.
     repo.write(
         ".gitattributes",
@@ -1531,11 +1533,18 @@ fn large_file_vectors_pass() {
             .map(|advisory| (advisory.limit, advisory.files)),
         Some((
             3,
-            vec![adlc_review::large_files::Grown {
-                path: "src/big.rs".into(),
-                before: 4,
-                after: 5,
-            }]
+            vec![
+                adlc_review::large_files::Grown {
+                    path: "src/big.rs".into(),
+                    before: 4,
+                    after: 5,
+                },
+                adlc_review::large_files::Grown {
+                    path: "src/new_big.rs".into(),
+                    before: 0,
+                    after: 4,
+                }
+            ]
         ))
     );
 }

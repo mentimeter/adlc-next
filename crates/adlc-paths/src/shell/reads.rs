@@ -630,6 +630,7 @@ pub(super) const GIT_READ_ONLY: &[&str] = &[
     "ls-tree",
     "rev-list",
     "describe",
+    "merge-base",
 ];
 
 /// Why a git command from [`GIT_READ_ONLY`] may write or run a program with these arguments,

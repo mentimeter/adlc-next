@@ -43,7 +43,9 @@ fn denied(decision: Decision) -> String {
             assert!(!reason.is_empty() && !next.is_empty());
             reason
         }
-        Decision::Allow => panic!("symlink write must be denied"),
+        Decision::Allow | Decision::AllowWithWarning { .. } => {
+            panic!("symlink write must be denied")
+        }
     }
 }
 

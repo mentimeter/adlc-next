@@ -40,6 +40,14 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
             json!({"command":"git --version","gitConfig":true}),
             "test.gitConfig",
         ),
+        (
+            json!({"command":"git --version","broadCommand":"never"}),
+            "test.broadCommand",
+        ),
+        (
+            json!({"command":"git --version","broadCommand":true}),
+            "test.broadCommand",
+        ),
     ];
     for checks in [
         json!([]),
@@ -90,7 +98,7 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         if key == "test.scope" {
             assert_eq!(
                 error.next,
-                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks, selection and gitConfig, then call done."
+                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks, selection, gitConfig and broadCommand, then call done."
             );
         }
     }

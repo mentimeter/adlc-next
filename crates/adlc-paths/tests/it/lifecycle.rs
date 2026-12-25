@@ -89,7 +89,9 @@ fn subagent_write_outside_may_write_is_denied_with_reason_and_next() {
             assert!(reason.contains("src/**"), "{reason}");
             assert!(!next.is_empty());
         }
-        Decision::Allow => panic!("the builder wrote outside mayWrite"),
+        Decision::Allow | Decision::AllowWithWarning { .. } => {
+            panic!("the builder wrote outside mayWrite")
+        }
     }
 
     // A subagent of the subagent is governed by the same run.
@@ -99,7 +101,9 @@ fn subagent_write_outside_may_write_is_denied_with_reason_and_next() {
             assert!(reason.contains("tests/fee_test.rs"), "{reason}");
             assert!(!next.is_empty());
         }
-        Decision::Allow => panic!("the investigator wrote a protected file"),
+        Decision::Allow | Decision::AllowWithWarning { .. } => {
+            panic!("the investigator wrote a protected file")
+        }
     }
 
     // Reading the protected file is fine.
@@ -134,7 +138,9 @@ fn subagent_write_outside_may_write_is_denied_with_reason_and_next() {
                 "{reason}"
             );
         }
-        Decision::Allow => panic!("the plan step may not write src/lib.rs"),
+        Decision::Allow | Decision::AllowWithWarning { .. } => {
+            panic!("the plan step may not write src/lib.rs")
+        }
     }
 }
 
@@ -156,6 +162,7 @@ fn repair_calls_still_require_every_governing_run_to_allow_them() {
                     context: step("test-first", &["**/*.test.js"], &[]),
                     test_config_repair: self.1,
                     restore: None,
+                    broad_test: None,
                 },
             )];
             if self.0 {
@@ -165,6 +172,7 @@ fn repair_calls_still_require_every_governing_run_to_allow_them() {
                         context: step("plan-approval", &[], &[]),
                         test_config_repair: TestConfigRepair::Inactive,
                         restore: None,
+                        broad_test: None,
                     },
                 ));
             }
@@ -212,7 +220,7 @@ fn a_parent_cycle_is_denied() {
                     "Call adlc_next from the session that started the run, or ask the owner to run /adlc-next again."
                 );
             }
-            Decision::Allow => panic!("a cycle must be denied"),
+            Decision::Allow | Decision::AllowWithWarning { .. } => panic!("a cycle must be denied"),
         }
     }
 }

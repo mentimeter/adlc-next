@@ -18,7 +18,7 @@ fn context(protected: &[&str]) -> StepContext {
 fn denial(ctx: &StepContext, command: &str) -> (String, String) {
     match decide(ctx, "bash", &json!({ "command": command })) {
         Decision::Deny { reason, next } => (reason, next),
-        Decision::Allow => panic!("{command} must be denied"),
+        Decision::Allow | Decision::AllowWithWarning { .. } => panic!("{command} must be denied"),
     }
 }
 
