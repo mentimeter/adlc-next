@@ -1789,7 +1789,14 @@ impl Engine {
             (_, Some(refusal)) if refusal.code == "judge-dispatch" => Err(refusal),
             (result, _) => result,
         };
-        if st.open != original.open {
+        // A carried build failure keeps its saved refusal while `handover-build` stays open
+        // through the later steps (contract §6, "Build failure: fix or continue").
+        if st.open != original.open
+            && !st
+                .questions
+                .iter()
+                .any(|question| question.id == "handover-build")
+        {
             st.counted_refusal = None;
         }
         // The answer's Git commit cannot roll back with a failed packet.

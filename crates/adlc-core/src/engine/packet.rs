@@ -1601,9 +1601,17 @@ impl Engine {
         }
         // A packet that waits on a person ends with the core's one-line next step (contract
         // §7.2, "Packet field: `nextStep`"). It goes last, so the instruction ends with it.
+        let outliving_build_handover = super::build_handover_outlives_step(&state_dir, st);
+        if outliving_build_handover && !st.eval {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!(
+                "{instruction} The owner question `handover-build` stays open while this step runs on the same tree. Do not wait for its answer; the owner can answer it later. Call done when this step is ready."
+            ));
+        }
         if !st.eval
             && st.status == RunStatus::Open
             && st.waiting_for == WaitingFor::Owner
+            && !outliving_build_handover
             && !(blocker.is_some() && blocker_subagent)
             && let Some(line) =
                 crate::next_step::line(&st.questions, |q| crate::agent_question::marked(st, q))

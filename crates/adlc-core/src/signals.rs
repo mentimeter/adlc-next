@@ -3163,6 +3163,81 @@ pub(crate) fn reopen_after_measure(
     Ok(build)
 }
 
+/// Replaces the run's scheduled steps for a unit test that drives the engine with a custom
+/// signal-driven table.
+#[cfg(test)]
+pub(crate) fn set_steps_for_test(
+    dir: &Path,
+    st: &mut RunState,
+    steps: &[&str],
+) -> Result<(), Refusal> {
+    let mut run = load(dir)?.ok_or_else(|| failure("the run has no signals state"))?;
+    run.derived.steps = steps.iter().map(|step| (*step).to_owned()).collect();
+    run.derived.not_run.clear();
+    save(dir, &run, st)
+}
+
+/// The owner answered a build handover after `static-checks`, `mutation`, `review` or
+/// `pull-request` opened (contract §6, "Build failure: fix or continue"). The steps from the
+/// current open step that did not prepare this round leave the schedule. `build` and each
+/// later check that the schedule held run again, in the fixed order, then the tail. The first
+/// queued step becomes the open step. Returns whether the open step is now `build`.
+pub(crate) fn reopen_build_after_handover(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut run = verified(&repo.top, &dir, st, &table.ids())?;
+    let Some(open) = run.derived.steps.get(st.open).cloned() else {
+        return Err(failure("the run has no open step"));
+    };
+    if open == "build" {
+        return Ok(());
+    }
+    let old = st.open;
+    // A review that already passed stays before the new build so its next round reopens on
+    // the new tree instead of refusing the moved tree as stale.
+    let passed_review = crate::second_opinion_step::review_like(&open)
+        && crate::second_opinion_step::load(&dir, &open)
+            .ok()
+            .flatten()
+            .is_some_and(|state| state.phase == adlc_review::state::Phase::Passed);
+    let cut = if passed_review { old + 1 } else { old };
+    let queued = round_steps(
+        &run.derived.steps,
+        |id| table.index_of(id).is_some(),
+        |_| true,
+    );
+    if queued.first().map(String::as_str) != Some("build") {
+        return Err(failure("the step table has no build step"));
+    }
+    run.derived.steps.truncate(cut);
+    run.derived.steps.extend(queued.iter().cloned());
+    save(&dir, &run, st)?;
+    crate::dispatch_state::clear_at_open(&dir, old).map_err(failure)?;
+    if cut != old {
+        crate::dispatch_state::clear_at_open(&dir, cut).map_err(failure)?;
+    }
+    st.open = cut;
+    st.waiting_for = state::WaitingFor::Agent;
+    st.certificate_deferred = false;
+    st.close = None;
+    st.pending_mutation_skip = None;
+    st.related_tests.retain(|&at, _| at < cut);
+    for id in &queued {
+        st.flail.remove(id);
+        st.setup_refusals.remove(id);
+        st.waits.remove(id);
+        st.nudges.remove(id);
+        st.plan_problems.remove(id);
+        st.auto_retried.remove(id);
+        let prefix = format!("{id}:");
+        st.rounds.retain(|key, _| !key.starts_with(&prefix));
+    }
+    Ok(())
+}
+
 /// The owner answered a build handover for proof files that do not match the approved records
 /// with `revise plan` (contract §11.2, "Proof files and the inventory"). The run queues
 /// `plan-approval` before the open `build`, and the approval becomes the open step. The steps

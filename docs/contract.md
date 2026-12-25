@@ -4694,6 +4694,16 @@ When a build failure remains and reaches `handover-build` (on an unchanged repea
     build failures").
 - **`retry` and `stop`.** `retry` gives fresh tries and runs the checks again; `stop` ends the run while preserving its
   commits and run folder so `adlc-next resume --run <id>` can resume it later.
+- **While the owner answers.** In a signal-driven run with later safe steps, `handover-build` does not stop the run.
+  When the core opens the question for a failed `build` check, it records `build` as `fail` with
+  `build-failure-continued` evidence, saves `built.json`, keeps the question, the saved refusal and the failed-test
+  record, and opens the next step. `static-checks`, `mutation` and `review` then run on the same tree. The answer is
+  applied at the step that is open. `stop` stops the run. `retry`, `fix` or `rerun` goes back to `build` and queues
+  `build` and the later checks again; a new commit makes those steps run again. `continue`, when the question offers
+  it, accepts the recorded failure and lets the run go on to `pull-request`. `revise plan` goes back to `build` and
+  then to `plan-approval`. The gate stays red because `build` has no passing statement. The core writes no
+  certificate while the question is open, and `pull-request` refuses with `waiting-for-owner`. The pinning test is
+  `a_build_handover_stays_open_while_the_later_steps_run` in [`engine.rs`](../crates/adlc-core/src/engine.rs).
 - **The move.** `retry` runs the checks again on the same run base, so a fix on the default branch does not reach the
   run. When the blocker asks for a fix on the default branch, the owner's choice also names the move onto the newer
   base: `confirm` kind `move` on the core's page, or `adlc-next move --run <id>` ("Move an approved run onto a newer
@@ -18903,7 +18913,7 @@ run:
 
 | Question id | When |
 | --- | --- |
-| `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run. At `build`, after proof files that do not match the approved records, or when a feedback round needs a plan revision, it also offers `revise plan` (§11.2, "Proof files and the inventory"; §6, "Plan revision in a feedback round") |
+| `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run. While `static-checks`, `mutation`, `review` or `pull-request` is open, `handover-build` stays open from the failed `build` (§6, "Build failure: fix or continue"). At `build`, after proof files that do not match the approved records, or when a feedback round needs a plan revision, it also offers `revise plan` (§11.2, "Proof files and the inventory"; §6, "Plan revision in a feedback round") |
 | `not-run-<step>` | A step that could not run, such as review without a provider key. The step is one of `test-first`, `base-proof`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation`, `review`, `second-opinion` and `visual-check`. It can also be a step that the signals want and the run's step table does not have (§5), but not `premortem`: the core never asks about it |
 | `advisory-<id>` | An advisory that blocks the run |
 | `measure-<pack>.<practice>.targets` | Targets of a measurement that the changed files raise and the approved plan does not cover (§11.2, "Targets outside the approved plan") |
@@ -25019,8 +25029,9 @@ Unknown fields, another schema, an object id that is not a full Git object id, a
 invalid. The core reads the record only when it is valid, names the step and the tree of its statement, and matches
 the entry's digest.
 
-A `build` step whose failure the owner chose to carry forward, or a `mutation` step that could not complete on that
-same failed tree (§6, "Build failure: fix or continue"), has one `build-failure-continued` evidence entry. It appears
+A `build` step whose failure was carried forward while the owner answers `handover-build` or after the owner chose
+`continue`, or a `mutation` step that could not complete on that same failed tree (§6, "Build failure: fix or
+continue"), has one `build-failure-continued` evidence entry. It appears
 only on a `build` or `mutation` statement with result `fail`, so it never rides on a pass. The chain check refuses
 another placement or a repeated entry as `bad-result`. The `statements.build-failure-continued-*` vectors in
 [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin this.
@@ -26559,6 +26570,7 @@ A `build` or `mutation` statement with `build-failure-continued` evidence (§6, 
 result `fail`. The gate keeps it red:
 
 - Such a statement never makes its step pass, and no `not-run-waiver` applies to it.
+- The gate never certifies a run whose `build` check failed and has no accepted answer or verified base record.
 - The status comment names each latest such `build` or `mutation` statement in one line, stating that the step failed
   (or that `mutation` did not complete on the failed build tree), naming `build-failure-continued`, and stating that
   the step still fails the gate.

@@ -1107,6 +1107,13 @@ pub fn builtin() -> StepTable {
 }
 
 /// Use the built-in signal-driven table with a fixture's mutation check.
+#[cfg(test)]
+pub(crate) fn signal_test_table(steps: Vec<Step>) -> StepTable {
+    StepTable::new(steps)
+        .expect("test signal steps are valid")
+        .named("signals-fixture")
+}
+
 #[cfg(feature = "fixture-tables")]
 pub fn builtin_with_mutation_check(check: fn(&CheckCtx) -> Outcome) -> StepTable {
     let mut table = builtin();

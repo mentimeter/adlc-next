@@ -37,6 +37,14 @@ use start::lock_start;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
 pub const FLAIL_LIMIT: u32 = 3;
+/// Whether the run is at a safe step after `build` while `handover-build` stays open.
+pub(crate) fn build_handover_outlives_step(dir: &Path, st: &RunState) -> bool {
+    st.questions
+        .iter()
+        .any(|question| question.id == "handover-build")
+        && state::step_id(dir, st.open)
+            .is_some_and(|step| matches!(step.as_str(), "static-checks" | "mutation" | "review"))
+}
 
 /// A refusal that goes to the owner at once, with no try: its cause sentence, what only the
 /// owner can do about it, and what `retry` does. With `continue_text`, the second option is
@@ -1416,7 +1424,9 @@ impl Engine {
             } else {
                 Self::open_handover_with(st, step, text, options, Need::OwnerFix)
             };
-            return Refusal::new(code, message, Self::handover_next(st, &id, &text));
+            let next = Self::handover_next(st, &id, &text);
+            let next = self.after_opening_build_handover(st, repo, next);
+            return Refusal::new(code, message, next);
         }
         let plan_step = matches!(step, "plan" | "questions" | "plan-approval");
         let free = plan_step
@@ -1593,7 +1603,7 @@ impl Engine {
                 } else {
                     Ok(false)
                 };
-                match deferred {
+                let next = match deferred {
                     Ok(true) if st.waiting_for == WaitingFor::Agent => "Mutation could not complete. Call done to run its safety and preflight checks. If those checks pass, the run records mutation as not run; the gate remains red until waived.".into(),
                     Ok(true) => "Call next to see the remaining owner questions. After they are resolved, call done for the mutation safety and preflight checks.".into(),
                     Ok(false) if step == "build" && !next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT) => {
@@ -1635,6 +1645,11 @@ impl Engine {
                     }
                     Ok(false) => Self::handover_next(st, &id, &text),
                     Err(refusal) => return refusal,
+                };
+                if step == "build" {
+                    self.after_opening_build_handover(st, repo, next)
+                } else {
+                    next
                 }
             }
             Counted::Unresolved => {
@@ -1795,7 +1810,7 @@ impl Engine {
     /// `build-continued`, so the run can go on through its remaining safe steps (contract §6,
     /// "Build failure: fix or continue"). `by` is the log's actor and `decider` the words for
     /// who chose it. Returns the notice of the recorded statement. The caller moves the run on.
-    fn carry_build_failure(
+    fn record_build_continued(
         &self,
         st: &mut RunState,
         repo: &Repo,
@@ -1831,10 +1846,73 @@ impl Engine {
             &json!({"ts":now_millis(),"event":"build-continued","by":by,"step":"build","cause":record.cause,"tests":record.tests}),
         )
         .map_err(|e| state_io(&dir, &e))?;
+        Ok(recorded.notice)
+    }
+
+    /// Records the failed `build` as carried forward after the owner chose `continue`, and
+    /// clears the build-specific recovery state.
+    fn carry_build_failure(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        reply: Option<&str>,
+        by: &str,
+        decider: &str,
+    ) -> Result<Option<String>, Refusal> {
+        let notice = self.record_build_continued(st, repo, reply, by, decider)?;
         st.build_fix_scope = None;
         st.retried = None;
         st.build_failure_ms = 0;
-        Ok(recorded.notice)
+        Ok(notice)
+    }
+
+    /// While the owner answers `handover-build`, the run goes on through the later safe steps
+    /// on the same tree (contract §6, "Build failure: fix or continue"). The question and the
+    /// saved refusal stay, the failure is recorded as carried, and the first later step opens.
+    /// Returns that step, or `None` when the run stays on `build` as before.
+    fn keep_build_handover_running(&self, st: &mut RunState, repo: &Repo) -> Option<String> {
+        if !self.table.signal_driven()
+            || self.eval.is_some()
+            || st.eval
+            || st.status != RunStatus::Open
+        {
+            return None;
+        }
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        if state::step_id(&dir, st.open).as_deref() != Some("build")
+            || !st.questions.iter().any(|q| q.id == "handover-build")
+            || crate::test_report::later_steps(repo, st).is_empty()
+            || crate::human_gates::retries_handover(repo, st, "handover-build")
+        {
+            return None;
+        }
+        let before = st.clone();
+        if self
+            .record_build_continued(st, repo, None, "core", "ADLC")
+            .is_err()
+        {
+            *st = before;
+            return None;
+        }
+        st.open += 1;
+        Some(state::step_id(&dir, st.open).unwrap_or_else(|| "pull-request".into()))
+    }
+
+    /// Adds the instruction that the open build handover does not stop the next step.
+    fn handover_goes_on_next(st: &RunState, next: String, next_step: &str) -> String {
+        if Self::is_subagent_holder(st) {
+            return next;
+        }
+        format!(
+            "The owner question `handover-build` stays open while the run goes on to step `{next_step}`. Do not wait for the answer; the owner can answer later. The work of step `{next_step}` runs on the same tree. {next}"
+        )
+    }
+
+    fn after_opening_build_handover(&self, st: &mut RunState, repo: &Repo, next: String) -> String {
+        match self.keep_build_handover_running(st, repo) {
+            Some(next_step) => Self::handover_goes_on_next(st, next, &next_step),
+            None => next,
+        }
     }
 
     /// The core carries a `build` failure that reached a round limit through the remaining
@@ -2336,6 +2414,7 @@ impl Engine {
         if crate::repeat_failure::default_ahead(repo, &run_dir, st) {
             next = format!("{} {next}", crate::repeat_failure::MOVE_NEXT);
         }
+        let next = self.after_opening_build_handover(st, repo, next);
         Some(Refusal::new(code, failure.message.clone(), next))
     }
 
@@ -2519,6 +2598,7 @@ impl Engine {
             question.recommended,
             Need::Decision,
         );
+        let _ = self.keep_build_handover_running(st, repo);
         self.packet(st, repo)
     }
 
@@ -3223,6 +3303,11 @@ impl Engine {
         let question = st.questions[index].clone();
         let id = question.id.as_str();
         let choice = text.trim().to_lowercase();
+        let answer_dir = state::run_dir(&repo.common_dir, &st.run);
+        // The build handover can outlive `build` while the safe steps run (contract §6,
+        // "Build failure: fix or continue"). Its failure is already recorded as carried.
+        let late_build_handover = id == "handover-build"
+            && state::step_id(&answer_dir, st.open).is_some_and(|step| step != "build");
         // A plan change after a build whose proof files do not match the approved records, or
         // whose feedback round needs a plan revision (contract §11.2, "Proof files and the
         // inventory"; contract §6, "Plan revision in a feedback round"). The plan is the
@@ -3326,7 +3411,7 @@ impl Engine {
                 build_answer_notice = Some(crate::test_report::fix_scope_notice(&scope));
                 st.build_fix_scope = Some(scope);
                 st.retried = None;
-            } else if self.table.signal_driven() {
+            } else if self.table.signal_driven() && !late_build_handover {
                 let decider = if by == AnswerBy::Leader {
                     "the leader chat"
                 } else {
@@ -3335,6 +3420,11 @@ impl Engine {
                 build_answer_notice =
                     self.carry_build_failure(st, repo, reply.as_deref(), by.as_str(), decider)?;
                 build_continued = true;
+                st.build_fix_scope = None;
+                st.retried = None;
+            } else {
+                // The failure is already recorded as carried. The answer accepts it and the
+                // run goes on to `pull-request`.
                 st.build_fix_scope = None;
                 st.retried = None;
             }
@@ -3453,6 +3543,19 @@ impl Engine {
                 st.open += 1;
             }
         }
+        if late_build_handover
+            && st.status == RunStatus::Open
+            && matches!(
+                choice.as_str(),
+                "retry"
+                    | "fix"
+                    | "rerun"
+                    | crate::tool_ignore::ACCEPT
+                    | crate::file_reconcile::REVISE_PLAN
+            )
+        {
+            crate::signals::reopen_build_after_handover(repo, st, &self.table)?;
+        }
         let issue_retry = if id == crate::named_issue::QUESTION && choice != "stop" {
             self.answer_named_issue(st, repo, text, choice == "retry")?
         } else {
@@ -3523,6 +3626,7 @@ impl Engine {
                 json!({"by":stopped_by,"moment":id,"policy":"stop","question":id,"reason":format!("{decider} chose to stop at {id}.")}),
             );
             st.questions.clear();
+            st.certificate_deferred = false;
         }
         if let Some(question) = issue_retry {
             st.questions.push(question);
@@ -6079,6 +6183,243 @@ mod tests {
             "Static check `repository/owners` (`./check-owners`) failed with exit code 1.\nStatic check `repository/owners` also fails on the run base, before the change, with the same failure lines.",
             "Do not change code for this: the change did not cause these failures.",
         ))
+    }
+
+    fn build_fails_until_fixed(ctx: &CheckCtx) -> Outcome {
+        if ctx.top.join("fixed").exists() {
+            return Outcome::Pass;
+        }
+        build_fails_before_the_change(ctx)
+    }
+
+    fn write_review_passed(dir: &Path, tree: &str) {
+        let state = json!({
+            "schema": "adlc.review/1",
+            "round": 1,
+            "phase": "passed",
+            "from": tree,
+            "to": tree,
+            "documents_from": tree,
+            "snapshot_commit": null,
+            "reviewers": [],
+            "may_write": [],
+            "frozen": [],
+            "results": [],
+            "history": [],
+            "verdicts": [],
+            "follow_ups": [],
+            "confirmed": [],
+            "evidence": [],
+            "owner_reason": null,
+        });
+        std::fs::write(dir.join("review.json"), state.to_string()).unwrap();
+    }
+
+    /// A build handover stays open while the safe steps after `build` run on the same tree.
+    /// Each row: name, the owner's answer at `pull-request`, and what the run does after it.
+    #[test]
+    fn a_build_handover_stays_open_while_the_later_steps_run() {
+        type Row = (&'static str, &'static str, bool);
+        let rows: [Row; 4] = [
+            ("stop", "stop", false),
+            ("retry", "retry", true),
+            ("fix", "fix", true),
+            ("continue", "continue", false),
+        ];
+        for (name, answer, reopens_build) in rows {
+            let top = temp_repo(&format!("open-build-handover-{name}"));
+            crate::testutil::git(
+                &top,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Base",
+                ],
+            )
+            .unwrap();
+            let step = |id, check| Step {
+                id,
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check,
+                dispatch: None,
+            };
+            let engine = Engine::new(
+                top.to_path_buf(),
+                crate::steps::signal_test_table(vec![
+                    step("build", build_fails_until_fixed),
+                    step("static-checks", passes_any),
+                    step("mutation", passes_any),
+                    step("review", passes_any),
+                    step("pull-request", passes_any),
+                    step("minimal", passes_any),
+                ]),
+            );
+            let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+            assert_eq!(started["ok"], true, "{name}: {started}");
+            let run = started["run"].as_str().unwrap().to_string();
+            let repo = git::discover(&top).unwrap();
+            let dir = state::run_dir(&repo.common_dir, &run);
+            let mut st = state::load(&repo.common_dir, &run).unwrap();
+            crate::signals::set_steps_for_test(
+                &dir,
+                &mut st,
+                &[
+                    "build",
+                    "static-checks",
+                    "mutation",
+                    "review",
+                    "pull-request",
+                ],
+            )
+            .unwrap();
+            st.open = 0;
+            st.status = RunStatus::Open;
+            st.waiting_for = WaitingFor::Agent;
+            st.questions.clear();
+            st.answers.clear();
+            for id in [
+                "not-run-plan",
+                "not-run-questions",
+                "not-run-plan-approval",
+                "not-run-test-first",
+            ] {
+                st.answers.push(state::Answer {
+                    question: id.into(),
+                    text: "continue".into(),
+                    reply: None,
+                    by: state::AnswerBy::Owner,
+                    at: 0,
+                });
+            }
+            state::save_atomic(&dir, &st).unwrap();
+
+            let failed = ask(&engine, "done", json!({}));
+            assert_eq!(failed["refusal"]["code"], "not-ready", "{name}: {failed}");
+            let st = state::load(&repo.common_dir, &run).unwrap();
+            assert_eq!(st.open, 1, "{name}: the run goes on to static-checks");
+            assert_eq!(st.waiting_for, WaitingFor::Owner, "{name}");
+            assert!(
+                st.questions.iter().any(|q| q.id == "handover-build"),
+                "{name}: {:?}",
+                st.questions
+            );
+            assert!(
+                st.questions
+                    .iter()
+                    .find(|q| q.id == "handover-build")
+                    .unwrap()
+                    .options
+                    .iter()
+                    .any(|option| option == answer),
+                "{name}: the question offers the answer"
+            );
+            let packet = ask(&engine, "next", json!({}));
+            assert_eq!(packet["step"], "static-checks", "{name}: {packet}");
+            assert_eq!(
+                packet["questions"][0]["id"], "handover-build",
+                "{name}: {packet}"
+            );
+            let done = ask(&engine, "done", json!({}));
+            assert_eq!(done["ok"], true, "{name} static-checks: {done}");
+            assert_eq!(done["step"], "mutation", "{name}: {done}");
+            let done = ask(&engine, "done", json!({}));
+            assert_eq!(done["ok"], true, "{name} mutation: {done}");
+            assert_eq!(done["step"], "review", "{name}: {done}");
+            let tree = crate::testutil::git(&top, &["rev-parse", "HEAD^{tree}"]).unwrap();
+            write_review_passed(&dir, tree.trim());
+            let done = ask(&engine, "done", json!({}));
+            assert_eq!(done["ok"], true, "{name} review: {done}");
+            assert_eq!(done["step"], "pull-request", "{name}: {done}");
+            assert_eq!(done["waitingFor"], "owner", "{name}: {done}");
+            assert_eq!(
+                done["questions"][0]["id"], "handover-build",
+                "{name}: {done}"
+            );
+            let refused = ask(&engine, "done", json!({}));
+            assert_eq!(
+                refused["refusal"]["code"], "waiting-for-owner",
+                "{name}: {refused}"
+            );
+            let chain = adlc_evidence::read_chain(&top, &run).unwrap();
+            assert!(
+                chain
+                    .last()
+                    .and_then(
+                        |(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(bytes).ok()
+                    )
+                    .is_none_or(|statement| statement.predicate.step != "certificate"),
+                "{name}: no certificate while the owner answers"
+            );
+            let answered = ask(
+                &engine,
+                "answer",
+                json!({"question":"handover-build","text":answer}),
+            );
+            assert_eq!(answered["ok"], true, "{name}: {answered}");
+            let st = state::load(&repo.common_dir, &run).unwrap();
+            assert!(
+                !st.questions.iter().any(|q| q.id == "handover-build"),
+                "{name}: the question is answered"
+            );
+            if answer == "stop" {
+                assert_eq!(st.status, RunStatus::Stopped, "{name}");
+                continue;
+            }
+            if reopens_build {
+                assert_eq!(answered["step"], "build", "{name}: {answered}");
+                assert_eq!(
+                    state::step_id(&dir, st.open).as_deref(),
+                    Some("build"),
+                    "{name}: the open step is build again"
+                );
+                std::fs::write(top.join("fixed"), "fixed\n").unwrap();
+                crate::testutil::git(&top, &["add", "fixed"]).unwrap();
+                crate::testutil::git(
+                    &top,
+                    &["commit", "--quiet", "--no-gpg-sign", "-m", "Fix build"],
+                )
+                .unwrap();
+                let done = ask(&engine, "done", json!({}));
+                assert_eq!(done["ok"], true, "{name} build after fix: {done}");
+                assert_eq!(done["step"], "static-checks", "{name}: {done}");
+                let done = ask(&engine, "done", json!({}));
+                assert_eq!(done["step"], "mutation", "{name}: {done}");
+                let done = ask(&engine, "done", json!({}));
+                assert_eq!(done["step"], "review", "{name}: {done}");
+                let tree = crate::testutil::git(&top, &["rev-parse", "HEAD^{tree}"]).unwrap();
+                write_review_passed(&dir, tree.trim());
+                let done = ask(&engine, "done", json!({}));
+                assert_eq!(done["ok"], true, "{name} review again: {done}");
+                assert_eq!(done["step"], "pull-request", "{name}: {done}");
+                assert_eq!(done["waitingFor"], "agent", "{name}: {done}");
+                let done = ask(&engine, "done", json!({}));
+                assert_eq!(done["ok"], true, "{name} pull request: {done}");
+                assert_eq!(
+                    state::load(&repo.common_dir, &run).unwrap().status,
+                    RunStatus::Finished,
+                    "{name}: {done}"
+                );
+            } else {
+                assert_eq!(answered["step"], "pull-request", "{name}: {answered}");
+                assert_eq!(answered["waitingFor"], "agent", "{name}: {answered}");
+                let done = ask(&engine, "done", json!({}));
+                assert_eq!(done["ok"], true, "{name} pull request: {done}");
+                assert_eq!(
+                    state::load(&repo.common_dir, &run).unwrap().status,
+                    RunStatus::Finished,
+                    "{name}: {done}"
+                );
+                let chain = adlc_evidence::read_chain(&top, &run).unwrap();
+                let last: adlc_evidence::Statement =
+                    serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+                assert_eq!(last.predicate.step, "certificate", "{name}");
+            }
+        }
     }
 
     #[test]
