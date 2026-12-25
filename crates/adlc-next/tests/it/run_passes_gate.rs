@@ -1580,24 +1580,9 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
             .unwrap_or(0)
     };
     // Before build, `text` on done is no report: test-first runs its check as always.
-    let first_build = run.call(&["done", "--test-report", report]);
-    assert_eq!(first_build["step"], "build");
-    let notice = first_build["notice"].as_str().unwrap_or_default();
-    assert!(
-        notice.contains("is the whole suite")
-            && notice.contains("no `test.scopes` entry covers")
-            && notice.contains("`tests/expected.rs`")
-            && notice.contains("add a `test.scopes` entry on the base branch"),
-        "the first build packet names the whole-suite selection and its fix: {first_build}"
-    );
-    let second = run.call(&["next"]);
-    assert_eq!(second["step"], "build", "{second}");
-    assert!(
-        !second["notice"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("is the whole suite"),
-        "the whole-suite notice shows once: {second}"
+    assert_eq!(
+        run.call(&["done", "--test-report", report])["step"],
+        "build"
     );
     let at_build = Snapshot::take(&run);
     // No build check failed at HEAD yet: nothing to report and no try.
@@ -1915,6 +1900,23 @@ fn build_records_that_ci_runs_the_broad_tests() {
     );
     let red = run.call(&["done"]);
     assert_eq!(red["step"], "build", "{red}");
+    let notice = red["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("is the whole suite")
+            && notice.contains("no `test.scopes` entry covers")
+            && notice.contains("`tests/expected.rs`")
+            && notice.contains("add a `test.scopes` entry on the base branch"),
+        "the first build packet names the whole-suite selection and its fix: {red}"
+    );
+    let second = run.call(&["next"]);
+    assert_eq!(second["step"], "build", "{second}");
+    assert!(
+        !second["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("is the whole suite"),
+        "the whole-suite notice shows once: {second}"
+    );
     run.repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
     let built = run.call(&["done"]);

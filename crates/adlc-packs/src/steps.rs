@@ -5741,9 +5741,6 @@ fn narrow_for_ci_with(
 /// suite (contract §6, "A test outside the change fails" and §11.1, "Broad tests in CI").
 /// Names the reason and the config change that narrows the build tests.
 pub fn whole_suite_build_notice(ctx: &Ctx) -> Option<String> {
-    if config::related_selection(ctx.top, config::At::Run(ctx.run_dir)).ok()? {
-        return None;
-    }
     let before_base = changes::base(ctx.run_dir).ok()?;
     let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &before_base).ok()?;
     let scope_paths = match &ctx.round_base {
@@ -5755,6 +5752,15 @@ pub fn whole_suite_build_notice(ctx: &Ctx) -> Option<String> {
         None => changed.paths.clone(),
     };
     let frozen = Record::at_with(ctx, Some(&changed.paths)).ok()?;
+    match config::test_selection(ctx.top, config::At::Run(ctx.run_dir)).ok()? {
+        config::TestSelection::Configured => {}
+        config::TestSelection::Related => return None,
+        config::TestSelection::Auto => match resolve_auto_inner(ctx, &scope_paths, &frozen).ok()? {
+            Resolved::Related { .. } => return None,
+            Resolved::Configured { keep: Some(_), .. } => return None,
+            Resolved::Configured { keep: None, .. } => {}
+        },
+    }
     let selected = selected_for_build(ctx, &scope_paths, &frozen).ok()?;
     let configured = config::test_command(ctx.top, config::At::Run(ctx.run_dir))
         .ok()
