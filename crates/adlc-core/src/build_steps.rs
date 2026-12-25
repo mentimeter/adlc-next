@@ -163,6 +163,11 @@ const REPAIR_TEST_BRIEF: &str = concat!(
     " ",
     blocker_note!(short)
 );
+macro_rules! existing_repairs {
+    () => {
+        "Add the proof files that the approved practice sections and ### Changes plan, in the planned shape. Do not edit a proof file to make a measurement pass, and do not change behavior unless a check fails. "
+    };
+}
 pub(crate) const EXISTING_BUILD_BRIEF: &str = existing_build_brief!();
 pub(crate) const EXISTING_REQUEST_BUILD_BRIEF: &str =
     concat!(existing_build_brief!(), existing_request_build!());
@@ -172,16 +177,130 @@ const EXISTING_REQUEST_COVER_BUILD_BRIEF: &str = concat!(
     existing_cover!(),
     existing_request_build!()
 );
+const EXISTING_REPAIRS_BUILD_BRIEF: &str = concat!(existing_build_brief!(), existing_repairs!());
+const EXISTING_REQUEST_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_request_build!(),
+    existing_repairs!()
+);
+const EXISTING_COVER_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_cover!(),
+    existing_repairs!()
+);
+const EXISTING_REQUEST_COVER_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_cover!(),
+    existing_request_build!(),
+    existing_repairs!()
+);
 
 /// The build brief of a retroactive run. `request` is true when the intent came from the
-/// request; `cover` is true when the run accepted premortem items.
-pub(crate) fn existing_build_brief(request: bool, cover: bool) -> &'static str {
-    match (request, cover) {
-        (false, false) => EXISTING_BUILD_BRIEF,
-        (true, false) => EXISTING_REQUEST_BUILD_BRIEF,
-        (false, true) => EXISTING_COVER_BUILD_BRIEF,
-        (true, true) => EXISTING_REQUEST_COVER_BUILD_BRIEF,
+/// request; `cover` is true when the run accepted premortem items; `repairs` is true when the
+/// approved plan adds practice proof files.
+pub(crate) fn existing_build_brief(request: bool, cover: bool, repairs: bool) -> &'static str {
+    match (request, cover, repairs) {
+        (false, false, false) => EXISTING_BUILD_BRIEF,
+        (true, false, false) => EXISTING_REQUEST_BUILD_BRIEF,
+        (false, true, false) => EXISTING_COVER_BUILD_BRIEF,
+        (true, true, false) => EXISTING_REQUEST_COVER_BUILD_BRIEF,
+        (false, false, true) => EXISTING_REPAIRS_BUILD_BRIEF,
+        (true, false, true) => EXISTING_REQUEST_REPAIRS_BUILD_BRIEF,
+        (false, true, true) => EXISTING_COVER_REPAIRS_BUILD_BRIEF,
+        (true, true, true) => EXISTING_REQUEST_COVER_REPAIRS_BUILD_BRIEF,
     }
+}
+
+fn change_section_paths(top: &std::path::Path, folder: &str) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(
+        top.join(".adlc")
+            .join("changes")
+            .join(folder)
+            .join("spec.md"),
+    ) else {
+        return Vec::new();
+    };
+    let Ok(spec) = adlc_ticket::spec::parse(&text) else {
+        return Vec::new();
+    };
+    let Some(appendix) = spec.section(adlc_ticket::spec::Section::Appendix) else {
+        return Vec::new();
+    };
+    let mut paths = std::collections::BTreeSet::new();
+    let mut in_changes = false;
+    for line in appendix.lines() {
+        if let Some(name) = line.strip_prefix("### ") {
+            in_changes = name.trim() == "Changes";
+            continue;
+        }
+        if !in_changes {
+            continue;
+        }
+        for word in line.split_whitespace() {
+            let word = word.trim_start_matches(['`', '\'', '"', '(', '[', '<']);
+            let word = word.trim_end_matches(['`', '\'', '"', ')', ']', '>', ',', ';', '.', ':']);
+            if let Some(path) = adlc_ticket::spec::repository_path(word)
+                && adlc_packs::external::path_valid(path)
+            {
+                paths.insert(path.to_owned());
+            }
+        }
+    }
+    paths.into_iter().collect()
+}
+
+fn has_practice_records_to_create(top: &std::path::Path, folder: &str) -> bool {
+    let Ok(bytes) = std::fs::read(
+        top.join(".adlc")
+            .join("changes")
+            .join(folder)
+            .join("practices.json"),
+    ) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    value["practices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|practice| practice["records"].as_array())
+        .flatten()
+        .any(|record| matches!(record["action"].as_str(), Some("create" | "update")))
+}
+
+/// Whether the approved plan of a retroactive run adds practice proof files.
+pub(crate) fn build_repairs(ctx: &CheckCtx) -> bool {
+    if has_practice_records_to_create(ctx.top, ctx.folder) {
+        return true;
+    }
+    let paths = change_section_paths(ctx.top, ctx.folder);
+    if paths.is_empty() {
+        return false;
+    }
+    let Some((base, head)) = retro_base_head(ctx) else {
+        return false;
+    };
+    let signals = crate::signals::load(ctx.state_dir)
+        .ok()
+        .flatten()
+        .map(|run| run.signals.ids())
+        .unwrap_or_default();
+    let Ok(repairs) =
+        crate::retroactive::repairs::needed(ctx.top, ctx.state_dir, &base, &head, &signals)
+    else {
+        return false;
+    };
+    repairs
+        .practices
+        .iter()
+        .filter(|p| p.enforced)
+        .any(|practice| {
+            paths
+                .iter()
+                .any(|path| adlc_paths::glob::any_match(&practice.files_paths, path))
+        })
 }
 macro_rules! mutation_brief {
     ($label:literal, $task:literal) => {
@@ -259,7 +378,11 @@ pub(crate) fn builder_packet(
         "test-first" => test_first_brief(joined, test_at_start),
         "build" => {
             if retroactive {
-                existing_build_brief(false, crate::premortem_step::has_items(ctx.state_dir))
+                existing_build_brief(
+                    false,
+                    crate::premortem_step::has_items(ctx.state_dir),
+                    build_repairs(ctx),
+                )
             } else {
                 build_brief(ctx)
             }
