@@ -269,15 +269,30 @@
   },
   "models": {
     "strengths": {
-      "cheap": "openai/gpt-6-luna",
-      "mid": ["anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol"],
-      "frontier": "anthropic/claude-opus-5.5"
+      "cheap": "vmc/adlc-mid",
+      "mid": "vmc/adlc-mid",
+      "frontier": "vmc/adlc-mid"
     },
     "roles": {
-      "reviewer.correctness": {"model": "deepseek/deepseek-v4.1-flash-1214", "fallback": "openai/gpt-6.2-sol"},
-      "reviewer.contract": {"model": "deepseek/deepseek-v4.1-flash-1214", "fallback": "openai/gpt-6.2-sol"},
-      "verifier": "deepseek/deepseek-v4.1-flash-1214"
+      "planner": "vmc/adlc-mid",
+      "builder": "vmc/adlc-mid",
+      "reviewer": "vmc/adlc-mid",
+      "reviewer.correctness": "vmc/adlc-mid",
+      "reviewer.contract": "vmc/adlc-mid",
+      "reviewer.tests": "vmc/adlc-mid",
+      "reviewer.security": "vmc/adlc-mid",
+      "reviewer.spec-diff": "vmc/adlc-mid",
+      "reviewer.accessibility": "vmc/adlc-mid",
+      "reviewer.dismissal": "vmc/adlc-mid",
+      "reviewer.fix": "vmc/adlc-mid",
+      "verifier": "vmc/adlc-mid",
+      "fixer": "vmc/adlc-mid",
+      "second-opinion": "vmc/adlc-mid",
+      "premortem": "vmc/adlc-mid",
+      "approver": "vmc/adlc-mid",
+      "tour": "vmc/adlc-mid",
+      "triage": "vmc/adlc-mid"
     },
-    "virtualFamilies": []
+    "virtualFamilies": ["vmc"]
   }
 }
