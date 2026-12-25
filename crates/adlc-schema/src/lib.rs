@@ -3413,6 +3413,42 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "packs/test-results-reuse.jsonl",
+        id_prefix: "test-results-reuse.",
+        fields: &[
+            // Whether CI runs the broad tests, so results carry across trees.
+            req("ci", Ty::Bool),
+            // The change since the first passing build: one path and its new text.
+            opt("change", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if let Some(change) = v.get("change") {
+                check_fields(
+                    change,
+                    &[req("path", Ty::NonEmptyStr), req("text", Ty::Str)],
+                    "change",
+                )?;
+            }
+            check_fields(
+                &v["expect"],
+                &[req("packages", Ty::StrList), req("reusedBeta", Ty::Bool)],
+                "expect",
+            )?;
+            for package in v["expect"]["packages"].as_array().unwrap() {
+                check_type(package, Ty::OneOf(&["alpha", "beta", "gamma"]))?;
+            }
+            if v["ci"] == false
+                && v["expect"]["packages"]
+                    .as_array()
+                    .is_none_or(|packages| packages.len() != 2)
+            {
+                return Err("a local moved-tree vector runs every selected package".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "packs/static-base.jsonl",
         id_prefix: "static-base.",
         fields: &[

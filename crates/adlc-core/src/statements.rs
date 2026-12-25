@@ -2095,6 +2095,86 @@ fn record_reused_static(
     Ok(())
 }
 
+/// Name the test command results that `step` reused, with the tree and step that ran each.
+/// The record counts only for the tree it names, the statement's own tree.
+fn record_reused_tests(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    tree: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(reused) =
+        adlc_packs::test_overlap::reused(&state::run_dir(&repo.common_dir, &st.run), step)
+            .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    else {
+        return Ok(());
+    };
+    if reused["tree"] != tree {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&reused).map_err(|e| {
+        Refusal::new(
+            "evidence",
+            format!("Cannot encode the reused test results: {e}."),
+            "Call done to rerun the checks.",
+        )
+    })?;
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        adlc_packs::test_overlap::EVIDENCE,
+        &bytes,
+    )?);
+    let mut commands = Vec::new();
+    let mut steps: Vec<String> = Vec::new();
+    let mut trees: Vec<String> = Vec::new();
+    for command in reused["commands"].as_array().into_iter().flatten() {
+        let Some(text) = command["command"].as_str() else {
+            continue;
+        };
+        commands.push(format!("`{text}`"));
+        let command_step = command["step"].as_str().unwrap_or(step);
+        if !steps.iter().any(|seen| seen == command_step) {
+            steps.push(command_step.to_owned());
+        }
+        let command_tree = command["tree"].as_str().unwrap_or(tree);
+        if !trees.iter().any(|seen| seen == command_tree) {
+            trees.push(command_tree.to_owned());
+        }
+    }
+    let steps_text = if steps.len() == 1 {
+        format!("step `{}`", steps[0])
+    } else {
+        format!(
+            "steps {}",
+            steps
+                .iter()
+                .map(|step| format!("`{step}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let tree_text = if trees.len() == 1 && trees[0] == tree {
+        "on the same tree".to_owned()
+    } else {
+        format!(
+            "on {}",
+            trees
+                .iter()
+                .map(|tree| format!("tree `{tree}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    notices.push(format!(
+        "Step `{step}` reused the passing test results of {} that ran in {steps_text} {tree_text}.",
+        commands.join(", ")
+    ));
+    Ok(())
+}
+
 /// Record the checked commit before advancing. A retry reuses the local statement
 /// after a failed push only while its subject and result are unchanged.
 pub(crate) fn record(
@@ -2709,6 +2789,16 @@ fn record_inner(
             &mut notices,
         )?;
     }
+    if matches!(step, "test-first" | "build" | "static-checks") {
+        record_reused_tests(
+            repo,
+            st,
+            step,
+            &digest.git_tree,
+            &mut evidence,
+            &mut notices,
+        )?;
+    }
     let full_after_review = matches!(step, "build" | "static-checks")
         && crate::signals::load(&state::run_dir(&repo.common_dir, &st.run))?.is_some_and(
             |signals| crate::signals::build_after_review(&signals.derived.steps, st.open),
@@ -3114,6 +3204,70 @@ mod tests {
             .output()
             .unwrap();
         adlc_conformance::test_env::assert_ran_one_test(&output);
+    }
+
+    #[test]
+    fn reused_test_results_name_the_earlier_tree_and_step() {
+        use serde_json::json;
+        let repo = flagged_repo("reused-test-results");
+        let run = "T-00000000000000000000000001";
+        let state: crate::state::RunState = serde_json::from_value(json!({
+            "run":run,"request":"Synthetic request","session":"holder","open":2,
+            "status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]
+        }))
+        .unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_tree = "a".repeat(40);
+        let new_tree = "b".repeat(40);
+        let record = json!({
+            "schema": "adlc.test-overlap/1",
+            "step": "build",
+            "tree": new_tree,
+            "configDigest": "sha256:config",
+            "commands": [{
+                "command": "cargo test --offline -p demo",
+                "result": "pass",
+                "ms": 1200,
+                "step": "build",
+                "tree": old_tree,
+            }],
+        });
+        std::fs::write(
+            dir.join("test-results-reused.json"),
+            json!({"records": [{
+                "reusedBy": "build",
+                "schema": "adlc.test-overlap/1",
+                "step": "build",
+                "tree": new_tree,
+                "configDigest": "sha256:config",
+                "commands": record["commands"],
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        for (name, step, tree, present) in [
+            ("the statement's own tree", "build", new_tree.as_str(), true),
+            ("another tree", "build", old_tree.as_str(), false),
+            ("another step", "static-checks", new_tree.as_str(), false),
+        ] {
+            let mut evidence = Vec::new();
+            let mut notices = Vec::new();
+            super::record_reused_tests(&repo, &state, step, tree, &mut evidence, &mut notices)
+                .unwrap();
+            assert_eq!(evidence.len(), usize::from(present), "{name}");
+            if present {
+                assert_eq!(evidence[0].name, "reused-test-results", "{name}");
+                assert!(
+                    notices.iter().any(|notice| notice.contains(&old_tree)
+                        && notice.contains("step `build`")
+                        && notice.contains("cargo test --offline -p demo")),
+                    "{name}: {notices:?}"
+                );
+            } else {
+                assert!(notices.is_empty(), "{name}: {notices:?}");
+            }
+        }
     }
 
     /// Exercise the same in-memory value that the pack hands to the statement writer.

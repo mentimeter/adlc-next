@@ -111,18 +111,6 @@ pub fn reuse_valid(ctx: &Ctx, reuse: &CheckResults) -> bool {
         })
 }
 
-/// Whether a passing check-results record for this tree and inputs holds a passing run of
-/// `command`. The record ignores the run's own recognized data files.
-fn reused_test_pass(ctx: &Ctx, command: &str) -> bool {
-    load_check_results(ctx.run_dir).is_some_and(|reuse| {
-        reuse_valid(ctx, &reuse)
-            && reuse
-                .runs
-                .iter()
-                .any(|run| run.command == command && run.cwd == ".")
-    })
-}
-
 /// Stamps the checked git tree into the passing check-results record, when the record is
 /// for `step`. The statement recorder supplies the tree it already resolved, so no extra
 /// repository read is needed.
@@ -821,6 +809,7 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
 pub fn test_first_without_proof(ctx: &Ctx) -> Verdict {
     verdict((|| {
         crate::static_overlap::clear_reused(ctx.run_dir)?;
+        crate::test_overlap::clear_reused(ctx.run_dir)?;
         test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
         test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)
     })())
@@ -842,6 +831,7 @@ fn test_first_check(
     clear_selected_scope(ctx.run_dir);
     clear_related_tests(ctx.run_dir);
     crate::static_overlap::clear_reused(ctx.run_dir)?;
+    crate::test_overlap::clear_reused(ctx.run_dir)?;
     test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     // Only the test command of this check names the tests that failed before the change.
     crate::test_failure::clear_before(ctx.run_dir)?;
@@ -883,6 +873,7 @@ fn test_first_check(
     // Run test-file format and static checks before executing the test command so
     // formatting, lint, and type errors fail fast instead of after a slow test run.
     let mut reused = Vec::new();
+    let mut reused_tests = Vec::new();
     test_file_checks(ctx, packs, &tests, &frozen, true, &mut reused)?;
     // At HEAD only the new tests need to fail, so Cargo runs just their targets.
     // A changed test data file has no Cargo target of its own: try narrowing to the
@@ -915,6 +906,7 @@ fn test_first_check(
                     &selected,
                     &tests,
                     has_data_only,
+                    &mut reused_tests,
                 ) {
                     Ok(()) => Ok(None),
                     Err(at_head) if at_head.cause == Some("test-passed") => {
@@ -933,15 +925,21 @@ fn test_first_check(
             }
             result => result.map(Some),
         },
-        None => {
-            test_first_at_head_with_data_fallback(ctx, &at_head, &selected, &tests, has_data_only)
-                .map(|()| None)
-        }
+        None => test_first_at_head_with_data_fallback(
+            ctx,
+            &at_head,
+            &selected,
+            &tests,
+            has_data_only,
+            &mut reused_tests,
+        )
+        .map(|()| None),
     };
     frozen.unchanged(ctx.top, "the test command")?;
     let proof = proof?;
     test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     save_reused_evidence(ctx, "test-first", &reused)?;
+    save_reused_test_evidence(ctx, "test-first", &reused_tests)?;
     Ok(proof)
 }
 
@@ -951,14 +949,15 @@ fn test_first_at_head_with_data_fallback(
     selected: &config::SelectedTest,
     tests: &[String],
     has_data_only: bool,
+    reused_tests: &mut Vec<crate::test_overlap::ReusedResult>,
 ) -> Result<(), PackError> {
-    match test_first_at_head(ctx, at_head, selected, tests, has_data_only) {
+    match test_first_at_head(ctx, at_head, selected, tests, has_data_only, reused_tests) {
         Err(error)
             if error.cause == Some("test-passed")
                 && has_data_only
                 && at_head.commands() != selected.commands() =>
         {
-            test_first_at_head(ctx, selected, selected, tests, has_data_only)
+            test_first_at_head(ctx, selected, selected, tests, has_data_only, reused_tests)
         }
         other => other,
     }
@@ -1088,10 +1087,19 @@ fn test_first_at_head(
     configured: &config::SelectedTest,
     tests: &[String],
     has_data: bool,
+    reused_tests: &mut Vec<crate::test_overlap::ReusedResult>,
 ) -> Result<(), PackError> {
     let run = setup::RunTests::read(ctx.top, tests);
     removing_check_outputs(ctx, || {
-        run_test_first_at_head(ctx, selected, configured, &run, tests, has_data)
+        run_test_first_at_head(
+            ctx,
+            selected,
+            configured,
+            &run,
+            tests,
+            has_data,
+            reused_tests,
+        )
     })
 }
 
@@ -1102,16 +1110,21 @@ fn run_test_first_at_head(
     run: &setup::RunTests,
     tests: &[String],
     has_data: bool,
+    reused_tests: &mut Vec<crate::test_overlap::ReusedResult>,
 ) -> Result<(), PackError> {
     let configured = configured.commands();
+    let commands: Vec<String> = selected.commands().into_iter().map(str::to_owned).collect();
+    let settled = crate::test_overlap::settle(ctx, "test-first", &commands);
     for (index, command) in selected.commands().into_iter().enumerate() {
         // A passing result of the same command on this code, such as from `build`, makes
         // the command pass at HEAD without a run.
-        if reused_test_pass(ctx, command) {
+        if let Some(entry) = settled.reused(command) {
+            reused_tests.push(entry.clone());
             continue;
         }
         let id = command_id("test", index);
         let limits = limits(ctx, "test-first", &id)?;
+        let before = changes::snapshot(ctx.top, ctx.run_dir).ok();
         let ran = run_scoped_test(ctx, command, &limits)
             .map_err(|error| setup::program(error, None, "Test command", false))?;
         setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
@@ -1123,7 +1136,18 @@ fn run_test_first_at_head(
             Some(run),
         )?;
         match ran.exit {
-            Exit::Code(0) => {}
+            Exit::Code(0) => {
+                if let Some(before) = before.as_ref() {
+                    crate::test_overlap::record(
+                        ctx,
+                        "test-first",
+                        command,
+                        &id,
+                        u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
+                        before,
+                    );
+                }
+            }
             Exit::Code(_) => {
                 let log = limits
                     .log
@@ -2625,6 +2649,21 @@ fn save_reused_evidence(
     crate::static_overlap::save_reused(ctx.run_dir, step, &tree, reused)
 }
 
+/// Saves the test results a step reused for its statement, when HEAD can be read.
+fn save_reused_test_evidence(
+    ctx: &Ctx,
+    step: &str,
+    reused: &[crate::test_overlap::ReusedResult],
+) -> Result<(), PackError> {
+    if reused.is_empty() {
+        return Ok(());
+    }
+    let Some(tree) = head_tree(ctx.top) else {
+        return Ok(());
+    };
+    crate::test_overlap::save_reused(ctx.run_dir, step, &tree, reused)
+}
+
 /// Joins several refusals into one. The first error keeps its kind and cause; the other
 /// messages and next actions follow it.
 fn combine_errors(errors: Vec<PackError>) -> PackError {
@@ -2691,6 +2730,7 @@ fn run_checks_recording(
         None,
         None,
         Some(&mut passed),
+        None,
     );
     (result, passed)
 }
@@ -4146,10 +4186,23 @@ fn run_checks_with(
     mut passed_runs: Option<&mut Vec<CheckResultRun>>,
     batches: Option<&crate::check_batch::Batches>,
     mut passed_static: Option<&mut Vec<crate::static_overlap::PassInput>>,
+    mut reused_tests: Option<&mut Vec<crate::test_overlap::ReusedResult>>,
 ) -> Result<(), PackError> {
-    // Passing results are reused only on the same tree, config and environment. The core
-    // sets `ctx.reuse` from the last passing build statement; the checks verify the rest.
-    let reuse = ctx.reuse.as_ref().filter(|reuse| reuse_valid(ctx, reuse));
+    let test_commands: Vec<String> = checks
+        .iter()
+        .filter(|check| matches!(check.source, CheckSource::Test { .. }))
+        .map(|check| check.command.clone())
+        .collect();
+    let settled = if selected_tree.is_none() && !test_commands.is_empty() {
+        crate::test_overlap::settle(ctx, step, &test_commands)
+    } else {
+        crate::test_overlap::Settled::default()
+    };
+    let record_tests = !matches!(step, "review" | "second-opinion")
+        || config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))
+            .ok()
+            .flatten()
+            .is_some();
     // The shared run-base failure rule's decision for each failed command that the verifier
     // sorted (contract §6, "Tests that fail the same way on the run base").
     let mut decisions: Vec<crate::base_failures::Rule> = Vec::new();
@@ -4250,21 +4303,12 @@ fn run_checks_with(
                     .map(|&index| (index, &batches.groups[index]))
             })
         });
-        let reused = if batch.is_some() {
+        let reused_test = if batch.is_some() || selected_tree.is_some() {
             None
         } else {
-            reuse.and_then(|reuse| {
-                reuse.runs.iter().find(|run| match check.source {
-                    CheckSource::Appendix => run.id == check.id && run.command == *command,
-                    CheckSource::Test { .. } if selected_tree.is_none() => {
-                        run.command == *command && run.cwd == "."
-                    }
-                    _ => false,
-                })
-            })
+            settled.reused(command)
         };
         if let Some((group_index, group)) = batch
-            && reused.is_none()
             && !batch_done.contains(&group_index)
         {
             batch_done.insert(group_index);
@@ -4275,13 +4319,21 @@ fn run_checks_with(
         let batch_result = batch
             .and(check_number)
             .and_then(|number| batch_results.remove(&number));
+        let before_test = if matches!(check.source, CheckSource::Test { .. })
+            && reused_test.is_none()
+            && batch_result.is_none()
+        {
+            changes::snapshot(ctx.top, ctx.run_dir).ok()
+        } else {
+            None
+        };
         let started = Instant::now();
         let (result, watched) = if let Some(batch_result) = batch_result {
             match batch_result {
                 Ok(ran) => (Ok(ran), None),
                 Err(error) => (Err(error), None),
             }
-        } else if let Some(run) = reused {
+        } else if let Some(entry) = reused_test {
             if let Ok(limits) = limits(ctx, step, &check.id) {
                 crate::trace::command(&limits, Duration::ZERO, Some(Exit::Code(0)));
             }
@@ -4289,16 +4341,19 @@ fn run_checks_with(
                 out.push(CheckResultRun {
                     id: check.id.clone(),
                     command: command.clone(),
-                    cwd: run.cwd.clone(),
-                    tests: run.tests.clone(),
+                    cwd: ".".into(),
+                    tests: Vec::new(),
                 });
+            }
+            if let Some(out) = reused_tests.as_deref_mut() {
+                out.push(entry.clone());
             }
             (
                 Ok(command::Ran {
                     exit: Exit::Code(0),
                     tail: format!(
-                        "Kept the passing result of `{command}` from tree `{}`.",
-                        reuse.expect("reused result has a source").tree
+                        "Kept the passing result of `{command}` from tree `{}` in step `{}`.",
+                        entry.tree, entry.from
                     ),
                     took: Duration::ZERO,
                     stderr: Some(String::new()),
@@ -4349,7 +4404,7 @@ fn run_checks_with(
                 if appendix {
                     check_results.push(format!("{label} (`{command}`) passed."));
                 }
-                if reused.is_none()
+                if reused_test.is_none()
                     && let Some(records) = passed_static.as_deref_mut()
                     && let Some(key) = check_command_key(&check)
                     && let Some(files) = match &check.source {
@@ -4367,7 +4422,7 @@ fn run_checks_with(
                         ms: u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
                     });
                 }
-                if reused.is_none()
+                if reused_test.is_none()
                     && let Some(out) = passed_runs.as_deref_mut()
                 {
                     let tests = match &watched {
@@ -4384,6 +4439,20 @@ fn run_checks_with(
                         cwd: ".".into(),
                         tests,
                     });
+                }
+                if reused_test.is_none()
+                    && record_tests
+                    && matches!(check.source, CheckSource::Test { .. })
+                    && let Some(before) = before_test.as_ref()
+                {
+                    crate::test_overlap::record(
+                        ctx,
+                        step,
+                        command,
+                        &check.id,
+                        u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
+                        before,
+                    );
                 }
                 if let (Some(reruns), Some((watched, stop))) = (reruns.as_deref_mut(), watched) {
                     // As the mutation baseline keeps them: a run that named a failed test or
@@ -5168,6 +5237,7 @@ pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), Pa
         None,
         None,
         Some(&mut verify),
+        None,
         None,
         None,
         None,
@@ -7856,6 +7926,7 @@ fn build_checked<'a>(
 > {
     let before_base = changes::base(ctx.run_dir)?;
     crate::static_overlap::clear_reused(ctx.run_dir)?;
+    crate::test_overlap::clear_reused(ctx.run_dir)?;
     let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &before_base)?;
     // A feedback round selects tests from its own change. Without a round baseline, or
     // without `broadTests: "ci"` in the config, this is the whole run's change.
@@ -7943,16 +8014,6 @@ fn build_checked<'a>(
     };
     // A whole-suite configured command gets a complete report from its first run.
     add_upfront_no_fail_fast(ctx, config::At::Run(ctx.run_dir), &mut selected)?;
-    let tests_reused = plan.is_none()
-        && ctx.reuse.as_ref().is_some_and(|reuse| {
-            reuse_valid(ctx, reuse)
-                && selected.commands().iter().all(|command| {
-                    reuse
-                        .runs
-                        .iter()
-                        .any(|run| run.command == *command && run.cwd == ".")
-                })
-        });
     let _ = std::fs::remove_file(ctx.run_dir.join(CHECK_RESULTS_FILE));
     // The script behind a test command must be the script at the run base.
     let base = changes::base(ctx.run_dir)?;
@@ -8009,14 +8070,6 @@ fn build_checked<'a>(
         .iter()
         .map(|check| match &check.source {
             CheckSource::Test { results, .. } => results.clone(),
-            _ => None,
-        })
-        .collect();
-    // The results file of a runner that the core asked holds the format of the runner.
-    let results: Vec<PathBuf> = checks
-        .iter()
-        .filter_map(|check| match &check.source {
-            CheckSource::Test { results, ask: None } => results.clone(),
             _ => None,
         })
         .collect();
@@ -8134,6 +8187,7 @@ fn build_checked<'a>(
         Vec::new()
     };
     let mut passed_runs: Vec<CheckResultRun> = Vec::new();
+    let mut reused_test_results: Vec<crate::test_overlap::ReusedResult> = Vec::new();
     let mut selected_counts =
         vec![crate::related_results::Count::Unknown; plan.map_or(0, |plan| plan.commands.len())];
     // Every checked step that runs test commands verifies failed tests on the run base,
@@ -8163,6 +8217,7 @@ fn build_checked<'a>(
             Some(&mut passed_runs),
             Some(&batches),
             None,
+            Some(&mut reused_test_results),
         );
         // Wait for the static commands too, so none outlives this check.
         let overlap = side.map_or_else(
@@ -8183,6 +8238,17 @@ fn build_checked<'a>(
         );
         (result, overlap)
     });
+    let tests_reused = plan.is_none()
+        && !selected.commands().is_empty()
+        && selected.commands().iter().all(|command| {
+            reused_test_results
+                .iter()
+                .any(|result| result.command == *command)
+        });
+    let reused_commands: BTreeSet<String> = reused_test_results
+        .iter()
+        .map(|result| result.command.clone())
+        .collect();
     let result = result.map_err(|mut error| {
         if error.cause == Some(TIMED_OUT_CAUSE) && !selected.uncovered.is_empty() {
             error.message.push_str(&format!(
@@ -8258,6 +8324,37 @@ fn build_checked<'a>(
             &result,
             Err(error) if error.kind != crate::ErrorKind::Setup && !on_base
         );
+        let runs = selected.runs();
+        let covered_by_reused = |path: &str| {
+            runs.iter().any(|(command, paths)| {
+                reused_commands.contains(*command)
+                    && paths.as_ref().is_none_or(|paths| {
+                        paths
+                            .iter()
+                            .any(|pattern| adlc_paths::glob::matches(pattern, path))
+                    })
+            })
+        };
+        let needed_proof: Vec<(String, String)> = needed
+            .iter()
+            .filter(|(path, _)| !covered_by_reused(path))
+            .cloned()
+            .collect();
+        let mut asked_proof = asked.clone();
+        for (index, (command, _)) in runs.iter().enumerate() {
+            if reused_commands.contains(*command)
+                && let Some(slot) = asked_proof.get_mut(index)
+            {
+                *slot = None;
+            }
+        }
+        let results_proof: Vec<PathBuf> = runs
+            .iter()
+            .enumerate()
+            .filter(|(_, (command, _))| !reused_commands.contains(*command))
+            .filter(|(index, _)| asked.get(*index).is_none_or(Option::is_none))
+            .filter_map(|(index, _)| results_by_command.get(index).cloned().flatten())
+            .collect();
         let proven = (|| -> Result<(), PackError> {
             if !on_base && result.is_err() {
                 return Ok(());
@@ -8281,9 +8378,9 @@ fn build_checked<'a>(
                 mark_related_verified(ctx, step, plan, &proven, core)?;
                 mark_selected_custom_unproven(plan, &frozen, packs, &proven, &mut runner);
             } else {
-                crate::test_results::prove(ctx.top, &needed, &results)?;
-                prove_runner(ctx.top, frozen.frozen(), &runner.required, &asked)?;
-                let runs = test_runs(ctx, &selected, &reruns.flaky);
+                crate::test_results::prove(ctx.top, &needed_proof, &results_proof)?;
+                prove_runner(ctx.top, frozen.frozen(), &runner.required, &asked_proof)?;
+                let runs = test_runs(ctx, &selected, &reruns.flaky, &reused_commands);
                 let base = changes::base(ctx.run_dir)?;
                 crate::test_proof::cargo_lines(ctx.top, &base, frozen.files(), &runs)?;
             }
@@ -8405,6 +8502,7 @@ fn build_checked<'a>(
         if step == "build" {
             save_reused_evidence(ctx, step, &overlap.reused)?;
         }
+        save_reused_test_evidence(ctx, step, &reused_test_results)?;
         // Only the fresh post-command read may feed the following static checks.
         Ok((before, ac.after, on_base))
     } else {
@@ -8476,11 +8574,13 @@ fn test_runs(
     ctx: &Ctx,
     selected: &config::SelectedTest,
     flaky: &[adlc_evidence::FlakyRerun],
+    reused: &BTreeSet<String>,
 ) -> Vec<crate::test_proof::Run> {
     selected
         .runs()
         .into_iter()
         .enumerate()
+        .filter(|(_, (command, _))| !reused.contains(*command))
         .map(|(index, (command, paths))| {
             let id = command_id("test", index);
             let first = log_path(ctx, "build", &id);
@@ -9394,6 +9494,7 @@ fn static_check(
     clear_flaky(ctx.run_dir)?;
     clear_unproven(ctx.run_dir)?;
     crate::static_overlap::clear_reused(ctx.run_dir)?;
+    crate::test_overlap::clear_reused(ctx.run_dir)?;
     crate::mutation::syntax_covered::clear(ctx.run_dir);
     crate::base_failures::clear(ctx.run_dir)?;
     crate::base_failures::clear_known_statement(ctx.run_dir)?;

@@ -51,6 +51,7 @@ pub mod test_data;
 pub mod test_failure;
 mod test_imports;
 pub mod test_modules;
+pub mod test_overlap;
 mod test_proof;
 pub mod test_record;
 pub mod test_results;

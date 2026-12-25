@@ -8707,8 +8707,9 @@ on the run base").
 After a code-changing review fix, build reopens with the full `test.command`. Then the scheduled static checks and
 mutation run again on the fix's lines before certification. These checks are the proof of the fix. The reopened build
 packet has `dispatch: null`, and the core records no builder offer for it. Its instruction tells the agent to call
-`done` to rerun the checks, and to dispatch the builder only if a check fails. Build runs `test.command` itself, also
-after a quick test rerun that ran it. See "Build after the quick test rerun".
+`done` to rerun the checks, and to dispatch the builder only if a check fails. Build runs its selected test commands
+itself, also after a quick test rerun that ran them, except the `ci` reuse of "Build after the quick test rerun". See
+"Build after the quick test rerun".
 
 Review reopens only for code that changes after the step passed, such as a feedback round. It reviews only that new
 diff, once, by the same rules. A change after the review passed stays on the same pull request.
@@ -30013,8 +30014,8 @@ excludes run data under `.adlc/changes/` (§5).
 
 - The review quick rerun uses the same selection function as build ("Scoped test commands") on the diff of the
   fix, the frozen test files and the affected test files of the approved plan.
-- A selected command whose passing result is recorded for the same tree, config, command, folder, environment and
-  tests does not run again. A failure is never recorded.
+- A selected command whose passing result is in `test-overlap.json` does not run again under "Test results reuse".
+  A failure is never recorded.
 
 A fix that changes `.adlc/config.json` still refuses the check, because the review protects the config. The final build,
 the static checks and mutation then cover the fix.
@@ -30041,13 +30042,94 @@ version, the environment policy, the deferred checks, and for each run its id, c
 identities of the tests it ran. Only passing runs are stored; a failure removes the record and is never stored. A
 passing build with deferred checks also records `deferred-checks` evidence on its statement.
 
-- A later check reads the check-results record.
-- It reuses a run only when the git tree, change snapshot, config digest, binary version, environment policy,
-  command and working directory all match. The run's own recognized data files under `.adlc/changes/<folder>/` do not
-  count in the change snapshot, so a run record commit does not make a passing result stale.
-- A review quick rerun reuses a passing test command on the same tree. `build` reuses passing Appendix checks and,
-  when every selected test command passed on the same tree, its test run and proof.
-- A check that reruns records its fresh passing runs.
+- The record keeps the deferred checks of the last passing build for the review packet and the run record.
+- Test commands reuse passing results from `test-overlap.json` ("Test results reuse"), not from this record.
+- Every Appendix done-when check of the plan runs again at each `build` check in this slice.
+
+#### Test results reuse
+
+A passing test command is kept in `test-overlap.json` in the run's state folder, never in the work tree. The file
+holds the passing test results of the whole run. No step clears it. Each step clears `test-results-reused.json` at its
+start, so each statement names only the results that its step reused. Results are never shared between runs.
+
+`test-overlap.json` has schema `adlc.test-overlap/1`. It holds `entries`, a list of at most 128 results, in a file of
+at most 1 MiB. A result with the same command key and working directory replaces the earlier one, and the oldest
+entries are dropped above the bounds. Each entry has these fields:
+
+| Field | Value |
+| --- | --- |
+| `commandKey` | The command key of [`command::running::key`](../crates/adlc-packs/src/command/running.rs): 12 hex digits of the scrubbed command text |
+| `cwd` | `.`, the repository root |
+| `base` | The run base |
+| `binaryVersion` | The version of the core that ran it |
+| `configDigest` | The SHA-256 digest of the run's config, or empty when it cannot be read |
+| `envPolicy` | `inherited`, the environment of test commands |
+| `snapshot` | The change snapshot that the command ran on, without the run's own recognized data files under `.adlc/changes/<folder>/` |
+| `result` | `pass` |
+| `tree` | The Git tree of `HEAD` when the command ran |
+| `step` | The step that ran the command: `test-first`, `build`, `static-checks` or `review` |
+| `ms` | The time of the passing run, in milliseconds |
+| `log` | The log path of the command, relative to the run folder, such as `output/build/test.log` |
+
+The core records an entry after each test command ends, not after the round ends. It records the entry only when the
+command passed and left the tree as it found it, with the same snapshot before and after the command. A failed
+command, a timeout and a stop by a signal are never stored. A passing command stays in the ledger when another command
+or a later proof fails the same round.
+
+The file is a cache. It never makes a command pass or refuse. A missing file, a link or another file that is not a
+regular file, more than 1 MiB, bytes that do not parse, an unknown schema or an unreadable config reuse nothing, and
+the step runs every command. A failed write keeps nothing new.
+
+One settle function decides a round of test commands. It compares each command with its recorded entry. The entry
+matches only when its command key, working directory, run base, binary version, config digest, environment policy and
+`result: "pass"` match now. A narrowed command changes its words, so it has a different command key, misses and runs.
+
+- With `test.broadTests: "local"`, a result is reused only on the same tree: the change snapshot now equals the
+  entry's change snapshot. A moved tree reuses nothing.
+- With `test.broadTests: "ci"`, the **delta** is the difference between the entry's snapshot and the snapshot now. A
+  command is stale and runs again when:
+  - a delta path matches a path glob of the command's own `test.scopes` entry, or of an entry that names it in
+    `dependents`, directly or through other entries;
+  - the delta file's package is one of the packages that the command names with `-p` or `--package`; or, for a
+    non-test Rust source file, a package that the command names with `-p` depends on the delta file's package;
+  - the command has no `-p` package selection and a delta path is not inert ("Scoped test commands", rule 8).
+- Every command is stale when the delta holds a build file of a built-in pack, such as `Cargo.toml`, `Cargo.lock`,
+  `rust-toolchain*` or `.cargo/**` of the Rust pack; `.adlc/config.json`; a changed test script that
+  `scripts_unchanged` refuses; or a file that no `test.scopes` entry covers and that is not inert.
+- A change of run base, binary version, config digest or environment policy makes every entry stale.
+
+Staleness is about what a command can read, not about what the selection of "Scoped test commands" would pick for
+the delta: rules 5 and 6 of that section are not stable under a smaller file set. The core does not hash the whole
+work tree for the delta; it compares the two change snapshots. Appendix done-when checks of the plan never use this
+ledger and always run again in this slice.
+
+When `test-first`, `build` or `static-checks` reuses a result, its statement carries one `reused-test-results` evidence
+entry with these fields:
+
+| Field | Value |
+| --- | --- |
+| `schema` | `adlc.test-overlap/1` |
+| `step` | The step that reused the results |
+| `tree` | The Git tree of the reusing check, as the statement's tree |
+| `configDigest` | The SHA-256 digest of the run's config |
+| `commands` | For each reused command: `command`, `result`, `ms` (its time in milliseconds), `step` (the step that ran it) and `tree` (the Git tree it ran on) |
+
+A statement that reuses no result has no entry, so its bytes stay the same. The statement notice names the reused
+commands, the steps that ran them and the trees, or says `on the same tree`. The entry is saved only when the reusing
+check's tree equals the tree in the record. A reused result never reads as a fresh run: its entry names the tree and
+step that ran it, and its time is the time of that earlier run.
+
+The [reuse vectors](../conformance/vectors/packs/test-results-reuse.jsonl) pin the same-tree, changed test file,
+changed source file, inert file and local moved-tree rows. The checks are
+`reuse_follows_the_files_a_command_reads`, `a_failed_round_keeps_the_passing_results_of_its_other_commands`,
+`local_mode_reuses_only_the_same_tree`, `a_damaged_or_oversized_ledger_is_ignored`,
+`a_build_file_config_or_uncovered_file_reruns_the_round`, `done_when_checks_always_run_again`,
+`a_ci_quick_rerun_leaves_a_result_for_build`, `a_command_that_changes_the_tree_records_no_entry`,
+`a_pass_is_stale_when_a_file_that_the_command_can_read_changes` and `a_changed_package_script_stales_every_result` in
+[`test_overlap.rs`](../crates/adlc-packs/src/test_overlap.rs) and
+[`tests/it/test_overlap.rs`](../crates/adlc-packs/tests/it/test_overlap.rs), and the
+`reused_test_results_name_the_earlier_tree_and_step` check in
+[`statements.rs`](../crates/adlc-core/src/statements.rs).
 
 **Tests that fail on the run base.** The core verifies a failed command of this rerun on the exact run base, as at
 `build` (§6, "Tests that fail the same way on the run base"). The failed tests must be outside the change from the run
@@ -30069,12 +30151,19 @@ base that passes and one more failure on the head only.
 
 #### Build after the quick test rerun
 
-Build after review runs the selected test commands for the run's changes ("Scoped test commands") itself. It does not
-reuse the result of a quick test rerun.
+Build after review runs the selected test commands for the run's changes ("Scoped test commands") itself. With
+`test.broadTests: "local"` it does not reuse the result of a quick test rerun. With `test.broadTests: "ci"` the quick
+test rerun records its passing test commands in `test-overlap.json` like any other test command, and build may reuse a
+result when the command and its inputs did not change ("Test results reuse"). The owner accepts this relaxation only
+in `ci` mode because CI runs the full tests on the pull request.
 
-- The quick test rerun leaves no record for build. Build reads none.
-- The run can write the run folder, and the tests of the change run with the same access. So a file there cannot prove
-  that a test command ran and passed. A file in the run folder that claims an earlier pass changes nothing.
+- In `local` mode the quick test rerun writes no entry in `test-overlap.json` for build. Build reads none of its
+  results.
+- In `ci` mode the ledger counts for a command whose inputs did not change. A reused result names the tree and step
+  that ran it, and never reads as a fresh run.
+- The run can write the run folder, and the tests of the change run with the same access. So a record there cannot
+  prove that a test command ran and passed, except the `test-overlap.json` result of a command whose inputs did not
+  change in `ci` mode. A file in the run folder that claims an earlier pass changes nothing else.
 - Build still runs every done-when check.
 
 The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
@@ -34761,6 +34850,9 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
   A kept pass can skip a static command only for the same binary, run base, snapshot digest, config digest, command,
   files and cwd (§11.1, "Static checks on the same tree"). Each step clears `static-checks-reused.json` at its start;
   that file records which passes the step reused for its statement evidence.
+- `test-overlap.json` (schema `adlc.test-overlap/1`) is a run-scoped cache of test command results. No step clears
+  it. A passing result can skip a test command for the inputs of §11.1, "Test results reuse". Each step clears
+  `test-results-reused.json` at its start; that file records which results the step reused for its statement evidence.
 - `syntax-covered.json` is a cache of the same kind. A covered pack can skip the baseline `syntaxCheck` only for the
   same binary, run base, tree, `syntaxCheck` and the covering command that the run's config gives now ("Mutation: the
   static checks as the baseline syntax check").
