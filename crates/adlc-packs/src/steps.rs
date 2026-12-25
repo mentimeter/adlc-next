@@ -5496,12 +5496,12 @@ fn failed_tests_first(
                 None
             };
             crate::trace::cause("test-failed");
-            crate::trace::cause(UNCHANGED_FAILURE_CAUSE);
             let mut message = format!(
                 "Nothing changed since the last build check on this tree. The core ran only the named failed tests of `{}` again (`{}`), and they failed with {exit}.\nThe earlier failure was:\n{}\n{}",
                 named.command, check.command, earlier.tail, text
             );
             if let Some((verdict, _)) = base {
+                crate::trace::cause(UNCHANGED_FAILURE_CAUSE);
                 message.push_str(&format!(
                     "\nThe base verdict is `{}`: {}",
                     verdict.as_str(),
@@ -5511,10 +5511,11 @@ fn failed_tests_first(
                     "The core asked the owner to decide how to go on. The question names the base verdict `{}`.",
                     verdict.as_str()
                 );
+                return Ok(Some(FailedFirst::Refuse(
+                    PackError::new(message, next).with_cause(UNCHANGED_FAILURE_CAUSE),
+                )));
             }
-            return Ok(Some(FailedFirst::Refuse(
-                PackError::new(message, next).with_cause(UNCHANGED_FAILURE_CAUSE),
-            )));
+            return Ok(Some(FailedFirst::Refuse(PackError::new(message, next))));
         }
         if !own {
             // The full build classifies the failure again from its own command.
