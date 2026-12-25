@@ -63,6 +63,24 @@ fn closes_before_tail(steps: &[String], open: usize) -> bool {
     left.is_empty() || left == ["pull-request"]
 }
 
+/// Whether the run is at a safe step after `build` while `handover-build` stays open.
+fn build_handover_runs_on(dir: &Path, st: &RunState) -> bool {
+    super::build_handover_outlives_step(dir, st)
+}
+
+/// Publishes the run's refs after announcing that the host call may run long.
+fn publish_run(
+    repo: &Repo,
+    st: &mut RunState,
+    announced: &mut bool,
+    announce: &mut dyn FnMut(ReplyBudget),
+) -> Result<(), Refusal> {
+    if !*announced {
+        *announced = super::announce_publication(repo, announce);
+    }
+    timing::phase("publish", || crate::publication::publish(repo, st))
+}
+
 /// A blocker preflight must not follow a linked restore journal or backup.
 fn check_mutation_restore_files(dir: &Path) -> Result<(), Refusal> {
     let state = dir.join("mutation");
@@ -379,6 +397,128 @@ impl Engine {
         )
         .map_err(|e| state_io(dir, &e))?;
         Ok(made)
+    }
+
+    /// Writes the closing certificate of the run at the checked HEAD. Returns the local
+    /// close result and the learn notice, when the certificate was written.
+    #[allow(clippy::too_many_arguments)]
+    fn certify_closing(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        dir: &Path,
+        open_id: &str,
+        remaining: &[String],
+        clean: Option<&crate::statements::CleanHead<'_>>,
+        announced: &mut bool,
+        announce: &mut dyn FnMut(ReplyBudget),
+    ) -> Result<(Option<state::CloseResult>, Option<String>), Refusal> {
+        // The schedule can change during the check and make this the closing step.
+        st.close = None;
+        if self.table.signal_driven() {
+            crate::statements::require_clean_or_head(repo, open_id, clean)?;
+        }
+        // The opt-in learn gate refuses before the certificate; the notice follows it.
+        let unlearned = crate::learn::learned::before_certificate(repo, st)?;
+        // A replace ref could swap the tree of the certified commit.
+        crate::run_record::refuse_replace_refs(&repo.top)?;
+        // The certified commit carries the run record (contract 7.2).
+        let record_commit = Self::write_run_record(st, repo, dir)?;
+        let mut evidence = crate::statements::retroactive_evidence(repo, st)?;
+        evidence.extend(crate::statements::eval_record_evidence(
+            repo,
+            st,
+            self.eval.as_ref(),
+        )?);
+        evidence.extend(crate::statements::gate_record_evidence(repo, st)?);
+        evidence.extend(crate::grant::evidence(repo, st)?);
+        evidence.extend(crate::run_models::evidence(repo, st)?);
+        evidence.extend(crate::run_signer::evidence(repo, st)?);
+        evidence.extend(crate::learn::evidence(repo, st)?);
+        if let Some(size) = crate::signals::closing_size(&repo.top, dir, st, &self.table)? {
+            let record = json!({"schema": adlc_signals::steps::RUN_SIZE_SCHEMA, "size": size});
+            evidence.push(crate::statements::structured_evidence(
+                &repo.top,
+                &st.run,
+                adlc_signals::steps::RUN_SIZE_EVIDENCE,
+                record.to_string().as_bytes(),
+            )?);
+        }
+        let signals = crate::signals::signal_ids(dir, &self.table)?;
+        let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
+        let packs = crate::statements::rule_pack_records(repo, st)?;
+        let usage = crate::statements::usage_evidence(repo, st);
+        if !*announced {
+            *announced = announce_publication(repo, announce);
+        }
+        let held = self.table.index_of("pull-request").is_some()
+            && !remaining.iter().any(|step| step == "pull-request");
+        let mut report = timing::phase("certificate", || {
+            adlc_evidence::close_run_with_packs(
+                &adlc_evidence::CloseRun {
+                    repo: &repo.top,
+                    ticket: &st.run,
+                    branch: st.branch.as_deref(),
+                    signals: &signals,
+                    signer: &signing.signer,
+                    namespace: st.publication,
+                },
+                &evidence,
+                &packs,
+                usage.as_deref(),
+            )
+        });
+        if held && report.event == "certificate" && report.pushed {
+            // The hold ends the run here, so no pull request follows.
+            report.next = "The pull request is on hold, so the run finishes without one. Tell the owner the run is finished.".into();
+        }
+        // With no certificate, the record commit goes back, so that a retry
+        // checks the same HEAD as this call.
+        if report.commit.is_none()
+            && let Some(made) = record_commit
+        {
+            crate::run_record::undo(&repo.top, st, made)?;
+            state::append_log(
+                dir,
+                &json!({"ts":now_millis(),"event":"run-record","moment":"finish","outcome":"undone"}),
+            )
+            .map_err(|e| state_io(dir, &e))?;
+        }
+        let mut certificate = json!(report);
+        certificate["ts"] = json!(now_millis());
+        state::append_log(dir, &certificate).map_err(|e| state_io(dir, &e))?;
+        if (self.table.signal_driven() && report.event == "certificate-failed")
+            || (report.commit.is_some() && !report.pushed && crate::publication::has_origin(repo)?)
+        {
+            return Err(Refusal::new("evidence", report.message, report.next));
+        }
+        let mut learn_notice = None;
+        if report.event == "certificate" {
+            learn_notice = unlearned;
+            // The findings that a feedback round picked leave the groups now.
+            crate::review_findings::mark_fixed(dir).map_err(|e| state_io(dir, &e))?;
+        }
+        let mut closed = None;
+        if !st.eval
+            && report.event == "certificate"
+            && let (Some(branch), Some(subject)) = (&st.branch, report.subject)
+        {
+            closed = Some(state::CloseResult::Pass {
+                branch: branch.clone(),
+                subject,
+            });
+        }
+        if open_id != "pull-request" && st.open + 1 >= remaining.len() {
+            st.status = RunStatus::Finished;
+            // A signal-driven table schedules its pull-request tail unless held.
+            st.pull_request_held = held;
+            st.waiting_for = WaitingFor::Owner;
+        }
+        if report.pushed {
+            crate::publication::remember(repo, st)?;
+        }
+        st.certificate_deferred = false;
+        Ok((closed, learn_notice))
     }
 
     /// The judge's verdict on a blocker report at `step`, through the harness (contract §7.2,
@@ -736,6 +876,7 @@ impl Engine {
         }
         match st.waiting_for {
             WaitingFor::Agent => {}
+            WaitingFor::Owner if build_handover_runs_on(&dir, st) => {}
             other => {
                 let (code, who) = match other {
                     WaitingFor::Owner => ("waiting-for-owner", "the owner"),
@@ -1563,15 +1704,6 @@ impl Engine {
             None
         };
         let mut publication_announced = false;
-        let mut before_publish = || {
-            if !publication_announced {
-                publication_announced = announce_publication(repo, announce);
-            }
-        };
-        let mut publish = |st: &mut RunState| {
-            before_publish();
-            timing::phase("publish", || crate::publication::publish(repo, st))
-        };
         // A retried failure repeats only on the same local ignored files. Compare them before
         // the checks write their own output (contract §7.2, "Rules for `done`: a repeat after a
         // retry").
@@ -1596,8 +1728,26 @@ impl Engine {
             adlc_packs::test_record::verify_ticket(ctx.top, ctx.folder, ctx.state_dir)
         };
         let check_executed = verified.is_ok();
+        let mut deferred_learn_notice: Option<String> = None;
         let outcome = match verified {
             Ok(()) => {
+                if open.id == "pull-request" && st.certificate_deferred && st.questions.is_empty() {
+                    let remaining = crate::signals::ids(&dir, &self.table)?;
+                    let (closed, learned) = self.certify_closing(
+                        st,
+                        repo,
+                        &dir,
+                        open.id,
+                        &remaining,
+                        None,
+                        &mut publication_announced,
+                        announce,
+                    )?;
+                    if let Some(closed) = closed {
+                        st.close = Some(closed);
+                    }
+                    deferred_learn_notice = learned;
+                }
                 if let Some(marker) = marker {
                     *marker = Some(
                         crate::done_running::Marker::retry_call(
@@ -2011,7 +2161,7 @@ impl Engine {
                 // core keeps the new state, and the next review result
                 // publishes again.
                 let publication = if crate::second_opinion_step::review_like(open.id) {
-                    publish(st).err()
+                    publish_run(repo, st, &mut publication_announced, announce).err()
                 } else {
                     None
                 };
@@ -2055,7 +2205,10 @@ impl Engine {
                 Err(Refusal::new("static-checks", message, next))
             }
             Outcome::Ask { questions } => {
-                if terminal_review && let Err(refusal) = publish(st) {
+                if terminal_review
+                    && let Err(refusal) =
+                        publish_run(repo, st, &mut publication_announced, announce)
+                {
                     return Err(self.flail(
                         st,
                         repo,
@@ -2092,7 +2245,8 @@ impl Engine {
                     None => message,
                 };
                 if crate::second_opinion_step::review_like(open.id)
-                    && let Err(refusal) = publish(st)
+                    && let Err(refusal) =
+                        publish_run(repo, st, &mut publication_announced, announce)
                 {
                     // Keep the review's message after the push failure.
                     return Err(self.flail(
@@ -2162,7 +2316,14 @@ impl Engine {
                         st.planning_dirty = None;
                     }
                     st.open += 1;
-                    return self.packet(st, repo);
+                    let mut reply = self.packet(st, repo)?;
+                    if let Some(text) = deferred_learn_notice.take() {
+                        let combined = reply["notice"]
+                            .as_str()
+                            .map_or_else(|| text.clone(), |existing| format!("{existing} {text}"));
+                        reply["notice"] = json!(combined);
+                    }
+                    return Ok(reply);
                 }
                 let refs_before = adlc_evidence::local_refs(&repo.top, &st.run)
                     .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
@@ -2171,7 +2332,9 @@ impl Engine {
                     // The notice names how to restore the reviewed snapshot.
                     // The review check refuses a moved tree before it returns
                     // Pass, so this guards other checks of a review-like step.
-                    if let Err(refusal) = publish(st) {
+                    if let Err(refusal) =
+                        publish_run(repo, st, &mut publication_announced, announce)
+                    {
                         return Err(self.flail(
                             st,
                             repo,
@@ -2401,7 +2564,8 @@ impl Engine {
                         || refs_changed
                         || pending
                         || st.waiting_for == WaitingFor::Owner)
-                    && let Err(refusal) = publish(st)
+                    && let Err(refusal) =
+                        publish_run(repo, st, &mut publication_announced, announce)
                 {
                     return Err(self.flail(
                         st,
@@ -2413,116 +2577,33 @@ impl Engine {
                     ));
                 }
                 st.flail.remove(open.id);
-                if st.waiting_for == WaitingFor::Owner && last {
-                    return packet(st);
-                }
                 let mut closed = None;
                 let mut learn_notice = None;
                 if last {
-                    // The schedule can change during the check and make this the closing step.
-                    st.close = None;
-                    if self.table.signal_driven() {
-                        crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
+                    let deferred = st.waiting_for == WaitingFor::Owner
+                        && st
+                            .questions
+                            .iter()
+                            .all(|question| question.id == "handover-build")
+                        && remaining.get(st.open + 1).map(String::as_str) == Some("pull-request");
+                    if st.waiting_for == WaitingFor::Owner && !deferred {
+                        return packet(st);
                     }
-                    // The opt-in learn gate refuses before the certificate; the notice follows it.
-                    let unlearned = crate::learn::learned::before_certificate(repo, st)?;
-                    // A replace ref could swap the tree of the certified commit.
-                    crate::run_record::refuse_replace_refs(&repo.top)?;
-                    // The certified commit carries the run record (contract 7.2).
-                    let record_commit = Self::write_run_record(st, repo, &dir)?;
-                    let mut evidence = crate::statements::retroactive_evidence(repo, st)?;
-                    evidence.extend(crate::statements::eval_record_evidence(
-                        repo,
-                        st,
-                        self.eval.as_ref(),
-                    )?);
-                    evidence.extend(crate::statements::gate_record_evidence(repo, st)?);
-                    evidence.extend(crate::grant::evidence(repo, st)?);
-                    evidence.extend(crate::run_models::evidence(repo, st)?);
-                    evidence.extend(crate::run_signer::evidence(repo, st)?);
-                    evidence.extend(crate::learn::evidence(repo, st)?);
-                    if let Some(size) =
-                        crate::signals::closing_size(&repo.top, &dir, st, &self.table)?
-                    {
-                        let record =
-                            json!({"schema": adlc_signals::steps::RUN_SIZE_SCHEMA, "size": size});
-                        evidence.push(crate::statements::structured_evidence(
-                            &repo.top,
-                            &st.run,
-                            adlc_signals::steps::RUN_SIZE_EVIDENCE,
-                            record.to_string().as_bytes(),
-                        )?);
-                    }
-                    let signals = crate::signals::signal_ids(&dir, &self.table)?;
-                    let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
-                    let packs = crate::statements::rule_pack_records(repo, st)?;
-                    let usage = crate::statements::usage_evidence(repo, st);
-                    before_publish();
-                    let held = self.table.index_of("pull-request").is_some()
-                        && !remaining.iter().any(|step| step == "pull-request");
-                    let mut report = timing::phase("certificate", || {
-                        adlc_evidence::close_run_with_packs(
-                            &adlc_evidence::CloseRun {
-                                repo: &repo.top,
-                                ticket: &st.run,
-                                branch: st.branch.as_deref(),
-                                signals: &signals,
-                                signer: &signing.signer,
-                                namespace: st.publication,
-                            },
-                            &evidence,
-                            &packs,
-                            usage.as_deref(),
-                        )
-                    });
-                    if held && report.event == "certificate" && report.pushed {
-                        // The hold ends the run here, so no pull request follows.
-                        report.next = "The pull request is on hold, so the run finishes without one. Tell the owner the run is finished.".into();
-                    }
-                    // With no certificate, the record commit goes back, so that a retry
-                    // checks the same HEAD as this call.
-                    if report.commit.is_none()
-                        && let Some(made) = record_commit
-                    {
-                        crate::run_record::undo(&repo.top, st, made)?;
-                        state::append_log(
+                    if deferred {
+                        st.certificate_deferred = true;
+                    } else {
+                        let (certified, learned) = self.certify_closing(
+                            st,
+                            repo,
                             &dir,
-                            &json!({"ts":now_millis(),"event":"run-record","moment":"finish","outcome":"undone"}),
-                        )
-                        .map_err(|e| state_io(&dir, &e))?;
-                    }
-                    let mut certificate = json!(report);
-                    certificate["ts"] = json!(now_millis());
-                    state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
-                    if (self.table.signal_driven() && report.event == "certificate-failed")
-                        || (report.commit.is_some()
-                            && !report.pushed
-                            && crate::publication::has_origin(repo)?)
-                    {
-                        return Err(Refusal::new("evidence", report.message, report.next));
-                    }
-                    if report.event == "certificate" {
-                        learn_notice = unlearned;
-                        // The findings that a feedback round picked leave the groups now.
-                        crate::review_findings::mark_fixed(&dir).map_err(|e| state_io(&dir, &e))?;
-                    }
-                    if !st.eval
-                        && report.event == "certificate"
-                        && let (Some(branch), Some(subject)) = (&st.branch, report.subject)
-                    {
-                        closed = Some(state::CloseResult::Pass {
-                            branch: branch.clone(),
-                            subject,
-                        });
-                    }
-                    if st.open + 1 >= remaining.len() {
-                        st.status = RunStatus::Finished;
-                        // A signal-driven table schedules its pull-request tail unless held.
-                        st.pull_request_held = held;
-                        st.waiting_for = WaitingFor::Owner;
-                    }
-                    if report.pushed {
-                        crate::publication::remember(repo, st)?;
+                            open.id,
+                            &remaining,
+                            clean.as_ref(),
+                            &mut publication_announced,
+                            announce,
+                        )?;
+                        closed = certified;
+                        learn_notice = learned;
                     }
                 }
                 if st
@@ -2588,7 +2669,7 @@ impl Engine {
                     };
                     reply["notice"] = json!(notice);
                 }
-                if let Some(text) = learn_notice {
+                for text in learn_notice.into_iter().chain(deferred_learn_notice.take()) {
                     let notice = match reply["notice"].as_str() {
                         Some(earlier) if !earlier.is_empty() => format!("{earlier} {text}"),
                         _ => text,

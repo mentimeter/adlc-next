@@ -5152,6 +5152,7 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         ("other failure", Verdict::Fail),
         ("base failures", Verdict::Fail),
         ("continued failure", Verdict::Fail),
+        ("open build handover", Verdict::Fail),
         ("off: personal", Verdict::Pass),
         ("off: repository", Verdict::Pass),
         ("off: actor: person", Verdict::Fail),
@@ -5173,13 +5174,18 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         // A mutation-off row names its case after `off: `.
         let off = case.strip_prefix("off: ");
         let unsigned = off.unwrap_or(case) == "unsigned";
-        f.chain_steps(&steps[..3], true, |_, _| {});
+        f.chain_steps(&steps[..3], true, |_, st| {
+            if st.predicate.step == "build" && case == "open build handover" {
+                open_build_handover(&f, st);
+            }
+        });
         f.chain_steps(&["mutation"], !unsigned, |_, st| {
             if case == "stale patch with waiver" {
                 st.subject[0].digest = subject(&f.repo.0, &f.first, Some(&f.base)).unwrap();
             }
             match off {
                 Some(off) => mutation_off(&f, st, off),
+                None if case == "open build handover" => {}
                 None => mutation_tool_error(&f, st, case),
             }
         });
@@ -5223,6 +5229,15 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
                 "Step `mutation` did not complete on the failed build tree; the `build-failure-continued` evidence records why. The step still fails the gate."
             ),
             case == "continued failure",
+            "{case}: {}",
+            report.text
+        );
+        assert_eq!(
+            report.text.contains("Missing passing `build` statement")
+                && report.text.contains(
+                    "Step `build` failed in 1 test and its failure was carried through the remaining safe phases; the `build-failure-continued` evidence records the failure. The step still fails the gate."
+                ),
+            case == "open build handover",
             "{case}: {}",
             report.text
         );
@@ -5302,6 +5317,25 @@ fn mutation_off(f: &Fixture, st: &mut Statement, case: &str) {
     if case == "missing blob" {
         evidence.digest = format!("sha256:{}", "f".repeat(64));
     }
+    st.predicate.evidence.push(evidence);
+}
+
+fn open_build_handover(f: &Fixture, st: &mut Statement) {
+    st.predicate.result = StepResult::Fail;
+    let record = json!({
+        "schema":"adlc.build-failure-continued/1", "step":"build",
+        "tree":st.subject[0].digest.git_tree, "base":"c".repeat(40),
+        "cause":"test-failed", "tests":["pipe::case"],
+        "summary":"Step `build` failed in the tests outside the change."
+    });
+    let mut evidence = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        record.to_string().as_bytes(),
+    )
+    .unwrap();
+    evidence.name = "build-failure-continued".into();
     st.predicate.evidence.push(evidence);
 }
 

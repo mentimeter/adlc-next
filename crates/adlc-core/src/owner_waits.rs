@@ -76,7 +76,14 @@ impl Match {
             Self::Handover => id
                 .strip_prefix(crate::engine::HANDOVER_PREFIX)
                 .is_some_and(|step| match at.open {
-                    Some(open) => step == open,
+                    Some(open) => {
+                        step == open
+                            || step == "build"
+                                && matches!(
+                                    open,
+                                    "static-checks" | "mutation" | "review" | "pull-request"
+                                )
+                    }
                     None => steps.iter().any(|s| s == step),
                 }),
             Self::NotRun => id.strip_prefix("not-run-").is_some_and(|step| {
@@ -100,7 +107,8 @@ impl Match {
 /// vectors name.
 pub(crate) const QUESTIONS: &[(&str, Match)] = &[
     // The handover at the open step: after the tries, for an immediate cause, after setup
-    // refusals or after spent reminders.
+    // refusals or after spent reminders. `handover-build` stays open while the safe steps
+    // after `build` run (contract §6, "Build failure: fix or continue").
     ("handover-<step>", Match::Handover),
     // A step that could not run, such as review without a provider key, or a step that the
     // run's step table does not have.

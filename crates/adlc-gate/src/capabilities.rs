@@ -130,7 +130,7 @@ fn continued_failure(
         ))
     } else {
         Some(format!(
-            "Step `build` failed{detail} and the owner continued the remaining safe phases; the `{}` evidence records the failure. The step still fails the gate.",
+            "Step `build` failed{detail} and its failure was carried through the remaining safe phases; the `{}` evidence records the failure. The step still fails the gate.",
             adlc_evidence::CONTINUED_FAILURE_EVIDENCE,
         ))
     }

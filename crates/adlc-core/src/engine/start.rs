@@ -1294,6 +1294,7 @@ impl Engine {
                 open: 0,
                 status: RunStatus::Open,
                 close: None,
+                certificate_deferred: false,
                 pull_request_held: false,
                 flail: BTreeMap::new(),
                 build_failure_ms: 0,

@@ -631,6 +631,15 @@ pub struct RunState {
     /// Saved with the step's state, never independently of its outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) close: Option<CloseResult>,
+    /// The closing step passed while `handover-build` stays open, so the core wrote no
+    /// certificate yet. `pull-request` writes it after the owner answers (contract §6,
+    /// "Build failure: fix or continue").
+    #[serde(
+        default,
+        rename = "certificateDeferred",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub certificate_deferred: bool,
     /// The run finished with the pull request held, not merely without a record.
     #[serde(
         default,
@@ -2408,6 +2417,7 @@ pub(crate) mod tests {
             open: 1,
             status: RunStatus::Open,
             close: None,
+            certificate_deferred: false,
             pull_request_held: false,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
             build_failure_ms: 0,
