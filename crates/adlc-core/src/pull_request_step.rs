@@ -15,6 +15,7 @@ use std::path::Path;
 pub mod artifacts;
 pub(crate) mod body;
 pub(crate) mod early_draft;
+pub(crate) mod evidence_table;
 mod feedback_host;
 pub(crate) mod follow_ups;
 pub(crate) mod footer_summary;

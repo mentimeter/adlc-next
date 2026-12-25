@@ -73,6 +73,19 @@ pub struct DoneLine {
     pub line: usize,
     pub text: String,
 }
+/// One line under `## Outside states`: `<dependency> — <state>`, and what backs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideState {
+    pub label: String,
+    pub backing: OutsideBacking,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutsideBacking {
+    /// `Test: <file>`: the path of the test file.
+    Test(String),
+    /// `Cannot happen: <reason>`: the reason.
+    CannotHappen(String),
+}
 #[derive(Debug)]
 pub struct Check {
     pub number: usize,
@@ -1093,6 +1106,24 @@ impl Spec {
                 number: n + 1,
                 line: self.starts[&Section::DoneWhen] + offset,
                 text,
+            })
+            .collect()
+    }
+    /// The well-formed lines under `## Outside states`, in order. A line that does not parse is
+    /// left out; `parse` reports it.
+    pub fn outside_states(&self) -> Vec<OutsideState> {
+        self.section(Section::OutsideStates)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(outside::state)
+            .map(|state| OutsideState {
+                label: state.label.trim().to_owned(),
+                backing: match (state.test, state.reason) {
+                    (Some(path), _) => OutsideBacking::Test(path.to_owned()),
+                    (None, reason) => {
+                        OutsideBacking::CannotHappen(reason.unwrap_or_default().trim().to_owned())
+                    }
+                },
             })
             .collect()
     }

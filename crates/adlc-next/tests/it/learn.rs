@@ -570,6 +570,38 @@ fn premortem_cover_vectors_pass() {
     }
 }
 
+#[test]
+fn spec_examples_vectors_pass() {
+    let cases = vectors::load("run-state/spec-examples.jsonl").unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let v = &case.value;
+        let result = adlc_core::premortem_step::examples(&v["answer"]);
+        // Shadow mode accepts the items whatever the examples hold.
+        let items = adlc_core::premortem_step::items_with(&v["answer"], true);
+        assert!(items.is_ok(), "{}: {items:?}", case.at());
+        if v["expect"]["error"] == true {
+            assert!(result.is_err(), "{}: {result:?}", case.at());
+            continue;
+        }
+        let examples = result.unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        assert_eq!(
+            json!(examples.as_ref().map(Vec::len)),
+            v["expect"]["examples"],
+            "{}",
+            case.at()
+        );
+        if let Some(examples) = examples {
+            assert_eq!(
+                json!(adlc_core::premortem_step::undecided(&examples)),
+                v["expect"]["undecided"],
+                "{}",
+                case.at()
+            );
+        }
+    }
+}
+
 fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let out = adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
         .arg("stats")

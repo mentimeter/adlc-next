@@ -47,7 +47,75 @@ fn glob_vectors_pass() {
             ));
         }
     }
-    report(failures, cases.len());
+    let exhaustive = self::cases("path-rules/glob-exhaustive.jsonl");
+    for case in &exhaustive {
+        failures.extend(exhaustive_glob_failures(case));
+    }
+    report(failures, cases.len() + exhaustive.len());
+}
+
+/// Every string over `alphabet` with 0 to `max` characters, the empty string first.
+fn strings_up_to(alphabet: &str, max: usize) -> Vec<String> {
+    let mut all = vec![String::new()];
+    let mut last = vec![String::new()];
+    for _ in 0..max {
+        last = last
+            .iter()
+            .flat_map(|prefix| alphabet.chars().map(move |c| format!("{prefix}{c}")))
+            .collect();
+        all.extend(last.iter().cloned());
+    }
+    all
+}
+
+/// Runs one exhaustive glob vector: the core matcher, the reference matcher and the naive
+/// matcher must agree on every pattern and path of the space, and the counts must be the pinned
+/// ones. A count catches a change that makes all three matchers wrong in the same way.
+fn exhaustive_glob_failures(case: &Case) -> Vec<String> {
+    const MAX_SHOWN: usize = 20;
+    let alphabet = case.str("alphabet");
+    let length = |key: &str| case.get(key).as_u64().unwrap_or(0) as usize;
+    let patterns = strings_up_to(alphabet, length("maxPattern"));
+    let paths = strings_up_to(alphabet, length("maxPath"));
+    let mut failures = Vec::new();
+    let mut mismatches = 0;
+    let (mut pairs, mut matched) = (0u64, 0u64);
+    for pattern in &patterns {
+        for path in &paths {
+            pairs += 1;
+            let core = adlc_paths::glob::matches(pattern, path);
+            let reference = adlc_conformance::glob::matches(pattern, path);
+            let naive = adlc_conformance::glob::matches_naive(pattern, path);
+            matched += u64::from(core);
+            if core != reference || core != naive {
+                mismatches += 1;
+                if mismatches <= MAX_SHOWN {
+                    failures.push(format!(
+                        "{}: pattern {pattern:?}, path {path:?}: core {core}, reference {reference}, naive {naive}",
+                        case.at()
+                    ));
+                }
+            }
+        }
+    }
+    if mismatches > MAX_SHOWN {
+        failures.push(format!(
+            "{}: {} more mismatches not shown",
+            case.at(),
+            mismatches - MAX_SHOWN
+        ));
+    }
+    let expect = case.get("expect");
+    for (key, got) in [("pairs", pairs), ("matches", matched)] {
+        if expect[key].as_u64() != Some(got) {
+            failures.push(format!(
+                "{}: expect.{key} is {}, but the space gives {got}",
+                case.at(),
+                expect[key]
+            ));
+        }
+    }
+    failures
 }
 
 #[test]

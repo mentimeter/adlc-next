@@ -4309,8 +4309,10 @@ fn invalid_models_config_refuses_start_with_the_fix() {
 
 /// The file a planner brief tells the planner to read in full.
 fn named_file(brief: &str) -> std::path::PathBuf {
-    let path = brief
-        .split_once("verbatim in `")
+    // "Read request verbatim: `<file>`" in a first brief, "verbatim in `<file>`" in a change brief.
+    let path = ["verbatim: `", "verbatim in `"]
+        .iter()
+        .find_map(|lead| brief.split_once(lead))
         .unwrap_or_else(|| panic!("the brief names no file: {brief}"))
         .1
         .split_once('`')

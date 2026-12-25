@@ -6706,6 +6706,16 @@ fn build_refuses_until_the_builder_records_each_premortem_item() {
 /// Plan and approve a builtin run, and return the reply of the `done` that passes the
 /// planning steps. `subagents` sets the harness capability; `keyed` keeps the gateway key.
 fn past_planning(label: &str, keyed: bool, subagents: bool) -> (Run, String, Value) {
+    past_planning_with(label, keyed, subagents, None)
+}
+
+/// [`past_planning`] with `config` as the committed `.adlc/config.json` of the run base.
+fn past_planning_with(
+    label: &str,
+    keyed: bool,
+    subagents: bool,
+    config: Option<&str>,
+) -> (Run, String, Value) {
     // With a key, the judge picks the steps: a behavior change keeps premortem.
     let mut r = Run::with_judge(
         label,
@@ -6719,6 +6729,10 @@ fn past_planning(label: &str, keyed: bool, subagents: bool) -> (Run, String, Val
         r.key.clear();
     }
     r.configure_test_command();
+    if let Some(config) = config {
+        std::fs::write(r.repo.join(".adlc/config.json"), config).unwrap();
+        r.commit_all();
+    }
     let started = r.call(&["start", "Improve it"]);
     let id = started["run"].as_str().unwrap().to_string();
     if subagents {
@@ -6760,12 +6774,76 @@ fn one_done_after_approval_names_the_premortem_subagent() {
         let repo = adlc_core::git::discover(&r.repo).unwrap();
         let dir = adlc_core::state::run_dir(&repo.common_dir, &id);
         assert!(dir.join("premortem-packet.txt").is_file());
+        // Without premortem.specExamples, the packet asks for no examples.
+        let packet = std::fs::read_to_string(dir.join("premortem-packet.txt")).unwrap();
+        assert!(!packet.contains("\"examples\""), "{packet}");
         assert!(
             !r.stub
                 .requests()
                 .iter()
                 .any(|request| request.body.contains("Act as premortem")),
             "keyed {keyed}: the core made a premortem call"
+        );
+    }
+    // With premortem.specExamples "shadow", the packet asks for spec examples. The core stores
+    // valid ones apart from the items, and counts them; invalid ones never block the step.
+    let item =
+        json!({"kind":"ambiguity","text":"The spec does not say what an empty export holds."});
+    let example = json!({"line":1,"given":"The list is empty.","result":"The spec does not say.","decided":false});
+    for (label, examples, stored) in [
+        ("valid", json!([example]), true),
+        ("invalid", json!([{"line":0}]), false),
+    ] {
+        let config =
+            r#"{"test":{"command":"git status --short"},"premortem":{"specExamples":"shadow"}}"#;
+        let (r, id, opened) = past_planning_with(
+            &format!("premortem-shadow-{label}"),
+            false,
+            true,
+            Some(config),
+        );
+        assert_eq!(opened["step"], "premortem", "{opened}");
+        let repo = adlc_core::git::discover(&r.repo).unwrap();
+        let dir = adlc_core::state::run_dir(&repo.common_dir, &id);
+        let packet = std::fs::read_to_string(dir.join("premortem-packet.txt")).unwrap();
+        assert!(packet.contains("\"examples\""), "{packet}");
+        let folder = opened["folder"].as_str().unwrap();
+        let answer = format!(".adlc/changes/{folder}/premortem.json");
+        std::fs::write(
+            r.repo.join(&answer),
+            json!({"items":[item.clone()],"examples":examples}).to_string(),
+        )
+        .unwrap();
+        signing_fixture::git(&r.repo, &["add", "--", &answer]);
+        signing_fixture::git(
+            &r.repo,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Premortem",
+                "--",
+                &answer,
+            ],
+        );
+        let passed = r.call(&["done"]);
+        assert_eq!(passed["step"], "test-first", "{label}: {passed}");
+        let kept = std::fs::read_to_string(dir.join("premortem.json")).unwrap();
+        assert!(!kept.contains("examples"), "{label}: {kept}");
+        assert!(kept.contains("empty export"), "{label}: {kept}");
+        assert_eq!(dir.join("spec-examples.json").is_file(), stored, "{label}");
+        let spend = std::fs::read_to_string(dir.join("spend.jsonl")).unwrap();
+        let want = if stored {
+            "\"items\":1"
+        } else {
+            "\"items\":null"
+        };
+        assert!(
+            spend
+                .lines()
+                .any(|line| line.contains("\"check\":\"spec-examples\"") && line.contains(want)),
+            "{label}: {spend}"
         );
     }
 }

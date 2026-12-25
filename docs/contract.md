@@ -1316,7 +1316,8 @@ The planner checks the code, tests and docs that the request touches. It asks a 
 - work larger or riskier than the request suggests.
 
 The question names the file and behavior in plain words. It offers 2 or 3 concrete alternatives. Examples: keep the
-existing behavior, follow the request as written, or make a smaller change.
+existing behavior, follow the request as written, or make a smaller change. The question gives one concrete case: a
+state and an input. It writes each numeric limit as an exact value.
 
 Each option says what it does, so that the owner can decide from the question alone:
 
@@ -2331,6 +2332,11 @@ within a fixed bound ("Level limits" below). The gate checks the scope against t
 committed trees and the diff again. A plan that names a CODEOWNERS edit still needs approval before build. The
 new-path exception applies to a CODEOWNERS change first found in the diff.
 
+One more signal can open the light path: `behavior-change` added to a set that has no signal with a level effect
+turns a provisional `full` into `light`. A level that the run already has still holds.
+[`levels-exhaustive.jsonl`](../conformance/vectors/signals/levels-exhaustive.jsonl) checks the level rules on every
+signal set.
+
 A light run can hold `questions` and `plan-approval` when the plan has a planner question (`owner-decision`), a
 `## Changed tests` section or an `## Outside states` section. These causes add owner steps, not risk. The run stays
 `light` and shows no raise notice. The human gates `planApproval.owner-decision`, `planApproval.changed-tests` and
@@ -3075,6 +3081,23 @@ first test. A signal from the diff or review can add it after `build`.
 - **Owner.** `status` and the finished packet show `premortem`, the list of `{kind, text}` items, next to
   `reviewFindings`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
 - **Spend failure.** When the core cannot save the harness spend line, the step refuses.
+- **Spec examples, shadow mode.** The repository setting `premortem.specExamples` (§12) asks the same subagent for
+  spec examples. A spec example takes one Done-when line and gives one concrete case (a state and an input) and the
+  result that the spec's words give. An undecided example is one whose result the spec does not decide.
+  - **Off.** Absent or `"off"`: the packet, the schema and the answer check do not change.
+  - **Shadow.** With `"shadow"`, the prompt asks for at most 5 examples, and the schema adds the optional `examples`
+    list: each entry holds exactly `line` (from 1), `given` and `result` (1 to 300 characters, no secret) and
+    `decided` (`true` or `false`). The answer may then hold `items` and `examples`, and nothing else.
+  - **Never blocks.** Missing or invalid examples never refuse the answer. The items are accepted as without the
+    setting.
+  - **Record.** Valid examples go to `spec-examples.json` in the run folder,
+    `{"schema": "adlc.spec-examples/1", "examples": [...]}`. A second spend line has `"check": "spec-examples"` and
+    `items` set to the number of undecided examples, or `null` when the examples are missing or invalid. A failed
+    write of either changes nothing in the step.
+  - **Out of the run.** The core's `premortem.json`, the builder brief, `status` and the finished packet hold no
+    example. The answer file that the agent commits still holds them, and the builder can open it.
+  - **Eval runs** never ask for examples.
+  - [spec-examples.jsonl](../conformance/vectors/run-state/spec-examples.jsonl) pins the answer check.
 
 ##### The premortem cover record
 
@@ -9099,6 +9122,8 @@ report for the rest (see "`pull-request`: artifacts"):
 
 - 🏁 **Run**: light ●●○○
 
+- 🧾 **Done when**: 4 of 5 lines have a passing check · 1 not checked
+
 - ⏱️ Duration: 2h 41m machine + 1h 28m waiting for you = 4h 09m total
 
 - ⚠️ The machine was under heavy load during this run.
@@ -9155,6 +9180,12 @@ The block also shows the current size as one list item, such as `- 🏁 **Run**:
 four dots: `quick ●○○○`, `light ●●○○`, `full ●●●○` and `deep ●●●●`. A size that a repository floor set ends with
 ``(repo rule: `<glob>`)`` (§5, "Level floors"). The run report and the architecture tour show the same meter after
 `Run:`.
+
+The `Done when` line comes right after the size line. It counts the rows of the run report's Done-when table
+("`pull-request`: artifacts", "The Done-when table"): `- 🧾 **Done when**: P of N lines have a passing check`, where N
+is the number of Done-when lines and P the number of `Check` rows whose record passed. Then ` · K not checked` when
+some lines are `Not checked`, ` · K assumed` when some outside states are `Assumed`, and ` · premortem not run` when
+the premortem did not run. A run without a readable spec at the commit has no such line.
 
 The heavy load line comes right after the duration line, and only when the block has that line. It is a list item
 and reads `- ⚠️ The machine was under heavy load during this run.` The line shows under the same rule as the note on the run
@@ -9365,6 +9396,7 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 | Follow-ups (counts): the hint, then the follow-ups list, as nested lists. The heading counts defects and suggestions as the follow-ups summary does, such as `Follow-ups (defects: 1 high · suggestions: 1 low)` | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
 | Disputed (n severity): a folded list of each disputed finding as the follow-ups list shows it, with `Verifier reason:` and the reason. The summary names the counts by severity, such as `Disputed (1 medium)` | The review records |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
+| Done when (n): one row for each Done-when line, each outside state and the premortem, with what backs it and what the records show | The spec at the commit, the statements of the certificate chain, and the premortem records of the run folder. See "The Done-when table" below |
 | Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
 | Review: one line with the totals, such as `7 raised · 5 confirmed · 2 follow-ups`, a folded table of the findings by step and reviewer, and the planned scope | The `stats` section of the run record |
 | Added after approval: one line for each signal that the run raised after the plan approval, with its id and short reason. A named file that the certified commit holds links to its page there | `addedAfterApproval` in the `stats` section of the run record (§5, "Signals after approval"). The page shows it even when the section has no step |
@@ -9400,6 +9432,39 @@ The run time and review rules:
 - The page does not list the core builds. The run record keeps them.
 
 [run-stats-block.jsonl](../conformance/vectors/run-state/run-stats-block.jsonl) pins the run time and review sections.
+
+##### The Done-when table
+
+The Done-when table shows, for each promise of the spec, what backs it. It reads records only: it runs nothing and
+calls no model. A run without a readable `spec.md` at the commit has no table and no `Done when` line in the ADLC
+block. The table is a summary part, not an exception, so it does not switch on the detail.
+
+One row for each Done-when line (§4, "Check lines"), then one for each line of `## Outside states`:
+
+| Backed by | When | Record |
+|---|---|---|
+| `Check` | The line has a command check | `Passed at build` when the last `build` statement of the chain passed, else `No passing build` |
+| `Check` | The line has a measurement check | `Passed at measure` when the last `measure` statement passed, else `No passing measurement` |
+| `Not checked` | The line has an evidence check | `The description records: <record>` |
+| `Not checked` | The line has no check line | `No check line` |
+| `Test` | An outside state names a test file | The path of the test file |
+| `Assumed` | An outside state says `Cannot happen:` | The reason |
+
+Then one row for the premortem (§6, "`premortem`"), from `premortem.json` and `premortem-cover.json` of the run
+folder:
+
+| Record | Row |
+|---|---|
+| `source: "harness"` with N items and a valid cover record | `Premortem: N items, C covered, D dismissed` |
+| `source: "harness"` with N items and no valid cover record | `Premortem: N items, no cover record` |
+| `source: "harness"` with no item | `Premortem: no item` |
+| `source: "not-run"` | `Premortem: not run`, then `: ` and the reason |
+| No file, and the chain has a `premortem` statement | `Premortem: no record` |
+| No file, and no `premortem` statement | No row |
+
+A promise or a reason longer than 160 characters is cut, with `…`. A row never says more than its record: the table
+never says "proven" or "verified". [evidence-table.jsonl](../conformance/vectors/run-state/evidence-table.jsonl) pins
+the rows and the ADLC block line.
 
 After the summary, the page holds its **detail** when the level wants it: always at `every`, and at `complex` and
 `most` only when the run has an **exception**:
@@ -11898,6 +11963,8 @@ repository's runs. It also shows how long each step takes and how often it repea
 
 It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git common dir>/adlc-next/runs/` and
 `<git common dir>/adlc-next/archive/`. A line with a `check` field counts for that check. Other lines count in no row.
+The check `spec-examples` comes from the premortem in shadow mode (§6, "`premortem`"). Its `items` are the undecided
+spec examples, and a call with no usable examples is `unusable`. `stats` reads no `spec-examples.json`.
 It also reads `premortem.json` and the copy of the premortem cover record (§6, "The premortem cover record") in each
 run folder. For the classic path it reads `mutation/telemetry.jsonl` of each run folder that has one (§6, "Mutation:
 telemetry"). It does not follow a link.
@@ -32271,6 +32338,17 @@ opens before review (§6, "`pull-request`: the early draft").
 - The core reads it from the config of the run base only. A config that it cannot read turns the early draft off.
 - With `false`, no pull request exists before the `pull-request` step. A pull request that team review or the owner
   read found is still used.
+
+#### Repository `premortem.specExamples`
+
+`.adlc/config.json` may hold `{"premortem":{"specExamples":"shadow"}}`. It asks the premortem subagent for spec
+examples in shadow mode (§6, "`premortem`"). They count in `adlc-next stats` and change nothing in the run.
+
+- The value is `"off"` or `"shadow"`. Absent means `"off"`. Any other value, or another key under `premortem`,
+  refuses `config` with its fix.
+- The core reads it from the config of the run base only. In the `premortem` step, a config that it cannot read
+  counts as `"off"`, and the premortem goes on.
+- No setting for one run, no personal setting and no flag turn it on.
 
 #### Repository `pullRequest.artifacts`
 

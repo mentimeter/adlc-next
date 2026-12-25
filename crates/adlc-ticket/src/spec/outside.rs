@@ -1,6 +1,8 @@
 pub(super) struct State<'a> {
-    label: &'a str,
+    pub(super) label: &'a str,
     pub(super) test: Option<&'a str>,
+    /// The reason of a `Cannot happen:` line.
+    pub(super) reason: Option<&'a str>,
 }
 
 fn plain(text: &str) -> bool {
@@ -33,10 +35,15 @@ pub(super) fn state(line: &str) -> Option<State<'_>> {
         .then_some(State {
             label,
             test: Some(path),
+            reason: None,
         });
     }
     let (behavior, reason) = remainder.rsplit_once(". Cannot happen: ")?;
-    (plain(behavior) && plain(reason)).then_some(State { label, test: None })
+    (plain(behavior) && plain(reason)).then_some(State {
+        label,
+        test: None,
+        reason: Some(reason),
+    })
 }
 
 pub(super) fn uncovered(section: &str, test_changed: impl Fn(&str) -> bool) -> Vec<&str> {

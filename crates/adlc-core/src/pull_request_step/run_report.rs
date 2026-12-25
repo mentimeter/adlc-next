@@ -55,6 +55,9 @@ pub(crate) struct Report {
     pub added_packages: Option<Vec<crate::advisories::lockfiles::Package>>,
     /// The questions that the run asked and their answers, in the order of the answers.
     pub questions: Vec<QuestionRow>,
+    /// The rows of the "Done when" table: what backs each Done-when line, each outside state
+    /// and the premortem. Empty without a readable spec (see [`super::evidence_table::rows`]).
+    pub evidence: Vec<super::evidence_table::EvidenceRow>,
     /// The follow-ups list: the follow-ups and the not-fixed findings that are not design
     /// changes, highest severity first (see [`super::follow_ups::follow_up_entries`]).
     pub follow_ups: Vec<FollowUpRow>,
@@ -286,7 +289,7 @@ pub(crate) fn current_level(dir: &Path) -> Option<String> {
     ))
 }
 
-fn git(top: &Path, args: &[&str]) -> Option<Vec<u8>> {
+pub(super) fn git(top: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output =
         adlc_evidence::git_output(adlc_evidence::git_read_command(top).ok()?.args(args), &[])
             .ok()?;
@@ -403,7 +406,11 @@ impl Report {
         if super::commit_has(top, commit, &spec_path) {
             report.spec_url = super::blob_url(top, commit, &spec_path);
         }
-        if let Some(spec) = show("spec.md").and_then(|text| adlc_ticket::spec::parse(&text).ok()) {
+        let spec_text = show("spec.md");
+        if let Some(spec) = spec_text
+            .as_deref()
+            .and_then(|text| adlc_ticket::spec::parse(text).ok())
+        {
             report.quality_repairs = spec
                 .section(adlc_ticket::spec::Section::QualityRepairs)
                 .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -529,6 +536,15 @@ impl Report {
                 adlc_evidence::StepResult::NotRun { .. } => "not run",
             };
             report.steps.push((statement.predicate.step, result.into()));
+        }
+        if let Some(spec) = &spec_text {
+            use super::evidence_table::{rows, state_json};
+            report.evidence = rows(
+                spec,
+                &report.steps,
+                state_json(dir, crate::premortem_step::ITEMS_FILE).as_ref(),
+                state_json(dir, crate::premortem_step::COVER_FILE).as_ref(),
+            );
         }
         report.heavy_load = crate::run_stats::heavy_load(dir);
         report.mutation_notice = super::guide::check_caveats(top, dir, run, true)
@@ -692,6 +708,35 @@ impl Report {
         out
     }
 
+    /// The "Done when" table: one row for each Done-when line, each outside state and the
+    /// premortem. A page without a readable spec has none.
+    fn render_evidence(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
+        let lines = self
+            .evidence
+            .iter()
+            .filter(|row| !row.number.is_empty())
+            .count();
+        if lines == 0 {
+            return;
+        }
+        let _ = write!(
+            out,
+            "<section><h2>🧾 Done when ({})</h2><div class=\"table\"><table><thead><tr><th>#</th><th>Promise</th><th>Backed by</th><th>Record</th></tr></thead><tbody>",
+            number(lines as u64)
+        );
+        for row in &self.evidence {
+            let _ = write!(
+                out,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                e(&row.number),
+                super::report_markdown::inline(&e(&row.promise)),
+                e(row.backed_by),
+                super::report_markdown::inline(&e(&row.record))
+            );
+        }
+        out.push_str("</tbody></table></div></section>");
+    }
+
     /// The sections that every page holds: the follow-ups, the disputed findings, the questions
     /// and the stats.
     fn render_summary(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
@@ -764,6 +809,7 @@ impl Report {
             }
             out.push_str("</section>");
         }
+        self.render_evidence(out, e);
         if !self.tests_outside_change.is_empty() {
             let _ = write!(
                 out,
@@ -1376,6 +1422,20 @@ mod tests {
         let one = page(&rows);
         assert!(one.contains("<h2>❓ Questions (6)</h2>"), "{one}");
         assert!(!one.contains("<h3>"), "{one}");
+        // A page without a spec has no Done-when table; a page with one has it in the summary.
+        assert!(!one.contains("Done when"), "{one}");
+        let spec = "# T\n\n## Intent\nKeep rows.\n\n## Done when\n1. Rows are kept.\n\n## Out of scope\n- None.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test rows`\n";
+        let backed = Report {
+            evidence: super::super::evidence_table::rows(
+                spec,
+                &[("build".into(), "pass".into())],
+                None,
+                None,
+            ),
+            ..Report::default()
+        }
+        .render();
+        assert!(backed.contains("<h2>🧾 Done when (1)</h2>"), "{backed}");
         rows[5].phase = "P5 Review".into();
         let two = page(&rows);
         for heading in [plan.as_str(), "P5 Review"] {

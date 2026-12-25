@@ -1093,6 +1093,56 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "run-state/evidence-table.jsonl",
+        id_prefix: "evidence-table.",
+        fields: &[
+            // The text of a synthetic `spec.md`.
+            req("spec", Ty::Str),
+            // The chain's statements in order, each `[step, result]`.
+            req("steps", Ty::List),
+            // `premortem.json` and `premortem-cover.json` of the run folder, when present.
+            opt("premortem", Ty::Obj),
+            opt("cover", Ty::Obj),
+            // `rows`: each `[number, backedBy, record]`; `line`: the ADLC block line or null;
+            // optional `promises`: the promise of each row.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for step in v["steps"].as_array().into_iter().flatten() {
+                if !step
+                    .as_array()
+                    .is_some_and(|pair| pair.len() == 2 && pair.iter().all(Value::is_string))
+                {
+                    return Err("each steps entry is [step, result]".into());
+                }
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    req("rows", Ty::List),
+                    req("line", Ty::NonEmptyStrOrNull),
+                    // The promise of each row, in order, where the vector pins them.
+                    opt("promises", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            const BACKED_BY: [&str; 5] = ["Check", "Test", "Assumed", "Not checked", ""];
+            for row in v["expect"]["rows"].as_array().into_iter().flatten() {
+                let ok = row.as_array().is_some_and(|row| {
+                    row.len() == 3
+                        && row.iter().all(Value::is_string)
+                        && BACKED_BY.contains(&row[1].as_str().unwrap_or("?"))
+                });
+                if !ok {
+                    return Err(format!(
+                        "each expect.rows entry is [number, backedBy, record], with backedBy one of {BACKED_BY:?}"
+                    ));
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "run-state/status-cost.jsonl",
         id_prefix: "status-cost.",
         fields: &[
@@ -1420,6 +1470,37 @@ pub const SPECS: &[Spec] = &[
                 ),
                 _ => Err("expect holds rows or bad, not both".into()),
             }
+        },
+    },
+    Spec {
+        file: "run-state/spec-examples.jsonl",
+        id_prefix: "spec-examples.",
+        fields: &[
+            // A premortem answer in shadow mode.
+            req("answer", Ty::Obj),
+            // `examples`: the accepted count, or null without the field, with `undecided`; or
+            // `error: true` for unusable examples.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("examples", Ty::CountOrNull),
+                    opt("undecided", Ty::Count),
+                    opt("error", Ty::Bool),
+                ],
+                "expect",
+            )?;
+            let expect = &v["expect"];
+            let error = expect["error"] == true;
+            if error == expect.get("examples").is_some() {
+                return Err("expect holds examples or error: true".into());
+            }
+            if expect["examples"].is_u64() != expect.get("undecided").is_some() {
+                return Err("expect.undecided comes with a count of examples".into());
+            }
+            Ok(())
         },
     },
     Spec {
@@ -5412,6 +5493,27 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signals/levels-exhaustive.jsonl",
+        id_prefix: "levels-exhaustive.",
+        fields: &[
+            req(
+                "rule",
+                Ty::OneOf(&[
+                    "not-below-previous",
+                    "monotone-in-previous",
+                    "bounded-never-raises",
+                    "add-signal-level",
+                    "add-signal-steps",
+                    "add-signal-reviewers",
+                ]),
+            ),
+            opt("bounded", Ty::Bool),
+            opt("maxSignals", Ty::Count),
+            req("expect", Ty::Obj),
+        ],
+        check: check_levels_exhaustive,
+    },
+    Spec {
         file: "path-rules/glob.jsonl",
         id_prefix: "glob.",
         fields: &[
@@ -5420,6 +5522,17 @@ pub const SPECS: &[Spec] = &[
             req("match", Ty::Bool),
         ],
         check: |_| Ok(()),
+    },
+    Spec {
+        file: "path-rules/glob-exhaustive.jsonl",
+        id_prefix: "glob-exhaustive.",
+        fields: &[
+            req("alphabet", Ty::NonEmptyStr),
+            req("maxPattern", Ty::Count),
+            req("maxPath", Ty::Count),
+            req("expect", Ty::Obj),
+        ],
+        check: check_glob_exhaustive,
     },
     Spec {
         file: "path-rules/tool-before.jsonl",
@@ -6229,6 +6342,74 @@ fn check_retractions(v: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+/// The space of one exhaustive glob vector, and the counts that it pins. The length limit stops a
+/// vector that would run for hours.
+fn check_glob_exhaustive(v: &Value) -> Result<(), String> {
+    for key in ["maxPattern", "maxPath"] {
+        if v[key].as_u64().is_some_and(|n| n > 8) {
+            return Err(format!("{key} must be at most 8"));
+        }
+    }
+    check_fields(
+        &v["expect"],
+        &[req("pairs", Ty::Count), req("matches", Ty::Count)],
+        "expect",
+    )
+}
+
+/// The expected result of one exhaustive level rule: the number of cases or pairs, the number of
+/// violations, and the exception families in `only`.
+fn check_levels_exhaustive(v: &Value) -> Result<(), String> {
+    const LEVELS: Ty = Ty::OneOf(&["quick", "light", "full", "deep"]);
+    let expect = &v["expect"];
+    check_fields(
+        expect,
+        &[
+            opt("cases", Ty::Count),
+            opt("pairs", Ty::Count),
+            opt("violations", Ty::Count),
+            opt("only", Ty::List),
+        ],
+        "expect",
+    )?;
+    let pairs = v["rule"]
+        .as_str()
+        .is_some_and(|rule| rule.starts_with("add-signal-"));
+    let (needed, other) = if pairs {
+        ("pairs", "cases")
+    } else {
+        ("cases", "pairs")
+    };
+    if expect.get(needed).is_none() || expect.get(other).is_some() {
+        return Err(format!("expect has {needed} and not {other} for this rule"));
+    }
+    if expect.get("violations").is_none() && expect.get("only").is_none() {
+        return Err("expect needs violations or only".into());
+    }
+    if (v["rule"] == "add-signal-level") != v.get("bounded").is_some() {
+        return Err("bounded comes with the rule add-signal-level, and only with it".into());
+    }
+    for entry in expect["only"].as_array().into_iter().flatten() {
+        check_fields(
+            entry,
+            &[
+                opt("add", Ty::NonEmptyStr),
+                opt("step", Ty::NonEmptyStr),
+                opt("bounded", Ty::Bool),
+                opt("previous", LEVELS),
+                opt("from", LEVELS),
+                opt("to", LEVELS),
+                req("count", Ty::Count),
+            ],
+            "expect.only[]",
+        )?;
+        if let Some(add) = entry.get("add") {
+            check_signal_ids(&Value::Array(vec![add.clone()]))?;
+        }
+    }
+    Ok(())
+}
+
 fn check_signal_ids(value: &Value) -> Result<(), String> {
     let ids = value.as_array().ok_or("signal ids must be a list")?;
     if ids.iter().any(|id| {

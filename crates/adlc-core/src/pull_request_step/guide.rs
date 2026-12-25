@@ -525,6 +525,7 @@ fn adlc_block(
     incomplete: &[String],
     heavy_load: bool,
     size: Option<&str>,
+    done_when: Option<&str>,
 ) -> String {
     let duration = stats.and_then(crate::run_stats::duration_line);
     let heavy_load = duration.is_some() && heavy_load;
@@ -535,6 +536,7 @@ fn adlc_block(
         .chain([
             Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
             size.map(|size| format!("- 🏁 **Run**: {size}")),
+            done_when.map(str::to_owned),
             duration.map(|line| format!("- {line}")),
             heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
             stats
@@ -623,6 +625,14 @@ pub(crate) fn body_with_footer(
     }
     let heavy_load = crate::run_stats::heavy_load(dir);
     let size = super::run_report::current_level(dir);
+    // What backs each Done-when line, from the spec at the commit and the records (contract §6,
+    // "The Done-when table").
+    let done_when = super::evidence_table::block_line(&super::evidence_table::for_run(
+        top,
+        dir,
+        run,
+        certified.unwrap_or("HEAD"),
+    ));
     let pages: Vec<_> = super::measure_report::read(top, dir, run, certified.unwrap_or_default())
         .into_iter()
         .filter(|page| refused.contains(&page.artifact))
@@ -649,6 +659,7 @@ pub(crate) fn body_with_footer(
             &incomplete,
             heavy_load,
             size.as_deref(),
+            done_when.as_deref(),
         );
         let shown = if measured.is_empty() {
             sections
@@ -897,7 +908,7 @@ mod tests {
             ),
             ("a busy machine and no stats", None, true, String::new()),
         ] {
-            let block = adlc_block(stats, "", true, &[], heavy, None);
+            let block = adlc_block(stats, "", true, &[], heavy, None, None);
             let body = block.split_once("\n\n").map_or("", |(_, rest)| rest);
             assert_eq!(body, expected, "{name}");
         }
@@ -909,7 +920,7 @@ mod tests {
             (Some("deep ●●●●"), Some("- 🏁 **Run**: deep ●●●●")),
             (None, None),
         ] {
-            let block = adlc_block(None, "- 🟡 follow-ups", true, &[], false, size);
+            let block = adlc_block(None, "- 🟡 follow-ups", true, &[], false, size, None);
             assert_eq!(
                 block.lines().find(|line| line.contains("**Run**")),
                 expected

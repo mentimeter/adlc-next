@@ -108,6 +108,29 @@ pub fn matches(pattern: &str, path: &str) -> bool {
     reach[end]
 }
 
+/// A matcher by plain recursion over the pattern bytes. It is slow on purpose: it shares no
+/// design with [`matches`] or the core matcher, so the exhaustive vectors can compare all three.
+/// The branches follow the grammar in order: `**/`, then `**`, then `*`, then a literal byte.
+pub fn matches_naive(pattern: &str, path: &str) -> bool {
+    naive(pattern.as_bytes(), path.as_bytes())
+}
+
+fn naive(p: &[u8], s: &[u8]) -> bool {
+    if let Some(rest) = p.strip_prefix(b"**/") {
+        naive(rest, s) || (0..s.len()).any(|i| s[i] == b'/' && naive(rest, &s[i + 1..]))
+    } else if let Some(rest) = p.strip_prefix(b"**") {
+        (0..=s.len()).any(|i| naive(rest, &s[i..]))
+    } else if let Some(rest) = p.strip_prefix(b"*") {
+        (0..=s.len())
+            .take_while(|&i| i == 0 || s[i - 1] != b'/')
+            .any(|i| naive(rest, &s[i..]))
+    } else if let Some((first, rest)) = p.split_first() {
+        s.first() == Some(first) && naive(rest, &s[1..])
+    } else {
+        s.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
