@@ -466,33 +466,6 @@ mod tests {
         adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), name).unwrap()
     }
 
-    fn wait_until_lock_free(path: &Path) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let file = match OpenOptions::new().read(true).write(true).open(path) {
-                Ok(file) => file,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-                Err(error) => panic!("cannot open {}: {error}", path.display()),
-            };
-            match file.try_lock() {
-                Ok(()) => {
-                    let _ = file.unlock();
-                    return;
-                }
-                Err(TryLockError::WouldBlock) => {}
-                Err(TryLockError::Error(error)) => {
-                    panic!("cannot lock {}: {error}", path.display())
-                }
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the lock at {} must be free",
-                path.display()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-
     #[test]
     fn a_lease_reports_fresh_once_then_keeps_the_folder() {
         let scratch = scratch("kept-fresh-kept");
@@ -514,16 +487,16 @@ mod tests {
             assert_eq!(owner, json!({"top": top}));
         }
         {
-            wait_until_lock_free(&root.join(LOCK_FILE));
+            adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
             let lease = acquire(&top).unwrap();
             assert!(!lease.fresh);
         }
         // Another call while the lock is held gets no lease.
-        wait_until_lock_free(&root.join(LOCK_FILE));
+        adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
         let held = acquire(&top).unwrap();
         assert!(acquire(&top).is_none());
         drop(held);
-        wait_until_lock_free(&root.join(LOCK_FILE));
+        adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
         assert!(acquire(&top).is_some());
         fs::remove_dir_all(&root).unwrap();
     }
@@ -557,7 +530,7 @@ mod tests {
             drop(lease);
             change(&root, &top);
             fs::create_dir_all(root.join("switched/build/planted")).unwrap();
-            wait_until_lock_free(&root.join(LOCK_FILE));
+            adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
             let lease = acquire(&top).unwrap_or_else(|| panic!("{name}: no lease"));
             assert!(lease.fresh, "{name}");
             assert!(!root.join("switched/build/planted").exists(), "{name}");
@@ -657,7 +630,7 @@ mod tests {
         let record = crate::mutation::switched_folder::RECORD;
         record_switched(&run_dir, &switched);
         // Another call holds the lease: neither switch folder goes, and the record does.
-        wait_until_lock_free(&root.join(LOCK_FILE));
+        adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
         let held = acquire(&top).unwrap();
         crate::mutation::switched_folder::remove(&run_dir);
         assert!(switched.join(this).exists(), "another call holds the lease");
@@ -665,7 +638,7 @@ mod tests {
         assert!(!run_dir.join(record).exists());
         drop(held);
         record_switched(&run_dir, &switched);
-        wait_until_lock_free(&root.join(LOCK_FILE));
+        adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
         crate::mutation::switched_folder::remove(&run_dir);
         assert!(switched.join("src/lib.rs").is_file());
         assert!(switched.join("build/debug/it").is_file());

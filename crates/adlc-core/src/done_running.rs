@@ -800,6 +800,7 @@ pub(crate) fn nudge(step: &str, mutant: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -1132,10 +1133,7 @@ mod tests {
                 let live = loopback_addr(&body);
                 drop(marker);
                 #[cfg(target_os = "linux")]
-                {
-                    wait_until("the marker socket must be removed", || !live.exists());
-                    std::fs::create_dir(live.parent().unwrap()).unwrap();
-                }
+                std::fs::create_dir(live.parent().unwrap()).unwrap();
                 #[cfg(target_os = "linux")]
                 let bound = std::os::unix::net::UnixListener::bind(&live);
                 // Reuse the very same port while the old marker and original PID still exist.
@@ -1753,15 +1751,10 @@ mod tests {
         drop(marker);
         assert!(!path(&released).exists());
         #[cfg(target_os = "linux")]
-        {
-            wait_until("the released marker socket must be removed", || {
-                !live.exists()
-            });
-            assert!(
-                !live.exists(),
-                "the socket was not removed before guard drop returned"
-            );
-        }
+        assert!(
+            !live.exists(),
+            "the socket was not removed before guard drop returned"
+        );
         #[cfg(target_os = "macos")]
         {
             wait_until("the released marker listener must stop", || {
