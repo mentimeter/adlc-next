@@ -37,7 +37,7 @@ const CARGO_FENCE: &str = "# Written by the adlc-next test fixtures. A cargo com
 
 /// Writes [`CARGO_FENCE`] as `Cargo.toml` into `base` when `base` is Cargo's
 /// scratch folder (`CARGO_TARGET_TMPDIR`): `tmp` in a folder named `target`, or
-/// in a folder that Cargo marked with `CACHEDIR.TAG`.
+/// in a folder that Cargo marked with `CACHEDIR.TAG` or `.rustc_info.json`.
 ///
 /// A fixture repository there with no `Cargo.toml` of its own sits inside the
 /// checkout under test. Without the fence, a `cargo test` in the fixture runs
@@ -49,7 +49,9 @@ fn fence_cargo(base: &Path) -> io::Result<()> {
         .parent()
         .filter(|_| base.file_name() == Some("tmp".as_ref()));
     if !target.is_some_and(|target| {
-        target.file_name() == Some("target".as_ref()) || target.join("CACHEDIR.TAG").is_file()
+        target.file_name() == Some("target".as_ref())
+            || target.join("CACHEDIR.TAG").is_file()
+            || target.join(".rustc_info.json").is_file()
     }) {
         return Ok(());
     }
