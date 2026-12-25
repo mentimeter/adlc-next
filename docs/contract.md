@@ -4087,7 +4087,7 @@ the ticket that waives tests, before it can use a cache or a skip.
 
 The run's checks read the test commands and the checks from `.adlc/config.json` at the run's **config commit**
 (`At::Run` in [`config.rs`](../crates/adlc-packs/src/config.rs)). They never read the working tree. The config commit
-also gives `test.budgetSeconds`, `test.selection` and `mutation.runawayMinutes`. The mutation mode comes from the run
+also gives `test.budgetSeconds`, `test.ownerAfterSeconds`, `test.selection` and `mutation.runawayMinutes`. The mutation mode comes from the run
 base only, when `start` fixes it (§6, "Mutation: off").
 
 - The config commit starts as the run base.
@@ -4554,9 +4554,12 @@ run of digits, and no empty lines. So another process id or line number still ma
 
 A failure is **verified on the run base** when all of these hold:
 
-- Both runs give a complete report.
+- The command is a Cargo test command, and the core names each failed test by target and name.
+- Either both runs give a complete report (the verdict `same-complete`), or no complete report exists and the base
+  runs only the named failed tests (the verdict `same-narrow`).
 - Each failed test of the checked tree also fails on the run base, with the same target, name and failure lines. The
-  run base can fail in more tests.
+  run base can fail in more tests. For `same-narrow`, each named test must have run alone on the exact run base and
+  failed there, by name and target, and the base output must agree with that selection.
 - No failed test is a test of test-first or a test that the change adds or edits, by the kinds of "A test outside the
   change fails".
 - When the change or the tests of test-first hold a Rust file under a `tests/` folder that is no test target of its
@@ -4565,9 +4568,10 @@ A failure is **verified on the run base** when all of these hold:
   a function that a test of test-first or a changed Rust file defines, by the name rule of "A test outside the change
   fails" (`outside` in [`steps.rs`](../crates/adlc-packs/src/steps.rs)).
 
-Only the core's own run of the same command on the exact run base verifies a failure. A match by name or by target only
-does not. The base test run ("The base test run"), the record of "Tests that failed before the change", a CI result and
-a result for another commit stay diagnostic: they never verify a failure.
+Only the core's own run of the same command, or of only the failed tests for `same-narrow`, on the exact run base
+verifies a failure. A match by name or by target only does not. The base test run ("The base test run"), the record of
+"Tests that failed before the change", a CI result and a result for another commit stay diagnostic: they never verify a
+failure.
 
 At `build`, the rule applies when each failed command is a test command whose failure the core verified, and all of
 these hold:
@@ -4595,8 +4599,9 @@ Then:
 - No try is spent, and no owner question opens. The run goes on to the next step.
 
 This rule comes before "Tests that failed before the change". Every other failure keeps its usual path: a new failure,
-a mix of verified and other failures, another failure message, a run base that passes, and a report that is not
-complete. So does a failure that the core cannot verify for any other reason, such as an export that fails.
+a mix of verified and other failures, another failure message, a run base that passes, and a report that the core cannot
+verify for any other reason, such as an export that fails. The `same-narrow` verdict verifies the failure and lets
+`build` pass with the record when its strict conditions hold.
 
 After a review fix, the quick test rerun verifies its failed commands in the same way (§11, "Quick test rerun after a
 fix"). A rerun that fails only in verified failures does not keep the fixer open, and the core does not revert the
@@ -4631,6 +4636,37 @@ gate,
 `a_record_needs_failed_runs_on_both_sides_and_named_tests` in
 [`base_failures.rs`](../crates/adlc-evidence/src/base_failures.rs). The `statements.base-test-failures-*` vectors in
 [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin the statement.
+
+#### Build failure: the owner after the time limit
+
+The core asks the owner with `handover-build` at the first of these two events. It adds no try and opens the question
+at once ([`steps.rs`](../crates/adlc-packs/src/steps.rs) and [`engine.rs`](../crates/adlc-core/src/engine.rs)).
+
+- **The same failure repeats on an unchanged tree.** The failed-test record names the tree at `HEAD` and the command
+  key of a selected test command. The rerun of only the named failed tests fails again, and every failed test is
+  outside the change. Another try cannot give new evidence. The core runs no full test command. When the run has no
+  base verdict for that tree, it runs only the failed tests on the exact run base first and saves `base-verdict.json`,
+  so the question carries the verdict. The question offers `fix`, `rerun`, `retry` and `stop`.
+- **Failed `build` checks use more time than `test.ownerAfterSeconds`.** The core adds the time of each failed `build`
+  check that the core cannot verify on the run base. When the total is more than `test.ownerAfterSeconds`, the core
+  asks the owner. The message gives the total and the limit, and the question names the base verdict for the tree.
+  `test.ownerAfterSeconds` is a whole number from 0 to 7200 seconds. Its default is the step budget
+  (`test.budgetSeconds`). `0` asks the owner at the first failure that the core cannot verify on the base. The run
+  reads the key from the config at the run base only, as `test.budgetSeconds`. The config reader refuses a value
+  outside the bounds and names the range. A pass of `build`, a base move, an owner `retry`, `fix`, `rerun` or
+  `continue`, and an automatic round reset the total. A failure that the core verifies on the run base passes `build`
+  instead ("Tests that fail the same way on the run base") and asks nothing.
+
+`adlc-next doctor` shows the active value in an `owner-after` line. `test.ownerAfterSeconds` is the ninth key of
+`test` (§11, "Repository `test` settings").
+
+The pinning tests are the unchanged-tree row of
+`a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
+the `build-unchanged-outside-change`, `owner-after-zero` and `owner-after-before-third-try` rows of
+`a_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
+[`engine.rs`](../crates/adlc-core/src/engine.rs), and the `owner-after` rows of
+`kept_builds_lines_name_sizes_and_gone_checkouts` in [`doctor.rs`](../crates/adlc-core/src/doctor.rs).
 
 #### Build failure: fix or continue
 
@@ -4847,7 +4883,11 @@ After a `build` refusal with cause `test-failed` whose failed-test record (§6, 
 - When the failed-test record names the same tree as `HEAD` and the command key (`command::running::key`) of the
   failed command is the command key of the selected test command, and the rerun of the named failed tests fails
   again, the core reuses the last result. It runs no full test command, and refuses with the earlier failure and
-  says that nothing changed since it. A new commit runs the checks again as today.
+  says that nothing changed since it. A new commit runs the checks again as today. When every failure is outside the
+  change, the core asks the owner at once instead ("Build failure: the owner after the time limit") or passes `build`
+  when the base fails the same way ("Tests that fail the same way on the run base"). If the run has no base verdict for
+  the tree at that point, the core runs the cheap narrow base run first and saves its verdict, so the question carries
+  it.
 
 The core removes the failed-test record when the full build runs and when a build fails only in verified run-base failures, so
 an older record never starts a rerun. The rerun runs under the same step budget as a test command of `build` and keeps its log
@@ -9148,7 +9188,7 @@ the block starts with one line for it (§6, "Tests that fail the same way on the
 
 | Step | The line |
 |---|---|
-| `build` | `` ⚠️ Build failed, only in tests that fail the same way on the run base `<base>`: <tests>. `` Then it says that the core ran the same command there and compared the failures, that the build passes with this record, and to fix those tests on the base branch. |
+| `build` | `` ⚠️ Build failed, only in tests that fail the same way on the run base `<base>`: <tests>. `` Then it says that the core ran the same command or its failed tests there and compared the failures, that the build passes with this record, and to fix those tests on the base branch. |
 
 `<base>` is the first 7 characters of the run base commit. `<tests>` names the first 10 failed tests as
 `` `<name>` in `<target>` ``, joined with `, `, then `and N more, listed below` for the others. A folded `<details>`
@@ -10225,6 +10265,20 @@ present and passes the safety check. See "The learn job in CI" below.
 After the `warning`, `note` and second `local` lines, doctor prints a `broad-tests: not counted: …` line for each
 workflow file or test job that does not count. None of these lines fails doctor. The checks are in
 [`ci_tests.rs`](../crates/adlc-core/src/ci_tests.rs).
+
+**Owner after time.** In a repository, doctor prints one `owner-after` line after the `broad-tests` lines. It shows
+the active value of `test.ownerAfterSeconds` from the working-tree `.adlc/config.json` (§6, "Build failure: the owner
+after the time limit").
+
+| Line | When |
+|---|---|
+| `owner-after: <n> s (test.ownerAfterSeconds)` | The config sets the key. |
+| `owner-after: <n> s (default from test.budgetSeconds)` | The key is absent, and `.adlc/config.json` exists. |
+| `owner-after: 1500 s (default)` | No `.adlc/config.json` exists. |
+| `owner-after: warning: <refusal> Fix: <fix>` | The config or the key is invalid. |
+
+The line does not fail doctor. The check is the `owner-after` rows of
+`kept_builds_lines_name_sizes_and_gone_checkouts` in [`doctor.rs`](../crates/adlc-core/src/doctor.rs).
 
 **Verify job.** Doctor prints one `verify-ci` line after the `broad-tests` lines. When
 `.github/workflows/adlc-verify.yml` is present, it reads the single `ADLC_NEXT_VERSION` value of the file and lists the
@@ -18694,6 +18748,7 @@ Some refusals add no try and open `handover-<step>` at once. `retry` gives the a
 | `test-first` | `test-command-timed-out` | "`test-first`: what passes through and what refuses" |
 | `base-proof` | `base-proof-base-red` | "`base-proof`: outcomes" |
 | `build` | `test-failed-before-change` | "Tests that failed before the change" |
+| `build` | `test-failed-on-unchanged-tree` or `build-owner-after-seconds` | "Build failure: the owner after the time limit" |
 | `static-checks` | `static-check-failed-on-base` | "Static checks that failed on the base" |
 
 The repair refusals `base-proof-repair-missing` and `base-proof-repair-red-at-head` count a try. They do not hand over
@@ -18756,7 +18811,8 @@ These handovers always wait for the owner:
   `environment-timed-out` or `budget-exhausted`;
 - a handover for a cause that waits for an owner decision (§8, "Turn ended and nudges"): `rebase-too-late`,
   `rebase-approved`, `base-proof-base-red`, `move-step` or `rebase-rules-changed`. For example, a red base at
-  `test-first` after a `minimal` start;
+  `test-first` after a `minimal` start; a same failure that repeats on an unchanged tree or failed `build` checks
+  past `test.ownerAfterSeconds` ("Build failure: the owner after the time limit" in §6);
 - a repeat after a retry;
 - a `done` with the builder's report that a test outside the change fails when ADLC cannot go on recorded
   (`--test-report`);
@@ -18881,8 +18937,9 @@ the Git-visible working tree and the [local ignored files](#local-ignored-files)
 - A `done` on a changed checkout runs the checks as usual.
 - A `test-failed` refusal at `build` never repeats: its `done` runs the checks again. A failed test can be a flake or
   fail on the run base too, so only the rerun rules of §6, "`build`: a failed test command", can tell. A failure after
-  that counts a try, and the stop decision of "the automatic retry" applies. The same holds for "a repeat after a
-  retry" below.
+  that counts a try, and the stop decision of "the automatic retry" applies, except that a repeat of outside tests on
+  an unchanged tree or failed checks past `test.ownerAfterSeconds` asks the owner at once (§6, "Build failure: the
+  owner after the time limit"). The same holds for "a repeat after a retry" below.
 - On an unchanged repeat, and on a repeat after a retry, a `handover-build` for a failed test suite never offers
   `continue` and offers `rerun` once: the next `done` runs the build checks again on the same tree. The core logs a
   `build-rerun` event and gives the step its tries again. The core does not recommend `fix` when the failed tests are
@@ -32223,8 +32280,8 @@ refuses these without changing them:
 
 #### Repository `test` settings
 
-Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles`, `budgetSeconds`, `broadTests`,
-`ciChecks`, `selection`, `gitConfig` and `broadCommand`. Each scope needs two keys:
+Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles`, `budgetSeconds`, `ownerAfterSeconds`,
+`broadTests`, `ciChecks`, `selection`, `gitConfig` and `broadCommand`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
@@ -32246,6 +32303,10 @@ backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 `test.dataFiles` is the fourth key of `test`. It lists the test data globs. See "Test data files" in §6.
 
 `test.budgetSeconds` is the fifth key of `test`. It sets the step budget. See "Time limits for `start` and `done`".
+
+`test.ownerAfterSeconds` is the ninth key of `test`. It sets the time that failed `build` checks may add up to before
+the core asks the owner. The value is a whole number from 0 to 7200. Absent means the step budget. The run reads it
+from the run base only. See "Build failure: the owner after the time limit" in §6.
 
 `test.broadTests` and `test.ciChecks` are the sixth and seventh keys of `test`. They let CI run the broad tests. See
 "Broad tests in CI" in §11.1.

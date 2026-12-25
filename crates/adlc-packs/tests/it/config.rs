@@ -98,7 +98,7 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         if key == "test.scope" {
             assert_eq!(
                 error.next,
-                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, broadTests, ciChecks, selection, gitConfig and broadCommand, then call done."
+                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig and broadCommand, then call done."
             );
         }
     }
@@ -642,6 +642,73 @@ fn step_budget_defaults_to_1500_s_and_refuses_values_outside_300_to_3600() {
         let error = test_command(&top, At::Worktree).unwrap_err();
         assert!(error.next.contains("from 300 to 3600"), "{error}");
     }
+    // test.ownerAfterSeconds: a whole number from 0 to 7200. Absent means the step budget.
+    use adlc_packs::config::owner_after_seconds_from;
+    for (config, seconds) in [
+        (json!({}), 1500),
+        (json!({"test":{"command":"git --version"}}), 1500),
+        (
+            json!({"test":{"command":"git --version","budgetSeconds":600}}),
+            600,
+        ),
+        (
+            json!({"test":{"command":"git --version","ownerAfterSeconds":0}}),
+            0,
+        ),
+        (
+            json!({"test":{"command":"git --version","ownerAfterSeconds":7200}}),
+            7200,
+        ),
+        (
+            json!({"test":{"budgetSeconds":600,"ownerAfterSeconds":30}}),
+            30,
+        ),
+    ] {
+        assert_eq!(
+            owner_after_seconds_from(&config.to_string()).unwrap(),
+            Duration::from_secs(seconds),
+            "{config}"
+        );
+    }
+    let top = support::scratch("bad-owner-after");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    for value in [json!(-1), json!(7201), json!(1.5), json!("10"), json!(null)] {
+        let config = json!({"test":{"command":"git --version","ownerAfterSeconds":value}});
+        let error = owner_after_seconds_from(&config.to_string()).unwrap_err();
+        assert!(error.message.contains("test.ownerAfterSeconds"), "{error}");
+        assert!(error.next.contains("from 0 to 7200"), "{error}");
+        // The reader of the test settings refuses the same value.
+        std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
+        let error = test_command(&top, At::Worktree).unwrap_err();
+        assert!(error.message.contains("test.ownerAfterSeconds"), "{error}");
+        assert!(error.next.contains("from 0 to 7200"), "{error}");
+    }
+    // The reader takes the value from the run base only, never from the working tree.
+    let top = support::scratch("owner-after-run-base");
+    std::fs::write(top.join("README.md"), "base\n").unwrap();
+    support::commit(&top);
+    let first = support::git(&top, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        adlc_packs::config::owner_after_seconds(&top, Some(&first)).unwrap(),
+        Duration::from_secs(1500)
+    );
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        r#"{"test":{"ownerAfterSeconds":30}}"#,
+    )
+    .unwrap();
+    support::commit(&top);
+    let base = support::git(&top, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        r#"{"test":{"ownerAfterSeconds":7200}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        adlc_packs::config::owner_after_seconds(&top, Some(&base)).unwrap(),
+        Duration::from_secs(30)
+    );
 }
 
 #[test]

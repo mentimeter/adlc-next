@@ -76,6 +76,11 @@ Commit the file before you start a run.
   such as `build`. The value is a whole number from 300 to 3600. The default is 1500.
   The run reads it from the base branch only, so a change cannot raise its own limit.
   [The contract](contract.md#time-limits-for-start-and-done) has the exact rule.
+- `test.ownerAfterSeconds` is optional. It is the time, in seconds, that failed `build` checks may add up to before the
+  core asks the owner how to go on. The value is a whole number from 0 to 7200. The default is the step budget. `0`
+  asks the owner at the first failure that the core cannot verify on the run base.
+  The run reads it from the base branch only, so a change cannot raise its own limit.
+  [The contract](contract.md#build-failure-the-owner-after-the-time-limit) has the exact rule.
 - `test.broadTests` is optional. With `"ci"`, `build` runs only the test targets of the changed tests and the
   done-when checks, and leaves the broad tests to CI. It needs `test.ciChecks`, the names of the CI checks that run
   the broad tests, such as `"ciChecks": ["tests (ubuntu-latest)"]`. The run's statements record them. The gate

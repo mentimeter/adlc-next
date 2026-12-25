@@ -49,6 +49,7 @@ fn unusable(before: Option<&[u8]>, after: Option<&[u8]>) -> Option<String> {
     let mut problems = vec![
         adlc_packs::config::check_test_settings(text).err(),
         adlc_packs::config::step_budget_from(text).err(),
+        adlc_packs::config::owner_after_seconds_from(text).err(),
         adlc_packs::config::ci_checks_from(text).err(),
         adlc_packs::config::repository_checks_from(text).err(),
         adlc_packs::config::mutation_runaway_minutes_from(text).err(),

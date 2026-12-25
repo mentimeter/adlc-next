@@ -1296,6 +1296,7 @@ impl Engine {
                 close: None,
                 pull_request_held: false,
                 flail: BTreeMap::new(),
+                build_failure_ms: 0,
                 setup_refusals: BTreeMap::new(),
                 auto_retried: std::collections::BTreeSet::new(),
                 rounds: BTreeMap::new(),

@@ -1589,6 +1589,7 @@ impl Engine {
             return Err(refusal);
         }
         let skip_preflight = open.id == "mutation" && st.pending_mutation_skip.is_some();
+        let mut check_ms: u64 = 0;
         let verified = if crate::planning::ticket_is_editable(&ctx, open.id) {
             adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.folder, ctx.state_dir)
         } else {
@@ -1685,6 +1686,7 @@ impl Engine {
                     }
                     other => other,
                 };
+                check_ms = u64::try_from(checked_at.elapsed().as_millis()).unwrap_or(u64::MAX);
                 // A passing check's time is the reference for the estimate in `status`.
                 if !skip_preflight
                     && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. })
@@ -1883,6 +1885,46 @@ impl Engine {
                 }
             }
             other => other,
+        };
+        // Failed `build` checks add up their time. When the total is more than
+        // `test.ownerAfterSeconds`, the owner decides at once instead of the next try
+        // (contract §6, "Build failure: the owner after the time limit").
+        let outcome = if open.id == "build" && check_executed {
+            match outcome {
+                Outcome::Pass | Outcome::FailedOnBase { .. } => {
+                    st.build_failure_ms = 0;
+                    outcome
+                }
+                Outcome::NotReady { mut message, next } => {
+                    use adlc_packs::steps::{
+                        BEFORE_CHANGE_CAUSE, OWNER_AFTER_CAUSE, TIMED_OUT_CAUSE,
+                        UNCHANGED_FAILURE_CAUSE,
+                    };
+                    let immediate = adlc_packs::trace::noted(BEFORE_CHANGE_CAUSE)
+                        || adlc_packs::trace::noted(TIMED_OUT_CAUSE)
+                        || adlc_packs::trace::noted(UNCHANGED_FAILURE_CAUSE)
+                        || adlc_packs::trace::noted(OWNER_AFTER_CAUSE);
+                    if immediate {
+                        Outcome::NotReady { message, next }
+                    } else {
+                        st.build_failure_ms = st.build_failure_ms.saturating_add(check_ms);
+                        let limit = adlc_packs::steps::owner_after_seconds(ctx.top, &dir);
+                        let limit_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+                        if st.build_failure_ms > limit_ms {
+                            adlc_packs::trace::cause(OWNER_AFTER_CAUSE);
+                            message.push_str(&format!(
+                                "\nThe failed build checks have taken {} s in all, more than `test.ownerAfterSeconds` ({} s). The owner decides how to go on.",
+                                st.build_failure_ms as f64 / 1000.0,
+                                limit.as_secs()
+                            ));
+                        }
+                        Outcome::NotReady { message, next }
+                    }
+                }
+                other => other,
+            }
+        } else {
+            outcome
         };
         if matches!(
             outcome,
@@ -2098,6 +2140,7 @@ impl Engine {
                 let failed_on_base = matches!(pass, Outcome::FailedOnBase { .. });
                 if open.id == "build" {
                     st.build_fix_scope = None;
+                    st.build_failure_ms = 0;
                 }
                 st.setup_refusals.remove(open.id);
                 st.plan_problems.remove(open.id);

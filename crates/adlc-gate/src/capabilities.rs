@@ -233,7 +233,7 @@ fn on_base(
         "The step still fails the gate."
     };
     Some(format!(
-        "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`: {}. The core reran the same command there; the `{}` evidence lists each test. {result}",
+        "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`: {}. The core ran the same command or its failed tests there; the `{}` evidence lists each test. {result}",
         if count == 1 { "test" } else { "tests" },
         if count == 1 { "fails" } else { "fail" },
         names.join(", "),

@@ -5569,16 +5569,25 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_ru
     ) {
         return;
     }
-    // (mutation mode, whether the gate passes)
-    for (mode, green) in [("on", false), ("off", true)] {
+    // (mutation mode, whether the gate passes, whether the base verdict is same-narrow)
+    for (mode, green, narrow) in [
+        ("on", false, false),
+        ("off", true, false),
+        ("off", true, true),
+    ] {
         EXTRA_CONFIG.with(|extra| {
             extra
                 .borrow_mut()
                 .insert("mutation".into(), json!({ "mode": mode }))
         });
+        let command = if narrow {
+            "cargo test --offline -p synthetic-answer"
+        } else {
+            "cargo test --offline --no-fail-fast"
+        };
         let mut run = Run::open_with(
             true,
-            json!({"command":"cargo test --offline --no-fail-fast"}),
+            json!({"command": command}),
             Run::default_static_checks(),
             |repo| {
                 repo.commit(
@@ -5595,6 +5604,15 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_ru
         assert_eq!(run.call(&["done"])["step"], "build", "{mode}");
         run.repo
             .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+        if narrow {
+            // The completion run does not fit the budget, so the base verdict stays narrow.
+            let full = adlc_packs::base_failures::no_fail_fast(command).unwrap();
+            std::fs::write(
+                run.dir().join(adlc_packs::command::running::TIMES_FILE),
+                json!({full: {"ms": 4_000_000u64, "exit": 101, "at": 1}}).to_string(),
+            )
+            .unwrap();
+        }
         // The build fails only in `red_on_base`, which fails the same way on the run base.
         let latest = |run: &Run, step: &str| {
             run.chain()
@@ -5614,6 +5632,21 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_ru
         let build = latest(&run, "build");
         assert_eq!(build.predicate.result, StepResult::Pass, "{mode}");
         assert!(adlc_evidence::built_with_base_failures(&build), "{mode}");
+        let tree = &build.subject[0].digest.git_tree;
+        assert_eq!(
+            adlc_packs::base_failures::verdict_at(&run.dir(), tree)
+                .map(|(verdict, _)| verdict)
+                .as_deref(),
+            Some(if narrow {
+                "same-narrow"
+            } else {
+                "same-complete"
+            }),
+            "{mode}: {narrow}"
+        );
+        let record = adlc_packs::base_failures::statement_record(&run.dir(), "build", tree)
+            .expect("the build record");
+        assert_eq!(record.commands[0].command, command, "{mode}: {narrow}");
         // The run record lists the failure in `unrelatedTests`, and the log has its event.
         let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
         let record = adlc_core::run_record::build(&state);

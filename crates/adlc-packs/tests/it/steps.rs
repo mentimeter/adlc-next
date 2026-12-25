@@ -6595,19 +6595,19 @@ fn logging_cargo(s: &Scenario, calls: &std::path::Path, script: &str) {
 /// The cheapest-evidence order of a failed test command at `build`: the narrow base run
 /// comes first, the `--no-fail-fast` completion run waits for the budget, a complete report
 /// uses a narrow base run, and a whole-suite configured command gets `--no-fail-fast` up
-/// front. Each row: name, command, a recorded completion time in ms, the step budget,
-/// whether the base verdict verifies the failure, whether the completion run is skipped,
-/// and whether the command gets `--no-fail-fast` on its first run.
+/// front. Each row: name, command, a recorded completion time in ms, the step budget, the
+/// expected base verdict, whether the completion run is skipped, and whether the command
+/// gets `--no-fail-fast` on its first run.
 #[cfg(unix)]
 fn cheapest_evidence_rows() {
-    type Row<'a> = (&'a str, &'a str, Option<u64>, Duration, bool, bool, bool);
+    type Row<'a> = (&'a str, &'a str, Option<u64>, Duration, &'a str, bool, bool);
     let rows: [Row; 3] = [
         (
             "narrow base before completion",
             "./cargo test --offline -p shipping",
             None,
             Duration::from_secs(60),
-            true,
+            "same-complete",
             false,
             false,
         ),
@@ -6616,7 +6616,7 @@ fn cheapest_evidence_rows() {
             "./cargo test --offline -p shipping",
             Some(120_000),
             Duration::from_secs(60),
-            false,
+            "same-narrow",
             true,
             false,
         ),
@@ -6625,12 +6625,12 @@ fn cheapest_evidence_rows() {
             "./cargo test --offline",
             None,
             Duration::from_secs(60),
-            true,
+            "same-complete",
             false,
             true,
         ),
     ];
-    for (name, command, expected_ms, budget, verified, skipped, upfront) in rows {
+    for (name, command, expected_ms, budget, expected_verdict, skipped, upfront) in rows {
         let calls_scratch = adlc_conformance::target_scratch!(&format!(
             "calls-cheapest-{}",
             name.replace(' ', "-")
@@ -6709,43 +6709,41 @@ fn cheapest_evidence_rows() {
             ] {
                 assert!(message.contains(part), "{name}: {part}: {message}");
             }
-            assert!(
-                !trace
-                    .causes
-                    .contains(&adlc_packs::base_failures::BUILD_CAUSE)
-            );
         } else {
             assert!(completion.is_none_or(|at| base < at), "{name}: {:?}", calls);
-            assert!(
-                trace
-                    .causes
-                    .contains(&adlc_packs::base_failures::BUILD_CAUSE)
-            );
-            let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
-            let record = adlc_packs::base_failures::statement_record(&s.state, "build", &tree)
-                .unwrap_or_else(|| panic!("{name}: no base failure record"));
-            assert_eq!(record.commands[0].command, full, "{name}");
-            if upfront {
-                assert_eq!(
-                    calls
-                        .iter()
-                        .filter(|(cwd, args)| *cwd == top && *args == completion_args)
-                        .count(),
-                    1,
-                    "{name}: the whole command runs once: {:?}",
-                    calls
-                );
-            }
         }
+        // Both a complete report and a narrow base run verify the failure on the run base.
+        assert!(
+            trace
+                .causes
+                .contains(&adlc_packs::base_failures::BUILD_CAUSE),
+            "{name}: {:?}",
+            trace.causes
+        );
         let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let record = adlc_packs::base_failures::statement_record(&s.state, "build", &tree)
+            .unwrap_or_else(|| panic!("{name}: no base failure record"));
+        assert_eq!(
+            record.commands[0].command,
+            if skipped { command } else { full.as_str() },
+            "{name}"
+        );
+        assert_eq!(record.commands[0].tests.len(), 1, "{name}");
+        if upfront {
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|(cwd, args)| *cwd == top && *args == completion_args)
+                    .count(),
+                1,
+                "{name}: the whole command runs once: {:?}",
+                calls
+            );
+        }
         let verdicts = adlc_packs::base_failures::verdict_at(&s.state, &tree);
         assert_eq!(
             verdicts.map(|(verdict, _)| verdict).as_deref(),
-            Some(if verified {
-                "same-complete"
-            } else {
-                "same-narrow"
-            }),
+            Some(expected_verdict),
             "{name}"
         );
     }
@@ -6782,7 +6780,11 @@ fn unchanged_tree_rows() {
     let Verdict::NotReady { message, .. } = second else {
         panic!("the second build must refuse");
     };
-    assert!(trace.causes.contains(&"test-failed"), "{:?}", trace.causes);
+    assert!(
+        trace.causes.contains(&steps::UNCHANGED_FAILURE_CAUSE),
+        "{:?}",
+        trace.causes
+    );
     assert!(
         trace.commands.iter().all(|command| command["id"]
             .as_str()
@@ -6795,17 +6797,32 @@ fn unchanged_tree_rows() {
         "{message}"
     );
     assert!(message.contains("lock::free"), "{message}");
+    assert!(
+        message.contains("The base verdict is `passes-on-base`"),
+        "{message}"
+    );
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(
+        adlc_packs::base_failures::verdict_at(&s.state, &tree)
+            .map(|(verdict, _)| verdict)
+            .as_deref(),
+        Some("passes-on-base")
+    );
     let text = std::fs::read_to_string(&calls).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), before + 1, "{lines:?}");
+    // The rerun of the failed tests on the head and the cheap narrow base run. No full
+    // command runs again.
+    assert_eq!(lines.len(), before + 2, "{lines:?}");
+    let added: Vec<(&str, &str)> = lines[before..]
+        .iter()
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
     assert_eq!(
-        lines
-            .last()
-            .and_then(|line| line.split_once('\t'))
-            .map(|(_, args)| args),
-        Some("test --offline -p shipping --test passing -- --exact lock::free"),
-        "{lines:?}"
+        added[0].1,
+        "test --offline -p shipping --test passing -- --exact lock::free"
     );
+    assert_eq!(added[1].1, added[0].1);
+    assert_ne!(added[1].0, added[0].0, "the second run is on the run base");
 }
 
 /// A fake `cargo`, committed at the run base, modelled on a review rerun of a kept related

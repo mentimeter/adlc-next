@@ -9,7 +9,7 @@ use std::path::Path;
 /// The refusal causes that the handover text names, most specific first, each with the
 /// clause that says what went wrong. A request can note several causes: the first one in
 /// this list wins.
-const CAUSES: [(&str, &str); 20] = [
+const CAUSES: [(&str, &str); 22] = [
     // The build checks passed, and only the proof files do not match the approved records.
     (
         crate::file_reconcile::CAUSE,
@@ -26,6 +26,14 @@ const CAUSES: [(&str, &str); 20] = [
     (
         adlc_packs::steps::BEFORE_CHANGE_CAUSE,
         "the only failed tests also failed before the change",
+    ),
+    (
+        adlc_packs::steps::UNCHANGED_FAILURE_CAUSE,
+        "the same tests outside the change failed again on the unchanged tree",
+    ),
+    (
+        adlc_packs::steps::OWNER_AFTER_CAUSE,
+        "the failed build checks took longer than the owner wait limit",
     ),
     (
         adlc_packs::steps::STATIC_BASE_CAUSE,
@@ -75,9 +83,11 @@ const CAUSES: [(&str, &str); 20] = [
 
 /// The causes whose refusal holds the output of a failed command. Their handover shows the
 /// failed tests, a short excerpt and the log, not every line of the message.
-const OUTPUT_CAUSES: [&str; 12] = [
+const OUTPUT_CAUSES: [&str; 14] = [
     adlc_packs::steps::TIMED_OUT_CAUSE,
     adlc_packs::steps::BEFORE_CHANGE_CAUSE,
+    adlc_packs::steps::UNCHANGED_FAILURE_CAUSE,
+    adlc_packs::steps::OWNER_AFTER_CAUSE,
     adlc_packs::steps::STATIC_BASE_CAUSE,
     "base-proof-base-red",
     "test-timed-out",

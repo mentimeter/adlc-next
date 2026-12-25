@@ -481,8 +481,65 @@ impl Verifier {
             self.verified.push(found);
         }
         VerifyOutcome {
-            verified: verified && verdict == BaseVerdict::SameComplete,
+            verified: verified
+                && matches!(verdict, BaseVerdict::SameComplete | BaseVerdict::SameNarrow),
             note,
+        }
+    }
+
+    /// Verify the failed tests of a rerun on an unchanged tree. `command` is the command
+    /// whose failure the run records, `rerun_command` is the command that reran only its
+    /// failed tests, and `output` is the rerun output. It runs only the failed tests on the
+    /// exact run base and records the verdict for `command` (contract §6, "`build`: the
+    /// named failed tests first on a retry").
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn verify_narrow_repeat(
+        &mut self,
+        ctx: &Ctx,
+        step: &str,
+        id: &str,
+        command: &str,
+        rerun_command: &str,
+        ran: &Ran,
+        output: &str,
+        outside: &dyn Fn(&BaseFailedTest) -> bool,
+    ) -> VerifyOutcome {
+        let (found, verdict, tests) = match complete(ran) {
+            None => (
+                None,
+                BaseVerdict::NoVerdict("the rerun did not give a complete output".into()),
+                Vec::new(),
+            ),
+            Some(exit) => {
+                match test_targets::cargo_identified_failed_tests(rerun_command, output) {
+                    None => (
+                        None,
+                        BaseVerdict::NoVerdict(
+                            "ADLC could not name the failed tests of the rerun".into(),
+                        ),
+                        Vec::new(),
+                    ),
+                    Some(found) => {
+                        let (record, verdict, names) = self
+                            .narrow_found(ctx, step, id, command, exit, output, &found, outside);
+                        (record, verdict, names)
+                    }
+                }
+            }
+        };
+        self.records.push(VerdictRecord {
+            command: command.to_owned(),
+            verdict: verdict.clone(),
+            tests,
+        });
+        let verified = found.is_some()
+            && matches!(verdict, BaseVerdict::SameComplete | BaseVerdict::SameNarrow);
+        if let Some(found) = found {
+            self.verified.push(found);
+        }
+        VerifyOutcome {
+            verified,
+            note: None,
         }
     }
 
@@ -592,7 +649,7 @@ impl Verifier {
             return (found, verdict, names, None);
         }
         // Cheapest evidence first: run only the failed tests on the run base.
-        let (found, verdict, names) = self.narrow(ctx, step, id, command, output, outside);
+        let (found, verdict, names) = self.narrow(ctx, step, id, command, exit, output, outside);
         if verdict != BaseVerdict::SameNarrow {
             return (found, verdict, names, None);
         }
@@ -741,6 +798,7 @@ impl Verifier {
         step: &str,
         id: &str,
         command: &str,
+        exit: i32,
         output: &str,
         outside: &dyn Fn(&BaseFailedTest) -> bool,
     ) -> (Option<BaseFailureCommand>, BaseVerdict, Vec<String>) {
@@ -763,6 +821,21 @@ impl Verifier {
                 Vec::new(),
             );
         };
+        self.narrow_found(ctx, step, id, command, exit, output, &found, outside)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn narrow_found(
+        &mut self,
+        ctx: &Ctx,
+        step: &str,
+        id: &str,
+        command: &str,
+        exit: i32,
+        output: &str,
+        found: &test_targets::FailedTests,
+        outside: &dyn Fn(&BaseFailedTest) -> bool,
+    ) -> (Option<BaseFailureCommand>, BaseVerdict, Vec<String>) {
         let names: Vec<String> = found.tests.iter().map(|test| test.name.clone()).collect();
         if found.tests.is_empty() {
             return (
@@ -817,13 +890,6 @@ impl Verifier {
                 names,
             );
         }
-        if complete(&base_ran).is_none() {
-            return (
-                None,
-                BaseVerdict::NoVerdict("the narrow base run gave no complete output".into()),
-                names,
-            );
-        }
         let Some(base_output) = limits
             .log
             .as_ref()
@@ -856,6 +922,40 @@ impl Verifier {
                 names,
             );
         }
+        let Some(base_exit) = complete(&base_ran) else {
+            return (
+                None,
+                BaseVerdict::NoVerdict("the narrow base run gave no complete output".into()),
+                names,
+            );
+        };
+        // Each named test must have run and failed on the base, by name and target, and the
+        // whole output must agree with that selection.
+        let Some(base_found) =
+            test_targets::cargo_identified_failed_tests(&narrow_command, &base_output)
+        else {
+            return (
+                None,
+                BaseVerdict::NoVerdict(
+                    "the narrow base output did not name each failed test by target".into(),
+                ),
+                names,
+            );
+        };
+        if found.tests.len() != base_found.tests.len()
+            || !found
+                .tests
+                .iter()
+                .all(|test| base_found.tests.contains(test))
+        {
+            return (
+                None,
+                BaseVerdict::NoVerdict(
+                    "the narrow base output did not name each failed test".into(),
+                ),
+                names,
+            );
+        }
         let (Some(head_blocks), Some(base_blocks)) =
             (failure_blocks(output), failure_blocks(&base_output))
         else {
@@ -869,6 +969,7 @@ impl Verifier {
         };
         let head_roots = roots(ctx.top);
         let base_roots = roots(&tree.path());
+        let mut tests = Vec::new();
         for test in &found.tests {
             let key = (test.target.clone(), test.name.clone());
             let (Some(head_block), Some(base_block)) =
@@ -887,8 +988,41 @@ impl Verifier {
             if head_lines != base_lines {
                 return (None, BaseVerdict::Differs, names);
             }
+            if head_lines.is_empty() {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict(
+                        "a failed test gave no failure line on the run base".into(),
+                    ),
+                    names,
+                );
+            }
+            tests.push(BaseFailedTest {
+                target: test.target.clone(),
+                name: test.name.clone(),
+                lines: head_lines,
+            });
         }
-        (None, BaseVerdict::SameNarrow, names)
+        tests.sort();
+        if tests
+            .windows(2)
+            .any(|pair| (&pair[0].target, &pair[0].name) == (&pair[1].target, &pair[1].name))
+        {
+            return (
+                None,
+                BaseVerdict::NoVerdict("a failed test was named twice".into()),
+                names,
+            );
+        }
+        let record = BaseFailureCommand {
+            command: command.to_owned(),
+            exit,
+            base_exit,
+            tests,
+            log: kept_log(output),
+            base_log: kept_log(&base_output),
+        };
+        (Some(record), BaseVerdict::SameNarrow, names)
     }
 
     /// The commands that the core verified, in run order.

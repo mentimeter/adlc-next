@@ -23,6 +23,10 @@ pub enum RunStatus {
     Stopped,
 }
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WaitingFor {
@@ -636,6 +640,15 @@ pub struct RunState {
     pub pull_request_held: bool,
     /// Counted tries, by step id.
     pub flail: BTreeMap<String, u32>,
+    /// Time in milliseconds that failed `build` checks have taken since the last pass, move
+    /// or owner retry. The core asks the owner when it passes `test.ownerAfterSeconds`
+    /// (contract §6, "Build failure: the owner after the time limit").
+    #[serde(
+        default,
+        rename = "buildFailureMs",
+        skip_serializing_if = "is_zero_u64"
+    )]
+    pub build_failure_ms: u64,
     /// Setup refusals, by step id. These are not tries.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub setup_refusals: BTreeMap<String, u32>,
@@ -2397,6 +2410,7 @@ pub(crate) mod tests {
             close: None,
             pull_request_held: false,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
+            build_failure_ms: 0,
             setup_refusals: BTreeMap::new(),
             auto_retried: BTreeSet::new(),
             rounds: BTreeMap::new(),
