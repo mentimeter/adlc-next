@@ -568,6 +568,35 @@ impl TestSelection {
     }
 }
 
+/// Repository `test.knownBaseFailures`: what `build` does when every failed test is a
+/// known base failure that the base passes or fails with other lines in this check. `warn`
+/// (the default) passes the build with a warning; `ask` keeps today's path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KnownBaseFailuresSetting {
+    #[default]
+    Warn,
+    Ask,
+}
+
+impl KnownBaseFailuresSetting {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Warn => "warn",
+            Self::Ask => "ask",
+        }
+    }
+}
+
+/// Repository `test.knownBaseFailures`. Absent means `warn`.
+pub fn test_known_base_failures(
+    top: &Path,
+    at: At<'_>,
+) -> Result<KnownBaseFailuresSetting, PackError> {
+    Ok(test_config(top, at)?
+        .map(|test| test.known_base_failures)
+        .unwrap_or_default())
+}
+
 /// Repository `test.selection`. A run reads this setting only from its config commit, even
 /// when a later commit repairs a missing `test.command`. A missing key is `"auto"`.
 pub fn test_selection(top: &Path, at: At<'_>) -> Result<TestSelection, PackError> {
@@ -789,6 +818,7 @@ struct TestSettings {
     command: String,
     scopes: Vec<ScopedCommand>,
     git_config: GitConfig,
+    known_base_failures: KnownBaseFailuresSetting,
 }
 
 fn greedy_cover(scopes: &[ScopedCommand], files: &[&String]) -> Vec<usize> {
@@ -1172,13 +1202,14 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             "selection",
             "gitConfig",
             "broadCommand",
+            "knownBaseFailures",
         ]
         .contains(&key.as_str())
         {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig and broadCommand, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig, broadCommand and knownBaseFailures, then call done."
                 ),
             ));
         }
@@ -1188,6 +1219,7 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
     ci_checks_of(test)?;
     test_selection_of(test)?;
     broad_command_of(test)?;
+    let known_base_failures = known_base_failures_of(test)?;
     let git_config = git_config_of(test)?;
     let command = match test.get("command") {
         None | Some(Value::Null) if !test.contains_key("scopes") => return Ok(None),
@@ -1328,7 +1360,26 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
         command,
         scopes,
         git_config,
+        known_base_failures,
     }))
+}
+
+fn known_base_failures_of(
+    test: &serde_json::Map<String, Value>,
+) -> Result<KnownBaseFailuresSetting, PackError> {
+    let error = |message: String| {
+        PackError::new(
+            format!(".adlc/config.json: {message}"),
+            "Set test.knownBaseFailures to \"warn\" or \"ask\", or remove it for the default of \"warn\", then call done.",
+        )
+    };
+    match test.get("knownBaseFailures") {
+        None => Ok(KnownBaseFailuresSetting::Warn),
+        Some(Value::String(value)) if value == "warn" => Ok(KnownBaseFailuresSetting::Warn),
+        Some(Value::String(value)) if value == "ask" => Ok(KnownBaseFailuresSetting::Ask),
+        Some(Value::String(value)) => Err(error(format!("test.knownBaseFailures is \"{value}\"."))),
+        Some(value) => Err(error(format!("test.knownBaseFailures is {value}."))),
+    }
 }
 
 fn broad_command_of(

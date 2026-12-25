@@ -15,7 +15,11 @@ use crate::{
     steps::Ctx,
     test_targets,
 };
-use adlc_evidence::{BaseFailedTest, BaseFailureCommand, BaseFailures};
+use adlc_evidence::{
+    BaseFailedTest, BaseFailureCommand, BaseFailures, KnownBaseFailure, KnownBaseFailureCommand,
+    KnownBaseFailures,
+};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -28,6 +32,213 @@ pub const FILE: &str = "base-test-failures.json";
 pub const VERDICT_FILE: &str = "base-verdict.json";
 /// The schema of [`VERDICT_FILE`].
 pub const VERDICT_SCHEMA: &str = "adlc.base-verdict/1";
+/// The record of the tests that the core saw fail on the exact run base in this run.
+pub const KNOWN_FILE: &str = "known-base-failures.json";
+/// The record of a build that passed with known base failures, for its statement evidence.
+pub const KNOWN_STATEMENT_FILE: &str = "known-base-failures-build.json";
+const KNOWN_SCHEMA: &str = "adlc.known-base-failures/1";
+
+/// One test that failed on the exact run base in a step of this run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownObservation {
+    pub target: String,
+    pub name: String,
+    pub step: String,
+    pub log: String,
+    pub lines: Vec<String>,
+}
+
+fn plain_field(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 512 && !text.chars().any(|c| c.is_control() || c == '`')
+}
+
+/// The tests that `output` of `command` names on the run base, with normalized failure
+/// lines where the output gives them. `None` when the output names no test.
+pub fn observed_tests(command: &str, output: &str, roots: &[String]) -> Vec<BaseFailedTest> {
+    if let Some(mut tests) = report(command, output, roots) {
+        tests.sort();
+        tests.dedup_by(|a, b| a.target == b.target && a.name == b.name);
+        return tests;
+    }
+    let mut tests: Vec<BaseFailedTest> = Vec::new();
+    if command::is_cargo_command(command)
+        && let Some(found) = test_targets::cargo_failed_tests(command, output)
+            .or_else(|| test_targets::cargo_identified_failed_tests(command, output))
+    {
+        let blocks = failure_blocks(output);
+        for test in &found.tests {
+            if !plain_field(&test.name) {
+                continue;
+            }
+            let lines = blocks
+                .as_ref()
+                .and_then(|blocks| blocks.get(&(test.target.clone(), test.name.clone())))
+                .map(|block| {
+                    let lines = crate::static_base::failure_lines(&block.join("\n"), roots);
+                    if lines.is_empty() { Vec::new() } else { lines }
+                })
+                .unwrap_or_default();
+            if !tests
+                .iter()
+                .any(|known| known.target == test.target && known.name == test.name)
+            {
+                tests.push(BaseFailedTest {
+                    target: test.target.clone(),
+                    name: test.name.clone(),
+                    lines,
+                });
+            }
+        }
+    }
+    if tests.is_empty() {
+        let mut names = crate::failed_tests::names_of(command, output);
+        if names.is_empty() {
+            names = crate::failed_tests::names(output);
+        }
+        for name in names {
+            if plain_field(&name) && !tests.iter().any(|known| known.name == name) {
+                tests.push(BaseFailedTest {
+                    target: String::new(),
+                    name,
+                    lines: Vec::new(),
+                });
+            }
+        }
+    }
+    tests.sort_by(|a, b| (&a.target, &a.name).cmp(&(&b.target, &b.name)));
+    tests
+}
+
+fn read_known(run_dir: &Path) -> Vec<KnownObservation> {
+    let base = changes::base(run_dir).ok();
+    let Some(value) = std::fs::read(run_dir.join(KNOWN_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    if value["schema"] != KNOWN_SCHEMA || value["base"].as_str() != base.as_deref() {
+        return Vec::new();
+    }
+    let Some(items) = value["failures"].as_array() else {
+        return Vec::new();
+    };
+    let mut observations = Vec::new();
+    for item in items {
+        let (Some(target), Some(name), Some(step), Some(log)) = (
+            item["target"].as_str(),
+            item["name"].as_str(),
+            item["step"].as_str(),
+            item["log"].as_str(),
+        ) else {
+            return Vec::new();
+        };
+        if !plain_field(name)
+            || !matches!(step, "base-proof" | "test-first" | "build")
+            || !plain_field(log)
+        {
+            return Vec::new();
+        }
+        let Some(lines) = item["lines"].as_array().and_then(|lines| {
+            lines
+                .iter()
+                .map(|line| line.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        }) else {
+            return Vec::new();
+        };
+        observations.push(KnownObservation {
+            target: target.to_owned(),
+            name: name.to_owned(),
+            step: step.to_owned(),
+            log: log.to_owned(),
+            lines,
+        });
+    }
+    observations
+}
+
+/// Add each failed test of a run on the exact run base to the run's known-base-failure
+/// record. An earlier failure of the same test stays first, so its step and log stay the
+/// source of the known failure.
+pub fn record_known(
+    run_dir: &Path,
+    step: &str,
+    log: &str,
+    tests: &[BaseFailedTest],
+) -> Result<(), PackError> {
+    if tests.is_empty() {
+        return Ok(());
+    }
+    let base = changes::base(run_dir)?;
+    let mut observations = read_known(run_dir);
+    for test in tests {
+        if !plain_field(&test.name)
+            || test.target.len() > 512
+            || test.target.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let same = observations.iter().any(|known| {
+            known.target == test.target
+                && known.name == test.name
+                && known.step == step
+                && known.log == log
+                && known.lines == test.lines
+        });
+        if !same {
+            observations.push(KnownObservation {
+                target: test.target.clone(),
+                name: test.name.clone(),
+                step: step.to_owned(),
+                log: log.to_owned(),
+                lines: test.lines.clone(),
+            });
+        }
+    }
+    let record = json!({
+        "schema": KNOWN_SCHEMA,
+        "base": base,
+        "failures": observations.iter().map(|known| json!({
+            "target": known.target,
+            "name": known.name,
+            "step": known.step,
+            "log": known.log,
+            "lines": known.lines,
+        })).collect::<Vec<_>>(),
+    });
+    adlc_evidence::write_atomic(&run_dir.join(KNOWN_FILE), format!("{record}\n").as_bytes())
+        .map_err(|e| {
+            PackError::new(
+                format!("Cannot write {KNOWN_FILE}: {e}."),
+                "Make the run folder writable, then call done.",
+            )
+        })
+}
+
+/// The first recorded failure of `target` and `name` on the exact run base, or `None`.
+pub fn known_failure(run_dir: &Path, target: &str, name: &str) -> Option<KnownObservation> {
+    read_known(run_dir)
+        .into_iter()
+        .find(|known| known.target == target && known.name == name)
+}
+
+/// The observations of the run's known-base-failure record, in record order.
+pub fn known_observations(run_dir: &Path) -> Vec<KnownObservation> {
+    read_known(run_dir)
+}
+
+/// Remove the known-base-failure record, such as at a base move.
+pub fn clear_known(run_dir: &Path) -> Result<(), PackError> {
+    match std::fs::remove_file(run_dir.join(KNOWN_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!("Cannot remove {KNOWN_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )),
+    }
+}
 
 /// What ADLC learned about a failed test command on the run base.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +247,9 @@ pub enum BaseVerdict {
     SameComplete,
     /// No complete report was possible, and the failed tests alone fail the same way.
     SameNarrow,
+    /// The base saw the test fail earlier in this run, and passed it or failed with other
+    /// lines in this check.
+    SeenOnBase,
     /// The base passes every failed test, so the change can cause the failure.
     PassesOnBase,
     /// The base gives another result.
@@ -49,6 +263,7 @@ impl BaseVerdict {
         match self {
             Self::SameComplete => "same-complete",
             Self::SameNarrow => "same-narrow",
+            Self::SeenOnBase => "seen-on-base",
             Self::PassesOnBase => "passes-on-base",
             Self::Differs => "differs",
             Self::NoVerdict(_) => "no-verdict",
@@ -90,7 +305,7 @@ pub const REVIEW_CAUSE: &str = "review-test-failed-on-base";
 pub const MUTATION_CAUSE: &str = "mutation-baseline-failed-on-base";
 
 /// The folders that an output can name for the folder that the command ran from.
-fn roots(dir: &Path) -> Vec<String> {
+pub(crate) fn roots(dir: &Path) -> Vec<String> {
     let mut roots = vec![dir.to_string_lossy().into_owned()];
     if let Ok(real) = dir.canonicalize() {
         roots.push(real.to_string_lossy().into_owned());
@@ -428,6 +643,9 @@ fn kept_log(output: &str) -> String {
 pub(crate) struct VerifyOutcome {
     /// Whether the failure is verified completely.
     pub(crate) verified: bool,
+    /// Whether every failed test is a known base failure that the base passed or failed
+    /// with other lines in this check.
+    pub(crate) seen_on_base: bool,
     /// A sentence for the refusal when the core skipped evidence, such as the completion run.
     pub(crate) note: Option<String>,
 }
@@ -437,10 +655,99 @@ fn seconds(duration: Duration) -> String {
     format!("{:.1}", duration.as_secs_f64())
 }
 
+fn test_passed(output: &str, name: &str) -> bool {
+    output.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with(&format!("test {name}")) && line.ends_with("... ok")
+    })
+}
+
+fn passed_outcomes(
+    tests: &[BaseFailedTest],
+) -> BTreeMap<(String, String), (bool, Vec<String>, i32)> {
+    tests
+        .iter()
+        .map(|test| {
+            (
+                (test.target.clone(), test.name.clone()),
+                (true, Vec::new(), 0),
+            )
+        })
+        .collect()
+}
+
+fn head_lines_for(
+    ctx: &Ctx,
+    output: &str,
+    found: &test_targets::FailedTests,
+    test: &test_targets::FailedTest,
+) -> Option<Vec<String>> {
+    let _ = found;
+    let blocks = failure_blocks(output)?;
+    let block = blocks.get(&(test.target.clone(), test.name.clone()))?;
+    let lines = crate::static_base::failure_lines(&block.join("\n"), &roots(ctx.top));
+    (!lines.is_empty()).then_some(lines)
+}
+
+fn build_known_command(
+    ctx: &Ctx,
+    command: &str,
+    exit: i32,
+    output: &str,
+    tests: &[BaseFailedTest],
+    outcomes: &BTreeMap<(String, String), (bool, Vec<String>, i32)>,
+) -> Option<KnownBaseFailureCommand> {
+    let mut failures = Vec::new();
+    for test in tests {
+        if !plain_field(&test.name) || test.lines.is_empty() {
+            return None;
+        }
+        let source = known_failure(ctx.run_dir, &test.target, &test.name)?;
+        let (passed, base_lines, base_exit) = outcomes
+            .get(&(test.target.clone(), test.name.clone()))
+            .cloned()
+            .unwrap_or((false, Vec::new(), 1));
+        let base_run = if passed {
+            "passed"
+        } else if base_lines == test.lines && !base_lines.is_empty() {
+            "same-lines"
+        } else {
+            "other-lines"
+        };
+        failures.push(KnownBaseFailure {
+            target: test.target.clone(),
+            name: test.name.clone(),
+            lines: test.lines.clone(),
+            source_step: source.step,
+            source_log: source.log,
+            source_lines: source.lines,
+            base_run: base_run.into(),
+            base_exit: if passed { 0 } else { base_exit },
+        });
+    }
+    failures.sort_by(|a, b| (&a.target, &a.name).cmp(&(&b.target, &b.name)));
+    Some(KnownBaseFailureCommand {
+        command: command.to_owned(),
+        exit,
+        log: kept_log(output),
+        failures,
+    })
+}
+
+fn known_enabled(ctx: &Ctx) -> bool {
+    !matches!(
+        crate::config::test_known_base_failures(ctx.top, crate::config::At::Run(ctx.run_dir)),
+        Ok(crate::config::KnownBaseFailuresSetting::Ask)
+    )
+}
+
 /// The export of the run base, made at the first verification, and the base commit and tree.
 pub(crate) struct Verifier {
     export: Option<Option<(BaseExport, String, String)>>,
     verified: Vec<BaseFailureCommand>,
+    known: Vec<KnownBaseFailureCommand>,
+    seen_on_base: usize,
+    pending_known: Option<KnownBaseFailureCommand>,
     records: Vec<VerdictRecord>,
 }
 
@@ -449,6 +756,9 @@ impl Verifier {
         Self {
             export: None,
             verified: Vec::new(),
+            known: Vec::new(),
+            seen_on_base: 0,
+            pending_known: None,
             records: Vec::new(),
         }
     }
@@ -469,6 +779,7 @@ impl Verifier {
         output: Option<&str>,
         outside: &dyn Fn(&BaseFailedTest) -> bool,
     ) -> VerifyOutcome {
+        self.pending_known = None;
         let (found, verdict, tests, note) =
             self.check(ctx, step, id, command, ran, output, outside);
         self.records.push(VerdictRecord {
@@ -476,13 +787,23 @@ impl Verifier {
             verdict: verdict.clone(),
             tests: tests.clone(),
         });
-        let verified = found.is_some();
+        let verified = found.is_some()
+            && matches!(verdict, BaseVerdict::SameComplete | BaseVerdict::SameNarrow);
         if let Some(found) = found {
             self.verified.push(found);
         }
+        let seen_on_base = verdict == BaseVerdict::SeenOnBase;
+        if (verified || seen_on_base)
+            && let Some(known) = self.pending_known.take()
+        {
+            self.known.push(known);
+        }
+        if seen_on_base {
+            self.seen_on_base += 1;
+        }
         VerifyOutcome {
-            verified: verified
-                && matches!(verdict, BaseVerdict::SameComplete | BaseVerdict::SameNarrow),
+            verified,
+            seen_on_base,
             note,
         }
     }
@@ -504,6 +825,7 @@ impl Verifier {
         output: &str,
         outside: &dyn Fn(&BaseFailedTest) -> bool,
     ) -> VerifyOutcome {
+        self.pending_known = None;
         let (found, verdict, tests) = match complete(ran) {
             None => (
                 None,
@@ -537,8 +859,18 @@ impl Verifier {
         if let Some(found) = found {
             self.verified.push(found);
         }
+        let seen_on_base = verdict == BaseVerdict::SeenOnBase;
+        if (verified || seen_on_base)
+            && let Some(known) = self.pending_known.take()
+        {
+            self.known.push(known);
+        }
+        if seen_on_base {
+            self.seen_on_base += 1;
+        }
         VerifyOutcome {
             verified,
+            seen_on_base,
             note: None,
         }
     }
@@ -579,6 +911,16 @@ impl Verifier {
             })
         {
             return BaseVerdict::SameNarrow;
+        }
+        if self.seen_on_base > 0
+            && self.records.iter().all(|record| {
+                matches!(
+                    record.verdict,
+                    BaseVerdict::SameComplete | BaseVerdict::SameNarrow | BaseVerdict::SeenOnBase
+                )
+            })
+        {
+            return BaseVerdict::SeenOnBase;
         }
         if let Some(record) = self
             .records
@@ -744,22 +1086,32 @@ impl Verifier {
                 names,
             );
         };
+        let base_log = format!("output/{step}/{id}-base.log");
         if base_ran.passed() {
-            let all_passed = tests.iter().all(|test| {
-                base_output.lines().any(|line| {
-                    let line = line.trim();
-                    line.starts_with(&format!("test {}", test.name)) && line.ends_with("... ok")
-                })
-            });
+            let all_passed = tests
+                .iter()
+                .all(|test| test_passed(&base_output, &test.name));
+            if all_passed {
+                if known_enabled(ctx)
+                    && let Some(known) = build_known_command(
+                        ctx,
+                        command,
+                        exit,
+                        output,
+                        &tests,
+                        &passed_outcomes(&tests),
+                    )
+                {
+                    self.pending_known = Some(known);
+                    return (None, BaseVerdict::SeenOnBase, names);
+                }
+                return (None, BaseVerdict::PassesOnBase, names);
+            }
             return (
                 None,
-                if all_passed {
-                    BaseVerdict::PassesOnBase
-                } else {
-                    BaseVerdict::NoVerdict(
-                        "the base output did not show that each test ran and passed".into(),
-                    )
-                },
+                BaseVerdict::NoVerdict(
+                    "the base output did not show that each test ran and passed".into(),
+                ),
                 names,
             );
         }
@@ -777,16 +1129,41 @@ impl Verifier {
                 names,
             );
         };
+        let _ = record_known(ctx.run_dir, step, &base_log, &on_base);
+        let mut outcomes: BTreeMap<(String, String), (bool, Vec<String>, i32)> = BTreeMap::new();
+        for test in &tests {
+            let key = (test.target.clone(), test.name.clone());
+            if let Some(base_test) = on_base
+                .iter()
+                .find(|base_test| base_test.target == test.target && base_test.name == test.name)
+            {
+                outcomes.insert(key, (false, base_test.lines.clone(), base_exit));
+            } else if test_passed(&base_output, &test.name) {
+                outcomes.insert(key, (true, Vec::new(), 0));
+            } else {
+                outcomes.insert(key, (false, Vec::new(), base_exit));
+            }
+        }
         if tests.iter().all(|test| on_base.contains(test)) {
             let record = BaseFailureCommand {
                 command: command.to_owned(),
                 exit,
                 base_exit,
-                tests,
+                tests: tests.clone(),
                 log: kept_log(output),
                 base_log: kept_log(&base_output),
             };
+            if let Some(known) = build_known_command(ctx, command, exit, output, &tests, &outcomes)
+            {
+                self.pending_known = Some(known);
+            }
             return (Some(record), BaseVerdict::SameComplete, names);
+        }
+        if known_enabled(ctx)
+            && let Some(known) = build_known_command(ctx, command, exit, output, &tests, &outcomes)
+        {
+            self.pending_known = Some(known);
+            return (None, BaseVerdict::SeenOnBase, names);
         }
         (None, BaseVerdict::Differs, names)
     }
@@ -903,22 +1280,43 @@ impl Verifier {
                 names,
             );
         };
+        let base_log = format!("output/{step}/{id}-base-narrow.log");
         if base_ran.passed() {
-            let all_passed = found.tests.iter().all(|test| {
-                base_output.lines().any(|line| {
-                    let line = line.trim();
-                    line.starts_with(&format!("test {}", test.name)) && line.ends_with("... ok")
-                })
-            });
+            let all_passed = found
+                .tests
+                .iter()
+                .all(|test| test_passed(&base_output, &test.name));
+            if all_passed {
+                let head_tests: Vec<BaseFailedTest> = found
+                    .tests
+                    .iter()
+                    .map(|test| BaseFailedTest {
+                        target: test.target.clone(),
+                        name: test.name.clone(),
+                        lines: head_lines_for(ctx, output, found, test).unwrap_or_default(),
+                    })
+                    .collect();
+                if known_enabled(ctx)
+                    && head_tests.iter().all(|test| !test.lines.is_empty())
+                    && let Some(known) = build_known_command(
+                        ctx,
+                        command,
+                        exit,
+                        output,
+                        &head_tests,
+                        &passed_outcomes(&head_tests),
+                    )
+                {
+                    self.pending_known = Some(known);
+                    return (None, BaseVerdict::SeenOnBase, names);
+                }
+                return (None, BaseVerdict::PassesOnBase, names);
+            }
             return (
                 None,
-                if all_passed {
-                    BaseVerdict::PassesOnBase
-                } else {
-                    BaseVerdict::NoVerdict(
-                        "the narrow base output did not show that each test ran and passed".into(),
-                    )
-                },
+                BaseVerdict::NoVerdict(
+                    "the narrow base output did not show that each test ran and passed".into(),
+                ),
                 names,
             );
         }
@@ -942,6 +1340,22 @@ impl Verifier {
                 names,
             );
         };
+        let base_roots = roots(&tree.path());
+        let base_blocks = failure_blocks(&base_output);
+        let mut base_tests = Vec::new();
+        for test in &base_found.tests {
+            let lines = base_blocks
+                .as_ref()
+                .and_then(|blocks| blocks.get(&(test.target.clone(), test.name.clone())))
+                .map(|block| crate::static_base::failure_lines(&block.join("\n"), &base_roots))
+                .unwrap_or_default();
+            base_tests.push(BaseFailedTest {
+                target: test.target.clone(),
+                name: test.name.clone(),
+                lines,
+            });
+        }
+        let _ = record_known(ctx.run_dir, step, &base_log, &base_tests);
         if found.tests.len() != base_found.tests.len()
             || !found
                 .tests
@@ -956,73 +1370,108 @@ impl Verifier {
                 names,
             );
         }
-        let (Some(head_blocks), Some(base_blocks)) =
-            (failure_blocks(output), failure_blocks(&base_output))
-        else {
+        let head_roots = roots(ctx.top);
+        let head_blocks = failure_blocks(output);
+        let mut tests = Vec::new();
+        let mut outcomes: BTreeMap<(String, String), (bool, Vec<String>, i32)> = BTreeMap::new();
+        let mut same = true;
+        for test in &found.tests {
+            let key = (test.target.clone(), test.name.clone());
+            let head_lines = head_blocks
+                .as_ref()
+                .and_then(|blocks| blocks.get(&key))
+                .map(|block| crate::static_base::failure_lines(&block.join("\n"), &head_roots))
+                .unwrap_or_default();
+            let base_lines = base_tests
+                .iter()
+                .find(|base| base.target == test.target && base.name == test.name)
+                .map(|base| base.lines.clone())
+                .unwrap_or_default();
+            let lines_equal = !head_lines.is_empty() && head_lines == base_lines;
+            if !lines_equal {
+                same = false;
+            }
+            outcomes.insert(key, (false, base_lines, base_exit));
+            if !head_lines.is_empty() {
+                tests.push(BaseFailedTest {
+                    target: test.target.clone(),
+                    name: test.name.clone(),
+                    lines: head_lines,
+                });
+            }
+        }
+        tests.sort();
+        if same
+            && tests
+                .windows(2)
+                .all(|pair| (&pair[0].target, &pair[0].name) != (&pair[1].target, &pair[1].name))
+        {
+            if let Some(known) = build_known_command(ctx, command, exit, output, &tests, &outcomes)
+            {
+                self.pending_known = Some(known);
+            }
+            let record = BaseFailureCommand {
+                command: command.to_owned(),
+                exit,
+                base_exit,
+                tests,
+                log: kept_log(output),
+                base_log: kept_log(&base_output),
+            };
+            return (Some(record), BaseVerdict::SameNarrow, names);
+        }
+        if tests.len() == found.tests.len()
+            && !tests.is_empty()
+            && known_enabled(ctx)
+            && let Some(known) = build_known_command(ctx, command, exit, output, &tests, &outcomes)
+        {
+            self.pending_known = Some(known);
+            return (None, BaseVerdict::SeenOnBase, names);
+        }
+        if tests.len() != found.tests.len() {
             return (
                 None,
                 BaseVerdict::NoVerdict(
-                    "the output did not give a complete failure block for each test".into(),
+                    "the narrow base output did not name each failed test".into(),
                 ),
                 names,
             );
-        };
-        let head_roots = roots(ctx.top);
-        let base_roots = roots(&tree.path());
-        let mut tests = Vec::new();
-        for test in &found.tests {
-            let key = (test.target.clone(), test.name.clone());
-            let (Some(head_block), Some(base_block)) =
-                (head_blocks.get(&key), base_blocks.get(&key))
-            else {
-                return (
-                    None,
-                    BaseVerdict::NoVerdict(
-                        "the narrow base output did not name each failed test".into(),
-                    ),
-                    names,
-                );
-            };
-            let head_lines = crate::static_base::failure_lines(&head_block.join("\n"), &head_roots);
-            let base_lines = crate::static_base::failure_lines(&base_block.join("\n"), &base_roots);
-            if head_lines != base_lines {
-                return (None, BaseVerdict::Differs, names);
-            }
-            if head_lines.is_empty() {
-                return (
-                    None,
-                    BaseVerdict::NoVerdict(
-                        "a failed test gave no failure line on the run base".into(),
-                    ),
-                    names,
-                );
-            }
-            tests.push(BaseFailedTest {
-                target: test.target.clone(),
-                name: test.name.clone(),
-                lines: head_lines,
-            });
         }
-        tests.sort();
-        if tests
-            .windows(2)
-            .any(|pair| (&pair[0].target, &pair[0].name) == (&pair[1].target, &pair[1].name))
-        {
+        if same {
             return (
                 None,
-                BaseVerdict::NoVerdict("a failed test was named twice".into()),
+                BaseVerdict::NoVerdict("a failed test gave no failure line on the run base".into()),
                 names,
             );
         }
-        let record = BaseFailureCommand {
-            command: command.to_owned(),
-            exit,
-            base_exit,
-            tests,
-            log: kept_log(output),
-            base_log: kept_log(&base_output),
+        (None, BaseVerdict::Differs, names)
+    }
+
+    /// Whether any failed command was a known base failure that the base did not fail the
+    /// same way in this check.
+    pub(crate) fn has_known(&self) -> bool {
+        self.seen_on_base > 0
+    }
+
+    /// Save the record of a check at `step` whose failures are known base failures.
+    pub(crate) fn save_known(self, ctx: &Ctx, step: &str) -> Result<(), PackError> {
+        let Some(Some((_, base, base_tree))) = self.export else {
+            return Err(error("The core has no export of the run base."));
         };
-        (Some(record), BaseVerdict::SameNarrow, names)
+        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .map_err(|e| PackError::new(e.message, e.next))?
+            .git_tree;
+        save_known(
+            ctx.run_dir,
+            &KnownBaseFailures {
+                schema: adlc_evidence::KNOWN_BASE_FAILURES_SCHEMA.into(),
+                step: step.into(),
+                tree,
+                base,
+                base_tree,
+                commands: self.known,
+            },
+        )
     }
 
     /// The commands that the core verified, in run order.
@@ -1105,6 +1554,18 @@ fn error(message: impl Into<String>) -> PackError {
     PackError::new(message, "Call done to run the checks again.")
 }
 
+/// Remove the known-base-failure statement record of an earlier check.
+pub fn clear_known_statement(run_dir: &Path) -> Result<(), PackError> {
+    match std::fs::remove_file(run_dir.join(KNOWN_STATEMENT_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!("Cannot remove {KNOWN_STATEMENT_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )),
+    }
+}
+
 /// Remove the record, so a later check never reads an earlier one.
 pub fn clear(run_dir: &Path) -> Result<(), PackError> {
     match std::fs::remove_file(run_dir.join(FILE)) {
@@ -1130,6 +1591,29 @@ fn save(run_dir: &Path, record: &BaseFailures) -> Result<(), PackError> {
             "Make the run folder writable, then call done.",
         )
     })
+}
+
+fn save_known(run_dir: &Path, record: &KnownBaseFailures) -> Result<(), PackError> {
+    if let Some(problem) = record.shape_problem() {
+        return Err(error(format!(
+            "The known base failure record is not valid: {problem}."
+        )));
+    }
+    let bytes = serde_json::to_vec(record).map_err(|e| error(e.to_string()))?;
+    adlc_evidence::write_atomic(&run_dir.join(KNOWN_STATEMENT_FILE), &bytes).map_err(|e| {
+        PackError::new(
+            format!("Cannot write {KNOWN_STATEMENT_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )
+    })
+}
+
+/// The known-base-failure record of the check at `step` on `tree`, for its statement.
+pub fn known_statement_record(run_dir: &Path, step: &str, tree: &str) -> Option<KnownBaseFailures> {
+    let bytes = std::fs::read(run_dir.join(KNOWN_STATEMENT_FILE)).ok()?;
+    let record: KnownBaseFailures = serde_json::from_slice(&bytes).ok()?;
+    (record.shape_problem().is_none() && record.step == step && record.tree == tree)
+        .then_some(record)
 }
 
 /// The record of the check at `step` on `tree`, for its statement, or `None` when the last

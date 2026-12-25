@@ -428,6 +428,18 @@ pub fn check_statements(
             .predicate
             .evidence
             .iter()
+            .any(|entry| entry.name == crate::KNOWN_BASE_FAILURES_EVIDENCE)
+            && !crate::known_base_failures::valid_reference(&st)
+        {
+            return Err(invalid(
+                "bad-result",
+                "known-base-failures requires one reference on a passing build statement",
+            ));
+        }
+        if st
+            .predicate
+            .evidence
+            .iter()
             .any(|entry| entry.name == crate::CONTINUED_FAILURE_EVIDENCE)
             && !crate::continued_failure::valid_reference(&st)
         {

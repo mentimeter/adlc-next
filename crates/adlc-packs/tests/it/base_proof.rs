@@ -519,6 +519,9 @@ fn base_proof_vectors_run_in_process() {
         let (failed_a, failed_b) = (failed(&v["runA"]), failed(&v["runB"]));
         let failed_c1 = v.get("runC").and_then(|c| failed(&c["base"]));
         let failed_c2 = v.get("runC").and_then(|c| failed(&c["withTests"]));
+        let red_new: Option<Vec<String>> = v
+            .get("redNew")
+            .and_then(|names| serde_json::from_value(names.clone()).ok());
         assert_eq!(
             base_proof::decide_with_head(
                 v["testsRequired"].as_bool().unwrap(),
@@ -530,6 +533,7 @@ fn base_proof_vectors_run_in_process() {
                 base_proof::Named {
                     run_a: failed_a.as_deref(),
                     run_b: failed_b.as_deref(),
+                    red_new: red_new.as_deref(),
                 },
                 base_proof::HeadNamed {
                     base: failed_c1.as_deref(),
@@ -852,7 +856,7 @@ fn red_base_proves_a_new_failure_against_the_base_failures() {
     for (name, with_tests, proved) in [
         ("a new failure", fail("old added"), true),
         ("the same failures", fail("old"), false),
-        ("a base failure passes", fail("added"), false),
+        ("a base failure passes", fail("added"), true),
         ("passes", "exit 0".to_owned(), false),
     ] {
         let s = scripted(&format!(
@@ -865,6 +869,10 @@ fn red_base_proves_a_new_failure_against_the_base_failures() {
             s.state.join("output/base-proof/run-b.log").exists(),
             "{name}"
         );
+        let known = adlc_packs::base_failures::known_failure(&s.state, "", "old")
+            .unwrap_or_else(|| panic!("{name}: Run A records its known base failure"));
+        assert_eq!(known.step, "base-proof", "{name}");
+        assert_eq!(known.log, "output/base-proof/run-a.log", "{name}");
         if proved {
             let evidence = result.unwrap().evidence();
             assert_eq!(evidence["kind"], "new-failure-on-red-base", "{name}");
@@ -891,6 +899,63 @@ fn red_base_proves_a_new_failure_against_the_base_failures() {
             );
         }
     }
+    // With test.knownBaseFailures set to ask, the earlier rule applies: Run B must name
+    // the base failure too.
+    let s = scripted(&format!(
+        "if test -f tests/new.rs; then\n{}\nfi\n{}",
+        fail("added"),
+        fail("old")
+    ));
+    write(
+        &s.top,
+        ".adlc/config.json",
+        &json!({"test":{"command":"./check","knownBaseFailures":"ask"}}).to_string(),
+    );
+    support::commit(&s.top);
+    let mut s = s;
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
+    assert!(s.state.join("output/base-proof/run-b.log").exists());
+    // The exported base check at test-first uses the same rule when the failed base test
+    // is outside the change.
+    let s = scripted(
+        "if grep -q changed tests/new.rs 2>/dev/null; then\n  printf 'test added ... FAILED\\n'\nelse\n  printf 'test old ... FAILED\\n'\nfi\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101",
+    );
+    write(
+        &s.top,
+        "tests/new.rs",
+        "#[test]\nfn added() {\n    // changed\n}\n",
+    );
+    write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 2 }\n");
+    support::commit(&s.top);
+    let proof = steps::test_first_on_base(&s.ctx(), &s.base, &s.base, false)
+        .unwrap()
+        .expect("test-first red base proof");
+    assert_eq!(proof.evidence()["kind"], "new-failure-on-red-base");
+    assert_eq!(proof.evidence()["baseFailures"], json!(["old"]));
+    assert!(adlc_packs::base_failures::known_failure(&s.state, "", "old").is_some());
+    // A branch failure that also fails alone on the plain base keeps the refusal.
+    let s = scripted(
+        "if grep -q changed tests/new.rs 2>/dev/null; then\n  printf 'test added ... FAILED\\n'\nelse\n  printf 'test old ... FAILED\\n'\nfi\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101",
+    );
+    write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n");
+    support::commit(&s.top);
+    let mut s = s;
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    write(
+        &s.top,
+        "tests/new.rs",
+        "#[test]\nfn added() {\n    // changed\n}\n",
+    );
+    write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 2 }\n");
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
+    assert!(error.message.contains("so it proves nothing"), "{error}");
     // A base log that names no failed test gives no proof, and Run B does not run.
     let s = scripted("printf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101");
     s.change();
@@ -912,12 +977,8 @@ fn red_base_reruns_failed_tests_before_calling_the_base_red() {
     let green = format!(
         "#!/bin/sh\n{FAIL_ADDED}case \" $* \" in\n  *' --exact '*) printf 'test old ... ok\\n'; exit 0 ;;\nesac\nif [ ! -e \"$CARGO_TARGET_DIR/flaky-once\" ]; then\n  mkdir -p \"$CARGO_TARGET_DIR\"\n  : > \"$CARGO_TARGET_DIR/flaky-once\"\n  printf 'test old ... FAILED\\n'\n  printf 'test result: FAILED. 0 passed; 1 failed\\n'\n  exit 101\nfi\nprintf 'test old ... ok\\n'\nexit 0\n"
     );
-    let named_fails = format!(
-        "#!/bin/sh\n{FAIL_ADDED}printf 'test old ... FAILED\\n'\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101\n"
-    );
-    let whole_fails = format!(
-        "#!/bin/sh\n{FAIL_ADDED}case \" $* \" in\n  *' --exact '*) printf 'test old ... ok\\n'; exit 0 ;;\nesac\nprintf 'test old ... FAILED\\n'\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101\n"
-    );
+    let named_fails = "#!/bin/sh\nif [ -f tests/new.rs ]; then\n  printf 'test old ... FAILED\\n'\n  printf 'test result: FAILED. 0 passed; 1 failed\\n'\n  exit 101\nfi\nprintf 'test old ... FAILED\\n'\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101\n".to_owned();
+    let whole_fails = "#!/bin/sh\ncase \" $* \" in\n  *' --exact '*) printf 'test old ... ok\\n'; exit 0 ;;\nesac\nprintf 'test old ... FAILED\\n'\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101\n".to_owned();
     for (case, script, over_budget, green_base) in [
         ("passes alone and whole rerun passes", &green, false, true),
         ("named test fails alone again", &named_fails, false, false),

@@ -3091,6 +3091,33 @@ struct Reruns {
     head_failures: Vec<String>,
 }
 
+/// Whether the run's change adds or edits `test`, by the kinds of "A test outside the
+/// change fails". Used by the base-proof red-base rule.
+pub(crate) fn changed_test_kind(
+    ctx: &Ctx,
+    changed: &[String],
+    test: &crate::test_targets::FailedTest,
+) -> (bool, bool) {
+    if changed.is_empty() {
+        return (false, false);
+    }
+    Reruns::new(ctx, changed)
+        .map(|reruns| reruns.kind_of(ctx, test))
+        .unwrap_or((false, false))
+}
+
+/// Whether `test` is outside the change of the run, by the kinds of "A test outside the
+/// change fails".
+pub(crate) fn test_outside_change(
+    ctx: &Ctx,
+    changed: &[String],
+    test: &crate::test_targets::FailedTest,
+) -> bool {
+    Reruns::new(ctx, changed)
+        .map(|reruns| reruns.outside(ctx, test))
+        .unwrap_or(false)
+}
+
 enum Rerun {
     /// The pack cannot select the failed test files, or one of them is protected.
     None,
@@ -4124,6 +4151,9 @@ fn run_checks_with(
     // Whether every failed command is a test command whose failed tests all fail the same
     // way on the run base (contract §6, "Tests that fail the same way on the run base").
     let mut only_verified = verify.is_some();
+    // Whether every failed command is a test command whose failed tests are all known base
+    // failures, seen on the run base earlier in the run.
+    let mut only_known_base = verify.is_some();
     let mut failures = Vec::new();
     let mut setup_error: Option<PackError> = None;
     // Whether a test outside the run's change failed.
@@ -4567,6 +4597,7 @@ fn run_checks_with(
                             },
                         );
                         only_verified &= outcome.verified;
+                        only_known_base &= outcome.verified || outcome.seen_on_base;
                         if let Some(note) = outcome.note
                             && let Some(failure) = failures.last_mut()
                         {
@@ -4575,6 +4606,7 @@ fn run_checks_with(
                         }
                     } else {
                         only_verified = false;
+                        only_known_base = false;
                         verify.verifier.record_no_verdict(
                             command,
                             "the failed command could not be verified on the run base",
@@ -4604,6 +4636,7 @@ fn run_checks_with(
                 only_before = false;
                 only_on_base = false;
                 only_verified = false;
+                only_known_base = false;
                 if let Some(cause) = e.cause {
                     crate::trace::cause(cause);
                 }
@@ -4719,6 +4752,26 @@ fn run_checks_with(
             "Each failed test also fails the same way on the run base, before the change: the core ran the same {} there, and the same tests failed with the same failure lines.",
             if verified == 1 { "command" } else { "commands" }
         ));
+        let cause = if step == "build" {
+            crate::base_failures::BUILD_CAUSE
+        } else {
+            crate::base_failures::REVIEW_CAUSE
+        };
+        return Err(PackError::new(failures.join("\n"), ON_BASE_NEXT).with_cause(cause));
+    }
+    let seen_known = verify
+        .as_deref()
+        .is_some_and(|verify| verify.verifier.has_known());
+    if !failures.is_empty()
+        && only_known_base
+        && seen_known
+        && timed_out.is_empty()
+        && skipped.is_empty()
+        && setup_error.is_none()
+    {
+        failures.push(
+            "Each failed test is a known base failure: the core saw it fail on the run base earlier in this run. The base check did not fail them the same way this time.".into(),
+        );
         let cause = if step == "build" {
             crate::base_failures::BUILD_CAUSE
         } else {
@@ -5526,11 +5579,20 @@ fn failed_tests_first(
                     verifier.records(),
                     &verdict,
                 )?;
-                if outcome.verified {
-                    verifier.save(ctx, "build")?;
+                if outcome.verified || outcome.seen_on_base {
+                    if outcome.seen_on_base {
+                        verifier.save_known(ctx, "build")?;
+                    } else {
+                        verifier.save(ctx, "build")?;
+                    }
                     crate::trace::cause(crate::base_failures::BUILD_CAUSE);
+                    let why = if outcome.seen_on_base {
+                        "Each failed test is a known base failure: the core saw it fail on the run base earlier in this run. The base check did not fail them the same way this time."
+                    } else {
+                        "Each failed test also fails the same way on the run base, before the change: the core ran only those failed tests there, and the same tests failed with the same failure lines."
+                    };
                     let message = format!(
-                        "Nothing changed since the last build check on this tree. The core ran only the named failed tests of `{}` again (`{}`), and they failed with {exit}. Each failed test also fails the same way on the run base, before the change: the core ran only those failed tests there, and the same tests failed with the same failure lines.\nThe earlier failure was:\n{}\n{}",
+                        "Nothing changed since the last build check on this tree. The core ran only the named failed tests of `{}` again (`{}`), and they failed with {exit}. {why}\nThe earlier failure was:\n{}\n{}",
                         named.command, check.command, earlier.tail, text
                     );
                     return Ok(Some(FailedFirst::OnBase(
@@ -5618,6 +5680,9 @@ pub fn base_verdict_sentence(verdict: &crate::base_failures::BaseVerdict) -> Str
         BaseVerdict::SameComplete | BaseVerdict::SameNarrow => {
             "the failed tests fail the same way on the run base, before the change.".into()
         }
+        BaseVerdict::SeenOnBase => {
+            "the failed tests are known to have failed on the run base earlier in this run, and the base check passed them or failed them with other lines.".into()
+        }
         BaseVerdict::PassesOnBase => {
             "the failed tests pass on the run base with the same git setup, so this change can cause them.".into()
         }
@@ -5643,6 +5708,7 @@ fn build_check(
     clear_unproven(ctx.run_dir)?;
     crate::test_failure::clear(ctx.run_dir)?;
     crate::base_failures::clear(ctx.run_dir)?;
+    crate::base_failures::clear_known_statement(ctx.run_dir)?;
     crate::base_failures::clear_verdict(ctx.run_dir)?;
     let (built, _, on_base) = build_checked(ctx, "build", full, plan).map_err(|mut error| {
         let head_failures = crate::head_failures::names_in(ctx.run_dir);
@@ -8335,7 +8401,11 @@ fn build_checked<'a>(
             selected_scope(ctx.run_dir, Some((plan.tree.to_ascii_lowercase(), scope)));
         }
         if let (Some(_), Some(verify)) = (&on_base, verify) {
-            verify.verifier.save(ctx, "build")?;
+            if verify.verifier.has_known() {
+                verify.verifier.save_known(ctx, "build")?;
+            } else {
+                verify.verifier.save(ctx, "build")?;
+            }
             crate::trace::cause(crate::base_failures::BUILD_CAUSE);
         }
         if step == "build" {

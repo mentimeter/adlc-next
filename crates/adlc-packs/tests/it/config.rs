@@ -48,6 +48,18 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
             json!({"command":"git --version","broadCommand":true}),
             "test.broadCommand",
         ),
+        (
+            json!({"command":"git --version","knownBaseFailures":"never"}),
+            "test.knownBaseFailures",
+        ),
+        (
+            json!({"command":"git --version","knownBaseFailures":true}),
+            "test.knownBaseFailures",
+        ),
+        (
+            json!({"command":"git --version","knownBaseFailures":null}),
+            "test.knownBaseFailures",
+        ),
     ];
     for checks in [
         json!([]),
@@ -98,9 +110,30 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         if key == "test.scope" {
             assert_eq!(
                 error.next,
-                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig and broadCommand, then call done."
+                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig, broadCommand and knownBaseFailures, then call done."
             );
         }
+    }
+    use adlc_packs::config::{At, KnownBaseFailuresSetting, test_known_base_failures};
+    for (value, expected) in [
+        (None, KnownBaseFailuresSetting::Warn),
+        (Some("warn"), KnownBaseFailuresSetting::Warn),
+        (Some("ask"), KnownBaseFailuresSetting::Ask),
+    ] {
+        let mut test = json!({"command":"git --version"});
+        if let Some(value) = value {
+            test["knownBaseFailures"] = json!(value);
+        }
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":test}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            test_known_base_failures(&top, At::Worktree).unwrap(),
+            expected,
+            "{value:?}"
+        );
     }
 }
 

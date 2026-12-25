@@ -3621,7 +3621,7 @@ proof. Other intent sources never use Run C.
 | Passes | Passes | Refused: "The tests pass on the base, so they prove nothing." Add or strengthen a failing test |
 | Fails with a reported test failure, and its whole log names the failed tests, then passes a rerun of those tests alone and a whole rerun of Run A | As for a passing Run A | Proof as for a passing Run A, with `flaky-test` evidence; see [a red base](#base-proof-a-red-base) |
 | Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. The run opens `handover-base-proof` at once, with no try. The refusal and the question name each failed test of Run A, at most 200, its log, and say that no test run at HEAD changes this result |
-| Fails with a reported test failure, and its whole log names the failed tests | Fails each failed test of Run A and one more named test | Proof, `new-failure-on-red-base`; see [a red base](#base-proof-a-red-base) |
+| Fails with a reported test failure, and its whole log names the failed tests outside the change | Fails at least one named test that the branch adds or edits and that is no known base failure, and each such test passes or does not exist alone on the plain base | Proof, `new-failure-on-red-base`; see [a red base](#base-proof-a-red-base) |
 | Fails with a reported test failure, and its whole log names the failed tests | Any other result | Refused `base-proof-base-red`, as above. The refusal says that Run B proves nothing |
 | Fails, and its output shows no sign that a test ran | Not run | Refused `base-proof-no-test-ran`: fix the test command or what it needs in the export; no conclusion that the base is red |
 | Fails without a reported test failure, and its output shows a sign of a test run | Not run | Refused: check the command and its environment; no conclusion that the base is red |
@@ -3636,7 +3636,9 @@ proof. Other intent sources never use Run C.
 | Run C applies, C1 fails with named head failures, C2 fails no new named test | Not proof | Refused `base-proof-red-at-head`; the head failures stay recorded and the builder makes each new test fail on its own |
 | Run C applies, C1 fails and its log names no failed test | Not run | Refused `base-proof-red-at-head`; today's next action to start again |
 
-On a red base whose base failures are known, the core first runs the red-base rerun below before Run B. Its result is the outcome in the table. When it makes the base green, Run B follows the green-base rows.
+A failed test is a **known base failure** when it is outside the change and the run's known-base-failure record names it by target and name. The record keeps each test that the core saw fail on the exact run base in this run, with its target, name, step, log and failure lines. Its sources are Run A of `base-proof` on each try, the exported base check at `test-first` and the base runs of `build`. One failure on the run base is enough, and the failure lines do not have to match. The setting `test.knownBaseFailures` selects `warn` (the default) or `ask`; with `ask`, each case keeps the earlier behaviour.
+
+On a red base whose base failures are outside the change, the core first runs the red-base rerun below before Run B. Its result is the outcome in the table. When it makes the base green, Run B follows the green-base rows.
 
 The failed-test reports that count for mutation also count for `base-proof`, vitest included (see mutation outcomes,
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
@@ -3644,7 +3646,7 @@ below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest rep
 to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
 one. Otherwise it uses the first nonblank captured output line, if there is one. It scrubs known credentials before
 showing the line. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
-the existing base-red fallback stays in force, unless the whole log shows no recognized test run.
+the red-base rule below applies when every failed base test is outside the change and `test.knownBaseFailures` is `warn`; otherwise its refusal names the failed tests and says that no test run at HEAD changes this result.
 
 Before it accepts the proof, the core checks that:
 
@@ -3666,13 +3668,17 @@ A red base is a Run A that fails with a reported test failure. The core can stil
 change on a red base when the failed tests of Run A are known. These tests are the **base
 failures**.
 
-The base failures are known when all of these hold:
+A base failure is named when all of these hold:
 
-- The step is `base-proof`. The exported base check at `test-first` never runs Run B on a red base. Its refusal names
-  each failed test of Run A, at most 200, its log, and says that no test run at HEAD changes this result.
 - The whole Run A log is there. A log cut at its size limit gives no base failures.
 - The log names at least one failed test, and fewer than 200. A name comes from a failed-test line of a built-in pack
   (`mutation.stopAt`), as in [the failed tests of a step](#the-failed-tests-of-a-step).
+- The step is `base-proof`, or the step is `test-first` and every failed test is outside the change. The exported
+  base check at `test-first` refuses a red base when a failed test is in the change or `test.knownBaseFailures` is
+  `ask`.
+
+The core adds each named failed test to the run's known-base-failure record (`known-base-failures.json`). The record
+holds each test's target, name, source step, log and failure lines.
 
 Before it calls the base red, the core tries to prove the base green again when it can rerun
 the base failures alone with the same form that `build` uses for named failed tests.
@@ -3696,14 +3702,20 @@ the base failures alone with the same form that `build` uses for named failed te
 5. When the whole rerun fails or does not run, the base stays red.
 
 A named rerun that fails or does not run, and a whole rerun that fails, keep the rules below.
-Then Run B runs. It proves the change, with kind `new-failure-on-red-base`, when all of these hold:
+Then Run B runs. With `test.knownBaseFailures` set to `warn`, and every failed test of Run A outside the change, Run B
+proves the change, with kind `new-failure-on-red-base`, when all of these hold:
 
-- Run B fails at the same command as Run A, when the step selects several commands.
-- Its whole log names each base failure as failed.
-- Its log names one more failed test that is not a base failure.
+- Its whole log names at least one test that the branch adds or edits, by the kinds of "A test outside the change
+  fails", and that is no known base failure.
+- Each such failed test passes alone on the plain base, or does not exist there. The core runs those tests alone on
+  the run base tree before the overlay. This guards against a runner that stops at its first failed target. When the
+  command cannot run a test alone and a test file of the branch exists at the base, this condition fails.
 
-A test runner can stop at its first failed unit. When Run B fails each base failure, it ran no further than Run A. So
-the other failed test also ran on the base, and passed there, or the branch added it. The core compares names only.
+When all failed tests of Run A are not outside the change, or `test.knownBaseFailures` is `ask`, the earlier rule
+applies: Run B fails at the same command as Run A, its whole log names each base failure as failed, and its log names
+one more failed test that is not a base failure. A test runner can stop at its first failed unit. When Run B fails each
+base failure, it ran no further than Run A. So the other failed test also ran on the base, and passed there, or the
+branch added it. The core compares names only.
 
 Any other Run B result refuses `base-proof-base-red`, and the run opens `handover-base-proof` at once. The refusal
 names the base failures, at most 200, names the Run A log, says that no test run at HEAD changes this result, and
@@ -3762,7 +3774,11 @@ This does not change `build`. The tests and the Appendix checks must still pass 
 
 Run A refuses as `base-proof` does: a reported test failure is a red base, and a command that ran no test refuses
 `base-proof-no-test-ran` ([no recognized test run](#base-proof-no-recognized-test-run)). Any other
-failure counts as a red base.
+failure counts as a red base. When `test.knownBaseFailures` is `warn` and every failed test of Run A is outside the
+change, the exported base check uses the red-base rule of [`base-proof`](#base-proof-a-red-base): the core records the
+failed tests as known base failures, and Run B proves the change when it fails a test of the branch that passes alone
+or does not exist on the plain base. With `ask`, or when a failed test is in the change, the refusal names the failed
+tests and says that no test run at HEAD changes this result.
 
 If a later step moved the boundary and Run A exits nonzero, the normal failure-at-HEAD check may pass `test-first`
 instead. That check records no base-proof evidence. An allowed test skip passes without either proof and records no
@@ -4595,6 +4611,22 @@ A test outside the change can already fail on the run base. The builder cannot f
 same way. So when the core **verifies** each failure on the exact run base, `build` passes with a record of the failed
 tests, and the run goes on. The gate stays green and names the tests in a notice (§10, "Tests that fail on the run
 base"). Mutation keeps a failing statement ("Mutation: a baseline that fails on the run base").
+
+**Known base failure.** A failed test outside the change is a known base failure when the run's known-base-failure
+record names it by target and name. The record has each test that the core saw fail on the exact run base earlier in
+this run, with its source step, log and failure lines. Its sources are Run A of `base-proof`, the exported base check
+at `test-first` and the base runs of `build`. One failure on the run base is enough, and the failure lines do not have
+to match.
+
+When `test.knownBaseFailures` is `warn` (the default) and every failed test of the build check is a known base failure,
+`build` passes with the record when the base run of this check passes the test or fails it with other lines. The base
+verdict is then `seen-on-base`. The `build` statement carries one `known-base-failures` evidence entry (§9.2). The
+`done` reply has a warning notice with the tests, the run base, and the source step and log of each base failure. It
+says when the base passed a test in another run, and when the failure lines differ. The gate stays green and names the
+tests in its notice. The ADLC block of the pull request has a warning with the same list and says that the CI of the
+pull request runs these tests again. No try is spent, and no owner question opens. A failed test that the base never
+failed keeps the earlier path. A test of `test-first` or a test that the change adds or edits never passes by this
+rule. With `ask`, each case keeps the earlier path.
 
 The core verifies a failed test command itself
 ([`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs)). It runs only the failed tests of the command on an
@@ -9289,6 +9321,12 @@ the block starts with one line for it (§6, "Tests that fail the same way on the
 list under the line names each of the others, up to 200 tests in all. Past that, its last item says that the
 `base-test-failures` evidence of the step's statement lists every one. The core keeps these lines visible when it
 compacts the footer. A later result of the step or a base move removes the line.
+
+When the latest `build` statement after the base boundary has valid `known-base-failures` evidence (§9.2), the block
+starts with one warning line for it (§6, "Tests that fail the same way on the run base"). The line names the tests with
+their source step and log, says when the base passed a test in another run or the failure lines differ, and says that
+the CI of the pull request runs these tests again. It names the first 10 tests and folds the others into a `<details>`
+list, as the `base-test-failures` line does. A later result of the step or a base move removes the line.
 
 These lines are not follow-ups: a follow-up is a review finding below the autofix level, and the follow-ups list holds
 only those. A failed check stays with the other check lines of the block.
@@ -16418,7 +16456,7 @@ run base"). The run spends no try and asks the owner nothing for them. So the co
 | Where | What |
 |---|---|
 | `flakyTests` | One entry for each rerun of the `flaky-test` evidence: `step`, `tree`, `command`, `failed` (the failed test files) and `rerun` (the rerun command) |
-| `unrelatedTests` | One entry for each command of the `base-test-failures` evidence of a `build` statement: `step`, `tree`, `command`, `failed` (each test as `<name> in <target>`), `rerun` (the command that the core ran on the run base) and `base` (the run base commit) |
+| `unrelatedTests` | One entry for each command of the `base-test-failures` or `known-base-failures` evidence of a `build` statement: `step`, `tree`, `command`, `failed` (each test as `<name> in <target>`), `rerun` (the command that the core ran on the run base) and `base` (the run base commit) |
 | `log.jsonl` | One `flaky-pass` or `unrelated-failure` event for each new entry, with the same fields and `ts`. A repeat of the same statement adds no event |
 | The run report | A warning section "Tests outside the change" with one line for each distinct entry |
 | The ADLC block of the pull request | One line for each distinct flaky pass. A `build` that failed only on the run base has its own line ("`pull-request`: the ADLC block") |
@@ -25179,6 +25217,27 @@ Unknown fields, another schema, an object id that is not a full Git object id, a
 invalid. The core reads the record only when it is valid, names the step and the tree of its statement, and matches
 the entry's digest.
 
+A `build` statement that passed with known base failures (§6, "Tests that fail the same way on the run base") has one
+`known-base-failures` evidence entry. It appears only on a `build` statement with result `pass`. The chain check
+refuses another placement or a repeated entry as `bad-result`. The `statements.known-base-failures-*` vectors in
+[`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin this.
+
+The evidence blob has schema `adlc.known-base-failures/1`
+([`KnownBaseFailures`](../crates/adlc-evidence/src/known_base_failures.rs)):
+
+| Field | Meaning |
+|---|---|
+| `step` | Always `build` |
+| `tree` | The full Git tree id that the check tested: the tree of the statement's change subject |
+| `base`, `baseTree` | The run base commit that the core ran the check on, and its tree |
+| `commands` | Each failed test command, in run order. Not empty |
+| `commands[].command`, `commands[].exit` | The words of the command and its nonzero exit code |
+| `commands[].log` | The end of the head run's log, at most 16 KiB |
+| `commands[].failures` | The failed tests, sorted by target and name, each once. Each has `target`, `name`, `lines` (the head failure lines), `sourceStep` (`base-proof`, `test-first` or `build`), `sourceLog`, `sourceLines`, `baseRun` (`passed`, `same-lines` or `other-lines`) and `baseExit`. `baseRun` is `passed` exactly when `baseExit` is `0` |
+
+Unknown fields, another schema, an object id that is not a full Git object id or an invalid source are refused. The core
+reads the record only when it is valid, names the step and tree of its statement, and matches the entry's digest.
+
 A `build` step whose failure was carried forward while the owner answers `handover-build` or after the owner chose
 `continue`, or a `mutation` step that could not complete on that same failed tree (§6, "Build failure: fix or
 continue"), has one `build-failure-continued` evidence entry. It appears
@@ -26713,6 +26772,11 @@ A statement with `base-test-failures` evidence (§6, "Tests that fail the same w
   ``Step `build` failed in 1 test that fails the same way on the run base `c0ffee0`: `feed > orders posts`.``. The
   line then names the evidence and says that the `build` step passes with the record, or that the `mutation` step
   still fails the gate. A record that does not match gives no line.
+
+A passing `build` statement with `known-base-failures` evidence (§9.2) also passes only when the record matches it.
+The gate reads the blob, and its digest, shape, step and tree must match the statement. Otherwise the gate reports a
+finding. When the record matches, the status comment names the tests in a warning line with the run base and says that
+the CI of the pull request runs these tests again. The gate stays green.
 
 `a_passing_build_with_base_failures_needs_a_matching_record` and the `base failures` row of
 `not_run_step_without_a_waiver_fails_enforce_and_warns` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pin
@@ -32457,7 +32521,7 @@ refuses these without changing them:
 #### Repository `test` settings
 
 Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles`, `budgetSeconds`, `ownerAfterSeconds`,
-`broadTests`, `ciChecks`, `selection`, `gitConfig` and `broadCommand`. Each scope needs two keys:
+`broadTests`, `ciChecks`, `selection`, `gitConfig`, `broadCommand` and `knownBaseFailures`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
@@ -32484,6 +32548,11 @@ checks that each tracked test data file matches a `test.scopes` entry (§7.1, "M
 `test.ownerAfterSeconds` is the ninth key of `test`. It sets the time that failed `build` checks may add up to before
 the core asks the owner. The value is a whole number from 0 to 7200. Absent means the step budget. The run reads it
 from the run base only. See "Build failure: the owner after the time limit" in §6.
+
+`test.knownBaseFailures` selects what `build` and the red-base rule do when every failed test is a known base failure
+that the base passes or fails with other lines in the current check. It is `"warn"` (the default) or `"ask"`. Any other
+value, `null` included, refuses with the key and its fix. The run reads it from the run base only. With `"ask"`, each
+case keeps the earlier behaviour. See "Tests that fail the same way on the run base" in §6.
 
 `test.broadTests` and `test.ciChecks` are the sixth and seventh keys of `test`. They let CI run the broad tests. See
 "Broad tests in CI" in §11.1.
