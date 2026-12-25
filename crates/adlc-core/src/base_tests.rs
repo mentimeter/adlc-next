@@ -1053,6 +1053,12 @@ fn ci_handover_evidence(run_dir: &Path, tests: &[String]) -> Option<(BaseDiagnos
     }
 }
 
+/// The sentence for the required CI result on the run base (`base-ci.json`), when the core
+/// has one (contract §6, "Required CI on the run base").
+pub(crate) fn ci_result_text(run_dir: &Path, tests: &[String]) -> Option<String> {
+    ci_handover_evidence(run_dir, tests).map(|(_, text)| text)
+}
+
 /// The handover's evidence for failed tests: combines local `doctor --run-base-tests`
 /// (`base-tests.json`) with exact-base required CI (`base-ci.json`), when recorded.
 /// `targets` are their integration test targets, and `tests` their names. A match of targets

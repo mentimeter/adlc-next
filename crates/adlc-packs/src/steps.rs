@@ -2663,6 +2663,7 @@ struct VerifyBase {
 const ON_BASE_NEXT: &str = "Do not change code or those tests for this: they fail the same way on the run base, before the change. Fix them on the base branch in a separate pull request.";
 
 /// A test module whose tests have a known Cargo target and libtest name prefix.
+#[derive(Clone)]
 struct StandaloneTestModule {
     path: String,
     package: String,
@@ -2671,14 +2672,36 @@ struct StandaloneTestModule {
 }
 
 impl StandaloneTestModule {
-    fn contains(&self, test: &crate::test_targets::FailedTest) -> bool {
-        let words: Vec<_> = test.target.split(' ').collect();
-        let matches_target = match words.as_slice() {
-            ["-p", package, "--test", target] => *package == self.package && *target == self.target,
-            ["--test", target] => *target == self.target,
+    fn matches_target(&self, target: &str) -> bool {
+        let words: Vec<_> = target.split(' ').collect();
+        match words.as_slice() {
+            ["-p", package, "--test", name] => *package == self.package && *name == self.target,
+            ["--test", name] => *name == self.target,
+            // `cargo_failed_test_targets` names the target without its package.
+            [name] => *name == self.target,
             _ => false,
-        };
-        matches_target && test.name.starts_with(&format!("{}::", self.module))
+        }
+    }
+
+    fn contains(&self, test: &crate::test_targets::FailedTest) -> bool {
+        self.matches_target(&test.target) && test.name.starts_with(&format!("{}::", self.module))
+    }
+}
+
+/// A frozen or changed Rust file under a `tests/` folder that is no target of its own and
+/// that the pack cannot sort by test name. It can belong only to the integration test
+/// targets of its own crate; a failure in another crate or in a library or binary target
+/// keeps the kind of that failure.
+struct UnsureTestFile {
+    path: String,
+    targets: Option<crate::test_targets::CrateTestTargets>,
+}
+
+impl UnsureTestFile {
+    fn can_include(&self, target: &str) -> bool {
+        self.targets
+            .as_ref()
+            .is_none_or(|targets| targets.can_include(target))
     }
 }
 
@@ -3012,9 +3035,9 @@ struct Reruns {
     /// classic baseline on the same tree.
     baselines: Vec<crate::mutation::build_baseline::Run>,
     /// The frozen or changed Rust files under a `tests/` folder that are no target of their
-    /// own, such as a shared helper module. Any target can use one, so while this is not
-    /// empty no failed target is known to be outside the change.
-    unsure: Vec<String>,
+    /// own, such as a shared helper module, with the integration test targets of their crate
+    /// that can include them. A failure in another target or crate keeps its normal kind.
+    unsure: Vec<UnsureTestFile>,
     /// The failed test targets of test commands that did not pass, by kind.
     failed: crate::test_failure::TestFailure,
     /// The tests that failed at `test-first` outside the run's own tests.
@@ -3044,7 +3067,7 @@ impl Reruns {
             .iter()
             .map(|file| file.path.clone())
             .collect();
-        let mut unsure: Vec<String> = Vec::new();
+        let mut unsure: Vec<UnsureTestFile> = Vec::new();
         let mut frozen_modules = Vec::new();
         let mut changed_modules = Vec::new();
         for (paths, modules) in [
@@ -3059,8 +3082,13 @@ impl Reruns {
                     test_module(ctx.top, path, false).or_else(|| test_module(ctx.top, path, true));
                 if let Some(found) = found {
                     modules.push(found);
-                } else if !unsure.contains(path) {
-                    unsure.push(path.clone());
+                } else if !unsure.iter().any(|known| known.path == *path) {
+                    let targets = crate::test_targets::crate_dir_of(path)
+                        .and_then(|dir| crate::test_targets::crate_test_targets(ctx.top, dir));
+                    unsure.push(UnsureTestFile {
+                        path: path.clone(),
+                        targets,
+                    });
                 }
             }
         }
@@ -3148,16 +3176,14 @@ impl Reruns {
         check: &CheckCommand,
         ran: &command::Ran,
     ) -> (Vec<String>, Vec<String>) {
-        if !matches!(check.source, CheckSource::Test { .. })
-            || !matches!(ran.exit, Exit::Code(_))
-            || !self.failed.unclassified.is_empty()
-        {
+        if !matches!(check.source, CheckSource::Test { .. }) || !matches!(ran.exit, Exit::Code(_)) {
             return (Vec::new(), Vec::new());
         }
-        let modules: Vec<_> = self
+        let modules: Vec<StandaloneTestModule> = self
             .frozen_modules
             .iter()
             .chain(&self.changed_modules)
+            .cloned()
             .collect();
         let complete_log = std::fs::read(log_path(ctx, step, &check.id))
             .ok()
@@ -3203,21 +3229,55 @@ impl Reruns {
                 }
                 return (Vec::new(), named);
             }
-            // One ambiguous command makes the record ambiguous as a whole, even if
-            // an earlier command had enough information to sort its failures.
-            self.failed.frozen.clear();
-            self.failed.changed.clear();
-            self.failed.untouched.clear();
-            self.failed.tests = Default::default();
-            for path in self
+            // A failure keeps its kind unless its target can include one of these files.
+            let mut untouched = Vec::new();
+            let mut named = Vec::new();
+            if let Some(found) = complete {
+                for test in &found.tests {
+                    let paths = self.unclassified_for_test(&modules, test);
+                    if !paths.is_empty() {
+                        self.add_unclassified(paths);
+                        continue;
+                    }
+                    let (frozen, changed) = self.kind_of(ctx, test);
+                    if !frozen && !changed && !named.contains(&test.name) {
+                        named.push(test.name.clone());
+                    }
+                    self.failed.add_test(test.name.clone(), frozen, changed);
+                }
+                return (untouched, named);
+            }
+            if let Some(targets) = crate::test_targets::cargo_failed_test_targets(
+                &check.command,
+                ran.stderr.as_deref(),
+                &ran.tail,
+            )
+            .or_else(|| {
+                crate::test_targets::cargo_identified_failed_test_targets(&check.command, &output)
+            }) {
+                for target in targets {
+                    let paths = self.unclassified_for_target(&modules, &target);
+                    if !paths.is_empty() {
+                        self.add_unclassified(paths);
+                        continue;
+                    }
+                    let frozen = self.frozen.contains(&target);
+                    let changed = self.changed.contains(&target);
+                    if !frozen && !changed {
+                        untouched.push(target.clone());
+                    }
+                    self.failed.add(target, frozen, changed);
+                }
+                return (untouched, named);
+            }
+            // Without a report that names the failed targets, any target can be the one.
+            let paths: Vec<String> = self
                 .unsure
                 .iter()
-                .chain(modules.iter().map(|module| &module.path))
-            {
-                if !self.failed.unclassified.contains(path) {
-                    self.failed.unclassified.push(path.clone());
-                }
-            }
+                .map(|file| file.path.clone())
+                .chain(modules.iter().map(|module| module.path.clone()))
+                .collect();
+            self.add_unclassified(paths);
             return (Vec::new(), Vec::new());
         }
         let mut untouched = Vec::new();
@@ -3252,6 +3312,56 @@ impl Reruns {
             }
         }
         (untouched, named)
+    }
+
+    fn unclassified_for_test(
+        &self,
+        modules: &[StandaloneTestModule],
+        test: &crate::test_targets::FailedTest,
+    ) -> Vec<String> {
+        let mut paths = Vec::new();
+        for module in modules {
+            if module.contains(test) {
+                paths.push(module.path.clone());
+            }
+        }
+        for file in &self.unsure {
+            if file.can_include(&test.target) {
+                paths.push(file.path.clone());
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    fn unclassified_for_target(
+        &self,
+        modules: &[StandaloneTestModule],
+        target: &str,
+    ) -> Vec<String> {
+        let mut paths = Vec::new();
+        for module in modules {
+            if module.matches_target(target) {
+                paths.push(module.path.clone());
+            }
+        }
+        for file in &self.unsure {
+            if file.can_include(target) {
+                paths.push(file.path.clone());
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    fn add_unclassified(&mut self, paths: Vec<String>) {
+        for path in paths {
+            if !self.failed.unclassified.contains(&path) {
+                self.failed.unclassified.push(path);
+            }
+        }
     }
 
     /// Whether `test` is a test that the run froze, and whether the change touches it. An
@@ -5563,8 +5673,24 @@ fn narrow_for_ci(
     changed: &[String],
     frozen: &Record,
 ) -> Result<config::SelectedTest, PackError> {
+    Ok(narrow_for_ci_with(ctx, selected, changed, frozen, true)?.0)
+}
+
+fn narrow_for_ci_with(
+    ctx: &Ctx,
+    selected: config::SelectedTest,
+    changed: &[String],
+    frozen: &Record,
+    record: bool,
+) -> Result<
+    (
+        config::SelectedTest,
+        Vec<crate::test_targets::NarrowFallback>,
+    ),
+    PackError,
+> {
     if config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))?.is_none() {
-        return Ok(selected);
+        return Ok((selected, Vec::new()));
     }
     // Rule 8 ran test.command only for files that change no test result by themselves.
     // CI runs the broad tests, so `build` runs the entries of the other files.
@@ -5601,8 +5727,66 @@ fn narrow_for_ci(
     }
     tests.sort();
     let base = changes::base(ctx.run_dir)?;
-    Ok(crate::test_targets::for_changed_tests_at(
-        ctx.top, &selected, &tests, &base,
+    if record {
+        let narrowed = crate::test_targets::for_changed_tests_at(ctx.top, &selected, &tests, &base);
+        Ok((narrowed, Vec::new()))
+    } else {
+        Ok(crate::test_targets::for_changed_tests_fallback_at(
+            ctx.top, &selected, &tests, &base,
+        ))
+    }
+}
+
+/// The first-time notice of the `build` packet when the selected test command is the whole
+/// suite (contract §6, "A test outside the change fails" and §11.1, "Broad tests in CI").
+/// Names the reason and the config change that narrows the build tests.
+pub fn whole_suite_build_notice(ctx: &Ctx) -> Option<String> {
+    let before_base = changes::base(ctx.run_dir).ok()?;
+    let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &before_base).ok()?;
+    let scope_paths = match &ctx.round_base {
+        Some(base) => {
+            changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, base)
+                .ok()?
+                .paths
+        }
+        None => changed.paths.clone(),
+    };
+    let frozen = Record::at_with(ctx, Some(&changed.paths)).ok()?;
+    match config::test_selection(ctx.top, config::At::Run(ctx.run_dir)).ok()? {
+        config::TestSelection::Configured => {}
+        config::TestSelection::Related => return None,
+        config::TestSelection::Auto => match resolve_auto_inner(ctx, &scope_paths, &frozen).ok()? {
+            Resolved::Related { .. } => return None,
+            Resolved::Configured { keep: Some(_), .. } => return None,
+            Resolved::Configured { keep: None, .. } => {}
+        },
+    }
+    let selected = selected_for_build(ctx, &scope_paths, &frozen).ok()?;
+    let configured = config::test_command(ctx.top, config::At::Run(ctx.run_dir))
+        .ok()
+        .flatten();
+    let whole =
+        selected.paths.is_none() || configured.as_deref() == Some(selected.command.as_str());
+    if !whole {
+        return None;
+    }
+    let command = selected.command.clone();
+    let uncovered = selected.uncovered.clone();
+    let (narrowed, reasons) =
+        narrow_for_ci_with(ctx, selected, &scope_paths, &frozen, false).ok()?;
+    if !uncovered.is_empty() {
+        let paths = backticked(&uncovered);
+        return Some(format!(
+            "The selected `build` test command `{command}` is the whole suite: no `test.scopes` entry covers {paths}. To narrow it, add a `test.scopes` entry on the base branch that covers {paths} with a narrower command."
+        ));
+    }
+    if narrowed.paths.is_some() {
+        return None;
+    }
+    let reason = reasons.first()?;
+    let reason = reason.as_str();
+    Some(format!(
+        "The selected `build` test command `{command}` is the whole suite: narrowing fell back with `{reason}`. To narrow it, add a `test.scopes` entry on the base branch that covers the changed test files with a command the core can narrow, such as `cargo test -p <package>` or `cargo test --test <target>`."
     ))
 }
 

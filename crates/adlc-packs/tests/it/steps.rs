@@ -5686,6 +5686,26 @@ fn standalone_module_failure_cases() {
             shared: false,
             expected: "unknown",
         },
+        // A file that the pack cannot sort by test name belongs only to the integration
+        // test targets of its own crate.
+        Row {
+            label: "another crate library test",
+            target: "-p other --lib",
+            names: &["stub::other_case"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
+            label: "same crate integration test",
+            target: "-p alpha --test it",
+            names: &["m::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "unknown",
+        },
     ];
     for row in rows {
         let command = match row.label {
@@ -5774,6 +5794,29 @@ fn standalone_module_failure_cases() {
             )
             .unwrap();
         }
+        let two_crates = matches!(
+            row.label,
+            "another crate library test" | "same crate integration test"
+        );
+        if two_crates {
+            for (dir, package) in [("crates/alpha", "alpha"), ("crates/other", "other")] {
+                let root = s.top.join(dir);
+                std::fs::create_dir_all(root.join("src")).unwrap();
+                std::fs::write(
+                    root.join("Cargo.toml"),
+                    format!(
+                        "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"
+                    ),
+                )
+                .unwrap();
+                std::fs::write(root.join("src/lib.rs"), "pub fn value() -> u32 { 1 }\n").unwrap();
+            }
+            let tests = s.top.join("crates/alpha/tests/it");
+            std::fs::create_dir_all(&tests).unwrap();
+            std::fs::write(tests.join("main.rs"), "mod m;\nmod other;\n").unwrap();
+            std::fs::write(tests.join("other.rs"), "use crate::m;\n").unwrap();
+            std::fs::write(tests.join("m.rs"), "#[test]\nfn m_test() {}\n").unwrap();
+        }
         std::fs::write(
             s.top.join("tests/it/foo.rs"),
             if row.label.contains("macro_rules") {
@@ -5807,7 +5850,13 @@ fn standalone_module_failure_cases() {
         }
         support::commit(&s.top);
         let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
-        if !row.frozen {
+        if two_crates {
+            std::fs::write(
+                s.top.join("crates/alpha/tests/it/m.rs"),
+                "macro_rules! mk { () => {} }\nuse crate::other;\n#[test]\nfn m_test() {}\n",
+            )
+            .unwrap();
+        } else if !row.frozen {
             std::fs::write(
                 s.top.join("tests/it/foo.rs"),
                 if row.label.contains("macro_rules") {
@@ -5852,7 +5901,7 @@ fn standalone_module_failure_cases() {
         // Here the rerun fails too.
         assert_eq!(
             s.state.join("output/build/test-rerun.log").exists(),
-            row.expected == "untouched",
+            row.expected == "untouched" && row.label != "another crate library test",
             "{}",
             row.label
         );
@@ -5895,6 +5944,11 @@ fn standalone_module_failure_cases() {
             "{}: {record:?}",
             row.label
         );
+        let unclassified = if row.label == "same crate integration test" {
+            "crates/alpha/tests/it/m.rs"
+        } else {
+            "tests/it/foo.rs"
+        };
         match row.expected {
             "frozen" => assert_eq!(record.tests.frozen, row.names, "{}", row.label),
             "changed" => assert_eq!(record.tests.changed, row.names, "{}", row.label),
@@ -5903,7 +5957,7 @@ fn standalone_module_failure_cases() {
                 assert_eq!(record.tests.changed, ["foo::broken"], "{}", row.label);
                 assert_eq!(record.tests.untouched, ["sibling::broken"], "{}", row.label);
             }
-            "unknown" => assert_eq!(record.unclassified, ["tests/it/foo.rs"], "{}", row.label),
+            "unknown" => assert_eq!(record.unclassified, [unclassified], "{}", row.label),
             _ => unreachable!(),
         }
         if matches!(row.expected, "untouched" | "mixed") {
@@ -5922,6 +5976,24 @@ fn standalone_module_failure_cases() {
                 "{}: {next}",
                 row.label
             );
+        }
+        if row.label == "another crate library test" {
+            assert!(
+                !message.contains(&steps::unclassified_text(&[
+                    "crates/alpha/tests/it/m.rs".into()
+                ])),
+                "{message}"
+            );
+            assert!(next.contains("`--test-report <report>`"), "{next}");
+        }
+        if row.label == "same crate integration test" {
+            assert!(
+                message.contains(&steps::unclassified_text(&[
+                    "crates/alpha/tests/it/m.rs".into()
+                ])),
+                "{message}"
+            );
+            assert!(next.contains(steps::UNCLASSIFIED_NEXT), "{next}");
         }
     }
     module_failure_in_multiple_commands();
