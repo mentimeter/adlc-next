@@ -179,7 +179,7 @@ pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
         Refusal::new(
             "retroactive-moved",
             format!("The branch moved since the run started: {why}."),
-            "Stop this run and start again on the new commits",
+            crate::rebase::RETROACTIVE_RESTART_NEXT,
         )
     };
     let head = work["head"]

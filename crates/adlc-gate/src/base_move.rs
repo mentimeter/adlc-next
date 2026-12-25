@@ -24,7 +24,7 @@ pub(crate) fn check(
     };
     let mut problem = |why: &str| {
         findings.push(format!(
-            "The run moved onto a newer base, but its base-move record {why}; stop the run and start a new one on the current default branch."
+            "The run moved onto a newer base, but its base-move record {why}. Stop the run, remove the run's `.adlc` files from the branch so it holds only the work commits, rebase the branch onto the current default branch, and start a new run on that branch with the same request."
         ));
     };
     let Some(record) = checks::evidence_blob(reader, top, change.run, boundary, BASE_MOVE_EVIDENCE)

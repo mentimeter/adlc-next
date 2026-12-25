@@ -533,7 +533,7 @@ pub(crate) fn prepare(
         return Err(refuse(
             "rebase-retroactive",
             "A retroactive run proves its commits against their recorded merge-base, so it cannot move onto a newer base.",
-            RESTART,
+            crate::rebase::RETROACTIVE_RESTART_NEXT,
         ));
     }
     let step = state::step_id(dir, st.open).unwrap_or_default();

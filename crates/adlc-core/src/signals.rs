@@ -1651,7 +1651,7 @@ pub(crate) fn rederive_at(
     from: &str,
     to: &str,
 ) -> Result<(RunSignals, bool), Refusal> {
-    let restart = "Ask the owner to stop this run with the `confirm` action, kind `stop`, then call start <request> for a new run on the current default branch.";
+    let restart = crate::rebase::restart_next(st);
     let old = verified(top, dir, st, &[])?;
     check_rule_packs_at(top, to)?;
     let outcome = |commit: &str| -> Result<RuleOutcome, Refusal> {

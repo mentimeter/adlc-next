@@ -1332,7 +1332,7 @@ pub(crate) fn check(
         adlc_evidence::after_base_move(statements.iter().map(|s| s.predicate.step.as_str()));
     let current = &statements[moved..];
     if moved > 0 && existing {
-        findings.push("A retroactive run cannot move onto a newer base; stop the run and start a new one on the current default branch.".into());
+        findings.push("A retroactive run cannot move onto a newer base. Stop the run, remove the run's `.adlc` files from the branch so it holds only the work commits, rebase the branch onto the current default branch, and start a new run on that branch with the same request.".into());
     }
     let latest: BTreeMap<_, _> = current
         .iter()

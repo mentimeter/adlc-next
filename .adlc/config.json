@@ -122,7 +122,7 @@
       },
       {
         "paths": ["conformance/vectors/retroactive/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-next -p adlc-packs -p adlc-signals -- --exact base_proof::base_proof_vectors_run_in_process config_only_vectors::config_only_vectors_pass config_only_vectors::proof_schema_accepts_config_only_kind retroactive_vectors::entry_vectors_pass retroactive_vectors::intent_vectors_pass retroactive_vectors::owner_vectors_pass retroactive_vectors::quality_repairs_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
+        "command": "cargo test --offline -p adlc-conformance -p adlc-next -p adlc-packs -p adlc-signals -- --exact base_proof::base_proof_vectors_run_in_process config_only_vectors::config_only_vectors_pass config_only_vectors::proof_schema_accepts_config_only_kind retroactive_vectors::entry_vectors_pass retroactive_vectors::intent_vectors_pass retroactive_vectors::owner_vectors_pass retroactive_vectors::quality_repairs_vectors_pass retroactive_vectors::refusal_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
       },
       {
         "paths": ["conformance/vectors/review/**"],

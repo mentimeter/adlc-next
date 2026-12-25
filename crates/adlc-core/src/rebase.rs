@@ -18,6 +18,20 @@ pub const STEPS: [&str; 3] = ["plan", "questions", "plan-approval"];
 
 pub(crate) const RESTART_NEXT: &str = "Ask the owner to stop this run with the `confirm` action, kind `stop`, then call start <request> for a new run on the current default branch.";
 
+/// The restart route of a retroactive run. A new run on the default branch would leave the
+/// branch's commits behind, so the owner keeps the work commits on the branch and starts a
+/// new run there.
+pub(crate) const RETROACTIVE_RESTART_NEXT: &str = "Ask the owner to stop this run with the `confirm` action, kind `stop`. Then remove the run's `.adlc` files from the branch so it holds only the work commits, rebase the branch onto the current default branch, and call start <request> for a new run on that branch with the same request.";
+
+/// The restart route for the run's mode: a retroactive run keeps its commits on the branch.
+pub(crate) fn restart_next(st: &RunState) -> &'static str {
+    if st.retroactive.is_some() {
+        RETROACTIVE_RESTART_NEXT
+    } else {
+        RESTART_NEXT
+    }
+}
+
 pub(crate) fn short(oid: &str) -> &str {
     &oid[..oid.len().min(12)]
 }
@@ -229,7 +243,7 @@ pub(crate) fn rebase(
                 "Run {} is at step `{step}`. Only a run at plan, questions or plan-approval can move onto a newer base.",
                 st.run
             ),
-            RESTART_NEXT,
+            restart_next(st),
         ));
     }
     let Some(branch) = st
@@ -242,7 +256,7 @@ pub(crate) fn rebase(
             "This checkout is not on the run's branch.",
             match &st.branch {
                 Some(branch) => format!("Call rebase from the checkout of branch `{branch}`."),
-                None => RESTART_NEXT.to_owned(),
+                None => restart_next(st).to_owned(),
             },
         ));
     };
@@ -254,7 +268,7 @@ pub(crate) fn rebase(
             Refusal::new(
                 "evidence",
                 format!("Cannot read a statement of the run's chain: {e}."),
-                RESTART_NEXT,
+                restart_next(st),
             )
         })?;
         if !matches!(
@@ -267,7 +281,7 @@ pub(crate) fn rebase(
                     "The run's chain already holds a signed `{}` statement. A signed statement cannot move to a different base.",
                     statement.predicate.step
                 ),
-                RESTART_NEXT,
+                restart_next(st),
             ));
         }
     }

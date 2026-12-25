@@ -9,8 +9,8 @@ use super::local;
 use crate::{
     git::Repo,
     rebase::{
-        RESTART_NEXT, changed_paths, changed_rules, commit_of, fetch, lost_plan_paths, short,
-        trusted,
+        RETROACTIVE_RESTART_NEXT, changed_paths, changed_rules, commit_of, fetch, lost_plan_paths,
+        short, trusted,
     },
     refusal::Refusal,
     state::{self, Rebase, RunState, WaitingFor},
@@ -126,7 +126,7 @@ fn replay(
                         short(commit),
                         detail.trim()
                     ),
-                    RESTART_NEXT,
+                    RETROACTIVE_RESTART_NEXT,
                 )
             });
         }
@@ -173,7 +173,7 @@ pub(crate) fn rebase(
         return Err(refuse(
             "retroactive-moved",
             "The run's recorded base, head or patch id is missing.",
-            RESTART_NEXT,
+            RETROACTIVE_RESTART_NEXT,
         ));
     };
     local::check_moved(repo, st)?;
@@ -230,7 +230,7 @@ pub(crate) fn rebase(
                 short(&to),
                 short(&from)
             ),
-            RESTART_NEXT,
+            RETROACTIVE_RESTART_NEXT,
         ));
     }
     let merges = read(
@@ -245,7 +245,7 @@ pub(crate) fn rebase(
                 short(&from),
                 short(merges.lines().next().unwrap_or_default())
             ),
-            RESTART_NEXT,
+            RETROACTIVE_RESTART_NEXT,
         ));
     }
     let changed = changed_paths(&repo.top, &from, &to)?;
@@ -258,7 +258,7 @@ pub(crate) fn rebase(
                 "The newer base changes the run's rules or config: {}. The run's signals and steps come from its base.",
                 crate::statements::list_paths(&listed)
             ),
-            RESTART_NEXT,
+            RETROACTIVE_RESTART_NEXT,
         ));
     }
     let own = changed_paths(&repo.top, &from, &head)?;
@@ -274,7 +274,7 @@ pub(crate) fn rebase(
                 "The newer base also changes paths that the branch changes: {}. The core moves only work that the newer base leaves alone.",
                 crate::statements::list_paths(&overlap)
             ),
-            RESTART_NEXT,
+            RETROACTIVE_RESTART_NEXT,
         ));
     }
     let (mut signals, steps_changed) =
@@ -314,7 +314,7 @@ pub(crate) fn rebase(
                     "The recorded head {} is not among the replayed commits.",
                     short(&old_head)
                 ),
-                RESTART_NEXT,
+                RETROACTIVE_RESTART_NEXT,
             )
         })?;
     let tip = replayed.last().map_or(to.clone(), |(_, new)| new.clone());
@@ -331,7 +331,7 @@ pub(crate) fn rebase(
         return Err(refuse(
             "rebase-changed-work",
             "On the newer base the commits have another patch id, so the replay changed the work.",
-            RESTART_NEXT,
+            RETROACTIVE_RESTART_NEXT,
         ));
     }
 
