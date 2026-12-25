@@ -4284,12 +4284,9 @@ The pinning tests are `report_of_a_failed_test_asks_the_owner_with_words_that_fi
 `a_failed_unit_test_outside_the_change_that_fails_alone_too_is_named_and_recorded`,
 `a_failed_unit_test_that_the_run_wrote_or_changed_is_never_rerun` and
 `a_failed_test_outside_the_change_is_named_and_recorded`,
-`a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files`,
-`unclassified_failures_are_limited_to_test_targets_of_the_files_crate` and
+`a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files` and
 `a_failed_test_of_test_first_is_recorded_as_such_and_a_pass_clears_the_record` in
-[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs), and
-`build_packet_announces_the_whole_suite_and_the_first_outside_failure_once` in
-[`build_steps.rs`](../crates/adlc-next/tests/it/build_steps.rs). The `run-record.handover-retry-with-a-reason-keeps-its-entry`
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The `run-record.handover-retry-with-a-reason-keeps-its-entry`
 vector pins the record entry. `cargo_failed_tests_names_each_failed_test_by_target_and_name` and
 `cargo_failed_tests_refuses_what_it_cannot_name` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs)
 pin the names of a narrowed command.
@@ -29459,13 +29456,16 @@ scope") instead of the run base. Frozen tests and the tests of test-first stay i
 `ADLC_TEST_BASE` and `ADLC_TEST_FILES` the same way. Without `ci`, without an ancestor baseline, or when the certified
 build passed through a flaky rerun, the round selects from the run base as before.
 
-The checks are `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` and
-`unclassified_failures_are_limited_to_test_targets_of_the_files_crate` in
-[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
+The checks are `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
 `the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests` in
-[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs), and
-`build_packet_announces_the_whole_suite_and_the_first_outside_failure_once` in
-[`build_steps.rs`](../crates/adlc-next/tests/it/build_steps.rs).
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs). The
+standalone and unclassified rows of
+`a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
+`report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
+[`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs) pin the unclassified target limit
+and the build packet notices.
 
 #### Detect broad tests in CI
 

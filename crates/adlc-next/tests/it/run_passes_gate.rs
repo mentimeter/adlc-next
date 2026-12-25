@@ -1580,9 +1580,24 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
             .unwrap_or(0)
     };
     // Before build, `text` on done is no report: test-first runs its check as always.
-    assert_eq!(
-        run.call(&["done", "--test-report", report])["step"],
-        "build"
+    let first_build = run.call(&["done", "--test-report", report]);
+    assert_eq!(first_build["step"], "build");
+    let notice = first_build["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("is the whole suite")
+            && notice.contains("no `test.scopes` entry covers")
+            && notice.contains("`tests/expected.rs`")
+            && notice.contains("add a `test.scopes` entry on the base branch"),
+        "the first build packet names the whole-suite selection and its fix: {first_build}"
+    );
+    let second = run.call(&["next"]);
+    assert_eq!(second["step"], "build", "{second}");
+    assert!(
+        !second["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("is the whole suite"),
+        "the whole-suite notice shows once: {second}"
     );
     let at_build = Snapshot::take(&run);
     // No build check failed at HEAD yet: nothing to report and no try.
@@ -1696,6 +1711,43 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         "{refused}"
     );
     assert_eq!(tries(&run), spent + 1, "a passing base counts a try");
+    // The first failed build check outside the change adds the notice once, with the base
+    // verdict and the exact-base required CI result.
+    let base = std::fs::read_to_string(run.dir().join("base")).unwrap();
+    std::fs::write(
+        run.dir().join(adlc_core::base_ci::FILE),
+        json!({
+            "schema": "adlc.base-ci/1",
+            "commit": base.trim(),
+            "source": "github-ci",
+            "scope": "configured",
+            "status": "passed",
+            "required": ["tests (ubuntu-latest)"],
+            "checks": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    let notice = packet["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("The first `build` check failed in tests outside the change")
+            && notice.contains("`lock::tests::free`")
+            && notice.contains("The base verdict is `passes-on-base`")
+            && notice.contains("Required CI on this run's exact base")
+            && notice.contains("`tests (ubuntu-latest)`")
+            && notice.contains("this is a notice, not a question"),
+        "the first outside failure names the test, the verdict and the base CI: {packet}"
+    );
+    let again = run.call(&["next"]);
+    assert!(
+        !again["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("failed in tests outside the change"),
+        "the outside-failure notice shows once: {again}"
+    );
 }
 
 #[test]
