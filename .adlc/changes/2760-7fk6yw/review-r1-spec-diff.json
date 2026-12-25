@@ -1,0 +1,42 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/src/practice_records.rs",
+      "line": 761,
+      "risk": "shared-path-proof",
+      "tag": "contract",
+      "text": "A single create or update record with target `src/ui/button.ts` and path `src/ui/card.ts` satisfies a `per: path` entry that matches both files. Flattening both fields into coverage loses the record identity, so the check accepts one record where the spec requires each matching file to have its own."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/src/practice_records.rs",
+      "line": 822,
+      "risk": "deleted-path-reintroduced",
+      "tag": "contract",
+      "text": "If the spec lists a matching file and the branch already deleted it, the plan still requires fresh proof for it. `changed_paths` drops the deletion status before the union, and extending the set with planned paths adds the deleted file back. The deletion case in the run test deletes `evals/old.txt` while the request plans `docs/product.txt`, so it does not exercise this overlap."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-schema/src/lib.rs",
+      "line": 531,
+      "risk": "missing-config-scope-test",
+      "text": "The specified quality repair is missing. The vector schema adds `changed` but no optional pack config paths, the helper only copies `config.paths`, and no added vector puts a path inside `requireNew.paths` but outside the pack's config paths. The existing outside-list row would still pass if the config-scope filter were removed."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-next/tests/it/signals.rs",
+      "line": 3257,
+      "risk": "weak-plan-refusal-assertion",
+      "text": "Done when 3 requires refusal at `plan`. This assertion only rules out `plan-approval`, so the test can pass if enforcement moves to `questions` and refuses there before emitting a question."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-next/tests/it/signals.rs",
+      "line": 3177,
+      "risk": "missing-retroactive-test",
+      "text": "Both run tests start a normal run; the committed-path case commits its edit only after `start`. No case starts retroactively with the matching commit already present, so the tests do not catch a regression that skips this rule or uses the wrong base for retroactive runs."
+    }
+  ]
+}

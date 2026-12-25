@@ -1,0 +1,21 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/src/practice_records.rs",
+      "line": 799,
+      "risk": "proof-check-fails-open",
+      "tag": "contract",
+      "text": "An unreadable run-base diff becomes an empty changed-path list, as does an error applying the ignore baseline below. If a matching committed path is absent from the spec, the plan can pass with reuse-only proof because the check cannot distinguish a failed read from no changes. Carry the read or exemption error into the plan refusal instead of treating it as an empty diff."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/src/practice_records.rs",
+      "line": 761,
+      "risk": "shared-path-proof",
+      "tag": "contract",
+      "text": "Flattening both fields into the same coverage list lets one create or update record cover two distinct matching files when its target names one and its path names the other. The per-path check tests membership without tracking which record supplied each match, so it can approve both files even though the contract requires each file to have its own record."
+    }
+  ]
+}
