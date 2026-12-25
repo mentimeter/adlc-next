@@ -1186,7 +1186,11 @@ above. The statement of the step holds its SHA-256 digest, and the record of the
 "A late practice").
 
 **Retroactive and eval runs.** A retroactive run needs records like any planned run. Its plan already sees the whole
-diff, so it never reopens planning for a late practice. An eval run follows the same rules as any run.
+diff, so it never reopens planning for a late practice. Its records plan the proof that an enforced practice needs:
+use `create` for proof that the practice needs and the commits lack, and `reuse` only for proof that exists. An
+enforced practice without a `plan` section has its proof files named under `### Changes`, so they are approved targets.
+A proof file that the build adds and that raises a practice with a `plan` section that the plan lacks refuses `build`
+with the reconciliation refusal and the `revise plan` handover option. An eval run follows the same rules as any run.
 
 The cases are in [`practices.jsonl`](../conformance/vectors/planning/practices.jsonl) (the records, the rendering and
 each refusal), in [`approval-digest.jsonl`](../conformance/vectors/signing/approval-digest.jsonl) (the digest of a spec
@@ -1502,11 +1506,15 @@ For a retroactive run, the planner writes an as-built spec from `B..H`.
 - Before the core dispatches the planner at `plan`, `questions` or a retroactive revision, it writes
   `quality-repairs.md` in the run's state folder. The file holds the test facts: whether the run has
   `behavior-change`, whether `B..H` has a changed test that still exists at `H`, the test globs and selected test
-  command, and the behavior files without a changed test next to them. It also says that lint, static checks and
-  mutation survivors are not repairs.
+  command, and the behavior files without a changed test next to them. For each practice whose signal the run has, it
+  lists the practice's enforcement, measurement, file globs, `B..H` proof files, targets and plan actions. It also
+  says that lint, static checks and mutation survivors are not repairs.
 - A repair test is a new test file named as ``Test: `<path>` `` under `### Test plan`, or a `## Changed tests` entry
   for an existing test file that `B..H` did not change. Each `Done when` outcome whose behavior no changed test checks
   gets a repair test.
+- For an enforced practice with a `plan` section, the plan has a `create` (or `update`) record for each missing proof
+  file, with `path` and `expect`, instead of a `reuse` that hides a gap. For an enforced practice without a `plan`
+  section, the plan names each proof file it will add under `### Changes`.
 - A repair is never a decision. The planner never asks whether to add one, and `questions.level: every-choice` does not
   make it one. A repair is never a `## Known gaps` line. The planned repairs go in `## Quality repairs`.
 - At `plan`, `questions` and `plan-approval`, the core refuses `retro-repair-tests-missing` when the run is retroactive,
@@ -3372,7 +3380,10 @@ When the request asks for extra work, the agent adds and commits its tests durin
 tests join the changed tests that the core proves against the base. `build` then makes them pass. The planner also
 plans the test repairs that `quality-repairs.md` calls for: a new test file as ``Test: `<path>` `` under
 `### Test plan`, or a test added to an existing test file under `## Changed tests`. The agent writes and commits those
-repair tests at `base-proof`. They check the commits, pass at HEAD and fail on the base.
+repair tests at `base-proof`. They check the commits, pass at HEAD and fail on the base. At `build`, the agent adds the
+proof files that the approved practice sections and `### Changes` plan. Its brief says: "Add the proof files that the
+approved practice sections and ### Changes plan, in the planned shape. Do not edit a proof file to make a measurement
+pass, and do not change behavior unless a check fails."
 
 `build` starts with "Call done. Only change code to make a failing check pass."
 
@@ -31122,9 +31133,11 @@ change to it needs a plan approval and a second opinion.
 **When it runs.** The reconciliation runs at `build` when `done` is called and the checks of the step pass. A build after
 review runs it too, so the change of a fixer is reconciled. A practice whose records the approved plan lacks, because
 its signal is new, is reconciled after its amendment (§5, "A late practice"). The `measure` step runs it again before it
-measures, so a change after `build` cannot reach the measurement. A refusal says to bring the files in line with the
-records. The plan is approved, so a record cannot change at that point. The builder calls `done` with `reason` when the
-plan must change, and the core asks the owner. The gate does not run this check.
+measures, so a change after `build` cannot reach the measurement. A retroactive run reconciles the practice repair files
+like any approved record. A proof file that the build adds and that raises a practice with a `plan` section that the
+plan lacks refuses `build` with this reconciliation refusal and the `revise plan` handover option. A refusal says to
+bring the files in line with the records. The plan is approved, so a record cannot change at that point. The builder
+calls `done` with `reason` when the plan must change, and the core asks the owner. The gate does not run this check.
 
 **A plan change at `build`.** When the checks of `build` pass and only the proof files do not match the approved
 records, `handover-build` also offers `revise plan`. This holds for the handover after the tries and for a blocker
@@ -31291,7 +31304,8 @@ a target after approval. Before it measures a practice, the `measure` step compa
 
 - The **approved targets**: the targets of the records, and the targets that `measure.targets` gives for the files that
   the approved spec plans to change. These are the files that the record check at the planning steps reads (see "Plan
-  records"). A planned file counts as a changed and an added file.
+  records"). A planned file counts as a changed and an added file. In a retroactive run, a repair file named under
+  `### Changes` is an approved target.
 - The **actual targets**: the targets of the records, and the targets that `measure.targets` gives for the run's
   changed files.
 

@@ -2490,7 +2490,8 @@ pub const SPECS: &[Spec] = &[
         file: "retroactive/quality-repairs.jsonl",
         id_prefix: "quality-repairs.",
         fields: &[
-            req("step", Ty::OneOf(&["plan", "base-proof"])),
+            req("step", Ty::OneOf(&["plan", "base-proof", "practice"])),
+            opt("practice", Ty::Obj),
             opt("behaviorChange", Ty::Bool),
             opt("liveChangedTests", Ty::StrList),
             opt("changedFiles", Ty::StrList),

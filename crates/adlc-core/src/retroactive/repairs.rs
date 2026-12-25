@@ -107,7 +107,202 @@ pub fn plan_outcome(input: &PlanInput) -> PlanOutcome {
     }
 }
 
-/// The tests part of `quality-repairs.md`.
+/// The facts of one practice whose signal the run has.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PracticeInput {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub has_plan: bool,
+    #[serde(default)]
+    pub plan_heading: Option<String>,
+    #[serde(default)]
+    pub plan_actions: Vec<String>,
+    #[serde(default)]
+    pub has_measure: bool,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub at: Option<String>,
+    #[serde(default)]
+    pub gate: Option<String>,
+    #[serde(default)]
+    pub files_paths: Vec<String>,
+    #[serde(default)]
+    pub files_registries: Vec<String>,
+    #[serde(default)]
+    pub proof_files: Vec<String>,
+    #[serde(default)]
+    pub targets: Vec<String>,
+    #[serde(default)]
+    pub targets_added: bool,
+    #[serde(default)]
+    pub has_review: bool,
+}
+
+/// One practice of the run, as `quality-repairs.md` lists it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PracticeRepair {
+    pub id: String,
+    pub enforced: bool,
+    pub at: Option<String>,
+    pub mode: Option<String>,
+    pub gate: Option<String>,
+    pub files_paths: Vec<String>,
+    pub files_registries: Vec<String>,
+    pub proof_files: Vec<String>,
+    pub targets: Vec<String>,
+    pub targets_added: bool,
+    pub plan_heading: Option<String>,
+    pub plan_actions: Vec<String>,
+    pub has_review: bool,
+    pub hint: Option<String>,
+}
+
+/// The enforced-practice rule and proof hint for one practice.
+pub fn practice_repair(input: &PracticeInput) -> PracticeRepair {
+    let mode = input.mode.as_deref().unwrap_or("enforce");
+    let enforced = input.has_plan || (input.has_measure && mode == "enforce");
+    let hint = if !enforced {
+        None
+    } else if input.has_plan {
+        let mut hint = String::new();
+        if input.targets_added && input.proof_files.is_empty() {
+            hint.push_str(
+                "No proof file changed in B..H; plan proof records for the new behavior. ",
+            );
+        }
+        hint.push_str(
+            "Plan `create` (or `update`) records for missing proof files with `path` and `expect`, instead of a `reuse` that hides a gap.",
+        );
+        Some(hint)
+    } else {
+        Some(
+            "Name each proof file it will add under ### Changes so its targets are approved targets."
+                .into(),
+        )
+    };
+    PracticeRepair {
+        id: input.id.clone(),
+        enforced,
+        at: input.at.clone(),
+        mode: input.mode.clone(),
+        gate: input.gate.clone(),
+        files_paths: input.files_paths.clone(),
+        files_registries: input.files_registries.clone(),
+        proof_files: input.proof_files.clone(),
+        targets: input.targets.clone(),
+        targets_added: input.targets_added,
+        plan_heading: input.plan_heading.clone(),
+        plan_actions: input.plan_actions.clone(),
+        has_review: input.has_review,
+        hint,
+    }
+}
+
+fn current_at(at: adlc_packs::external::At) -> &'static str {
+    match at {
+        adlc_packs::external::At::AfterReview => "after-review",
+        adlc_packs::external::At::StaticChecks => "static-checks",
+    }
+}
+
+fn current_mode(mode: adlc_packs::external::Mode) -> &'static str {
+    match mode {
+        adlc_packs::external::Mode::Enforce => "enforce",
+        adlc_packs::external::Mode::Report => "report",
+    }
+}
+
+fn current_gate(gate: adlc_packs::external::Gate) -> &'static str {
+    match gate {
+        adlc_packs::external::Gate::Advisory => "advisory",
+        adlc_packs::external::Gate::Require => "require",
+    }
+}
+
+fn practice_repairs(top: &Path, base: &str, head: &str, signals: &[String]) -> Vec<PracticeRepair> {
+    let Ok(choice) = crate::signals::rule_packs_at(top, Some(base)) else {
+        return Vec::new();
+    };
+    let changes = adlc_packs::measure_run::changes_between(top, base, head).unwrap_or_default();
+    let mut out = Vec::new();
+    for external in &choice.external {
+        let adlc_packs::external::Loaded::Active(pack) = &external.state else {
+            continue;
+        };
+        for item in &pack.practices {
+            let signal = item.signal_id(&pack.id);
+            if !signals.iter().any(|id| id == &signal) {
+                continue;
+            }
+            let files_paths = item
+                .files
+                .as_ref()
+                .map(|files| files.paths.clone())
+                .unwrap_or_default();
+            let files_registries = item
+                .files
+                .as_ref()
+                .map(|files| files.registries.clone())
+                .unwrap_or_default();
+            let proof_files = item
+                .files
+                .as_ref()
+                .map(|files| {
+                    changes
+                        .paths
+                        .iter()
+                        .filter(|path| !changes.deleted.contains(*path))
+                        .filter(|path| {
+                            adlc_paths::glob::any_match(&files.paths, path)
+                                && !adlc_paths::glob::any_match(&files.registries, path)
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (at, mode, gate, targets, targets_added) = match &item.measure {
+                Some(measure) => (
+                    Some(current_at(measure.at).to_owned()),
+                    Some(current_mode(measure.mode).to_owned()),
+                    Some(current_gate(measure.gate).to_owned()),
+                    adlc_packs::measure_run::raised_by(measure, &changes)
+                        .into_keys()
+                        .collect(),
+                    measure.rules.added != adlc_evidence::measure::AddedLimits::default(),
+                ),
+                None => (None, None, None, Vec::new(), false),
+            };
+            let input = PracticeInput {
+                id: format!("{}/{}", pack.id, item.id),
+                has_plan: item.plan.is_some(),
+                plan_heading: item.plan.as_ref().map(|plan| plan.heading.clone()),
+                plan_actions: item
+                    .plan
+                    .as_ref()
+                    .map(|plan| plan.actions.clone())
+                    .unwrap_or_default(),
+                has_measure: item.measure.is_some(),
+                mode,
+                at,
+                gate,
+                files_paths,
+                files_registries,
+                proof_files,
+                targets,
+                targets_added,
+                has_review: item.review.is_some(),
+            };
+            out.push(practice_repair(&input));
+        }
+    }
+    out
+}
+
+/// The tests and practice parts of `quality-repairs.md`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Repairs {
@@ -120,6 +315,8 @@ pub struct Repairs {
     pub collects: Vec<String>,
     pub command_log: String,
     pub behavior_without_tests: Vec<String>,
+    #[serde(default)]
+    pub practices: Vec<PracticeRepair>,
 }
 
 fn paths_of(files: &[adlc_signals::FileChange]) -> Vec<String> {
@@ -207,6 +404,7 @@ pub fn needed(
         collects,
         command_log,
         behavior_without_tests,
+        practices: practice_repairs(top, base, head, signals),
     })
 }
 
@@ -261,6 +459,59 @@ pub fn brief_text(repairs: &Repairs) -> String {
         "- Changed behavior files without a changed test next to them (hint only): {}\n",
         quoted(&repairs.behavior_without_tests, "none")
     ));
+    text.push_str("\n## Practices\n\n");
+    if repairs.practices.is_empty() {
+        text.push_str("- None of the run's practice signals apply.\n");
+    }
+    for practice in &repairs.practices {
+        text.push_str(&format!("### `{}`\n\n", practice.id));
+        text.push_str(&format!("- Enforced: {}\n", yes_no(practice.enforced)));
+        text.push_str(&format!(
+            "- `measure.at`: {}\n",
+            practice.at.as_deref().unwrap_or("none")
+        ));
+        text.push_str(&format!(
+            "- `mode`: {}\n",
+            practice.mode.as_deref().unwrap_or("none")
+        ));
+        text.push_str(&format!(
+            "- `gate`: {}\n",
+            practice.gate.as_deref().unwrap_or("none")
+        ));
+        text.push_str(&format!(
+            "- `files.paths`: {}\n",
+            quoted(&practice.files_paths, "(none)")
+        ));
+        text.push_str(&format!(
+            "- `files.registries`: {}\n",
+            quoted(&practice.files_registries, "(none)")
+        ));
+        text.push_str(&format!(
+            "- `B..H` proof files: {}\n",
+            quoted(&practice.proof_files, "none")
+        ));
+        text.push_str(&format!(
+            "- `measure.targets` targets for `B..H` changes: {}\n",
+            quoted(&practice.targets, "none")
+        ));
+        text.push_str(&format!(
+            "- `thresholds.added` set: {}\n",
+            yes_no(practice.targets_added)
+        ));
+        match &practice.plan_heading {
+            Some(heading) => text.push_str(&format!(
+                "- `plan`: `## {heading}`; actions: {}\n",
+                practice.plan_actions.join(", ")
+            )),
+            None => text.push_str("- `plan`: none\n"),
+        }
+        if practice.has_review {
+            text.push_str("- `review`: yes\n");
+        }
+        if let Some(hint) = &practice.hint {
+            text.push_str(&format!("- Hint: {hint}\n"));
+        }
+    }
     text.push_str("\n## How to plan repairs\n\n");
     text.push_str(
         "- Always plan these repairs. The planner never adds behavior that nobody asked for.\n",
@@ -271,6 +522,12 @@ pub fn brief_text(repairs: &Repairs) -> String {
     );
     text.push_str(
         "- Give each `Done when` outcome whose behavior no changed test checks a repair test.\n",
+    );
+    text.push_str(
+        "- For an enforced practice with a `plan` section: a `create` (or `update`) record for each missing proof file, with `path` and `expect`, instead of a `reuse` that hides a gap.\n",
+    );
+    text.push_str(
+        "- For an enforced practice without a `plan` section: name each proof file it will add under `### Changes`, so its targets are approved targets.\n",
     );
     text.push_str(
         "- A repair is never a question. Never ask whether to add one; `questions.level: every-choice` does not make it one.\n",

@@ -345,6 +345,7 @@ impl Engine {
         let existing_build_brief = crate::build_steps::existing_build_brief(
             existing_request,
             existing_build && crate::premortem_step::has_items(&state_dir),
+            existing_build && crate::build_steps::build_repairs(&ctx),
         );
         if existing_build {
             let items = state_dir.join(crate::premortem_step::ITEMS_FILE);

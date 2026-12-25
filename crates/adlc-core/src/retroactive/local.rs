@@ -252,7 +252,7 @@ pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
                     return !config_allowed;
                 }
                 !p.starts_with(&prefix)
-                    || !["ticket.json", "spec.md", "questions.json"]
+                    || !["ticket.json", "spec.md", "questions.json", "practices.json"]
                         .contains(&p.strip_prefix(&prefix).unwrap_or(""))
             })
         {

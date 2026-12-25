@@ -35,23 +35,30 @@ impl Run {
     ) -> Self {
         Self::open_options(
             behavior, base_red, hollow, scoped, request, false, true, false, false, false, false,
+            false,
         )
     }
     pub fn open_config_only(approve: bool) -> Self {
         Self::open_options(
-            true, false, false, false, None, true, approve, false, false, false, false,
+            true, false, false, false, None, true, approve, false, false, false, false, false,
         )
     }
     /// A behavior change with no test in `B..H`, and a plan that names a repair test.
     pub fn open_untested(approve: bool) -> Self {
         Self::open_options(
-            true, false, false, false, None, false, approve, true, true, false, false,
+            true, false, false, false, None, false, approve, true, true, false, false, false,
         )
     }
     /// A behavior change with no test in `B..H`, plan files committed without a repair test.
     pub fn open_untested_plan_refused() -> Self {
         Self::open_options(
-            true, false, false, false, None, false, false, true, false, true, true,
+            true, false, false, false, None, false, false, true, false, true, true, false,
+        )
+    }
+    /// A retroactive run with an enforced practice that has a plan record.
+    pub fn open_with_practice() -> Self {
+        Self::open_options(
+            true, false, false, false, None, false, true, false, false, false, false, true,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -67,6 +74,7 @@ impl Run {
         plan_test: bool,
         stop_before_plan_done: bool,
         auto_approval: bool,
+        practice: bool,
     ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
@@ -93,16 +101,37 @@ impl Run {
         } else {
             json!({"command":"cargo test --offline", "selection":"configured"})
         };
-        let base = repo.commit(
-            ".adlc/config.json",
-            &json!({
-                "signing":{"mode":"git","emailDomain":"example.org"}, "test":test,
-                "staticChecks":{"rust/check":"git --version"},
-                // These runs prove each step, mutation included, so mutation is on.
-                "mutation":{"mode":"on"}
-            })
-            .to_string(),
-        );
+        if practice {
+            std::fs::create_dir_all(repo.0.join("tools/sample-pack")).unwrap();
+            repo.commit(
+                "tools/sample-pack/pack.json",
+                &json!({
+                    "schema":"adlc.external-pack/2", "id":"sample", "version":"0.1.0",
+                    "prose":{"planner":"planner.md"},
+                    "practices":[{
+                        "id":"proof", "when":{"paths":["src/**"]},
+                        "files":{"paths":["evals/**"]},
+                        "plan":{"heading":"Evidence","actions":["create","reuse","update"]}
+                    }]
+                })
+                .to_string(),
+            );
+            repo.commit(
+                "tools/sample-pack/planner.md",
+                "# Sample\n\n## Notes\n\nA pack.\n",
+            );
+        }
+        let mut config = json!({
+            "signing":{"mode":"git","emailDomain":"example.org"}, "test":test,
+            "staticChecks":{"rust/check":"git --version"},
+            // These runs prove each step, mutation included, so mutation is on.
+            "mutation":{"mode":"on"}
+        });
+        if practice {
+            config["packs"] =
+                json!({"use":[],"external":[{"id":"sample","path":"tools/sample-pack"}]});
+        }
+        let base = repo.commit(".adlc/config.json", &config.to_string());
         repo.bare();
         git(&repo.0, &["push", "origin", "main"]);
         git(
@@ -221,30 +250,54 @@ impl Run {
                 spec
             }
         };
-        std::fs::write(
-            folder.join("spec.md"),
-            // A request that names an extra answer plans it as extra work; any other request
-            // only certifies the commits.
+        let with_practice = |spec: String| {
+            if practice {
+                spec.replace(
+                    "\n---",
+                    "\n## Evidence\n| Id | Outcome | Action | Target | File | Expectation or reason |\n|---|---|---|---|---|---|\n| E1 | 1 | create | | `evals/proof.txt` | Rows export. |\n\n---",
+                )
+            } else {
+                spec
+            }
+        };
+        let spec =
+            // A request that names an extra answer plans it as extra work; any other
+            // request only certifies the commits.
             if request.is_some_and(|text| text.contains("extra")) {
                 "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\nNot built yet: an extra answer returns seven.\n\n## Out of scope\n- Other answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\nCheck 2: `cargo test --offline --test extra`\n".into()
             } else if request.is_some() {
                 "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\n\n## Out of scope\n- Other answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\n".into()
             } else {
                 with_test(support::planning::SPEC.replace("cargo test", "git version"))
-            }.replace("\n---", "\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---")
-                .replace("- Rows export as plain text.", if config_only {
-                    "- Rows export as plain text.\n- No new test: The existing checks cover the configuration."
-                } else {
-                    "- Rows export as plain text."
-                }),
-        )
-        .unwrap();
+            }
+            .replace("\n---", "\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---")
+            .replace("- Rows export as plain text.", if config_only {
+                "- Rows export as plain text.\n- No new test: The existing checks cover the configuration."
+            } else {
+                "- Rows export as plain text."
+            });
+        std::fs::write(folder.join("spec.md"), with_practice(spec)).unwrap();
+        if practice {
+            std::fs::write(
+                folder.join("practices.json"),
+                json!({"schema":"adlc.practices/1","practices":[{
+                    "id":"sample/proof","records":[{
+                        "id":"E1","outcome":1,"action":"create","path":"evals/proof.txt",
+                        "expect":"Rows export."
+                    }]
+                }]})
+                .to_string(),
+            )
+            .unwrap();
+        }
         run.commit_all();
         if stop_before_plan_done {
             return run;
         }
-        assert_eq!(run.call(&["done"])["step"], "questions");
-        assert_eq!(run.call(&["done"])["step"], "plan-approval");
+        let planned = run.call(&["done"]);
+        assert_eq!(planned["step"], "questions", "{planned}");
+        let approved = run.call(&["done"]);
+        assert_eq!(approved["step"], "plan-approval", "{approved}");
         if approve {
             support::signing::approve_signal_plan(&run.repo.0, &run.id);
             // A behavior change schedules premortem. The stand-in harness subagent answers it
