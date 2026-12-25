@@ -4,6 +4,8 @@
     "command": "cargo test --workspace --offline",
     "dataFiles": ["conformance/vectors/**/*.jsonl"],
     "selection": "auto",
+    "broadTests": "ci",
+    "ciChecks": ["rust (ubuntu-latest)"],
     "scopes": [
       {
         "paths": [
