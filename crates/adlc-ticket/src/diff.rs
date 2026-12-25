@@ -49,6 +49,12 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
         if name == "Known gaps" && before.known_gaps.is_none() && after.known_gaps.is_none() {
             continue;
         }
+        if name == "Quality repairs"
+            && before.quality_repairs.is_none()
+            && after.quality_repairs.is_none()
+        {
+            continue;
+        }
         if name == "Changed tests"
             && before.changed_tests.is_none()
             && after.changed_tests.is_none()

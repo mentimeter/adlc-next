@@ -386,8 +386,11 @@ fn check_run_spec(text: &str, retroactive: bool) -> Vec<adlc_ticket::Problem> {
 #[test]
 fn known_gaps_is_required_in_retroactive_specs_and_refused_elsewhere() {
     let normal = format!("{HUMAN}\n---\n\n{APPENDIX}");
-    let existing = format!(
+    let gaps_only = format!(
         "{HUMAN}\n## Known gaps\nScheduled exports are not built in this run.\n\n---\n\n{APPENDIX}"
+    );
+    let existing = format!(
+        "{HUMAN}\n## Known gaps\nScheduled exports are not built in this run.\n\n## Quality repairs\nNone.\n\n---\n\n{APPENDIX}"
     );
     assert!(check_run_spec(&normal, false).is_empty());
     let missing = check_run_spec(&normal, true);
@@ -398,6 +401,21 @@ fn known_gaps_is_required_in_retroactive_specs_and_refused_elsewhere() {
         ),
         "{missing:?}"
     );
+    assert!(
+        says(
+            &missing,
+            "The spec of a retroactive run needs a `## Quality repairs` section after `## Known gaps`. List the planned repairs, or `None.`"
+        ),
+        "{missing:?}"
+    );
+    let missing_repairs = check_run_spec(&gaps_only, true);
+    assert!(
+        says(
+            &missing_repairs,
+            "The spec of a retroactive run needs a `## Quality repairs` section after `## Known gaps`. List the planned repairs, or `None.`"
+        ),
+        "{missing_repairs:?}"
+    );
     assert!(check_run_spec(&existing, true).is_empty());
     let unexpected = check_run_spec(&existing, false);
     assert!(
@@ -407,10 +425,25 @@ fn known_gaps_is_required_in_retroactive_specs_and_refused_elsewhere() {
         ),
         "{unexpected:?}"
     );
+    assert!(
+        says(
+            &unexpected,
+            "`## Quality repairs` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`."
+        ),
+        "{unexpected:?}"
+    );
     for misplaced in [
         format!("{HUMAN}\n---\n\n## Known gaps\nNone.\n\n{APPENDIX}"),
         normal.replace("## Out of scope", "## Known gaps\nNone.\n\n## Out of scope"),
         existing.replace("## Known gaps", "## Known gaps\nNone.\n\n## Known gaps"),
+        existing.replace(
+            "## Quality repairs",
+            "## Quality repairs\nNone.\n\n## Quality repairs",
+        ),
+        gaps_only.replace(
+            "## Known gaps",
+            "## Quality repairs\nNone.\n\n## Known gaps",
+        ),
     ] {
         assert!(says(
             &check_run_spec(&misplaced, true),
@@ -421,7 +454,8 @@ fn known_gaps_is_required_in_retroactive_specs_and_refused_elsewhere() {
 
 #[test]
 fn known_gaps_none_is_valid() {
-    let text = format!("{HUMAN}\n## Known gaps\nNone.\n\n---\n\n{APPENDIX}");
+    let text =
+        format!("{HUMAN}\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---\n\n{APPENDIX}");
     let problems = check_run_spec(&text, true);
     assert!(problems.is_empty(), "{problems:?}");
 }

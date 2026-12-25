@@ -18,6 +18,7 @@ pub struct Covered {
     pub behavior_choices: String,
     pub out_of_scope: String,
     pub known_gaps: Option<String>,
+    pub quality_repairs: Option<String>,
     pub changed_tests: Option<String>,
     pub outside_states: Option<String>,
     pub decisions: Vec<(String, String)>,
@@ -591,6 +592,7 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
         behavior_choices: text(Section::BehaviorChoices),
         out_of_scope: text(Section::OutOfScope),
         known_gaps: spec.section(Section::KnownGaps).map(canonical),
+        quality_repairs: spec.section(Section::QualityRepairs).map(canonical),
         changed_tests: spec.section(Section::ChangedTests).map(canonical),
         outside_states: spec.section(Section::OutsideStates).map(canonical),
         decisions: decisions
@@ -654,6 +656,7 @@ impl Covered {
             behavior_choices: canonical(&self.behavior_choices),
             out_of_scope: canonical(&self.out_of_scope),
             known_gaps: self.known_gaps.as_deref().map(canonical),
+            quality_repairs: self.quality_repairs.as_deref().map(canonical),
             changed_tests: self.changed_tests.as_deref().map(canonical),
             outside_states: self.outside_states.as_deref().map(canonical),
             decisions,
@@ -765,7 +768,7 @@ impl Covered {
             .join("\n")
     }
     /// The human sections in spec order, with their headings.
-    pub fn sections(&self) -> [(&'static str, &str); 7] {
+    pub fn sections(&self) -> [(&'static str, &str); 8] {
         [
             (Section::Intent.name(), &self.intent),
             (Section::DoneWhen.name(), &self.done_when),
@@ -774,6 +777,10 @@ impl Covered {
             (
                 Section::KnownGaps.name(),
                 self.known_gaps.as_deref().unwrap_or_default(),
+            ),
+            (
+                Section::QualityRepairs.name(),
+                self.quality_repairs.as_deref().unwrap_or_default(),
             ),
             (
                 Section::ChangedTests.name(),
@@ -916,6 +923,10 @@ impl Covered {
             field("known-gaps");
             field(gaps);
         }
+        if let Some(repairs) = &normalized.quality_repairs {
+            field("quality-repairs");
+            field(repairs);
+        }
         if let Some(tests) = &normalized.changed_tests {
             field("changed-tests");
             field(tests);
@@ -1006,6 +1017,9 @@ impl Covered {
         if let Some(gaps) = &self.known_gaps {
             value["knownGaps"] = json!(gaps);
         }
+        if let Some(repairs) = &self.quality_repairs {
+            value["qualityRepairs"] = json!(repairs);
+        }
         if let Some(tests) = &self.changed_tests {
             value["changedTests"] = json!(tests);
         }
@@ -1050,6 +1064,10 @@ impl Covered {
             known_gaps: value
                 .get("knownGaps")
                 .map(|_| text("knownGaps"))
+                .transpose()?,
+            quality_repairs: value
+                .get("qualityRepairs")
+                .map(|_| text("qualityRepairs"))
                 .transpose()?,
             changed_tests: value
                 .get("changedTests")

@@ -15,18 +15,20 @@ pub enum Section {
     BehaviorChoices,
     OutOfScope,
     KnownGaps,
+    QualityRepairs,
     ChangedTests,
     OutsideStates,
     Appendix,
 }
 
 impl Section {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Intent,
         Self::DoneWhen,
         Self::BehaviorChoices,
         Self::OutOfScope,
         Self::KnownGaps,
+        Self::QualityRepairs,
         Self::ChangedTests,
         Self::OutsideStates,
         Self::Appendix,
@@ -38,6 +40,7 @@ impl Section {
             Self::BehaviorChoices => "Behavior choices",
             Self::OutOfScope => "Out of scope",
             Self::KnownGaps => "Known gaps",
+            Self::QualityRepairs => "Quality repairs",
             Self::ChangedTests => "Changed tests",
             Self::OutsideStates => "Outside states",
             Self::Appendix => "Appendix",
@@ -62,7 +65,7 @@ const PARTS: [&str; 5] = [
 ];
 const CHANGES: usize = 1;
 const CHECKS: usize = 4;
-const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, Known gaps for a retroactive run, optional Changed tests, optional Outside states, optional practice sections of the packs, a --- line, then Appendix, in that order.";
+const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, Known gaps for a retroactive run, Quality repairs for a retroactive run, optional Changed tests, optional Outside states, optional practice sections of the packs, a --- line, then Appendix, in that order.";
 
 #[derive(Debug)]
 pub struct DoneLine {
@@ -1047,22 +1050,33 @@ impl Spec {
     }
     /// The caller supplies the core-owned run kind, never a claim in the spec.
     pub fn check_retroactive(&self, retroactive: bool) -> Vec<Problem> {
-        let gaps = self.section(Section::KnownGaps);
-        let present = gaps.is_some_and(|text| !text.trim().is_empty());
-        let message = match (retroactive, present) {
-            (true, false) => {
-                "The spec of a retroactive run needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`"
-            }
-            (false, _) if gaps.is_some() => {
-                "`## Known gaps` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`."
-            }
-            _ => return Vec::new(),
-        };
-        vec![problem(
-            self.starts.get(&Section::KnownGaps).map(|line| line - 1),
-            message.into(),
-            "Update spec.md, then call done.".into(),
-        )]
+        let mut problems = Vec::new();
+        for (section, missing, normal) in [
+            (
+                Section::KnownGaps,
+                "The spec of a retroactive run needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`",
+                "`## Known gaps` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`.",
+            ),
+            (
+                Section::QualityRepairs,
+                "The spec of a retroactive run needs a `## Quality repairs` section after `## Known gaps`. List the planned repairs, or `None.`",
+                "`## Quality repairs` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`.",
+            ),
+        ] {
+            let body = self.section(section);
+            let present = body.is_some_and(|text| !text.trim().is_empty());
+            let message = match (retroactive, present) {
+                (true, false) => missing,
+                (false, true) => normal,
+                _ => continue,
+            };
+            problems.push(problem(
+                self.starts.get(&section).map(|line| line - 1),
+                message.into(),
+                "Update spec.md, then call done.".into(),
+            ));
+        }
+        problems
     }
     /// Whether a `## Done when` outcome is marked [`NOT_BUILT_YET`]: the spec plans extra work.
     /// The caller must separately verify that this spec has the owner's approval.

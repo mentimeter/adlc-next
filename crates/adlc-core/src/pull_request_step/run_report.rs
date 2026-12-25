@@ -2,7 +2,8 @@
 //!
 //! The core renders one self-contained HTML page from run data only: the ticket at a commit,
 //! the diff from the run base, its certificate chain and its review and mutation records. It
-//! links the spec and copies none of it. No model writes any of it.
+//! links the spec and copies none of it, except the planned quality repairs as one line. No
+//! model writes any of it.
 //! Every value is scrubbed and escaped, and the page loads nothing from outside.
 use adlc_review::findings::Severity;
 use serde_json::Value;
@@ -35,6 +36,8 @@ pub(crate) struct Report {
     pub commit: String,
     pub commit_url: Option<String>,
     pub spec_url: Option<String>,
+    /// The planned quality repairs of a retroactive spec, when the section lists any.
+    pub quality_repairs: Option<String>,
     pub issue: Option<(String, Option<String>)>,
     /// The current core-derived size, not the size sealed in the ticket.
     pub size: Option<&'static str>,
@@ -399,6 +402,12 @@ impl Report {
         let spec_path = super::guide::spec_path(&folder);
         if super::commit_has(top, commit, &spec_path) {
             report.spec_url = super::blob_url(top, commit, &spec_path);
+        }
+        if let Some(spec) = show("spec.md").and_then(|text| adlc_ticket::spec::parse(&text).ok()) {
+            report.quality_repairs = spec
+                .section(adlc_ticket::spec::Section::QualityRepairs)
+                .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|text| !text.is_empty() && text != "None.");
         }
         if let Some(ticket) =
             show("ticket.json").and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -899,6 +908,13 @@ impl Report {
             }
             None => out.push_str("<p class=\"muted\">Spec link unavailable.</p>"),
         }
+        if let Some(repairs) = &self.quality_repairs {
+            let _ = write!(
+                out,
+                "<p class=\"muted\"><strong>Quality repairs:</strong> {}</p>",
+                e(repairs)
+            );
+        }
         out.push_str("</section>");
 
         out.push_str("<section><div class=\"section-heading\"><div><p class=\"eyebrow\">Recorded evidence</p><h2>Visual evidence</h2></div></div>");
@@ -1381,6 +1397,7 @@ mod tests {
                 "https://github.com/example/project/blob/c/{hostile}"
             )),
             title: format!("{hostile} {secret}"),
+            quality_repairs: Some(format!("Repair {hostile}")),
             scope: vec!["src/**".into()],
             files: vec![
                 ChangedFile {
@@ -1587,6 +1604,12 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("\">spec</a> holds the intent"), "{html}");
+        assert!(
+            html.contains(
+                "<strong>Quality repairs:</strong> Repair &lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp;"
+            ),
+            "{html}"
+        );
         // The run's own settings show with the owner's words, or the flag that set them.
         assert!(
             html.contains("<td><code>questions.level</code></td><td><code>every-choice</code></td><td>“&lt;script&gt;"),
@@ -1736,6 +1759,53 @@ mod tests {
         let broken = command(&["rev-parse", "HEAD"]).trim().to_owned();
         assert!(added_packages(&repo, &base, &broken, &files).is_none());
         test_selection_rows();
+        quality_repairs_rows();
+    }
+
+    /// The page reads the planned quality repairs from the spec at the commit, as one line,
+    /// and leaves out `None.`.
+    fn quality_repairs_rows() {
+        let repo = crate::testutil::temp_repo("report-quality-repairs");
+        let git = |args: &[&str]| crate::testutil::git(&repo, args).unwrap();
+        std::fs::write(repo.join("base.txt"), "base").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "--no-gpg-sign", "-m", "base"]);
+        let run = "T-0000000000000000000000000D";
+        let dir = repo.join(".git/adlc-next/runs").join(run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = repo.join(".adlc/changes").join(run);
+        std::fs::create_dir_all(&folder).unwrap();
+        let spec = |repairs: &str| {
+            format!(
+                "# Synthetic change\n\n## Intent\nKeep rows readable.\n\n## Done when\n1. Rows are readable.\n\n## Behavior choices\nNone.\n\n## Out of scope\nNone.\n\n## Known gaps\nNone.\n\n## Quality repairs\n{repairs}\n\n---\n\n## Appendix\n\n### Changes\n- `src/a.rs`: change.\n\n### Checks\nCheck 1: `cargo test`\n"
+            )
+        };
+        for (name, repairs, want) in [
+            (
+                "listed",
+                "Repair `tests/rows.rs`.\n\nAdd the missing test.",
+                Some("Repair `tests/rows.rs`. Add the missing test."),
+            ),
+            ("none", "None.", None),
+        ] {
+            std::fs::write(folder.join("spec.md"), spec(repairs)).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "--quiet", "--no-gpg-sign", "-m", name]);
+            let mut report = Report::read(&repo, &dir, run, "HEAD");
+            assert_eq!(report.quality_repairs.as_deref(), want, "{name}");
+            report.detail = true;
+            let html = report.render();
+            if let Some(want) = want {
+                assert!(
+                    html.contains(&format!(
+                        "<p class=\"muted\"><strong>Quality repairs:</strong> {want}</p>"
+                    )),
+                    "{name}: {html}"
+                );
+            } else {
+                assert!(!html.contains("Quality repairs:"), "{name}: {html}");
+            }
+        }
     }
 
     /// The summary line of the last check that resolved `test.selection: "auto"` (contract §6,

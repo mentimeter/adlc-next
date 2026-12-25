@@ -335,7 +335,7 @@ impl Engine {
             && matches!(step.as_str(), Some("plan" | "questions"))
             && st.retroactive.is_some()
         {
-            instruction.push_str(" Require ## Known gaps after ## Out of scope and before ---: what intent asks for but the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines. Explicitly requested work belongs in ## Done when, not gaps; add no work to close gaps.");
+            instruction.push_str(" Require ## Known gaps after ## Out of scope and before ---: what intent asks for but the commits lack and nobody will build in this run, or None. Also write ## Quality repairs after ## Known gaps: the planned repairs, or None. Gaps are not Done-when lines. Explicitly requested work belongs in ## Done when, not gaps; add no work to close gaps.");
         }
         let existing_request = st
             .retroactive

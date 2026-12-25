@@ -231,7 +231,7 @@ impl Run {
                 "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\n\n## Out of scope\n- Other answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\n".into()
             } else {
                 with_test(support::planning::SPEC.replace("cargo test", "git version"))
-            }.replace("\n---", "\n## Known gaps\nNone.\n\n---")
+            }.replace("\n---", "\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---")
                 .replace("- Rows export as plain text.", if config_only {
                     "- Rows export as plain text.\n- No new test: The existing checks cover the configuration."
                 } else {

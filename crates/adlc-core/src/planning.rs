@@ -86,7 +86,7 @@ pub(crate) use request_check_plan;
 
 macro_rules! spec_order {
     () => {
-        "Order (##): Intent, Done when, Behavior choices?, Out of scope, Known gaps (retroactive run), Changed tests?, Outside states?, blank line, ---, Appendix (### Links/Changes/Implementation choices/Test plan?, then ### Checks)."
+        "Order (##): Intent, Done when, Behavior choices?, Out of scope, Known gaps (retroactive run), Quality repairs (retroactive run), Changed tests?, Outside states?, blank line, ---, Appendix (### Links/Changes/Implementation choices/Test plan?, then ### Checks)."
     };
 }
 pub(crate) use spec_order;
@@ -303,8 +303,8 @@ Keep one distinct Check N, runnable from repo root, under ### Checks per Done-wh
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
-    r#"Revise retroactive plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{folder}/ticket.json, spec.md and practices.json. Preserve every answer exactly. If the ticket is locked, edit only spec.md and practices.json. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps. Read `{qualityRepairsFile}`.
+    r#"Revise retroactive plan {run}. Read the owner's change verbatim in `{requestFile}` and request.txt beside it; this brief copies neither.
+Update .adlc/changes/{folder}/ticket.json, spec.md and practices.json. Preserve answers. If the ticket is locked, edit only spec.md and practices.json. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build, or None. Gaps: not Done-when. Explicitly requested work belongs in ## Done when, not gaps. Write ## Quality repairs from `{qualityRepairsFile}`, or None.
 "#,
     request_check_plan!(),
     r#"
@@ -2163,6 +2163,7 @@ pub(crate) mod tests {
                 "Behavior choices?",
                 "Out of scope",
                 "Known gaps (retroactive run)",
+                "Quality repairs (retroactive run)",
                 "Changed tests?",
                 "Outside states?",
                 "blank line",

@@ -2508,6 +2508,7 @@ fn chat_prompt_shows_the_tests_fields() {
     let base = adlc_ticket::approval::Covered {
         retroactive: None,
         known_gaps: None,
+        quality_repairs: None,
         changed_tests: None,
         outside_states: None,
         intent: "".into(),

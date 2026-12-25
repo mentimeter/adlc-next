@@ -329,6 +329,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `## Behavior choices` | Optional. One list item per choice that someone who uses the change can see | **Yes** |
 | `## Out of scope` | What someone might assume this change does, and it does not. One list item per exclusion. May be empty | **Yes** |
 | `## Known gaps` | Required only for a retroactive run. What the intent asks for, the commits lack, and nobody builds in this run. `None.` is valid | **Yes** |
+| `## Quality repairs` | Required only for a retroactive run. The planned quality repairs: repair tests and proof files of enforced practices. One item each, or `None.` | **Yes** |
 | `## Changed tests` | Optional. One ``- `<test file>`: <why it changes>`` line per changed or removed existing test file, with optional indented list items | **Yes** |
 | `## Outside states` | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
 | `## <heading>` | Optional. One section for each practice of an external pack that has a `plan` section and whose signal the run has. It holds the practice's records as one table (see [Practice sections](#practice-sections)). The heading comes from the pack | **Yes** |
@@ -763,7 +764,7 @@ work.
 
 An approval covers:
 
-- the text of every section above the line, including `Known gaps` for a retroactive run;
+- the text of every section above the line, including `Known gaps` and `Quality repairs` for a retroactive run;
 - the answers in the ticket's `decisions`;
 - the ticket's `tests.required` and `tests.skipReason`;
 - the ticket's `retractions`, each id with its reason (§5, "Retracting a judgment signal");
@@ -774,10 +775,10 @@ An approval covers:
 - each practice section, with its heading and its text (see [Practice sections](#practice-sections)).
 
 Only a non-empty `retractions` list adds its part to the digest, and so does only a spec with measurement checks, and
-only a spec with practice sections. The part of the practice sections holds the number of sections, then each section's
-heading and canonical text, in the order of the spec. Other approval digests stay unchanged. The digest schema stays
-`adlc.approval/3`. A change to a
-retraction after approval voids the approval.
+only a spec with practice sections, and only a spec with a `Quality repairs` section. The part of the practice
+sections holds the number of sections, then each section's heading and canonical text, in the order of the spec. Other
+approval digests stay unchanged. The digest schema stays `adlc.approval/3`. A change to a retraction after approval
+voids the approval.
 
 Only a spec with evidence checks adds their part to the digest. The approval request lists them under
 `Checked in the pull request, not by a command`, as `- Done when N: <record>`. A change to an evidence check after
@@ -1507,7 +1508,7 @@ For a retroactive run, the planner writes an as-built spec from `B..H`.
   for an existing test file that `B..H` did not change. Each `Done when` outcome whose behavior no changed test checks
   gets a repair test.
 - A repair is never a decision. The planner never asks whether to add one, and `questions.level: every-choice` does not
-  make it one. A repair is never a `## Known gaps` line.
+  make it one. A repair is never a `## Known gaps` line. The planned repairs go in `## Quality repairs`.
 - At `plan`, `questions` and `plan-approval`, the core refuses `retro-repair-tests-missing` when the run is retroactive,
   has `behavior-change`, `B..H` has no changed test that still exists at `H`, and the plan names no repair test. The
   approved config-only reason (`- No new test: <reason>`) is the only exception. The refusal names the test globs and
@@ -1535,7 +1536,23 @@ The planning refusals say:
 
 > `## Known gaps` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`.
 
-Both name the next action: "Update spec.md, then call done."
+`## Quality repairs` follows `## Known gaps`, before `---`. It lists the planned quality repairs as plain items, or
+`None.` when there are none.
+
+- At planning, the section is required and must not be blank.
+- Planning refuses the section in a normal run.
+- The gate refuses the section without `retroactive`.
+- The gate requires the section for intent source `request`. Older retroactive chains with other intent sources need
+  not have it.
+
+The planning refusals say:
+
+> The spec of a retroactive run needs a `## Quality repairs` section after `## Known gaps`. List the planned repairs,
+> or `None.`
+
+> `## Quality repairs` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`.
+
+All four name the next action: "Update spec.md, then call done."
 
 ## 5. Signals
 
@@ -8754,7 +8771,7 @@ either one. The core builds the description this way ([`early_draft.rs`](../crat
    | --- | --- |
    | finding, review | That review is still running and has no findings yet. |
    | unknowns, risks, caveats, gaps | The Known gaps and the Out-of-scope items, or that the spec records no gaps. |
-   | testing, test, evidence, verification, checks | The commands of the spec's checks, and its Changed tests. |
+   | testing, test, evidence, verification, checks | The commands of the spec's checks, its Changed tests, and its Quality repairs. |
    | solves, done, outcomes, goals | The Done-when outcomes. |
    | implementation, approach, design, changes | The Behavior choices, and the files of `### Changes` when no files heading takes them. |
    | files, in it, contents | The files of `### Changes`, and the Behavior choices when no design heading takes them. |
@@ -9363,7 +9380,7 @@ The core renders the report from run data only, and no model writes any of it. T
 
 | Part | Source |
 |---|---|
-| What is unusual: each exception, and the spec link | The parts below, and `spec.md` at the commit |
+| What is unusual: each exception, the spec link and the planned quality repairs, when the spec lists any | The parts below, and `spec.md` at the commit |
 | Files changed (N), folded: a table with added and deleted lines | `git diff --numstat` from the run base to the commit |
 | Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
 | Settings for this run: each key, its value, the owner's words or `--set`, and the step | `overrides` in run state (§7.2, "Models for one run", and §12, "Settings for one run"). A run without overrides has no section |
@@ -9382,7 +9399,8 @@ repository and run state. A reference without a known web address stays plain te
 A part whose source the core cannot read shows that it is unavailable. It never shows as a pass or as no change. Counts
 use thousands separators.
 
-The report links the spec and never copies a section of it. Unplanned files come first, and the totals show how many
+The report links the spec and never copies a section of it, except the planned quality repairs, which it shows as
+one line under the spec link when the section lists any. Unplanned files come first, and the totals show how many
 there are. So growth beyond the plan shows at a glance.
 
 When the unrounded load for each CPU is 1.0 or more at the start of any step that `stats` covers (§7.2, "Run
@@ -18283,8 +18301,8 @@ prompt. It is Markdown, in this order:
 
 1. The ticket title, as a heading.
 2. The sections above the spec's `---` line, in spec order: `Intent`, `Done when`, `Behavior choices`,
-   `Out of scope`, and `Known gaps` for a retroactive run. Then `Decisions`, without their ids. Each section appears
-   only when it holds anything. After a change, only the change shows.
+   `Out of scope`, `Known gaps` and `Quality repairs` for a retroactive run. Then `Decisions`, without their ids. Each
+   section appears only when it holds anything. After a change, only the change shows.
    - The outcomes that the planner added (§4, "Outcomes the planner adds") come after `Done when`, under
      `Added by the planning agent, not in your request`, without the mark.
    - Each decision is `- <question>: **<answer>**`. An answer of more than one line follows the question on indented
@@ -27331,12 +27349,12 @@ Rebase rules:
 - The rebased proof boundary must hold the sealed ticket, not just an earlier code commit with the same patch id.
 - With pruned original objects, the approved patch id and the current ticket supply that binding.
 
-`Known gaps` rules, at plan-approval verification:
+`Known gaps` and `Quality repairs` rules, at plan-approval verification:
 
-- A `Known gaps` section without `retroactive` is a finding.
-- A ticket with `retroactive.intent.source: "request"` requires a nonblank section. `None.` is valid.
-- Other retroactive chains may omit it, for compatibility with older runs.
-- Planning requires it for every new retroactive run (§4).
+- A `Known gaps` or `Quality repairs` section without `retroactive` is a finding.
+- A ticket with `retroactive.intent.source: "request"` requires a nonblank section for each. `None.` is valid.
+- Other retroactive chains may omit them, for compatibility with older runs.
+- Planning requires both for every new retroactive run (§4).
 
 Only a successful check includes the retroactive summary, in text and in JSON `retroactive`.
 

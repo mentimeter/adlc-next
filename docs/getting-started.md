@@ -354,7 +354,7 @@ approval.
    - **Done when**: how you will know it is done.
    - **Behavior choices**: the choices you can see, if any.
    - **Out of scope**: what the run does not change.
-   - **Known gaps**, **Changed tests** and **Outside states**, when the plan has them.
+   - **Known gaps**, **Quality repairs**, **Changed tests** and **Outside states**, when the plan has them.
 2. Pick **Approve** in the prompt, or reply `approve` in chat. The core signs the plan with your git key.
    Pick **Change** or ask for edits in chat to change the plan. After a change, the chat shows only what changed.
 

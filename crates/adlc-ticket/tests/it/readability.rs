@@ -10,7 +10,10 @@ fn check(intent: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
     let mut text =
         include_str!("../fixtures/specs/listed.md").replace("Keep exported rows readable.", intent);
     if existing {
-        text = text.replace("\n---", "\n## Known gaps\nNone.\n\n---");
+        text = text.replace(
+            "\n---",
+            "\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---",
+        );
     }
     check_document(&text, existing)
 }

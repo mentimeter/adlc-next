@@ -149,7 +149,14 @@ impl Fixture {
             "### Test plan\n",
             "### Test plan\nTest: `tests/repair.rs`\n",
         );
-        std::fs::write(spec, text.replace("\n---", "\n## Known gaps\nNone.\n\n---")).unwrap();
+        std::fs::write(
+            spec,
+            text.replace(
+                "\n---",
+                "\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---",
+            ),
+        )
+        .unwrap();
         let path = self
             .repo
             .join(format!(".adlc/changes/{run_folder}/ticket.json"));
@@ -481,10 +488,12 @@ fn planner_brief_names_known_gaps() {
         let brief = reply["dispatch"]["brief"].as_str().unwrap();
         for expected in [
             "## Known gaps",
+            "## Quality repairs",
             "## Out of scope",
             "None.",
             "nobody will build in this run",
             "not Done-when",
+            "quality-repairs.md",
             r#""source":{"kind":"retroactive","ref":null}"#,
             r#""links":{"issue":null"#,
             "then ### Checks",
@@ -496,13 +505,9 @@ fn planner_brief_names_known_gaps() {
             adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
             "{brief}"
         );
-        assert!(
-            reply["instruction"]
-                .as_str()
-                .unwrap()
-                .contains("## Known gaps"),
-            "{reply}"
-        );
+        let instruction = reply["instruction"].as_str().unwrap();
+        assert!(instruction.contains("## Known gaps"), "{reply}");
+        assert!(instruction.contains("## Quality repairs"), "{reply}");
     }
 }
 
@@ -532,50 +537,72 @@ fn commits_brief_names_the_request_file_and_copies_none_of_it() {
 
 #[test]
 fn plan_without_known_gaps_is_refused_for_retroactive_with_the_fix() {
-    let mut f = Fixture::new("existing-gaps-missing", "Add CSV export for invoices");
-    let run = f.start();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
-    f.ask("done", json!({}));
-    f.write_plan(&run);
-    let path = f.repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
-    let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replace("## Known gaps\nNone.\n\n", "")).unwrap();
-    support::planning::commit(&f.repo, &format!(".adlc/changes/{run_folder}"));
-    let reply = f.done_plan();
-    refused(&reply, "not-ready");
-    let refusal = format!(
-        "{} {}",
-        reply["refusal"]["message"], reply["refusal"]["next"]
-    );
-    assert!(refusal.contains("The spec of a retroactive run needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`"), "{reply}");
+    for (section, message) in [
+        (
+            "Known gaps",
+            "The spec of a retroactive run needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`",
+        ),
+        (
+            "Quality repairs",
+            "The spec of a retroactive run needs a `## Quality repairs` section after `## Known gaps`. List the planned repairs, or `None.`",
+        ),
+    ] {
+        let mut f = Fixture::new("existing-gaps-missing", "Add CSV export for invoices");
+        let run = f.start();
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        f.ask("done", json!({}));
+        f.write_plan(&run);
+        let path = f.repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace(&format!("## {section}\nNone.\n\n"), "")).unwrap();
+        support::planning::commit(&f.repo, &format!(".adlc/changes/{run_folder}"));
+        let reply = f.done_plan();
+        refused(&reply, "not-ready");
+        let refusal = format!(
+            "{} {}",
+            reply["refusal"]["message"], reply["refusal"]["next"]
+        );
+        assert!(refusal.contains(message), "{section}: {reply}");
+    }
 }
 
 #[test]
 fn plan_with_known_gaps_is_refused_in_a_normal_run() {
-    let mut f = Fixture::new("normal-gaps-refused", "Add CSV export for invoices");
-    git(
-        &f.repo,
-        &["update-ref", "refs/remotes/origin/main", &f.head],
-    );
-    let reply = f.ask("start", json!({"request":"Export invoice totals"}));
-    let run = reply["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(run, None);
-    support::planning::write_plan(&f.repo, run);
-    let path = f.repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
-    let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(
-        &path,
-        text.replace("\n---", "\n## Known gaps\nNone.\n\n---"),
-    )
-    .unwrap();
-    support::planning::commit(&f.repo, &format!(".adlc/changes/{run_folder}"));
-    let reply = f.done_plan();
-    refused(&reply, "not-ready");
-    let refusal = format!(
-        "{} {}",
-        reply["refusal"]["message"], reply["refusal"]["next"]
-    );
-    assert!(refusal.contains("`## Known gaps` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`."), "{reply}");
+    for (section, message) in [
+        (
+            "Known gaps",
+            "`## Known gaps` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`.",
+        ),
+        (
+            "Quality repairs",
+            "`## Quality repairs` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`.",
+        ),
+    ] {
+        let mut f = Fixture::new("normal-gaps-refused", "Add CSV export for invoices");
+        git(
+            &f.repo,
+            &["update-ref", "refs/remotes/origin/main", &f.head],
+        );
+        let reply = f.ask("start", json!({"request":"Export invoice totals"}));
+        let run = reply["run"].as_str().unwrap();
+        let run_folder = adlc_evidence::run_folder::name(run, None);
+        support::planning::write_plan(&f.repo, run);
+        let path = f.repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            text.replace("\n---", &format!("\n## {section}\nNone.\n\n---")),
+        )
+        .unwrap();
+        support::planning::commit(&f.repo, &format!(".adlc/changes/{run_folder}"));
+        let reply = f.done_plan();
+        refused(&reply, "not-ready");
+        let refusal = format!(
+            "{} {}",
+            reply["refusal"]["message"], reply["refusal"]["next"]
+        );
+        assert!(refusal.contains(message), "{section}: {reply}");
+    }
 }
 
 #[test]
@@ -584,6 +611,7 @@ fn known_gaps_shows_in_the_chat_approval_request() {
     let (_, reply) = f.approval();
     let text = reply["questions"][0]["text"].as_str().unwrap();
     assert!(text.contains("## Known gaps\nNone."), "{text}");
+    assert!(text.contains("## Quality repairs\nNone."), "{text}");
 }
 
 #[test]

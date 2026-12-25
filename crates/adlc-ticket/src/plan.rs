@@ -343,7 +343,10 @@ fn answer_baseline(spec: &Spec) -> Value {
     Value::Object(
         Section::ALL
             .into_iter()
-            .filter(|s| *s != Section::KnownGaps || spec.section(*s).is_some())
+            .filter(|s| {
+                !matches!(s, Section::KnownGaps | Section::QualityRepairs)
+                    || spec.section(*s).is_some()
+            })
             .map(|s| (s.name().to_string(), json!(section_hash(spec, s))))
             .collect(),
     )
@@ -508,7 +511,7 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                 problems.push(problem(
                     "ticket.json",
                     format!("Decision {id}: specSection `{name}` is not a section above the --- line."),
-                    format!("Write {id}'s answer into Intent, Done when, Behavior choices, Out of scope, Changed tests, Outside states, or Known gaps for a retroactive run. Name that section in specSection, then call done again."),
+                    format!("Write {id}'s answer into Intent, Done when, Behavior choices, Out of scope, Changed tests, Outside states, Known gaps or Quality repairs for a retroactive run. Name that section in specSection, then call done again."),
                 ));
             }
         } else if !decision.no_change && changed_since(&saved, id, &plan.spec).is_empty() {
@@ -947,7 +950,10 @@ fn sync_answers(
             if saved.get(&question.id).is_none() {
                 let sections: serde_json::Map<_, _> = Section::ALL
                     .into_iter()
-                    .filter(|s| *s != Section::KnownGaps || plan.spec.section(*s).is_some())
+                    .filter(|s| {
+                        !matches!(s, Section::KnownGaps | Section::QualityRepairs)
+                            || plan.spec.section(*s).is_some()
+                    })
                     .map(|s| (s.name().to_string(), json!(section_hash(&plan.spec, s))))
                     .collect();
                 saved[&question.id] = Value::Object(sections);
