@@ -421,12 +421,12 @@ fn repository_config_is_accepted_by_every_reader() {
     let models = ModelsConfig::from_config_json(Some(&text)).unwrap();
     assert_eq!(
         models.families(),
-        BTreeSet::from(["anthropic".into(), "deepseek".into(), "openai".into()])
+        BTreeSet::from(["openai".into(), "vmc/adlc-mid".into()])
     );
     let builder = resolve(&models, &Role::Builder);
-    assert_eq!(builder.model.as_str(), "anthropic/claude-sonnet-5.5");
+    assert_eq!(builder.model.as_str(), "vmc/adlc-mid");
     let reviewer = resolve_reviewer(&models, &Role::Reviewer("correctness".into()), &builder);
-    assert_eq!(reviewer.family, "deepseek");
+    assert_eq!(reviewer.family, "openai");
     assert!(!reviewer.same_family);
 
     adlc_review::config::parse(&value).unwrap();

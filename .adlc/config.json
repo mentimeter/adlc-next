@@ -270,14 +270,29 @@
   "models": {
     "strengths": {
       "cheap": "openai/gpt-6-luna",
-      "mid": ["anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol"],
-      "frontier": "anthropic/claude-opus-5.5"
+      "mid": "openai/gpt-6-luna",
+      "frontier": "openai/gpt-6-luna"
     },
     "roles": {
-      "reviewer.correctness": {"model": "deepseek/deepseek-v4.1-flash-1214", "fallback": "openai/gpt-6.2-sol"},
-      "reviewer.contract": {"model": "deepseek/deepseek-v4.1-flash-1214", "fallback": "openai/gpt-6.2-sol"},
-      "verifier": "deepseek/deepseek-v4.1-flash-1214"
+      "planner": "openai/gpt-6-luna",
+      "builder": "vmc/adlc-mid",
+      "reviewer": "openai/gpt-6-luna",
+      "reviewer.correctness": "openai/gpt-6-luna",
+      "reviewer.contract": "openai/gpt-6-luna",
+      "reviewer.tests": "openai/gpt-6-luna",
+      "reviewer.security": "openai/gpt-6-luna",
+      "reviewer.spec-diff": "openai/gpt-6-luna",
+      "reviewer.accessibility": "openai/gpt-6-luna",
+      "reviewer.dismissal": "openai/gpt-6-luna",
+      "reviewer.fix": "openai/gpt-6-luna",
+      "verifier": "openai/gpt-6-luna",
+      "fixer": "openai/gpt-6-luna",
+      "second-opinion": "openai/gpt-6-luna",
+      "premortem": "openai/gpt-6-luna",
+      "approver": "openai/gpt-6-luna",
+      "tour": "openai/gpt-6-luna",
+      "triage": "vmc/adlc-mid"
     },
-    "virtualFamilies": []
+    "virtualFamilies": ["vmc"]
   }
 }
