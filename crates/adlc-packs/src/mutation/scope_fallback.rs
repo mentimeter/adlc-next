@@ -292,19 +292,36 @@ fn names(list: &Value) -> String {
 pub enum ScopeCover {
     /// The config has no `test.scopes`.
     NoScopes,
-    /// Every tracked code file of a pack is in a scope.
+    /// Every tracked code file of a pack and every tracked test data file is in a scope.
     Covered { scopes: usize },
-    /// The tracked code files of a pack that no scope covers, sorted.
-    Uncovered { scopes: usize, files: Vec<String> },
+    /// The tracked code files of a pack and the tracked test data files that no scope
+    /// covers, sorted.
+    Uncovered {
+        scopes: usize,
+        files: Vec<String>,
+        data_files: Vec<String>,
+    },
 }
 
-/// Which tracked code files of the built-in packs no `test.scopes` entry of the working-tree
-/// config covers. A change to such a file runs every mutant with `test.command`.
+/// Which tracked code files of the built-in packs and tracked test data files of
+/// `test.dataFiles` no `test.scopes` entry of the working-tree config covers. A change to a
+/// code file runs every mutant with `test.command`; a change to a data file runs `test.command`.
 pub fn scope_cover(top: &Path) -> Result<ScopeCover, PackError> {
     let scopes = crate::config::test_scope_paths(top, crate::config::At::Worktree)?;
     if scopes.is_empty() {
         return Ok(ScopeCover::NoScopes);
     }
+    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(PackError::new(
+                format!(".adlc/config.json: Cannot read the file: {error}."),
+                "Make .adlc/config.json readable, then run doctor again.",
+            ));
+        }
+    };
+    let data = crate::test_data::TestData::from_config(text.as_deref())?;
     let packs = crate::manifest::builtin()?;
     let out = crate::changes::git(top, &["ls-files", "-z"])?;
     if !out.status.success() {
@@ -316,22 +333,32 @@ pub fn scope_cover(top: &Path) -> Result<ScopeCover, PackError> {
             "Run doctor inside a Git checkout that git ls-files can read.",
         ));
     }
-    let files = out
+    let covered = |path: &str| {
+        scopes
+            .iter()
+            .any(|paths| adlc_paths::glob::any_match(paths, path))
+    };
+    let tracked: Vec<&str> = out
         .stdout
         .split(|byte| *byte == 0)
         .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| !path.is_empty() && !adlc_signals::ignored(path))
+        .collect();
+    let files = tracked
+        .iter()
         .filter(|path| {
-            !path.is_empty()
-                && !adlc_signals::ignored(path)
-                && packs.iter().any(|pack| pack.owns(path))
+            packs.iter().any(|pack| pack.owns(path))
                 && !packs.iter().any(|pack| pack.is_test(path))
-                && !scopes
-                    .iter()
-                    .any(|paths| adlc_paths::glob::any_match(paths, path))
+                && !covered(path)
         })
-        .map(str::to_owned)
+        .map(|path| (*path).to_owned())
         .collect::<BTreeSet<_>>();
-    Ok(if files.is_empty() {
+    let data_files = tracked
+        .iter()
+        .filter(|path| data.covers(path) && !covered(path))
+        .map(|path| (*path).to_owned())
+        .collect::<BTreeSet<_>>();
+    Ok(if files.is_empty() && data_files.is_empty() {
         ScopeCover::Covered {
             scopes: scopes.len(),
         }
@@ -339,6 +366,7 @@ pub fn scope_cover(top: &Path) -> Result<ScopeCover, PackError> {
         ScopeCover::Uncovered {
             scopes: scopes.len(),
             files: files.into_iter().collect(),
+            data_files: data_files.into_iter().collect(),
         }
     })
 }

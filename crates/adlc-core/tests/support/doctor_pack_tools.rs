@@ -302,10 +302,30 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             "mutation-scopes: warning: no test.scopes entry covers {files}. A change to them runs every mutant with test.command (`cargo test --offline`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: add a test.scopes entry that covers them."
         )
     };
+    let data_warning = |files: &str| {
+        format!(
+            "mutation-scopes: warning: no test.scopes entry covers {files}. A change to them runs test.command (`cargo test --offline`), the whole suite. Fix: add a test.scopes entry that covers them."
+        )
+    };
+    let mixed_warning = |files: &str| {
+        format!(
+            "mutation-scopes: warning: no test.scopes entry covers {files}. A change to a code file runs every mutant with test.command (`cargo test --offline`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. A change to a data file runs test.command (`cargo test --offline`), the whole suite. Fix: add a test.scopes entry that covers them."
+        )
+    };
     let scope =
         |path: &str| serde_json::json!({"paths":[path],"command":"cargo test --offline -p a"});
     let config = |scopes: Vec<serde_json::Value>| {
         Some(serde_json::json!({"test":{"command":"cargo test --offline","scopes":scopes}}))
+    };
+    let data_config = |scopes: Vec<serde_json::Value>| {
+        Some(
+            serde_json::json!({"test":{"command":"cargo test --offline","dataFiles":["data/**/*.jsonl"],"scopes":scopes}}),
+        )
+    };
+    let ok = |count: usize| {
+        Some(format!(
+            "mutation-scopes: ok ({count} test.scopes entries cover every code file and data file)"
+        ))
     };
     for (name, config, expected) in [
         ("no config", None, None),
@@ -317,7 +337,7 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
         (
             "scopes that cover every code file",
             config(vec![scope("a/**"), scope("b/**"), scope("c/src/**")]),
-            Some("mutation-scopes: ok (3 test.scopes entries cover every code file)".to_owned()),
+            ok(3),
         ),
         // A test file and a file that no pack owns need no scope.
         (
@@ -332,6 +352,28 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             config(vec![scope("a/**"), scope("b/**")]),
             Some(warning("1 code file, such as `c/src/lib.rs`")),
         ),
+        (
+            "a data file without a scope",
+            data_config(vec![scope("a/**"), scope("b/**"), scope("c/src/**")]),
+            Some(data_warning("1 data file, such as `data/vectors.jsonl`")),
+        ),
+        (
+            "a data file in a scope",
+            data_config(vec![
+                scope("a/**"),
+                scope("b/**"),
+                scope("c/src/**"),
+                scope("data/**"),
+            ]),
+            ok(4),
+        ),
+        (
+            "a code file and a data file without a scope",
+            data_config(vec![scope("a/**"), scope("b/**")]),
+            Some(mixed_warning(
+                "1 code file and 1 data file, such as `c/src/lib.rs`, `data/vectors.jsonl`",
+            )),
+        ),
     ] {
         let top = crate::testutil::temp_repo("doctor-mutation-scopes");
         for (path, text) in [
@@ -339,6 +381,7 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             ("b/src/lib.rs", "pub fn b() {}\n"),
             ("c/src/lib.rs", "pub fn c() {}\n"),
             ("c/tests/it.rs", "#[test]\nfn it() {}\n"),
+            ("data/vectors.jsonl", "{\"id\":\"one\"}\n"),
             ("notes.txt", "notes\n"),
         ] {
             std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
