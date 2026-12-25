@@ -2614,6 +2614,7 @@ pub const SPECS: &[Spec] = &[
             req("runA", Ty::Obj),
             req("runB", Ty::Obj),
             opt("runC", Ty::Obj),
+            opt("redNew", Ty::StrList),
             req("testsRequired", Ty::Bool),
             req("testFileCount", Ty::Count),
             req("expect", Ty::Obj),
