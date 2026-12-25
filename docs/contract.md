@@ -1142,6 +1142,12 @@ that name planned paths. For each practice with `files` and `plan` whose signal 
 the refusal names the file and the practice and asks the planner to add a record. The same check applies to a `plan` step
 that `revise plan` opens.
 
+A practice with `plan.requireNew` (§11.2, "The `plan` section") adds a check at the same steps. A changed or planned file
+that an entry lists needs a new or updated record: a `create` or `update` record for each file, or one for the practice,
+as the entry's `per` says. A plan that only reuses proof is refused before any owner question; the refusal names the
+practice, the file and the entry. A file that the change deletes needs no new proof. A retroactive run follows the same
+rule. The gate and the steps after approval do not check it again.
+
 **At the moment of use.** The covered text is the section, not the file. So every step that reads the records renders
 them again and compares the rendering with the section of the spec at that moment. A step that reads the approved plan
 refuses a records file that does not parse, an entry that no longer renders to its section and a section that no active
@@ -1167,7 +1173,7 @@ owner sees a path target that conflicts with a decision before approval. A targe
 later asks the owner at `measure` (§11.2, "Targets outside the approved plan").
 
 **The planner brief.** The brief of a run that has the signal names a file in the run's state folder,
-`practices-brief.md`. The core writes it. It gives the practice's heading, its actions and `reasonFor`, the rules of the
+`practices-brief.md`. The core writes it. It gives the practice's heading, its actions, `reasonFor` and `requireNew`, the rules of the
 records, and the rendering above. The planner prose of the pack reaches the planner in the team rules file, as for any
 pack. The brief line is part of every planner brief of the run: the plan, the questions and the plan revisions.
 
@@ -31230,6 +31236,7 @@ files whose changes need individual approval.
 | `heading` | Required. The `##` heading of the section. 1 to 80 characters on one line, with no control character. It does not start with `#`, has no space at either end, and has no hidden character (§4, "Hidden characters above the line"). It is not the name of a section of a spec (§4, with `Behavior` of the older shape) and does not start with `ADLC`. No other practice of the packs of the run base has the same heading. The core compares headings with ASCII letters folded to lower case. |
 | `actions` | Required. 1 to 8 different action names, each 1 to 24 characters of `a-z`, `0-9` and `-`, starting with a letter. `create`, `reuse`, `update` and `delete` have a meaning for files and for the verdict. Any other name is a decision label: the owner approves it and the reviewers read it, and the core gives it no other meaning. |
 | `reasonFor` | Optional. A list of names from `actions`. A record with one of these actions needs a `reason`. The default is `["delete"]` when `actions` holds `delete`, else none. |
+| `requireNew` | Optional. A list of 1 to 16 entries `{paths, exclude, per}`. Each lists the paths that need new proof (see below). Key of `adlc.external-pack/2`; an older core already refuses an unknown key in `plan`, so it never ignores it. |
 
 - An unknown key refuses the pack. A heading that another practice already uses refuses the pack of the later
   practice, and the reason names the first practice.
@@ -31237,6 +31244,23 @@ files whose changes need individual approval.
   `minimal` path, as `measure` does.
 - The records of a practice, their rules and their rendering are in §4, "Practice sections".
 - With `measure.targets` the run also has the targets of its records (§4, "Practice sections", "The targets of a run").
+
+An entry of `plan.requireNew` has these keys:
+
+| Key | Content |
+|---|---|
+| `paths` | Required. 1 to 32 globs from the repository root, with the rules of `when.paths`. |
+| `exclude` | Optional. 1 to 32 globs, with the same rules. A path that matches one needs no new proof from this entry. |
+| `per` | Required. `path`: each matching file needs its own `create` or `update` record. `practice`: one `create` or `update` record for the practice covers all matching files. |
+
+- A wrong shape or an unknown key in the list or in an entry refuses the pack.
+- The core checks the rule at `plan`, `questions` and `plan-approval`, with the check of the records (§4, "Practice
+  sections"). It reads only paths and records. A per-target judgment of the measurement never removes a required record.
+- A record is new proof when its action is `create` or `update`. For `per: path`, its `target` or `path` is the file.
+  A `reuse` or `delete` record is not new proof.
+- The checked paths are the files that the spec plans to change and the files that the branch changes since the run base,
+  without the files that the change deletes, limited to the `paths` globs of the pack's `packs.external` entry.
+- The rule applies to normal and retroactive runs alike, and never asks the owner a question.
 
 **The `review` section.** It adds one reviewer to `review` (§6, "Review: choosing reviewers").
 

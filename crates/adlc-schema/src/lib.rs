@@ -526,6 +526,9 @@ pub const SPECS: &[Spec] = &[
             opt("specSection", Ty::Str),
             // A spec whose planned file paths are checked against the records.
             opt("spec", Ty::Str),
+            // The paths that the branch changes since the run base, without deleted paths, for
+            // the practice's `plan.requireNew` entries.
+            opt("changed", Ty::StrList),
             req("expect", Ty::Obj),
         ],
         check: |v| {

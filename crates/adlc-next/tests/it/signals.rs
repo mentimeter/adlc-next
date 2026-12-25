@@ -3204,11 +3204,12 @@ fn a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proo
             .as_array_mut()
             .unwrap()
             .push(json!({"id": "E4", "outcome": 1, "action": "update",
-                "target": "docs/product.txt", "expect": "Product text is good."}));
+                "target": "docs/product.txt", "path": "evals/extra.txt",
+                "expect": "Product text is good."}));
         records.to_string()
     };
     let update_section = format!(
-        "{EVIDENCE_SECTION}| E4 | 1 | update | `docs/product.txt` | | Product text is good. |\n"
+        "{EVIDENCE_SECTION}| E4 | 1 | update | `docs/product.txt` | `evals/extra.txt` | Product text is good. |\n"
     );
     // (name, `plan.requireNew`, the first records and section, the refusal, the records and
     // section that pass)
@@ -3253,6 +3254,28 @@ fn a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proo
         let done = r.call(&["done"]);
         assert_eq!(done["step"], "plan-approval", "{name}: {done}");
     }
+}
+
+#[test]
+fn a_practice_with_a_plan_section_needs_no_new_proof_for_a_deleted_path() {
+    if signing_fixture::isolated(
+        "signals::a_practice_with_a_plan_section_needs_no_new_proof_for_a_deleted_path",
+    ) {
+        return;
+    }
+    let (r, p) = require_new_started(
+        "signals-plan-require-new-deleted",
+        "plan-require-new-deleted",
+        r#"[{"paths": ["evals/**"], "per": "path"}]"#,
+    );
+    assert_eq!(p["step"], "plan", "{p}");
+    let id = p["run"].as_str().unwrap().to_owned();
+    write_plan_with(&r, &id, Some(EVIDENCE_SECTION), Some(&evidence_records()));
+    // The branch deletes a file that the list names, and its only record for it deletes the file.
+    std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["step"], "plan-approval", "{done}");
 }
 
 #[test]
