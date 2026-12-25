@@ -1158,6 +1158,37 @@ fn complete_chain_passes() {
     assert_eq!(template::digest(&template), before);
 }
 
+fn wait_until_lock_free(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("cannot open {}: {error}", path.display()),
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                return;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(error)) => {
+                panic!("cannot lock {}: {error}", path.display())
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lock at {} must be free",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// A build of a test binary that makes a template removes the templates of its older builds
 /// that no process uses. Its own processes share one template.
 #[test]
@@ -1201,6 +1232,7 @@ fn template_removes_unused_builds() {
     assert_eq!((second.path, second.note), (first.path, "three".to_owned()));
 
     drop(running);
+    wait_until_lock_free(&tmp.join("templates-it-2.lock"));
     template::prepared_in(&tmp, "it", 3, "other", |_| String::new());
     kept.retain(|name| !name.starts_with("templates-it-2"));
     assert_eq!(names(), kept);

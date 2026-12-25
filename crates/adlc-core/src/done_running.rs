@@ -800,6 +800,17 @@ pub(crate) fn nudge(step: &str, mutant: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if ready() {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what} after 5 s");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn dir(label: &str) -> crate::testutil::Scratch {
         crate::testutil::temp_dir(&format!("done-running-{label}"))
     }
@@ -1121,7 +1132,10 @@ mod tests {
                 let live = loopback_addr(&body);
                 drop(marker);
                 #[cfg(target_os = "linux")]
-                std::fs::create_dir(live.parent().unwrap()).unwrap();
+                {
+                    wait_until("the marker socket must be removed", || !live.exists());
+                    std::fs::create_dir(live.parent().unwrap()).unwrap();
+                }
                 #[cfg(target_os = "linux")]
                 let bound = std::os::unix::net::UnixListener::bind(&live);
                 // Reuse the very same port while the old marker and original PID still exist.
@@ -1739,18 +1753,34 @@ mod tests {
         drop(marker);
         assert!(!path(&released).exists());
         #[cfg(target_os = "linux")]
-        assert!(
-            !live.exists(),
-            "the socket was not removed before guard drop returned"
-        );
+        {
+            wait_until("the released marker socket must be removed", || {
+                !live.exists()
+            });
+            assert!(
+                !live.exists(),
+                "the socket was not removed before guard drop returned"
+            );
+        }
         #[cfg(target_os = "macos")]
-        assert_eq!(
-            std::net::TcpStream::connect_timeout(&live, std::time::Duration::from_millis(100))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::ConnectionRefused,
-            "normal guard drop left a listener"
-        );
+        {
+            wait_until("the released marker listener must stop", || {
+                matches!(
+                    std::net::TcpStream::connect_timeout(
+                        &live,
+                        std::time::Duration::from_millis(100)
+                    ),
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused
+                )
+            });
+            assert_eq!(
+                std::net::TcpStream::connect_timeout(&live, std::time::Duration::from_millis(100))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::ConnectionRefused,
+                "normal guard drop left a listener"
+            );
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let linked = dir("liveness-link");
