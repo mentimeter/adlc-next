@@ -716,6 +716,17 @@ fn an_retroactive_run_that_cannot_move_keeps_its_commits() {
         advance_origin(&r.remote, files);
         let reply = r.rebase();
         assert_eq!(refusal(&reply), code, "{name}: {reply}");
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        assert!(
+            next.contains("remove the run's `.adlc` files from the branch")
+                && next.contains("rebase the branch onto the current default branch")
+                && next.contains("with the same request"),
+            "{name}: {reply}"
+        );
+        assert!(
+            !next.contains("new run on the current default branch"),
+            "{name}: {reply}"
+        );
         assert_eq!(r.head(), head, "{name}");
         assert_eq!(r.state()["retroactive"], work, "{name}");
     }

@@ -14046,7 +14046,7 @@ The core checks every input before it asks the owner and before its first write.
 |---|---|
 | `run-closed` | The run is not open. |
 | `move-eval` | The run is an eval run (§7.5). |
-| `rebase-retroactive` | The run is a retroactive run. |
+| `rebase-retroactive` | The run is a retroactive run. Ask the owner to stop the run with the `confirm` action, kind `stop`. Then remove the run's `.adlc` files from the branch so it holds only the work commits, rebase the branch onto the current default branch, and call `start <request>` for a new run on that branch with the same request. |
 | `move-step` | The open step is not a step after `plan-approval` and before the certificate. |
 | `move-pending` | The last move of the run still holds its build work (see step 7 below). |
 | `move-branch` | The checkout is not on the run's branch. |
@@ -15020,7 +15020,10 @@ pins this.
 
 Each refusal before step 7 leaves the branch and the run state as they were. Refusals at steps 1 to 6 can leave the
 tracking ref at origin's newer tip. A `rebase-move` refusal can leave changes that git names. Every refusal names the
-next action. A run that cannot move ends with a stop and a new `start`.
+next action. A run that cannot move ends with a stop and a new `start`. For a retroactive run, ask the owner to stop
+the run with the `confirm` action, kind `stop`. Then remove the run's `.adlc` files from the branch so it holds only
+the work commits, rebase the branch onto the current default branch, and call `start <request>` for a new run on that
+branch with the same request.
 
 Signals on the new base:
 
@@ -17663,8 +17666,10 @@ Before plan approval, every intermediate commit after `H` may touch only this ru
 `questions.json`. The exception is the config changes of the test-command question (§6).
 
 A code edit followed by a revert still refuses `retroactive-moved`. After rewriting history or changing the base,
-stop the run and start again. Before approval, `rebase` moves the run onto a newer default branch (§7.2, "Move a
-run onto a newer base").
+ask the owner to stop the run with the `confirm` action, kind `stop`. Then remove the run's `.adlc` files from the
+branch so it holds only the work commits, rebase the branch onto the current default branch, and call
+`start <request>` for a new run on that branch with the same request. Before approval, `rebase` moves the run onto a
+newer default branch (§7.2, "Move a run onto a newer base").
 
 #### Owner read: repository and API
 
@@ -27655,11 +27660,13 @@ The pinning tests are `a_test_edit_after_test_first_passes_and_the_comment_names
 A `base-move` statement (§9.2, "Kinds of statement") is a boundary in the chain. Every check reads only the statements
 after the last one: the latest statement of each step, the required steps, the waivers and the tests of test-first. A
 statement before the boundary is no evidence for the moved change. A retroactive run with a `base-move` statement
-is a finding.
+is a finding. It asks to stop the run, remove the run's `.adlc` files from the branch so it holds only the work
+commits, rebase the branch onto the current default branch, and start a new run on that branch with the same request.
 
 The gate also checks the move record that the statement's `base-move` evidence entry holds. It reads the bytes from the
 run's evidence ref and checks them against the statement digest. Each failed check is one finding, which asks to stop
-the run and start a new one on the current default branch:
+the run, remove the run's `.adlc` files from the branch so it holds only the work commits, rebase the branch onto the
+current default branch, and start a new run on that branch with the same request:
 
 - The record has the right shape (schema `adlc.base-move/1`).
 - `to` is the statement's subject commit, and it is in the pull request's history.

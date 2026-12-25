@@ -2401,6 +2401,18 @@ pub const SPECS: &[Spec] = &[
         check: retroactive::entry,
     },
     Spec {
+        file: "retroactive/refusal.jsonl",
+        id_prefix: "refusal.",
+        fields: &[req("case", Ty::OneOf(&["move"])), req("expect", Ty::Obj)],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[req("code", Ty::NonEmptyStr), req("next", Ty::NonEmptyStr)],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "retroactive/owner.jsonl",
         id_prefix: "owner.",
         fields: &[
