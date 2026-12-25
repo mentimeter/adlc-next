@@ -20,6 +20,14 @@
       "id": "approval-365c8409131d",
       "kind": "approval",
       "source": "owner"
+    },
+    {
+      "answer": "retry",
+      "answeredAt": 1798230345857,
+      "id": "handover-base-proof",
+      "kind": "handover",
+      "retries": 1,
+      "source": "owner"
     }
   ],
   "level": {
