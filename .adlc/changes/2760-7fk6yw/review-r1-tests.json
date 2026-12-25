@@ -1,0 +1,40 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "conformance/vectors/planning/practices.jsonl",
+      "line": 115,
+      "risk": "missing-test",
+      "text": "The spec calls for a passing vector where a path matches requireNew but falls outside the pack's config paths. The outside-list row only misses the rule's own paths, so removing the pack config filter would leave these vectors passing."
+    },
+    {
+      "severity": "medium",
+      "path": "conformance/vectors/planning/practices.jsonl",
+      "line": 122,
+      "risk": "missing-test",
+      "text": "The only multi-entry enforcement vector uses per: path for both entries. No enforcement test mixes per: path and per: practice in one practice, so applying one mode to the whole practice could pass the tests despite the per-entry decision."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/src/practice_records.rs",
+      "line": 822,
+      "risk": "missing-test",
+      "text": "The committed deletion case does not also list the deleted path in the spec's planned files. The core filters deletions from the diff before adding the planned paths, so a deleted file named in both inputs can still require new proof without failing that test."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-next/tests/it/signals.rs",
+      "line": 3160,
+      "risk": "missing-test",
+      "text": "Both run tests use a normal start, and the committed-path test commits after that start. No run test starts retroactively with a matching file already changed in a commit, so the promised refusal and retry with new proof on that entry point are unverified."
+    },
+    {
+      "severity": "low",
+      "path": "docs/contract.md",
+      "line": 32038,
+      "risk": "unjustified-lint-ignore",
+      "text": "The file-wide rule-id suppression cites a generated fixture that tests a fallback, but the suppressed path is the public contract. The stated fixture reason does not justify turning off rule-ID checks across the contract."
+    }
+  ]
+}
