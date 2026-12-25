@@ -2289,8 +2289,9 @@ impl Engine {
                     _ => None,
                 };
                 // The check failed only in tests that fail the same way on the run base. The
-                // statement records `fail`, and the run goes on (contract §6, "Tests that fail
-                // the same way on the run base").
+                // checked step records a passing statement with the record, mutation records
+                // `fail`, and the run goes on (contract §6, "Tests that fail the same way on
+                // the run base").
                 let failed_on_base = matches!(pass, Outcome::FailedOnBase { .. });
                 if open.id == "build" {
                     st.build_fix_scope = None;

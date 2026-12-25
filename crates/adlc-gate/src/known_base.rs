@@ -1,6 +1,7 @@
-//! A passing `build` that carries tests the core saw fail on the run base (contract §6,
-//! "Tests that fail on the run base"). The gate stays green and names the tests in a notice.
-//! Evidence that does not match its statement is a finding.
+//! A passing `build` or `static-checks` that carries tests the core saw fail on the run base
+//! (contract §6, "Tests that fail on the run base"). The gate stays green and names the tests
+//! in a notice. Evidence that does not match its statement is a finding. A failing `mutation`
+//! statement can carry the same record; it never makes mutation pass.
 use crate::{checks, git, report};
 use adlc_evidence::{
     KNOWN_BASE_FAILURES_EVIDENCE, KnownBaseFailures, Secret, Statement, StepResult,
@@ -47,7 +48,7 @@ pub(crate) fn check(
                 lines.push(describe(&record, secret));
             }
             _ => findings.push(format!(
-                "A passing build statement records tests known to fail on the run base, but its `{}` evidence is missing, does not match its digest, or names another step or tree; publish the run's original evidence ref, then retry verify.",
+                "A passing build or static-checks statement records tests known to fail on the run base, but its `{}` evidence is missing, does not match its digest, or names another step or tree; publish the run's original evidence ref, then retry verify.",
                 KNOWN_BASE_FAILURES_EVIDENCE,
             )),
         }
@@ -79,7 +80,8 @@ fn describe(record: &KnownBaseFailures, secret: &Secret) -> String {
     }
     let base = record.base.get(..7).unwrap_or(&record.base);
     format!(
-        "Step `build` passed with a warning: {count} {} failed on the run base `{base}` earlier in this run and also failed at HEAD: {}. The CI of the pull request runs these tests again. The `{}` evidence lists each test.",
+        "Step `{}` passed with a warning: {count} {} failed on the run base `{base}` earlier in this run and also failed at HEAD: {}. The CI of the pull request runs these tests again. The `{}` evidence lists each test.",
+        record.step,
         if count == 1 { "test" } else { "tests" },
         names.join(", "),
         KNOWN_BASE_FAILURES_EVIDENCE,

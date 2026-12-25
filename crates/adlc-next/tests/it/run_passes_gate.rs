@@ -5726,6 +5726,120 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_ru
             "{mode}: {text}"
         );
     }
+    static_checks_base_case();
+}
+
+/// `static-checks` on a moved tree uses the same run-base rule as `build`: its statement,
+/// the run record and the pull request text name the tests. A run that already waits on the
+/// owner at `static-checks` for such failures continues on `retry`.
+#[cfg(unix)]
+fn static_checks_base_case() {
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("mutation".into(), json!({ "mode": "off" }));
+    });
+    let command = "cargo test --offline --no-fail-fast";
+    let run = Run::open_with(
+        true,
+        json!({"command": command}),
+        Run::default_static_checks(),
+        |repo| {
+            repo.commit(
+                "tests/red_base.rs",
+                "#[test]\nfn red_on_base() {\n    panic!(\"synthetic failure on the base\");\n}\n",
+            );
+        },
+    );
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    // A moved tree makes static-checks run the test command again. Run data keeps the
+    // change's patch id unchanged.
+    let folder = adlc_evidence::run_folder::name(&run.id, None);
+    run.repo.commit(
+        &format!(".adlc/changes/{folder}/premortem.json"),
+        r#"{"schema":"adlc.premortem/1","source":"harness","items":[]}"#,
+    );
+    // The old binary stopped here and opened the owner question for the same failures.
+    let mut state = run.state();
+    state["questions"] = json!([{
+        "id":"handover-static-checks",
+        "text":"Choose how to handle the failed tests.",
+        "options":["retry","stop"],
+        "ownerRequired":true,
+        "need":"blocker"
+    }]);
+    state["waitingFor"] = json!("owner");
+    std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
+    let answered = run.call(&["answer", "handover-static-checks", "retry"]);
+    assert_eq!(answered["ok"], true, "{answered}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "mutation", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    assert_ne!(packet["waitingFor"], "owner", "{packet}");
+    let notice = packet["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains(
+            "Step `static-checks` failed, only in tests that fail the same way on the run base"
+        ) && notice.contains("`red_on_base`"),
+        "{packet}"
+    );
+    let latest = |step: &str| {
+        run.chain()
+            .into_iter()
+            .rfind(|(_, statement)| statement.predicate.step == step)
+            .unwrap()
+            .1
+    };
+    let static_checks = latest("static-checks");
+    assert_eq!(static_checks.predicate.result, StepResult::Pass);
+    assert!(adlc_evidence::built_with_base_failures(&static_checks));
+    let tree = &static_checks.subject[0].digest.git_tree;
+    assert!(
+        adlc_packs::base_failures::statement_record(&run.dir(), "static-checks", tree).is_some()
+    );
+    let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
+    let record = adlc_core::run_record::build(&state);
+    let unrelated = record["unrelatedTests"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(unrelated.len(), 2, "{record}");
+    assert!(
+        unrelated
+            .iter()
+            .any(|entry| entry["step"] == "static-checks"
+                && entry["failed"][0]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("red_on_base in "))),
+        "{record}"
+    );
+    let mut packet = Value::Null;
+    for _ in 0..8 {
+        packet = run.call(&["done"]);
+        if packet["step"].is_null() {
+            break;
+        }
+    }
+    assert!(packet["step"].is_null(), "{packet}");
+    let output = run.verify();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains(
+            "Step `static-checks` failed in 1 test that fails the same way on the run base"
+        ) && text.contains("`red_on_base`")
+            && text.contains("The step passes with this record."),
+        "{text}"
+    );
 }
 
 /// A test outside the change that fails once and passes on one rerun of its file is a flaky

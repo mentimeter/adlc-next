@@ -421,7 +421,7 @@ pub fn check_statements(
         {
             return Err(invalid(
                 "bad-result",
-                "base-test-failures requires one reference on a passing build or a failing mutation statement",
+                "base-test-failures requires one reference on a passing build or static-checks statement, or a failing mutation statement",
             ));
         }
         if st
@@ -433,7 +433,7 @@ pub fn check_statements(
         {
             return Err(invalid(
                 "bad-result",
-                "known-base-failures requires one reference on a passing build statement",
+                "known-base-failures requires one reference on a passing build or static-checks statement, or a failing mutation statement",
             ));
         }
         if st
