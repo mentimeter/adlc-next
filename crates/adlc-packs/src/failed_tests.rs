@@ -220,6 +220,27 @@ pub fn last(run_dir: &Path) -> Option<Value> {
     (record["schema"] == SCHEMA).then_some(record)
 }
 
+/// The saved failure of `command` in a failed-test `record`, for an unchanged repeat.
+pub fn recorded_failure(record: &Value, command: &str) -> Option<Failed> {
+    let entry = record["commands"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["command"].as_str() == Some(command))?;
+    let exit = entry["exit"].as_str()?.to_owned();
+    let tests = entry["tests"]
+        .as_array()?
+        .iter()
+        .map(|test| test.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    let tail = entry["tail"].as_str()?.to_owned();
+    Some(Failed {
+        command: command.to_owned(),
+        exit,
+        tests,
+        tail,
+    })
+}
+
 /// Removes the failed-test record of an earlier check.
 pub fn clear(run_dir: &Path) -> Result<(), crate::PackError> {
     match std::fs::remove_file(run_dir.join(FILE)) {

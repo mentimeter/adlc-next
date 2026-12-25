@@ -537,7 +537,7 @@ fn test_first_runs_format_and_lint_before_the_test_command() {
 #[test]
 fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
     for (name, extra, expected) in [
-        ("broad tests run locally", json!({}), "test"),
+        ("broad tests run locally", json!({}), "test --no-fail-fast"),
         (
             "broad tests run in CI",
             json!({"broadTests":"ci","ciChecks":["tests"]}),
@@ -1675,7 +1675,7 @@ printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed;
             &s,
             &tree,
             name,
-            &["test"],
+            &["test --no-fail-fast"],
             Some(("configured", Some("leaves-out-nothing"))),
             Some("./cargo test -p shipping"),
             true,
@@ -1720,7 +1720,7 @@ printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed;
             &s,
             &tree,
             name,
-            &["test"],
+            &["test --no-fail-fast"],
             Some(("configured", Some("core-cannot-select"))),
             None,
             true,
@@ -1741,7 +1741,7 @@ printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed;
             &s,
             &tree,
             name,
-            &["test"],
+            &["test --no-fail-fast"],
             Some(("configured", Some("core-cannot-select"))),
             None,
             false,
@@ -1865,7 +1865,7 @@ printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed;
         let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
         let ctx = ctx_at_head(&s);
         assert_eq!(steps::build(&ctx), Verdict::Pass, "{name}");
-        check_row(&s, &tree, name, &["test"], None, None, false);
+        check_row(&s, &tree, name, &["test --no-fail-fast"], None, None, false);
     }
 
     {
@@ -1910,7 +1910,7 @@ printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed;
             &s,
             &tree,
             name,
-            &["test"],
+            &["test --no-fail-fast"],
             Some(("configured", Some("core-cannot-select"))),
             None,
             false,
@@ -1939,7 +1939,7 @@ printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed;
             &s,
             &tree,
             name,
-            &["test"],
+            &["test --no-fail-fast"],
             Some(("configured", Some("selection-budget"))),
             None,
             false,
@@ -1970,7 +1970,7 @@ printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed;
             &s,
             &tree,
             &format!("{name} build 2"),
-            &["test"],
+            &["test --no-fail-fast"],
             Some(("configured", Some("core-cannot-select"))),
             None,
             false,
@@ -4870,7 +4870,12 @@ fn a_build_refusal_leaves_out_passing_test_lines_and_names_the_full_log() {
 #[cfg(unix)]
 #[test]
 fn a_fail_fast_build_refusal_names_the_failed_target_and_its_rerun_command() {
-    let s = flaky_scenario("trimmed-fail-fast", "./cargo test", "new", "exit 1");
+    let s = flaky_scenario(
+        "trimmed-fail-fast",
+        "./cargo test -p shipping",
+        "new",
+        "exit 1",
+    );
     noisy_cargo(
         &s,
         3,
@@ -4888,17 +4893,25 @@ fn a_fail_fast_build_refusal_names_the_failed_target_and_its_rerun_command() {
         "{message}"
     );
     assert!(
-        next.contains("rerun only the failed test targets `new` with `./cargo test --test new`."),
+        next.contains(
+            "rerun only the failed test targets `new` with `./cargo test -p shipping --test new`."
+        ),
         "{next}"
     );
     // Cargo prints its line on the standard error. A line of the standard output that comes
     // later ends the mixed output, but the record and the rerun command still name the target.
+    let s2 = flaky_scenario(
+        "trimmed-fail-fast-stderr",
+        "./cargo test -p shipping",
+        "new",
+        "exit 1",
+    );
     evidence_repo::write_executable(
-        &s.top.join("cargo"),
+        &s2.top.join("cargo"),
         "#!/bin/sh\nprintf '%s\\n' 'running 1 test' 'test synthetic::broken ... FAILED' '' 'failures:' '    synthetic::broken' ''\necho 'error: test failed, to rerun pass `-p shipping --test new`' >&2\nsleep 0.3\necho 'test result: FAILED. 0 passed; 1 failed'\nexit 101\n",
         0o755,
     );
-    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+    let Verdict::NotReady { message, next } = steps::build(&s2.ctx()) else {
         panic!("expected a refusal");
     };
     assert!(
@@ -4906,22 +4919,30 @@ fn a_fail_fast_build_refusal_names_the_failed_target_and_its_rerun_command() {
         "{message}"
     );
     assert!(
-        next.contains("rerun only the failed test targets `new` with `./cargo test --test new`."),
+        next.contains(
+            "rerun only the failed test targets `new` with `./cargo test -p shipping --test new`."
+        ),
         "{next}"
     );
-    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
-    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    let tree = support::git(&s2.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s2.state, &tree).unwrap();
     assert_eq!(
         [record.frozen, record.changed, record.untouched].concat(),
         ["new"]
     );
     // Output without passing lines stays as it was, with no note.
+    let s3 = flaky_scenario(
+        "trimmed-fail-fast-lib",
+        "./cargo test -p shipping",
+        "new",
+        "exit 1",
+    );
     noisy_cargo(
-        &s,
+        &s3,
         0,
         "'error: test failed, to rerun pass `-p shipping --lib`'",
     );
-    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+    let Verdict::NotReady { message, next } = steps::build(&s3.ctx()) else {
         panic!("expected a refusal");
     };
     assert!(!message.contains("Left out"), "{message}");
@@ -5058,7 +5079,7 @@ fn a_test_command_stopped_at_its_time_limit_goes_to_the_owner() {
             "{name}: {next}"
         );
         assert_eq!(
-            message.contains("The whole test command `./cargo test --workspace` ran because no test.scopes entry covers the changed file `Cargo.toml`."),
+            message.contains("The whole test command `./cargo test --no-fail-fast --workspace` ran because no test.scopes entry covers the changed file `Cargo.toml`."),
             outside,
             "{name}: {message}"
         );
@@ -5237,7 +5258,12 @@ fn a_build_retry_runs_only_the_named_failed_tests_first() {
 fn a_fail_fast_cargo_run_gets_no_rerun() {
     // Without --no-fail-fast, Cargo stops at the first failed target, so later
     // targets never ran and a rerun of the failed one proves nothing about them.
-    let s = flaky_scenario("flaky-fail-fast", "./cargo test", "passing", "exit 0");
+    let s = flaky_scenario(
+        "flaky-fail-fast",
+        "./cargo test -p shipping",
+        "passing",
+        "exit 0",
+    );
     refusal(steps::build(&s.ctx()), "failed with exit code 101");
     assert!(!s.state.join("output/build/test-rerun.log").exists());
     assert!(!s.state.join(steps::FLAKY_FILE).exists());
@@ -6070,7 +6096,7 @@ fn module_failure_in_multiple_commands() {
 /// run of the whole command does.
 #[cfg(unix)]
 fn unit_flaky_scenario(label: &str, names: &[&str], alone: &str, again: &str) -> Scenario {
-    let s = flaky_scenario(label, "./cargo test", "passing", "exit 0");
+    let s = flaky_scenario(label, "./cargo test -p shipping", "passing", "exit 0");
     let marker = s.state.join("cargo-ran");
     evidence_repo::write_executable(
         &s.top.join("cargo"),
@@ -6146,7 +6172,7 @@ fn a_build_that_fails_only_in_tests_that_failed_at_test_first_goes_to_the_owner(
         let s = Scenario::new(
             &format!("before-change-{}", name.replace(' ', "-")),
             true,
-            "./cargo test",
+            "./cargo test -p shipping",
         );
         let cargo = |names: &[&str]| {
             evidence_repo::write_executable(
@@ -6458,6 +6484,8 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
     // A review rerun of a kept related selection verifies its failed commands the same way.
     kept_selection_rerun_rows();
     fail_fast_rows();
+    cheapest_evidence_rows();
+    unchanged_tree_rows();
 }
 
 /// [`BASE_FAILURE_CARGO`] for a command that stops at its first failed target. With
@@ -6539,6 +6567,237 @@ fn fail_fast_rows() {
             );
         }
     }
+}
+
+/// A fake `cargo` that runs `script`, committed at the run base, and records the folder and
+/// arguments of each call in `calls` so a row can check their order.
+#[cfg(unix)]
+fn logging_cargo(s: &Scenario, calls: &std::path::Path, script: &str) {
+    let body = script.strip_prefix("#!/bin/sh\n").unwrap_or(script);
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\t%s\\n' \"$PWD\" \"$*\" >> '{}'\n{body}",
+            calls.display()
+        ),
+        0o755,
+    );
+}
+
+/// The cheapest-evidence order of a failed test command at `build`: the narrow base run
+/// comes first, the `--no-fail-fast` completion run waits for the budget, a complete report
+/// uses a narrow base run, and a whole-suite configured command gets `--no-fail-fast` up
+/// front. Each row: name, command, a recorded completion time in ms, the step budget,
+/// whether the base verdict verifies the failure, whether the completion run is skipped,
+/// and whether the command gets `--no-fail-fast` on its first run.
+#[cfg(unix)]
+fn cheapest_evidence_rows() {
+    type Row<'a> = (&'a str, &'a str, Option<u64>, Duration, bool, bool, bool);
+    let rows: [Row; 3] = [
+        (
+            "narrow base before completion",
+            "./cargo test --offline -p shipping",
+            None,
+            Duration::from_secs(60),
+            true,
+            false,
+            false,
+        ),
+        (
+            "completion over budget",
+            "./cargo test --offline -p shipping",
+            Some(120_000),
+            Duration::from_secs(60),
+            false,
+            true,
+            false,
+        ),
+        (
+            "complete report runs a narrow base",
+            "./cargo test --offline",
+            None,
+            Duration::from_secs(60),
+            true,
+            false,
+            true,
+        ),
+    ];
+    for (name, command, expected_ms, budget, verified, skipped, upfront) in rows {
+        let calls_scratch = adlc_conformance::target_scratch!(&format!(
+            "calls-cheapest-{}",
+            name.replace(' ', "-")
+        ));
+        let calls = calls_scratch.path.join("calls");
+        let s = Scenario::new(
+            &format!("cheapest-{}", name.replace(' ', "-")),
+            false,
+            command,
+        );
+        logging_cargo(&s, &calls, FAIL_FAST_CARGO);
+        std::fs::write(s.top.join("fail.txt"), "boom\n").unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join("src/flaky.rs"), "// Synthetic change.\n").unwrap();
+        support::commit(&s.top);
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        let full = adlc_packs::base_failures::no_fail_fast(command).unwrap();
+        if let Some(ms) = expected_ms {
+            std::fs::write(
+                s.state.join(adlc_packs::command::running::TIMES_FILE),
+                json!({full.clone(): {"ms": ms, "exit": 101, "at": 1}}).to_string(),
+            )
+            .unwrap();
+        }
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.budget(budget)));
+        let text = std::fs::read_to_string(&calls).unwrap_or_default();
+        let calls: Vec<(&str, &str)> = text
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .collect();
+        let top = s.top.to_string_lossy();
+        let head = |cwd: &str| {
+            cwd == top || cwd == s.top.canonicalize().unwrap_or_default().to_string_lossy()
+        };
+        let completion_args = full.strip_prefix("./cargo ").unwrap_or(&full);
+        let first = calls.first().copied().unwrap_or_default();
+        assert!(head(first.0), "{name}: {:?}", calls);
+        assert_eq!(
+            first.1.contains("--no-fail-fast"),
+            upfront,
+            "{name}: {:?}",
+            calls
+        );
+        if upfront {
+            assert_eq!(first.1, completion_args, "{name}: {:?}", calls);
+        }
+        let base = calls
+            .iter()
+            .position(|(cwd, args)| {
+                !head(cwd) && args.contains("--exact") && args.contains("lock::free")
+            })
+            .unwrap_or_else(|| panic!("{name}: the narrow base run did not run: {calls:?}"));
+        let completion = calls
+            .iter()
+            .enumerate()
+            .filter(|(index, (cwd, args))| {
+                *cwd == top && *args == completion_args && !(upfront && *index == 0)
+            })
+            .map(|(index, _)| index)
+            .next();
+        if skipped {
+            assert_eq!(completion, None, "{name}: {:?}", calls);
+            assert!(!s.state.join("output/build/test-complete.log").exists());
+            let Verdict::NotReady { message, .. } = verdict else {
+                panic!("{name}: expected a refusal, got {verdict:?}");
+            };
+            for part in [
+                "skipped the `--no-fail-fast` completion run",
+                "last run took 120.0 s",
+                "step budget",
+            ] {
+                assert!(message.contains(part), "{name}: {part}: {message}");
+            }
+            assert!(
+                !trace
+                    .causes
+                    .contains(&adlc_packs::base_failures::BUILD_CAUSE)
+            );
+        } else {
+            assert!(completion.is_none_or(|at| base < at), "{name}: {:?}", calls);
+            assert!(
+                trace
+                    .causes
+                    .contains(&adlc_packs::base_failures::BUILD_CAUSE)
+            );
+            let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+            let record = adlc_packs::base_failures::statement_record(&s.state, "build", &tree)
+                .unwrap_or_else(|| panic!("{name}: no base failure record"));
+            assert_eq!(record.commands[0].command, full, "{name}");
+            if upfront {
+                assert_eq!(
+                    calls
+                        .iter()
+                        .filter(|(cwd, args)| *cwd == top && *args == completion_args)
+                        .count(),
+                    1,
+                    "{name}: the whole command runs once: {:?}",
+                    calls
+                );
+            }
+        }
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let verdicts = adlc_packs::base_failures::verdict_at(&s.state, &tree);
+        assert_eq!(
+            verdicts.map(|(verdict, _)| verdict).as_deref(),
+            Some(if verified {
+                "same-complete"
+            } else {
+                "same-narrow"
+            }),
+            "{name}"
+        );
+    }
+}
+
+/// A second `done` on the same tree whose failed-tests rerun fails again reuses the last
+/// result and runs no full command (contract §6, "`build`: the named failed tests first on a
+/// retry"). The failure is outside the change, and the run base passes it.
+#[cfg(unix)]
+fn unchanged_tree_rows() {
+    let calls_scratch = adlc_conformance::target_scratch!("calls-unchanged-tree");
+    let calls = calls_scratch.path.join("calls");
+    let s = Scenario::new(
+        "unchanged-tree",
+        false,
+        "./cargo test --offline -p shipping --test passing",
+    );
+    logging_cargo(&s, &calls, BASE_FAILURE_CARGO);
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join("fail.txt"), "boom\n").unwrap();
+    support::commit(&s.top);
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let Verdict::NotReady { message, .. } = steps::build(&s.ctx()) else {
+        panic!("the first build must refuse");
+    };
+    assert!(message.contains("failed with exit code 101"), "{message}");
+    assert!(adlc_packs::failed_tests::last(&s.state).is_some());
+    let before = std::fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    let (second, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+    let Verdict::NotReady { message, .. } = second else {
+        panic!("the second build must refuse");
+    };
+    assert!(trace.causes.contains(&"test-failed"), "{:?}", trace.causes);
+    assert!(
+        trace.commands.iter().all(|command| command["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("test-failed-first-"))),
+        "{:?}",
+        trace.commands
+    );
+    assert!(
+        message.contains("Nothing changed since the last build check on this tree."),
+        "{message}"
+    );
+    assert!(message.contains("lock::free"), "{message}");
+    let text = std::fs::read_to_string(&calls).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), before + 1, "{lines:?}");
+    assert_eq!(
+        lines
+            .last()
+            .and_then(|line| line.split_once('\t'))
+            .map(|(_, args)| args),
+        Some("test --offline -p shipping --test passing -- --exact lock::free"),
+        "{lines:?}"
+    );
 }
 
 /// A fake `cargo`, committed at the run base, modelled on a review rerun of a kept related
@@ -6690,13 +6949,13 @@ fn a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_na
     let [rerun] = record.reruns.as_slice() else {
         panic!("one flaky command: {record:?}");
     };
-    assert_eq!(rerun.command, "./cargo test");
+    assert_eq!(rerun.command, "./cargo test -p shipping");
     assert_eq!(rerun.failed, ["lock::tests::free"]);
     // The whole command runs once more with fewer test threads.
     assert_eq!(
         rerun.rerun,
         format!(
-            "./cargo test -p shipping --lib -- --exact lock::tests::free && ./cargo test -- --test-threads={}",
+            "./cargo test -p shipping -p shipping --lib -- --exact lock::tests::free && ./cargo test -p shipping -- --test-threads={}",
             adlc_packs::test_targets::fewer_test_threads()
         )
     );
@@ -6719,7 +6978,7 @@ fn a_failed_unit_test_outside_the_change_that_fails_alone_too_is_named_and_recor
         panic!("expected a refusal");
     };
     for part in [
-        "(`./cargo test -p shipping --lib -- --exact lock::tests::free`), failed too, so this is a real failure",
+        "(`./cargo test -p shipping -p shipping --lib -- --exact lock::tests::free`), failed too, so this is a real failure",
         "The failed tests `lock::tests::free` are tests that this run did not write or change.",
     ] {
         assert!(message.contains(part), "{part}: {message}");

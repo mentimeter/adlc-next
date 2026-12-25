@@ -730,28 +730,45 @@ pub fn review_selected(
     else {
         return Ok(None);
     };
-    if config::ci_checks(ctx.top, at)?.is_none() {
-        return Ok(Some(selected));
-    }
-    let packs = manifest::builtin()?;
-    let data = test_data_at_run_base(ctx)?;
-    let mut tests: Vec<String> = changed
-        .iter()
-        .filter(|path| {
-            ctx.top.join(path).is_file() && crate::test_data::is_test_or_data(packs, &data, path)
-        })
-        .cloned()
-        .collect();
-    for path in frozen.iter().chain(&affected) {
-        if !tests.contains(path) {
-            tests.push(path.clone());
+    let mut selected = if config::ci_checks(ctx.top, at)?.is_none() {
+        selected
+    } else {
+        let packs = manifest::builtin()?;
+        let data = test_data_at_run_base(ctx)?;
+        let mut tests: Vec<String> = changed
+            .iter()
+            .filter(|path| {
+                ctx.top.join(path).is_file()
+                    && crate::test_data::is_test_or_data(packs, &data, path)
+            })
+            .cloned()
+            .collect();
+        for path in frozen.iter().chain(&affected) {
+            if !tests.contains(path) {
+                tests.push(path.clone());
+            }
         }
+        tests.sort();
+        let base = changes::base(ctx.run_dir)?;
+        crate::test_targets::for_changed_tests_at(ctx.top, &selected, &tests, &base)
+    };
+    add_upfront_no_fail_fast(ctx, at, &mut selected)?;
+    Ok(Some(selected))
+}
+
+/// Add `--no-fail-fast` to a configured whole-suite `cargo test` command on its first run.
+fn add_upfront_no_fail_fast(
+    ctx: &Ctx,
+    at: config::At<'_>,
+    selected: &mut config::SelectedTest,
+) -> Result<(), PackError> {
+    if selected.paths.is_none()
+        && config::test_command(ctx.top, at)?.as_deref() == Some(selected.command.as_str())
+        && let Some(command) = crate::base_failures::upfront_no_fail_fast(&selected.command)
+    {
+        selected.command = command;
     }
-    tests.sort();
-    let base = changes::base(ctx.run_dir)?;
-    Ok(Some(crate::test_targets::for_changed_tests_at(
-        ctx.top, &selected, &tests, &base,
-    )))
+    Ok(())
 }
 
 /// Sets the tree label of this request's command entries from the current run tree.
@@ -4494,7 +4511,7 @@ fn run_checks_with(
                     let can_verify =
                         matches!(check.source, CheckSource::Test { .. }) && own.is_some();
                     if can_verify {
-                        let verified = verify.verifier.verify(
+                        let outcome = verify.verifier.verify(
                             ctx,
                             step,
                             &check.id,
@@ -4513,7 +4530,13 @@ fn run_checks_with(
                                 })
                             },
                         );
-                        only_verified &= verified;
+                        only_verified &= outcome.verified;
+                        if let Some(note) = outcome.note
+                            && let Some(failure) = failures.last_mut()
+                        {
+                            failure.push('\n');
+                            failure.push_str(&note);
+                        }
                     } else {
                         only_verified = false;
                         verify.verifier.record_no_verdict(
@@ -5298,12 +5321,22 @@ const FAILED_FIRST_NEXT: &str = "Dispatch the builder to fix the failed tests, t
 /// when the build must refuse at once: cause `test-failed` and a failed-test record when a
 /// test of the run still fails, or the timeout refusal when the rerun stops at the time
 /// limit. Returns `Ok(None)` when every named test passes, when the record names no test
-/// that the core can rerun by name, or when only tests outside the run's change failed. The
-/// full build then decides on a flaky rerun, the run base or `test-first`.
-fn failed_tests_first(ctx: &Ctx, reruns: &mut Reruns) -> Result<Option<PackError>, PackError> {
+/// that the core can rerun by name, or when only tests outside the run's change failed on
+/// another tree or command. The full build then decides on a flaky rerun, the run base or
+/// `test-first`. On the same tree and command key, a rerun that fails again reuses the earlier
+/// failure and runs no full command.
+fn failed_tests_first(
+    ctx: &Ctx,
+    reruns: &mut Reruns,
+    selected_keys: &[String],
+) -> Result<Option<PackError>, PackError> {
     let Some(record) = crate::failed_tests::last(ctx.run_dir) else {
         return Ok(None);
     };
+    let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+        .ok()
+        .map(|subject| subject.git_tree);
+    let same_tree = tree.is_some() && record["tree"].as_str() == tree.as_deref();
     let before: Vec<String> = crate::test_failure::before_change(ctx.run_dir)
         .map(|before| before.names())
         .unwrap_or_default();
@@ -5367,6 +5400,31 @@ fn failed_tests_first(ctx: &Ctx, reruns: &mut Reruns) -> Result<Option<PackError
             || !reruns.failed.changed.is_empty()
             || !reruns.failed.tests.frozen.is_empty()
             || !reruns.failed.tests.changed.is_empty();
+        if same_tree && selected_keys.contains(&crate::command::running::key(&named.command)) {
+            let earlier = crate::failed_tests::recorded_failure(&record, &named.command)
+                .unwrap_or_else(|| failed.clone());
+            crate::trace::cause("test-failed");
+            let mut next = FAILED_FIRST_NEXT.to_owned();
+            if matches!(ran.exit, Exit::Code(_))
+                && let Some((targets, rerun)) = crate::test_targets::cargo_failed_rerun(
+                    &named.command,
+                    ran.stderr.as_deref(),
+                    &output,
+                )
+            {
+                next.push_str(&format!(
+                    " To reproduce the failure quickly, rerun only the failed test targets {} with `{rerun}`.",
+                    backticked(&targets)
+                ));
+            }
+            let text =
+                crate::failed_tests::refusal_text(ctx.run_dir, std::slice::from_ref(&earlier));
+            let message = format!(
+                "Nothing changed since the last build check on this tree. The core ran only the named failed tests of `{}` again (`{}`), and they failed with {exit}.\nThe earlier failure was:\n{}\n{}",
+                named.command, check.command, earlier.tail, text
+            );
+            return Ok(Some(PackError::new(message, next)));
+        }
         if !own {
             // The full build classifies the failure again from its own command.
             reruns.failed = Default::default();
@@ -7615,7 +7673,7 @@ fn build_checked<'a>(
     };
     // A command that edits the tests it runs cannot prove them.
     let watched = test_record::freeze(ctx.top, &frozen.existing_paths(ctx.top))?;
-    let selected = if let Some(selected) = resolved_selected {
+    let mut selected = if let Some(selected) = resolved_selected {
         selected
     } else if let Some(plan) = plan {
         selected_from_plan(ctx, plan, &frozen, generated.is_some()).map_err(|error| {
@@ -7629,6 +7687,8 @@ fn build_checked<'a>(
         let selected = selected_for_build(ctx, &scope_paths, &frozen)?;
         narrow_for_ci(ctx, selected, &scope_paths, &frozen)?
     };
+    // A whole-suite configured command gets a complete report from its first run.
+    add_upfront_no_fail_fast(ctx, config::At::Run(ctx.run_dir), &mut selected)?;
     let tests_reused = plan.is_none()
         && ctx.reuse.as_ref().is_some_and(|reuse| {
             reuse_valid(ctx, reuse)
@@ -7781,7 +7841,12 @@ fn build_checked<'a>(
         reruns.before = None;
     }
     if step == "build" {
-        if let Some(refusal) = failed_tests_first(ctx, &mut reruns)? {
+        let selected_keys: Vec<String> = selected
+            .commands()
+            .into_iter()
+            .map(crate::command::running::key)
+            .collect();
+        if let Some(refusal) = failed_tests_first(ctx, &mut reruns, &selected_keys)? {
             crate::test_failure::save(ctx.top, ctx.run_dir, std::mem::take(&mut reruns.failed))?;
             return Err(refusal);
         }
