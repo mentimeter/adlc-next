@@ -21,6 +21,37 @@ impl Confirm for Choice {
     }
 }
 
+fn wait_until_lock_free(path: &Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("cannot open {}: {error}", path.display()),
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                return;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(error)) => {
+                panic!("cannot lock {}: {error}", path.display())
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lock at {} must be free",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
     let mut request = json!({"session":"holder", "op":op});
     for (key, value) in extra.as_object().unwrap() {
@@ -123,6 +154,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let root = adlc_packs::kept_folder::root_for(&top);
     let _ = std::fs::remove_dir_all(&root);
     drop(adlc_packs::kept_folder::acquire(&top).unwrap());
+    wait_until_lock_free(&root.join(adlc_packs::kept_folder::LOCK_FILE));
     let switched = root.join(adlc_packs::kept_folder::SWITCHED_DIR);
     let switch_name = "ADLC_SWITCH_0123456789ABCDEF";
     let run_switches = switched.join(switch_name);
