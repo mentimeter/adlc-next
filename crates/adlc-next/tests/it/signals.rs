@@ -3257,25 +3257,76 @@ fn a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proo
 }
 
 #[test]
-fn a_practice_with_a_plan_section_needs_no_new_proof_for_a_deleted_path() {
+fn a_practice_with_a_plan_section_needs_records_for_committed_paths() {
     if signing_fixture::isolated(
-        "signals::a_practice_with_a_plan_section_needs_no_new_proof_for_a_deleted_path",
+        "signals::a_practice_with_a_plan_section_needs_records_for_committed_paths",
     ) {
         return;
     }
-    let (r, p) = require_new_started(
-        "signals-plan-require-new-deleted",
-        "plan-require-new-deleted",
-        r#"[{"paths": ["evals/**"], "per": "path"}]"#,
-    );
-    assert_eq!(p["step"], "plan", "{p}");
-    let id = p["run"].as_str().unwrap().to_owned();
-    write_plan_with(&r, &id, Some(EVIDENCE_SECTION), Some(&evidence_records()));
-    // The branch deletes a file that the list names, and its only record for it deletes the file.
-    std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
-    r.commit_all();
-    let done = r.call(&["done"]);
-    assert_eq!(done["step"], "plan-approval", "{done}");
+    let reuse_records =
+        json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
+            {"id": "E1", "outcome": 1, "action": "reuse", "target": "evals/old.txt"}
+        ]}]})
+        .to_string();
+    let reuse_section = "## Evidence
+| Id | Outcome | Action | Target | File | Expectation or reason |
+|---|---|---|---|---|---|
+| E1 | 1 | reuse | `evals/old.txt` | | |
+";
+    let update_records =
+        json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
+            {"id": "E1", "outcome": 1, "action": "update", "path": "evals/old.txt",
+             "expect": "Old proof now covers the new case."}
+        ]}]})
+        .to_string();
+    let update_section = "## Evidence
+| Id | Outcome | Action | Target | File | Expectation or reason |
+|---|---|---|---|---|---|
+| E1 | 1 | update | | `evals/old.txt` | Old proof now covers the new case. |
+";
+    // (name, the change to the committed file)
+    let rows: [(&str, fn(&Run)); 2] = [
+        ("plan-require-new-deleted", |r| {
+            // The branch deletes a file that the list names, and its only record for it deletes the file.
+            std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        }),
+        ("plan-require-new-changed", |r| {
+            // The branch changes a file that the list names.
+            std::fs::write(r.repo.join("evals/old.txt"), "old proof\nchanged\n").unwrap();
+        }),
+    ];
+    for (index, (name, change)) in rows.into_iter().enumerate() {
+        let (r, p) = require_new_started(
+            &format!("signals-plan-require-new-committed-{index}"),
+            name,
+            r#"[{"paths": ["evals/**"], "per": "path"}]"#,
+        );
+        assert_eq!(p["step"], "plan", "{name}: {p}");
+        let id = p["run"].as_str().unwrap().to_owned();
+        if name == "plan-require-new-deleted" {
+            write_plan_with(&r, &id, Some(EVIDENCE_SECTION), Some(&evidence_records()));
+            change(&r);
+            r.commit_all();
+            let done = r.call(&["done"]);
+            assert_eq!(done["step"], "plan-approval", "{name}: {done}");
+            continue;
+        }
+        // A plan that only reuses proof for the changed path is refused at the plan step.
+        write_plan_with(&r, &id, Some(reuse_section), Some(&reuse_records));
+        change(&r);
+        r.commit_all();
+        let refused = r.call(&["done"]);
+        assert_eq!(refused["ok"], false, "{name}: {refused}");
+        assert!(
+            text_of(&refused).contains("`evals/old.txt`"),
+            "{name}: {refused}"
+        );
+        assert!(refused.get("questions").is_none(), "{name}: {refused}");
+        // The same plan passes with an update record for the changed file.
+        write_plan_with(&r, &id, Some(update_section), Some(&update_records));
+        let done = r.call(&["done"]);
+        assert_eq!(done["step"], "plan-approval", "{name}: {done}");
+    }
 }
 
 #[test]
