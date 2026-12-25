@@ -315,6 +315,68 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
     }
 }
 
+/// A failed base test that passes alone and then passes a whole rerun keeps the base green:
+/// `base-proof` passes with its `flaky-test` record, the run goes on, and no owner question
+/// opens (contract §6, "`base-proof`: a red base").
+#[test]
+fn base_proof_records_a_flaky_base_pass_and_goes_on() {
+    if fixture::isolated("retroactive_steps::base_proof_records_a_flaky_base_pass_and_goes_on") {
+        return;
+    }
+    let run = Run::open_flaky_base();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["step"], "build", "{reply}");
+    assert!(reply["refusal"].is_null(), "{reply}");
+    assert!(
+        reply["questions"].as_array().is_none_or(Vec::is_empty),
+        "{reply}"
+    );
+    assert!(
+        reply["notice"]
+            .as_str()
+            .is_some_and(|notice| notice.contains("records a flaky pass")),
+        "{reply}"
+    );
+    let statement = run
+        .chain()
+        .into_iter()
+        .find(|statement| statement.predicate.step == "base-proof")
+        .unwrap();
+    assert_eq!(statement.predicate.result, adlc_evidence::StepResult::Pass);
+    assert!(
+        statement
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == adlc_evidence::FLAKY_EVIDENCE),
+        "{statement:?}"
+    );
+    let flaky = run.evidence("base-proof", adlc_evidence::FLAKY_EVIDENCE);
+    assert_eq!(flaky["schema"], adlc_evidence::FLAKY_SCHEMA);
+    assert_eq!(flaky["step"], "base-proof");
+    let [rerun] = flaky["reruns"].as_array().unwrap().as_slice() else {
+        panic!("one flaky command: {flaky}");
+    };
+    assert_eq!(rerun["failed"], json!(["flaky_once"]));
+    assert_eq!(rerun["exit"], 101);
+    assert!(
+        rerun["rerun"]
+            .as_str()
+            .is_some_and(|command| command.contains("--exact flaky_once")),
+        "{rerun}"
+    );
+    let proof = run.evidence("base-proof", "base-proof");
+    assert_eq!(proof["kind"], "test-report", "{proof}");
+    assert_eq!(proof["runA"], 0);
+    assert_ne!(proof["runB"], 0);
+    let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
+    let record = adlc_core::run_record::build(&state);
+    let flaky = record["flakyTests"].as_array().cloned().unwrap_or_default();
+    assert_eq!(flaky.len(), 1, "{record}");
+    assert_eq!(flaky[0]["step"], "base-proof", "{record}");
+    assert_eq!(flaky[0]["failed"], json!(["flaky_once"]), "{record}");
+}
+
 #[test]
 fn red_base_is_refused_not_counted_as_proof() {
     if fixture::isolated("retroactive_steps::red_base_is_refused_not_counted_as_proof") {

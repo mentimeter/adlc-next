@@ -12,6 +12,11 @@ use std::path::PathBuf;
 pub(crate) use crate::pull_server;
 
 pub const TEST: &str = "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n";
+enum BaseTest {
+    None,
+    Red,
+    Flaky,
+}
 pub struct Run {
     pub repo: Repo,
     pub base: String,
@@ -33,38 +38,103 @@ impl Run {
         scoped: bool,
         request: Option<&str>,
     ) -> Self {
+        let base = if base_red {
+            BaseTest::Red
+        } else {
+            BaseTest::None
+        };
         Self::open_options(
-            behavior, base_red, hollow, scoped, request, false, true, false, false, false, false,
-            false,
+            behavior, base, hollow, scoped, request, false, true, false, false, false, false, false,
         )
     }
     pub fn open_config_only(approve: bool) -> Self {
         Self::open_options(
-            true, false, false, false, None, true, approve, false, false, false, false, false,
+            true,
+            BaseTest::None,
+            false,
+            false,
+            None,
+            true,
+            approve,
+            false,
+            false,
+            false,
+            false,
+            false,
+        )
+    }
+    /// A retroactive run whose base has one test that fails once and then passes.
+    pub fn open_flaky_base() -> Self {
+        Self::open_options(
+            true,
+            BaseTest::Flaky,
+            false,
+            false,
+            None,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
         )
     }
     /// A behavior change with no test in `B..H`, and a plan that names a repair test.
     pub fn open_untested(approve: bool) -> Self {
         Self::open_options(
-            true, false, false, false, None, false, approve, true, true, false, false, false,
+            true,
+            BaseTest::None,
+            false,
+            false,
+            None,
+            false,
+            approve,
+            true,
+            true,
+            false,
+            false,
+            false,
         )
     }
     /// A behavior change with no test in `B..H`, plan files committed without a repair test.
     pub fn open_untested_plan_refused() -> Self {
         Self::open_options(
-            true, false, false, false, None, false, false, true, false, true, true, false,
+            true,
+            BaseTest::None,
+            false,
+            false,
+            None,
+            false,
+            false,
+            true,
+            false,
+            true,
+            true,
+            false,
         )
     }
     /// A retroactive run with an enforced practice that has a plan record.
     pub fn open_with_practice() -> Self {
         Self::open_options(
-            true, false, false, false, None, false, true, false, false, false, false, true,
+            true,
+            BaseTest::None,
+            false,
+            false,
+            None,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
         )
     }
     #[allow(clippy::too_many_arguments)]
     fn open_options(
         behavior: bool,
-        base_red: bool,
+        base: BaseTest,
         hollow: bool,
         scoped: bool,
         request: Option<&str>,
@@ -88,11 +158,20 @@ impl Run {
         );
         repo.commit(".gitignore", "/target/\n");
         repo.commit("src/lib.rs", "pub fn answer() -> u32 { 0 }\n");
-        if base_red {
-            repo.commit(
-                "tests/base.rs",
-                "#[test]\nfn broken() { panic!(\"base is red\"); }\n",
-            );
+        match base {
+            BaseTest::None => {}
+            BaseTest::Red => {
+                repo.commit(
+                    "tests/base.rs",
+                    "#[test]\nfn broken() { panic!(\"base is red\"); }\n",
+                );
+            }
+            BaseTest::Flaky => {
+                repo.commit(
+                    "tests/flaky.rs",
+                    "#[test]\nfn flaky_once() {\n    let marker = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"flaky-once\");\n    if !marker.exists() {\n        std::fs::write(&marker, \"\").unwrap();\n        panic!(\"synthetic flaky failure\");\n    }\n}\n",
+                );
+            }
         }
         let test = if config_only {
             json!({"command":"git --version", "selection":"configured", "scopes":[{"paths":[".prettierignore"],"command":"git --version"}]})

@@ -2618,6 +2618,15 @@ fn record_inner(
             &mut notices,
         )?;
         record_deferred_checks(repo, st, step, &digest.git_tree, &mut evidence)?;
+    } else if step == "base-proof" {
+        flaky_tests = record_flaky(
+            repo,
+            st,
+            step,
+            &digest.git_tree,
+            &mut evidence,
+            &mut notices,
+        )?;
     }
     if let Some(bytes) = base_proof {
         evidence.push(structured_evidence(

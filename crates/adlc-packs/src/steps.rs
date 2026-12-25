@@ -5622,7 +5622,7 @@ fn build_check(
 /// records it as `flaky-test` evidence on the statement of `step` (contract §6).
 pub const FLAKY_FILE: &str = "flaky-tests.json";
 
-fn clear_flaky(run_dir: &Path) -> Result<(), PackError> {
+pub(crate) fn clear_flaky(run_dir: &Path) -> Result<(), PackError> {
     match std::fs::remove_file(run_dir.join(FLAKY_FILE)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -5633,7 +5633,7 @@ fn clear_flaky(run_dir: &Path) -> Result<(), PackError> {
     }
 }
 
-fn save_flaky(
+pub(crate) fn save_flaky(
     ctx: &Ctx,
     step: &str,
     flaky: Vec<adlc_evidence::FlakyRerun>,

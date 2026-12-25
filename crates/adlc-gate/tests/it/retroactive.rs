@@ -264,8 +264,97 @@ fn retroactive_chain_passes() {
     assert!(r.text.contains("Intent: from the commit messages."));
 }
 
+/// A `flaky-test` evidence entry on a passing `base-proof` statement is accepted only with
+/// its matching record (contract §10, "Flaky passes").
+#[test]
+fn base_proof_flaky_evidence_needs_a_matching_record() {
+    for (case, record_step, other_tree, missing, expected) in [
+        ("matching", "base-proof", false, false, None),
+        (
+            "missing record",
+            "base-proof",
+            false,
+            true,
+            Some(
+                "records a flaky pass, but its flaky-test evidence is missing or does not match the statement",
+            ),
+        ),
+        (
+            "another step",
+            "build",
+            false,
+            false,
+            Some("names another step or tree than its statement"),
+        ),
+        (
+            "another tree",
+            "base-proof",
+            true,
+            false,
+            Some("names another step or tree than its statement"),
+        ),
+    ] {
+        let f = Fixture::new();
+        let tree = subject(&f.repo.0, &f.proof, Some(&f.base))
+            .unwrap()
+            .git_tree;
+        let evidence = if missing {
+            EvidenceRef {
+                name: FLAKY_EVIDENCE.into(),
+                digest: format!("sha256:{}", "0".repeat(64)),
+            }
+        } else {
+            let record = FlakyEvidence {
+                schema: FLAKY_SCHEMA.into(),
+                step: record_step.into(),
+                tree: if other_tree {
+                    "0".repeat(40)
+                } else {
+                    tree.clone()
+                },
+                reruns: vec![FlakyRerun {
+                    command: "cargo test --offline".into(),
+                    exit: 101,
+                    failed: vec!["slow".into()],
+                    rerun: "cargo test --offline -- --exact slow && cargo test --offline -- --test-threads=2".into(),
+                    first_log: "test slow ... FAILED".into(),
+                    rerun_log: "test slow ... ok".into(),
+                }],
+            };
+            let mut entry = put_evidence(
+                &f.repo.0,
+                ID,
+                EvidenceKind::TestOutput,
+                &serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+            entry.name = FLAKY_EVIDENCE.into();
+            entry
+        };
+        f.chain(STEPS, |statement| {
+            if statement.predicate.step == "base-proof" {
+                statement.predicate.evidence.push(evidence.clone());
+            }
+        });
+        let report = f.report();
+        let line = "Flaky pass at base-proof: `slow` failed in `cargo test --offline`, then passed on one rerun of only the failed test files (`cargo test --offline -- --exact slow && cargo test --offline -- --test-threads=2`). It spent no try.";
+        match expected {
+            None => {
+                assert_eq!(report.verdict, Verdict::Pass, "{case}: {}", report.text);
+                assert!(report.text.contains(line), "{case}: {}", report.text);
+            }
+            Some(finding) => {
+                assert_eq!(report.verdict, Verdict::Fail, "{case}: {}", report.text);
+                assert!(report.text.contains(finding), "{case}: {}", report.text);
+                assert!(!report.text.contains(line), "{case}: {}", report.text);
+            }
+        }
+    }
+}
+
 fn spec_without_section(f: &mut Fixture, section: &str) {
     let spec = SPEC.replace(&format!("## {section}\nNone.\n\n"), "");
+
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), &spec);
     f.proof = f.head.clone();
     let digest =

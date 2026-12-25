@@ -454,6 +454,19 @@ fn whole_output(limits: &command::Limits) -> Option<String> {
     (bytes.len() < command::LOG_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// A duration in seconds for a refusal.
+fn seconds(duration: std::time::Duration) -> String {
+    format!("{:.1}", duration.as_secs_f64())
+}
+
+/// The end of the log of command `id` at `step`, at most 64 KiB, for a flaky-pass record.
+fn flaky_log(ctx: &Ctx, step: &str, id: &str) -> String {
+    let path = steps::log_path(ctx, step, id);
+    command::read_regular(&path)
+        .map(|bytes| adlc_evidence::flaky_log(&bytes))
+        .unwrap_or_default()
+}
+
 /// The results of Run A and Run B, with the failed tests that each names in full.
 struct Runs {
     a: RunResult,
@@ -461,6 +474,8 @@ struct Runs {
     kind: &'static str,
     failed_a: Option<Vec<String>>,
     failed_b: Option<Vec<String>>,
+    /// The flaky pass that proved the base green, when Run A failed and then passed.
+    flaky: Vec<adlc_evidence::FlakyRerun>,
 }
 impl Runs {
     fn named(&self) -> Named<'_> {
@@ -528,19 +543,21 @@ fn run_ab(
             kind: "",
             failed_a: None,
             failed_b: None,
+            flaky: Vec::new(),
         };
         return Ok(Runs {
             kind: decide(true, tests.len(), a, b, Named::default()).accepted()?,
             ..runs
         });
     }
-    let (a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
+    let (mut a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
     if a.exit == Exit::Code(0)
         && let Some(cache) = cached_a
     {
         cache.record();
     }
     let mut failed_a = None;
+    let mut flaky = Vec::new();
     if a.exit != Exit::Code(0) {
         let decision = decide(true, tests.len(), a, a, Named::default());
         let no_test_ran = decision == Decision::Refuse("base-proof-no-test-ran");
@@ -608,6 +625,67 @@ fn run_ab(
         if failed_a.is_none() {
             return Err(base_red(ctx, step, &a_id, commands, decision, false));
         }
+        // Before calling the base red, prove a flaky base failure green as `build` proves a
+        // flaky pass: rerun the failed tests alone, then the whole command once more.
+        if step == "base-proof"
+            && let Some(names) = failed_a.clone()
+            && let Some(command) = commands
+                .iter()
+                .enumerate()
+                .find(|(index, _)| steps::command_id("run-a", *index) == a_id)
+                .map(|(_, command)| *command)
+            && let Some(alone) = crate::failed_tests::named_rerun(command, &names)
+        {
+            let rerun_id = format!("{a_id}-rerun");
+            let alone_passed = run_in_tree(ctx, step, tree, &rerun_id, &[alone.as_str()])
+                .is_ok_and(|(result, _, _)| result.exit == Exit::Code(0));
+            if alone_passed {
+                let whole = crate::test_targets::cargo_fewer_threads(
+                    command,
+                    crate::test_targets::fewer_test_threads(),
+                );
+                let recorded = crate::command::running::earlier(ctx.run_dir, &whole)
+                    .or_else(|| crate::command::running::earlier(ctx.run_dir, command))
+                    .map(|(ms, _)| std::time::Duration::from_millis(ms));
+                let remaining = ctx
+                    .deadline
+                    .saturating_duration_since(std::time::Instant::now());
+                if let Some(recorded) = recorded
+                    && remaining < recorded
+                {
+                    let mut error = base_red(ctx, step, &a_id, commands, decision, false);
+                    error.message.push_str(&format!(
+                        " The core skipped the whole test command once more (`{whole}`): its last run took {} s, and only {} s of the step budget was left.",
+                        seconds(recorded),
+                        seconds(remaining)
+                    ));
+                    return Err(error);
+                }
+                let full_id = format!("{a_id}-full");
+                let whole_passed = run_in_tree(ctx, step, tree, &full_id, &[whole.as_str()])
+                    .is_ok_and(|(result, _, _)| result.exit == Exit::Code(0));
+                if whole_passed {
+                    let mut failed = names;
+                    failed.sort();
+                    failed.dedup();
+                    let exit = exit_code(a.exit).unwrap_or(1);
+                    flaky.push(adlc_evidence::FlakyRerun {
+                        command: command.to_owned(),
+                        exit,
+                        failed,
+                        rerun: format!("{alone} && {whole}"),
+                        first_log: flaky_log(ctx, step, &a_id),
+                        rerun_log: flaky_log(ctx, step, &full_id),
+                    });
+                    a = RunResult {
+                        exit: Exit::Code(0),
+                        reported_test_failure: false,
+                        no_test_ran: false,
+                    };
+                    failed_a = None;
+                }
+            }
+        }
     }
     tree.verify_tree(tests, false)?;
     tree.fresh()?;
@@ -631,6 +709,7 @@ fn run_ab(
         kind: "",
         failed_a,
         failed_b,
+        flaky,
     };
     let decision = decide(true, tests.len(), a, b, runs.named());
     if decision == Decision::Refuse("base-proof-base-red") {
@@ -877,6 +956,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.folder);
     let ticket =
         adlc_ticket::ticket::load(&ctx.top.join(&ticket_path), ctx.run).map_err(steps::problems)?;
+    steps::clear_flaky(ctx.run_dir)?;
     let packs = manifest::builtin()?;
     config::static_checks(ctx.top, config::At::Run(ctx.run_dir), packs)?;
     let data = steps::test_data_at_run_base(ctx)?;
@@ -1175,6 +1255,9 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     }
     tree.validate_tests(&proof.tests)?;
     frozen.unchanged(ctx.top, "base-proof")?;
+    if !runs.flaky.is_empty() {
+        steps::save_flaky(ctx, "base-proof", runs.flaky.clone())?;
+    }
     test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     proof.run_a = exit_code(a.exit);
     proof.run_b = exit_code(b.exit);

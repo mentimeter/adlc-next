@@ -264,6 +264,23 @@ pub struct NamedRerun {
     pub tests: Vec<String>,
 }
 
+/// The command that reruns only `names` of `command`, alone, with the same form as `build`
+/// names its failed tests (contract §11.1, "Rerun of failed tests by name"). `None` when
+/// `command` is not a Cargo test command that the core can rerun, or when a name is not a
+/// libtest test name.
+pub(crate) fn named_rerun(command: &str, names: &[String]) -> Option<String> {
+    let mut unique: Vec<String> = Vec::new();
+    for name in names {
+        if !plain_name(name) {
+            return None;
+        }
+        if !unique.iter().any(|known| known == name) {
+            unique.push(name.clone());
+        }
+    }
+    crate::test_targets::cargo_rerun_named(command, &unique)
+}
+
 /// The failed test commands of a failed-test `record` of `step` that the core can rerun
 /// alone, each with the command that reruns only its named failed tests (contract §6,
 /// "`build`: the named failed tests first on a retry"). Empty when the record is of another
@@ -303,7 +320,7 @@ pub fn named_reruns(record: &Value, step: &str, before: &[String]) -> Vec<NamedR
                 unique.push(name);
             }
         }
-        let Some(rerun) = crate::test_targets::cargo_rerun_named(command, &unique) else {
+        let Some(rerun) = named_rerun(command, &unique) else {
             continue;
         };
         tests.extend(unique.iter().cloned());
