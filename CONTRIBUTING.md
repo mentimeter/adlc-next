@@ -56,6 +56,8 @@ again.
 
 ### Writing tests
 
+For test files, shared fixtures and test commands, see [testing](docs/testing.md).
+
 nextest runs each test in its own process. A test costs its setup every time, so add as few as the change needs.
 
 - A test checks a result: a decision, a refusal code, a file or a field. It never checks the words of a document or

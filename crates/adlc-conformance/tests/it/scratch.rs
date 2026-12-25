@@ -485,11 +485,7 @@ fn outside_git_scratch_has_no_enclosing_checkout_and_is_removed() {
     }
 }
 
-// A fixture in Cargo's target folder sits inside the checkout under test. A cargo command there
-// must not find the workspace of that checkout, or a `cargo test` check builds and runs its tests.
-#[test]
-fn cargo_in_a_target_scratch_folder_does_not_find_the_enclosing_workspace() {
-    let scratch = adlc_conformance::target_scratch!("cargo-fence");
+fn cargo_workspace_of(folder: &Path) -> PathBuf {
     let output = std::process::Command::new("cargo")
         .args([
             "locate-project",
@@ -498,13 +494,49 @@ fn cargo_in_a_target_scratch_folder_does_not_find_the_enclosing_workspace() {
             "plain",
             "--offline",
         ])
-        .current_dir(&scratch)
+        .current_dir(folder)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    let found = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    // scratch: allow: this names Cargo's folder to compare with, and makes no folder.
-    let fence = Path::new(env!("CARGO_TARGET_TMPDIR")).join("Cargo.toml");
-    assert_eq!(plain_canonical(&found), plain_canonical(&fence));
+    PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
+}
+
+// A fixture in Cargo's target folder sits inside the checkout under test. A cargo command there
+// must not find the workspace of that checkout, or a `cargo test` check builds and runs its tests.
+#[test]
+fn cargo_in_a_target_scratch_folder_does_not_find_the_enclosing_workspace() {
+    let scratch = adlc_conformance::target_scratch!("cargo-fence");
+    assert_eq!(
+        plain_canonical(cargo_workspace_of(scratch.path())),
+        plain_canonical(scratch.path().parent().unwrap().join("Cargo.toml"))
+    );
+
+    // Cargo's scratch folder outside the checkout can have another name than `target` and no
+    // `CACHEDIR.TAG`. `target_scratch!` always writes the fence there. `Scratch::under` keeps its
+    // check of the folder name and the tag for the other callers.
+    let root = adlc_conformance::fixture::outside_git_scratch("custom-cargo-target");
+    let tmp = root.path().join("build-folder").join("tmp");
+    let inside = Scratch::under_target(&tmp, "cargo-fence");
+    assert_eq!(
+        plain_canonical(cargo_workspace_of(inside.path())),
+        plain_canonical(tmp.join("Cargo.toml"))
+    );
+    let plain_tmp = root.path().join("plain-folder").join("tmp");
+    let _plain = Scratch::under(&plain_tmp, "no-fence");
+    assert!(!plain_tmp.join("Cargo.toml").exists());
+    for (folder, marker) in [
+        ("cache-marker", "CACHEDIR.TAG"),
+        ("rustc-marker", ".rustc_info.json"),
+    ] {
+        let target = root.path().join(folder);
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join(marker), "").unwrap();
+        let tmp = target.join("tmp");
+        let marked = Scratch::under(&tmp, "cargo-fence");
+        assert_eq!(
+            plain_canonical(cargo_workspace_of(marked.path())),
+            plain_canonical(tmp.join("Cargo.toml"))
+        );
+    }
 }

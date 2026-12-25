@@ -35,26 +35,33 @@ const CARGO_FENCE: &str = "# Written by the adlc-next test fixtures. A cargo com
 # workspace that holds this target folder, then builds and runs its tests.\n\
 [workspace]\n";
 
-/// Writes [`CARGO_FENCE`] as `Cargo.toml` into `base` when `base` is Cargo's
-/// scratch folder (`CARGO_TARGET_TMPDIR`): `tmp` in a folder named `target`, or
-/// in a folder that Cargo marked with `CACHEDIR.TAG` or `.rustc_info.json`.
+/// Whether `base` looks like Cargo's scratch folder (`CARGO_TARGET_TMPDIR`):
+/// `tmp` in a folder named `target`, or in a folder that Cargo marked with
+/// `CACHEDIR.TAG` or `.rustc_info.json`.
+fn is_cargo_target_tmp(base: &Path) -> bool {
+    let target = base
+        .parent()
+        .filter(|_| base.file_name() == Some("tmp".as_ref()));
+    target.is_some_and(|target| {
+        target.file_name() == Some("target".as_ref())
+            || target.join("CACHEDIR.TAG").is_file()
+            || target.join(".rustc_info.json").is_file()
+    })
+}
+
+/// Writes [`CARGO_FENCE`] as `Cargo.toml` into `base`.
 ///
 /// A fixture repository there with no `Cargo.toml` of its own sits inside the
 /// checkout under test. Without the fence, a `cargo test` in the fixture runs
 /// the tests of that checkout: it builds every crate that is not built yet, and
 /// waits for the build lock of every other test that does the same. A test
 /// archive holds no build state, so there it builds the whole workspace.
+///
+/// [`Scratch::new`] and [`Scratch::under`] write the fence only when
+/// [`is_cargo_target_tmp`] accepts the base. [`Scratch::under_target`] and
+/// [`target_scratch!`] always write it, because Cargo's scratch folder can have
+/// any name when `CARGO_TARGET_DIR` points outside the checkout.
 fn fence_cargo(base: &Path) -> io::Result<()> {
-    let target = base
-        .parent()
-        .filter(|_| base.file_name() == Some("tmp".as_ref()));
-    if !target.is_some_and(|target| {
-        target.file_name() == Some("target".as_ref())
-            || target.join("CACHEDIR.TAG").is_file()
-            || target.join(".rustc_info.json").is_file()
-    }) {
-        return Ok(());
-    }
     let path = base.join("Cargo.toml");
     if fs::read_to_string(&path).is_ok_and(|found| found == CARGO_FENCE) {
         return Ok(());
@@ -76,6 +83,28 @@ fn fence_cargo(base: &Path) -> io::Result<()> {
 impl Scratch {
     /// Makes a new empty folder under `base`, named after `label`.
     pub fn new(base: &Path, label: &str) -> io::Result<Self> {
+        Self::create(base, label, is_cargo_target_tmp(base))
+    }
+
+    /// Makes a new empty folder under `base` and always writes the Cargo fence.
+    ///
+    /// Use it only when `base` is Cargo's scratch folder (`CARGO_TARGET_TMPDIR`).
+    /// The folder name does not matter: `CARGO_TARGET_DIR` can point to any
+    /// folder outside the checkout.
+    pub fn under_target(base: &Path, label: &str) -> Self {
+        Self::create_target(base, label)
+    }
+
+    fn create_target(base: &Path, label: &str) -> Self {
+        Self::create(base, label, true).unwrap_or_else(|error| {
+            panic!(
+                "cannot make a scratch folder {label:?} under {}: {error}. Check that the folder is writable and has free space.",
+                base.display()
+            )
+        })
+    }
+
+    fn create(base: &Path, label: &str, fence: bool) -> io::Result<Self> {
         if label.is_empty()
             || matches!(label, "." | "..")
             || label.contains(['/', '\\'])
@@ -93,7 +122,9 @@ impl Scratch {
             ));
         }
         fs::create_dir_all(base)?;
-        fence_cargo(base)?;
+        if fence {
+            fence_cargo(base)?;
+        }
         // Strip trailing `.` and separators before checking the base itself.
         let checked_base: PathBuf = base.components().collect();
         let base_metadata = fs::symlink_metadata(&checked_base)?;
@@ -230,6 +261,11 @@ impl Scratch {
     pub fn temp(label: &str) -> Self {
         Self::under(&std::env::temp_dir(), label)
     }
+
+    /// Returns the path of the scratch folder.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// The folder that holds a `.git` entry at or above `path`, if any.
@@ -303,7 +339,10 @@ impl AsRef<std::ffi::OsStr> for Scratch {
 #[macro_export]
 macro_rules! target_scratch {
     ($label:expr) => {
-        $crate::fixture::Scratch::under(::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")), $label)
+        $crate::fixture::Scratch::under_target(
+            ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            $label,
+        )
     };
 }
 
