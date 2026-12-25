@@ -11,7 +11,8 @@ use crate::steps::StepTable;
 use adlc_packs::static_commands::{Resolver, Source};
 use adlc_paths::config;
 use adlc_paths::decide::{
-    Decision, GuardedStep, Listed, ListedWord, RunLookup, StepContext, TestConfigRepair,
+    BroadTestCommands, BroadTestEntry, Decision, GuardedStep, Listed, ListedWord, RunLookup,
+    StepContext, TestConfigRepair,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -465,6 +466,51 @@ fn read_listed_commands(top: &Path, dir: &Path, review_like: bool) -> Option<Vec
     )
 }
 
+/// The configured test commands that have a limited form for the run's changed tests.
+/// `None` when no changed test file has one, so the guard lets the configured command run.
+fn broad_test_commands(top: &Path, dir: &Path) -> Option<BroadTestCommands> {
+    let text = adlc_packs::config::run_config_text(top, dir).ok()??;
+    let mode = adlc_paths::config::broad_test_command_from(&text).ok()?;
+    let ci = adlc_packs::config::ci_checks_from(&text)
+        .ok()
+        .flatten()
+        .is_some();
+    let commands = adlc_packs::config::test_commands_from(&text).ok()?;
+    let base = adlc_packs::changes::base(dir).ok()?;
+    let packs = adlc_packs::manifest::builtin().ok()?;
+    let data = adlc_packs::test_data::TestData::at_base(top, &base).ok()?;
+    let packs = data.with_tests(packs);
+    let changed = adlc_packs::changes::changed_files_in(top, dir, &base).ok()?;
+    let tests: Vec<String> = changed
+        .into_iter()
+        .filter(|path| {
+            top.join(path).is_file() && adlc_packs::test_data::is_test_or_data(&packs, &data, path)
+        })
+        .collect();
+    if tests.is_empty() {
+        return None;
+    }
+    let entries: Vec<BroadTestEntry> = commands
+        .into_iter()
+        .filter_map(|command| {
+            let selected = adlc_packs::config::SelectedTest {
+                command: command.clone(),
+                paths: None,
+                more: Vec::new(),
+                uncovered: Vec::new(),
+                partial: Vec::new(),
+                derived: false,
+            };
+            let narrowed = adlc_packs::test_targets::for_changed_tests(top, &selected, &tests);
+            (narrowed.command != command).then_some(BroadTestEntry {
+                command,
+                limited: narrowed.command,
+            })
+        })
+        .collect();
+    (!entries.is_empty()).then_some(BroadTestCommands { mode, ci, entries })
+}
+
 /// The harness-owned folders of the config at the run base. A later change to the config in
 /// the worktree has no effect. A config that cannot be read, or that is invalid, holds no
 /// folders.
@@ -578,6 +624,14 @@ impl StoreLookup<'_> {
             answers: &run.answers,
             on_done: false,
         };
+        let broad_test = if matches!(
+            step.id,
+            "test-first" | "build" | "static-checks" | "mutation"
+        ) {
+            broad_test_commands(&self.repo.top, &state_dir)
+        } else {
+            None
+        };
         let context = StepContext {
             harness: self.harness.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
@@ -621,6 +675,7 @@ impl StoreLookup<'_> {
             context,
             test_config_repair,
             restore,
+            broad_test,
         })
     }
 }
@@ -1068,5 +1123,142 @@ mod tests {
         }
         let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":"cargo test"}}));
         assert_eq!(reply["decision"], "allow", "{reply}");
+    }
+
+    /// Each row: name, the open step, the repository config, the command, the decision, whether
+    /// a warning is present, and a text the refusal or warning must hold.
+    #[test]
+    fn builder_broad_test_commands_follow_the_repository_setting() {
+        use crate::steps::{Outcome, Step, StepTable};
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            bool,
+            &'static str,
+        );
+        let rows: &[Row] = &[
+            (
+                "the default skips the broad command",
+                "build",
+                r#"{"test":{"command":"cargo test --offline"}}"#,
+                "cargo test --offline",
+                "deny",
+                false,
+                "cargo test --offline --test foo",
+            ),
+            (
+                "warn runs the command with a warning",
+                "build",
+                r#"{"test":{"command":"cargo test --offline","broadCommand":"warn"}}"#,
+                "cargo test --offline",
+                "allow",
+                true,
+                "cargo test --offline --test foo",
+            ),
+            (
+                "allow runs the command with no warning",
+                "build",
+                r#"{"test":{"command":"cargo test --offline","broadCommand":"allow"}}"#,
+                "cargo test --offline",
+                "allow",
+                false,
+                "",
+            ),
+            (
+                "a command with a filter runs as before",
+                "build",
+                r#"{"test":{"command":"cargo test --offline"}}"#,
+                "cargo test --offline --test foo",
+                "allow",
+                false,
+                "",
+            ),
+            (
+                "a command the pack cannot limit runs as before",
+                "build",
+                r#"{"test":{"command":"make test"}}"#,
+                "make test",
+                "allow",
+                false,
+                "",
+            ),
+            (
+                "a step with no test limit runs the configured command as before",
+                "review",
+                r#"{"test":{"command":"cargo test --offline"}}"#,
+                "cargo test --offline",
+                "allow",
+                false,
+                "",
+            ),
+        ];
+        for &(name, step, config, command, want, warning, text) in rows {
+            let top = temp_repo("broad-test-command");
+            std::fs::create_dir_all(top.join(".adlc")).unwrap();
+            std::fs::create_dir_all(top.join("tests")).unwrap();
+            for (path, body) in [
+                (
+                    "Cargo.toml",
+                    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+                ),
+                ("tests/foo.rs", "#[test]\nfn old() {}\n"),
+                (".adlc/config.json", config),
+            ] {
+                std::fs::write(top.join(path), body).unwrap();
+            }
+            crate::testutil::git(&top, &["add", "-A"]).unwrap();
+            crate::testutil::git(&top, &["commit", "-qm", "base"]).unwrap();
+            let table = StepTable::new(vec![
+                Step {
+                    id: step,
+                    instruction: "Run the check.",
+                    may_write: &["**"],
+                    why: "Synthetic step",
+                    check: |_| Outcome::Pass,
+                    dispatch: None,
+                },
+                Step {
+                    id: "plan",
+                    instruction: "Run the check.",
+                    may_write: &[],
+                    why: "Synthetic step",
+                    check: |_| Outcome::Pass,
+                    dispatch: None,
+                },
+            ])
+            .unwrap();
+            let engine = Engine::new(top.to_path_buf(), table);
+            let started =
+                engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
+            assert_eq!(started["ok"], true, "{name}: {started}");
+            std::fs::write(top.join("tests/foo.rs"), "#[test]\nfn changed() {}\n").unwrap();
+            let reply = engine.handle(&json!({
+                "session":"s", "op":"tool-before", "tool":"bash",
+                "args":{"command": command}
+            }));
+            assert_eq!(reply["decision"], want, "{name}: {reply}");
+            assert_eq!(
+                reply["warning"].as_str().is_some_and(|w| !w.is_empty()),
+                warning,
+                "{name}: {reply}"
+            );
+            let shown = if want == "deny" {
+                format!(
+                    "{} {}",
+                    reply["reason"].as_str().unwrap_or_default(),
+                    reply["next"].as_str().unwrap_or_default()
+                )
+            } else {
+                reply["warning"].as_str().unwrap_or_default().to_owned()
+            };
+            assert!(shown.contains(text), "{name}: {reply}");
+            if want == "deny" {
+                assert!(shown.contains("skipped"), "{name}: {reply}");
+                assert!(shown.contains("done"), "{name}: {reply}");
+            }
+        }
     }
 }

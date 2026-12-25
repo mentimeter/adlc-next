@@ -40,6 +40,46 @@ pub fn normalize_skip_text(text: &str) -> String {
         .collect()
 }
 
+/// How the guard treats a configured test command with no filter at a builder step.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BroadTestCommand {
+    /// Skip the command and answer with the limited command.
+    #[default]
+    Skip,
+    /// Let the command run with a warning.
+    Warn,
+    /// Let the command run with no warning.
+    Allow,
+}
+
+impl BroadTestCommand {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "skip" => Some(Self::Skip),
+            "warn" => Some(Self::Warn),
+            "allow" => Some(Self::Allow),
+            _ => None,
+        }
+    }
+}
+
+/// `test.broadCommand` in the text of a `.adlc/config.json`: `skip` by default.
+pub fn broad_test_command_from(text: &str) -> Result<BroadTestCommand, ConfigError> {
+    let config: Value = serde_json::from_str(text)
+        .map_err(|e| error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;
+    let Some(value) = config.get("test").and_then(|test| test.get("broadCommand")) else {
+        return Ok(BroadTestCommand::Skip);
+    };
+    value
+        .as_str()
+        .and_then(BroadTestCommand::parse)
+        .ok_or_else(|| {
+            error(format!(
+                ".adlc/config.json: test.broadCommand is {value}. Set it to \"skip\", \"warn\" or \"allow\", or remove it."
+            ))
+        })
+}
+
 /// The automatic agent rounds for one cause after planning when `rounds.perCause` is absent.
 pub const ROUNDS_PER_CAUSE_DEFAULT: u32 = 2;
 /// The automatic agent rounds in one run when `rounds.perRun` is absent.

@@ -60,7 +60,9 @@ fn run(ctx: &StepContext, command: &str) -> Decision {
 fn denial(ctx: &StepContext, command: &str) -> (String, String) {
     match run(ctx, command) {
         Decision::Deny { reason, next } => (reason, next),
-        Decision::Allow => panic!("allowed {command} in step {}", ctx.step),
+        Decision::Allow | Decision::AllowWithWarning { .. } => {
+            panic!("allowed {command} in step {}", ctx.step)
+        }
     }
 }
 

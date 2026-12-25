@@ -46,6 +46,48 @@ pub struct GuardedStep {
     pub test_config_repair: TestConfigRepair,
     /// The restore that an open review refusal asks for, if any.
     pub restore: Option<crate::restore::PendingRestore>,
+    /// The configured test commands that the guard may skip at a builder step, and their
+    /// limited commands for the changed tests.
+    pub broad_test: Option<BroadTestCommands>,
+}
+
+/// How the guard treats configured broad test commands at a builder step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BroadTestCommands {
+    pub mode: crate::config::BroadTestCommand,
+    /// Whether CI runs the broad tests (`test.broadTests` is `"ci"`).
+    pub ci: bool,
+    pub entries: Vec<BroadTestEntry>,
+}
+
+/// One configured test command with a limited form for the changed tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BroadTestEntry {
+    pub command: String,
+    pub limited: String,
+}
+
+impl BroadTestCommands {
+    fn entry(&self, command: &str) -> Option<&BroadTestEntry> {
+        let runner = crate::shell::simple_runner(command)?;
+        self.entries.iter().find(|entry| {
+            crate::shell::simple_runner(&entry.command).is_some_and(|configured| {
+                configured.words == runner.words && configured.program_word == runner.program_word
+            })
+        })
+    }
+
+    fn message(&self, entry: &BroadTestEntry) -> String {
+        let ci = if self.ci {
+            " The CI checks run the broad tests (test.broadTests is \"ci\")."
+        } else {
+            ""
+        };
+        format!(
+            "The configured test command `{}` was skipped because it has no filter. Run `{}` for the changed tests instead. The core runs `{}` itself at done.{ci}",
+            entry.command, entry.limited, entry.command
+        )
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -81,14 +123,19 @@ pub enum ListedWord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Allow,
+    AllowWithWarning { warning: String },
     Deny { reason: String, next: String },
 }
 
 impl Decision {
-    /// `{"decision":"allow"}` or `{"decision":"deny","reason":…,"next":…}`.
+    /// `{"decision":"allow"}` with an optional `warning`, or
+    /// `{"decision":"deny","reason":…,"next":…}`.
     pub fn to_json(&self) -> Value {
         match self {
             Decision::Allow => json!({"decision": "allow"}),
+            Decision::AllowWithWarning { warning } => {
+                json!({"decision": "allow", "warning": warning})
+            }
             Decision::Deny { reason, next } => {
                 json!({"decision": "deny", "reason": reason, "next": next})
             }
@@ -391,6 +438,50 @@ pub(crate) fn decide_guarded(
     args: &Value,
     test_config_repair: TestConfigRepair,
 ) -> Decision {
+    decide_guarded_broad(ctx, listed, tool, args, test_config_repair, None)
+}
+
+pub(crate) fn decide_guarded_broad(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    test_config_repair: TestConfigRepair,
+    broad_test: Option<&BroadTestCommands>,
+) -> Decision {
+    if let Some(broad) = broad_test
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && let Some(command) = args.get("command").and_then(Value::as_str)
+        && let Some(entry) = broad.entry(command)
+    {
+        let message = broad.message(entry);
+        match broad.mode {
+            crate::config::BroadTestCommand::Skip => {
+                return deny(
+                    message,
+                    format!(
+                        "Run `{}` for the changed tests, then continue. Do not run `{}` by hand.",
+                        entry.limited, entry.command
+                    ),
+                );
+            }
+            crate::config::BroadTestCommand::Warn => {
+                let decision = decide_at_home(
+                    ctx,
+                    listed,
+                    tool,
+                    args,
+                    test_config_repair,
+                    home_folder().as_deref(),
+                );
+                return match decision {
+                    Decision::Allow => Decision::AllowWithWarning { warning: message },
+                    other => other,
+                };
+            }
+            crate::config::BroadTestCommand::Allow => {}
+        }
+    }
     decide_at_home(
         ctx,
         listed,
@@ -470,6 +561,7 @@ fn decide_expanded(
         if let Some(folder) = refused {
             return match decide_unprefixed(ctx, listed, tool, args, test_config_repair) {
                 Decision::Allow => Decision::Allow,
+                Decision::AllowWithWarning { warning } => Decision::AllowWithWarning { warning },
                 Decision::Deny { reason, .. } => deny(
                     format!(
                         "{} The other rules also say: {reason}",
@@ -3098,7 +3190,7 @@ fn git_dir_denial(ctx: &StepContext, path: &str) -> Decision {
     let (reason, next) = match outside_step(ctx, path) {
         Decision::Deny { reason, next } => (reason, next),
         // `outside_step` always denies. Should that change, the `.git` folder stays closed.
-        Decision::Allow => (
+        Decision::Allow | Decision::AllowWithWarning { .. } => (
             format!("{} is inside the `.git` folder.", place_first(path)),
             format!("Call next to see what step `{}` may write.", ctx.step),
         ),
@@ -3159,6 +3251,7 @@ pub trait RunLookup {
                             context,
                             test_config_repair: TestConfigRepair::Inactive,
                             restore: None,
+                            broad_test: None,
                         },
                     )
                 })
@@ -3211,12 +3304,14 @@ pub fn decide_for_session(
     };
     let multiple = steps.len() > 1;
     let shell = matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell");
+    let mut warning: Option<String> = None;
     for (
         run,
         GuardedStep {
             context,
             test_config_repair,
             restore,
+            broad_test,
         },
     ) in steps
     {
@@ -3227,22 +3322,43 @@ pub fn decide_for_session(
         };
         // The pending review restore is an exact line.
         let decision = crate::restore::check(&context, restore.as_ref(), tool, args)
-            .unwrap_or_else(|| decide_guarded(&context, &listed, tool, args, test_config_repair));
-        if let Decision::Deny { reason, mut next } = decision {
-            if test_config_repair != TestConfigRepair::Inactive {
-                next.push_str(" For repair, set `test.command` in a regular `.adlc/config.json` and commit it separately.");
+            .unwrap_or_else(|| {
+                decide_guarded_broad(
+                    &context,
+                    &listed,
+                    tool,
+                    args,
+                    test_config_repair,
+                    broad_test.as_ref(),
+                )
+            });
+        match decision {
+            Decision::Deny { reason, mut next } => {
+                if test_config_repair != TestConfigRepair::Inactive {
+                    next.push_str(" For repair, set `test.command` in a regular `.adlc/config.json` and commit it separately.");
+                }
+                return Decision::Deny {
+                    reason: if multiple {
+                        format!("Run {run}: {reason}")
+                    } else {
+                        reason
+                    },
+                    next,
+                };
             }
-            return Decision::Deny {
-                reason: if multiple {
-                    format!("Run {run}: {reason}")
-                } else {
-                    reason
-                },
-                next,
-            };
+            Decision::AllowWithWarning { warning: message } => {
+                warning = Some(match warning {
+                    Some(previous) => format!("{previous} {message}"),
+                    None => message,
+                });
+            }
+            Decision::Allow => {}
         }
     }
-    Decision::Allow
+    match warning {
+        Some(warning) => Decision::AllowWithWarning { warning },
+        None => Decision::Allow,
+    }
 }
 
 const EVAL_VARIABLE_NEXT: &str =
@@ -3480,7 +3596,9 @@ mod git_dir_tests {
                     assert!(reason.contains("No step writes inside the `.git` folder."));
                     assert!(!next.is_empty());
                 }
-                Decision::Allow => panic!("the .git folder was opened"),
+                Decision::Allow | Decision::AllowWithWarning { .. } => {
+                    panic!("the .git folder was opened")
+                }
             }
         }
     }

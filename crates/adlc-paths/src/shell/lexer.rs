@@ -482,7 +482,7 @@ pub(crate) fn home_starts_redirect_targets_only(command: &str) -> bool {
 }
 
 /// One simple command with its redirects, and the separators around it.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Command {
     pub(super) words: Vec<Word>,
     pub(super) redirects: Vec<(Redirect, Word)>,
@@ -605,6 +605,114 @@ pub(super) fn without_timeout(mut cmd: Command) -> Command {
         cmd.words.drain(assignments..assignments + len);
     }
     cmd
+}
+
+/// Whether `word` is the plain keyword `text`.
+fn plain_keyword(word: &Word, text: &str) -> bool {
+    word.plain && !word.backslash && !word.ansi_escape && word.literal() == Ok(text)
+}
+
+/// The commands of a `for` loop over plain words, with the loop body in place of the loop.
+/// `None` when a `for` loop cannot be read: a header with an expansion, no `do` or `done`,
+/// a redirect on the loop, or a body without a command.
+pub(super) fn expand_for_loops(commands: Vec<Command>) -> Option<Vec<Command>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < commands.len() {
+        let header = commands[at].clone();
+        let is_for = header
+            .words
+            .first()
+            .is_some_and(|word| plain_keyword(word, "for"));
+        if !is_for {
+            out.push(header);
+            at += 1;
+            continue;
+        }
+        if !header.redirects.is_empty()
+            || header.words.len() < 3
+            || !header.words[1].plain
+            || !header.words[1].literal().is_ok_and(valid_loop_name)
+            || !plain_keyword(&header.words[2], "in")
+            || header.words[3..].iter().any(|word| {
+                !word.plain || word.backslash || word.ansi_escape || word.literal().is_err()
+            })
+        {
+            return None;
+        }
+        let before = header.before;
+        at += 1;
+        let do_command = commands.get(at)?.clone();
+        if !do_command.redirects.is_empty()
+            || !do_command
+                .words
+                .first()
+                .is_some_and(|word| plain_keyword(word, "do"))
+        {
+            return None;
+        }
+        let mut body_command = if do_command.words.len() > 1 {
+            let mut stripped = do_command;
+            stripped.words.remove(0);
+            stripped
+        } else {
+            at += 1;
+            commands.get(at)?.clone()
+        };
+        let mut body = Vec::new();
+        let mut nested = 0usize;
+        let after;
+        loop {
+            let starts_for = body_command
+                .words
+                .first()
+                .is_some_and(|word| plain_keyword(word, "for"));
+            let starts_done = body_command
+                .words
+                .first()
+                .is_some_and(|word| plain_keyword(word, "done"));
+            if starts_for {
+                nested += 1;
+            }
+            if starts_done {
+                if nested == 0 {
+                    if body_command.words.len() != 1 || !body_command.redirects.is_empty() {
+                        return None;
+                    }
+                    after = body_command.after;
+                    break;
+                }
+                nested -= 1;
+            }
+            if body_command
+                .words
+                .iter()
+                .any(|word| word.dollar || word.ansi_escape || word.backslash)
+            {
+                return None;
+            }
+            body.push(body_command);
+            at += 1;
+            body_command = commands.get(at)?.clone();
+        }
+        if body.is_empty() {
+            return None;
+        }
+        body[0].before = before;
+        let last = body.len() - 1;
+        body[last].after = after;
+        let body = expand_for_loops(body)?;
+        out.extend(body);
+        at += 1;
+    }
+    Some(out)
+}
+
+fn valid_loop_name(name: &str) -> bool {
+    name.bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 pub(super) fn split_commands(tokens: Vec<Token>) -> Result<Vec<Command>, String> {

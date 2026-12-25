@@ -72,6 +72,14 @@ fn assert_base_rules(dispatch: &Value, role: &str) {
     for edit in ["Branch rules", "Uncommitted style", "Untracked rules"] {
         assert!(!rules.contains(edit), "{role} got {edit}: {rules}");
     }
+    for method in [
+        "testing guide",
+        "Compile a small first part",
+        "more than one module of an existing test target",
+        "edit tools",
+    ] {
+        assert!(rules.contains(method), "{role} misses {method}: {rules}");
+    }
 }
 
 #[test]
