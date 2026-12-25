@@ -1862,7 +1862,9 @@ impl Engine {
             let counted = std::mem::replace(&mut st, original);
             // A refused close must not revive the previous pass on rollback.
             st.close = close;
-            if op == "done" {
+            // A blocker report with a saved refusal does not accept a done, so a rolled-back
+            // judge dispatch keeps the refusal for its next packet.
+            if op == "done" && !obj.contains_key("reason") {
                 st.counted_refusal = None;
             }
             let step = self.open_step(&st, &repo).map(|step| step.id);

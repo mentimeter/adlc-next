@@ -1092,15 +1092,79 @@ impl Engine {
                     "No refusal was saved at the step, so the core ran its checks.".into(),
                 ));
             } else {
-                let saved = st
-                    .counted_refusal
-                    .as_ref()
-                    .filter(|saved| saved.step == open.id)
-                    .map(|saved| saved.message.clone());
+                let saved_refusal = last_refusal.as_ref().filter(|saved| saved.step == open.id);
+                let saved = saved_refusal.map(|saved| saved.message.clone());
                 if let Err((message, next)) =
                     crate::blocker_report::check_after(saved.as_deref(), report)
                 {
                     return Err(bad_request(&message, next));
+                }
+                // A saved refusal from a failed check settles through the check rule. The
+                // core does not dispatch the triage judge for it. On an unchanged checkout it
+                // reuses the saved result and runs no check again.
+                let mut skip_triage = false;
+                if let Some(refusal) = saved_refusal
+                    && refusal
+                        .facts
+                        .as_ref()
+                        .and_then(|facts| facts.cause.as_deref())
+                        .is_some_and(handover::check_cause)
+                {
+                    let facts = refusal.facts.clone().unwrap_or_default();
+                    let current =
+                        adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&dir));
+                    let ignored = handover::ignored_digest(&repo.top, &dir);
+                    let unchanged = current.is_some()
+                        && facts.tree.as_deref() == current.as_deref()
+                        && facts.ignored.is_some()
+                        && facts.ignored == ignored;
+                    if unchanged {
+                        skip_triage = true;
+                        st.counted_refusal = Some(refusal.clone());
+                        if self.flag_settlement(repo, st, open.id, facts.cause.as_deref(), true)
+                            == handover::Settlement::ContinueFlagged
+                            && self.can_continue_step(repo, st, open.id)
+                        {
+                            let report_command = crate::blocker_report::command(report);
+                            let why = format!(
+                                "Step `{}` failed a check and the builder reported a blocker. {}",
+                                open.id,
+                                Self::flag_why(open.id, facts.cause.as_deref(), &facts)
+                            );
+                            if let Some(next) = self.flag_and_continue(
+                                st,
+                                repo,
+                                open.id,
+                                None,
+                                &why,
+                                Some(report),
+                                report_command.as_deref(),
+                            ) {
+                                let _ = state::append_log(
+                                    &dir,
+                                    &json!({
+                                        "ts": super::now_millis(),
+                                        "event": "blocker-report",
+                                        "step": open.id,
+                                        "outcome": "flagged",
+                                        "reason": "The saved refusal is a failed check, so the core flagged it and continued.",
+                                    }),
+                                );
+                                return Err(Refusal::new(
+                                    "not-ready",
+                                    refusal.message.clone(),
+                                    next,
+                                ));
+                            }
+                        }
+                    } else {
+                        checked_report = Some((
+                            "checked",
+                            "The checkout changed since the saved refusal, so the core ran its checks."
+                                .into(),
+                        ));
+                        skip_triage = true;
+                    }
                 }
                 // At `build`, a blocker after proof files that do not match the approved
                 // records may also ask for a plan change (contract §11.2, "Proof files and the
@@ -1113,7 +1177,7 @@ impl Engine {
                 });
                 let revise_plan = mismatch.is_some();
                 // A report that may change the approved plan always reaches the owner.
-                let sorted = if revise_plan {
+                let sorted = if revise_plan || skip_triage || checked_report.is_some() {
                     None
                 } else {
                     self.sort_blocker(st, repo, obj, open.id, saved.as_deref(), report)?
@@ -1264,12 +1328,18 @@ impl Engine {
                         legacy
                     };
                     let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
+                    let handover_cause = last_refusal
+                        .as_ref()
+                        .and_then(|saved| saved.facts.as_ref())
+                        .and_then(|facts| facts.cause.clone());
                     let (id, _) = Self::open_handover_raw(
                         st,
                         open.id,
                         text,
                         options,
                         crate::state::Need::Blocker,
+                        handover_cause.as_deref(),
+                        self.on_failure_setting(repo, st),
                     );
                     if let Some(question) =
                         st.questions.iter_mut().find(|question| question.id == id)

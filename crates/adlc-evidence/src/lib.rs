@@ -57,8 +57,9 @@ pub use base_move::{
 };
 pub use continued_failure::{
     CONTINUED_FAILURE_EVIDENCE, CONTINUED_FAILURE_REPLY_BYTES, CONTINUED_FAILURE_SCHEMA,
-    CONTINUED_FAILURE_SUMMARY_BYTES, CONTINUED_FAILURE_TESTS_LIMIT, ContinuedFailure,
-    bounded_text as continued_failure_text, built_with_continued_failure, failed_and_continued,
+    CONTINUED_FAILURE_STEPS, CONTINUED_FAILURE_SUMMARY_BYTES, CONTINUED_FAILURE_TESTS_LIMIT,
+    ContinuedFailure, bounded_text as continued_failure_text, built_with_continued_failure,
+    failed_and_continued,
 };
 pub use feedback_round::{
     FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, RESOLUTION_EVIDENCE, RESOLUTION_SCHEMA,

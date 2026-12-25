@@ -40,6 +40,28 @@ fn has_decision(report: &str) -> bool {
     })
 }
 
+/// The first command in `report`'s `bash`, `sh` or `shell` code block, when it has one.
+pub(crate) fn command(report: &str) -> Option<String> {
+    let mut open: Option<bool> = None;
+    for line in report.lines() {
+        match (open, fence(line)) {
+            (None, Some(info)) => {
+                let lang = info.split_whitespace().next().unwrap_or("");
+                open = Some(matches!(lang, "bash" | "sh" | "shell"));
+            }
+            (Some(_), Some(_)) => open = None,
+            (Some(true), None) => {
+                let command = line.trim();
+                if !command.is_empty() {
+                    return Some(command.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Refuse a report that the owner cannot act on: one with no command and no decision, or one
 /// that uses the internal words of [`adlc_ticket::owner_words`] outside code. Returns the
 /// refusal's message and next action.

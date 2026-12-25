@@ -225,13 +225,13 @@ pub(crate) fn current_continued_failures(
             .iter()
             .map(|statement| statement.predicate.step.as_str()),
     );
-    ["build", "mutation"]
-        .into_iter()
+    adlc_evidence::CONTINUED_FAILURE_STEPS
+        .iter()
         .filter_map(|step| {
             let statement = statements[start..]
                 .iter()
                 .rev()
-                .find(|statement| statement.predicate.step == step)?;
+                .find(|statement| statement.predicate.step == *step)?;
             let entry = statement
                 .predicate
                 .evidence
@@ -255,7 +255,9 @@ pub(crate) fn has_continued_failed_step(top: &Path, run: &str) -> bool {
         || current_known_base_failures(top, run)
             .iter()
             .any(|record| record.step == "mutation")
-        || !current_continued_failures(top, run).is_empty()
+        || current_continued_failures(top, run)
+            .iter()
+            .any(|record| !record.flagged)
 }
 
 /// The ADLC block lines of [`current_continued_failures`], one for each failed build step.
@@ -263,8 +265,24 @@ pub(crate) fn has_continued_failed_step(top: &Path, run: &str) -> bool {
 pub(crate) fn continued_failure_lines(top: &Path, run: &str) -> Vec<String> {
     current_continued_failures(top, run)
         .iter()
-        .filter(|record| record.step != "mutation")
+        .filter(|record| record.step != "mutation" && !record.flagged)
         .map(continued_failure_line)
+        .collect()
+}
+
+/// One short bullet for each flagged failure, as the pull request body lists it. The details
+/// stay in the run report artifact.
+pub(crate) fn flagged_failure_lines(top: &Path, run: &str, report: Option<&str>) -> Vec<String> {
+    current_continued_failures(top, run)
+        .iter()
+        .filter(|record| record.flagged)
+        .map(|record| match report {
+            Some(url) => format!(
+                "- ⚠️ [Check `{}` failed and was flagged]({url})",
+                record.step
+            ),
+            None => format!("- ⚠️ Check `{}` failed and was flagged", record.step),
+        })
         .collect()
 }
 
@@ -2620,9 +2638,11 @@ fn record_inner(
             &bytes,
         )?);
         notices.push(if step == "mutation" {
-            "Mutation did not complete because step `build` failed on this tree and continued with its failure recorded. Mutation is recorded as `fail` (incomplete, not passed), the pull request stays a draft, and the gate stays red.".into()
+            "Mutation did not complete because a check failed on this tree and continued with its failure recorded. Mutation is recorded as `fail` (incomplete, not passed), and the gate stays red.".into()
         } else {
-            "Step `build` did not pass: its failure is recorded as `fail` (`build-failure-continued`), and the run continues through the remaining safe phases. The pull request stays a draft and the gate stays red until build passes.".into()
+            format!(
+                "Step `{step}` did not pass: its failure is recorded as `fail` (`build-failure-continued`), and the run continues through the remaining safe phases. The gate stays red until the failure is fixed."
+            )
         });
     }
     if let (Some(source), Some(totals)) = (&off, mutation) {

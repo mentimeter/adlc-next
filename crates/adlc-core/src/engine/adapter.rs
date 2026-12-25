@@ -1832,6 +1832,8 @@ impl Engine {
                         text,
                         Self::retry_stop(),
                         crate::state::Need::OwnerFix,
+                        None,
+                        self.on_failure_setting(repo, st),
                     );
                     let mut reply = titled_open(
                         st,
@@ -2148,14 +2150,22 @@ impl Engine {
                 // After planning, spent reminders get a round, then an end (contract §7.2).
                 // A review-like step, an eval run, a human gate policy and an expired
                 // dispatch keep today's path.
+                let flag_check = refused
+                    .as_ref()
+                    .and_then(|refusal| refusal.facts.as_ref())
+                    .and_then(|facts| facts.cause.as_deref())
+                    .is_some_and(handover::check_cause)
+                    && self.on_failure_setting(repo, st)
+                        == adlc_packs::config::OnFailureSetting::Flag;
                 let path_rule = !review
                     && expired_flight.is_none()
                     && crate::owner_waits::after_planning(step.id)
-                    && !crate::human_gates::retries_handover(
-                        repo,
-                        st,
-                        &format!("{HANDOVER_PREFIX}{}", step.id),
-                    );
+                    && (flag_check
+                        || !crate::human_gates::retries_handover(
+                            repo,
+                            st,
+                            &format!("{HANDOVER_PREFIX}{}", step.id),
+                        ));
                 if path_rule {
                     let key = crate::stop_point::cause_key(step.id, Some("spent-reminders"));
                     let limits = crate::stop_point::limits(repo, st);
@@ -2226,6 +2236,46 @@ impl Engine {
                                 "The agent stopped responding at step `{}` after {NUDGE_LIMIT} reminders.",
                                 step.id
                             );
+                            if let Some(refusal) = refused.as_ref()
+                                && facts.cause.as_deref().is_some_and(handover::check_cause)
+                                && self.flag_settlement(
+                                    repo,
+                                    st,
+                                    step.id,
+                                    facts.cause.as_deref(),
+                                    true,
+                                ) == handover::Settlement::ContinueFlagged
+                                && self.can_continue_step(repo, st, step.id)
+                            {
+                                st.counted_refusal = Some(refusal.clone());
+                                let flag_why = format!(
+                                    "{why} {}",
+                                    Self::flag_why(step.id, facts.cause.as_deref(), &facts)
+                                );
+                                if let Some(next) = self.flag_and_continue(
+                                    st,
+                                    repo,
+                                    step.id,
+                                    Some(limit),
+                                    &flag_why,
+                                    None,
+                                    None,
+                                ) {
+                                    let mut reply =
+                                        titled_open(st, json!({"ok":true,"nudge":next}));
+                                    stage_turn_reply(st, session, commit, &mut reply);
+                                    notifications.persist(
+                                        repo,
+                                        dir,
+                                        st,
+                                        &Value::Object(obj.clone()),
+                                        &mut reply,
+                                        None,
+                                    )?;
+                                    finish_turn_reply(dir, st, session, commit)?;
+                                    return Ok(reply);
+                                }
+                            }
                             if step.id == "build"
                                 && refused.is_some()
                                 && let Some(next) = self.go_on_at_build(st, repo, Some(limit), &why)
@@ -2278,12 +2328,18 @@ impl Engine {
                         crate::stop_point::Outcome::Ask(_) => {}
                     }
                 }
+                let handover_cause = refused
+                    .as_ref()
+                    .and_then(|refusal| refusal.facts.as_ref())
+                    .and_then(|facts| facts.cause.clone());
                 let (id, _) = Self::open_handover_with(
                     st,
                     step.id,
                     text,
                     Self::retry_stop(),
                     crate::state::Need::Decision,
+                    handover_cause.as_deref(),
+                    self.on_failure_setting(repo, st),
                 );
                 let mut reply = titled_open(
                     st,

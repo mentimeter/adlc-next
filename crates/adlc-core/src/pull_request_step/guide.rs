@@ -614,6 +614,11 @@ pub(crate) fn body_with_footer(
     // The pull request says nothing about mutation, so no mutation line goes here.
     let mut incomplete = crate::statements::base_failure_lines(top, run);
     incomplete.extend(crate::statements::continued_failure_lines(top, run));
+    // Each flagged failure is one short bullet item. The details stay in the run report.
+    let flagged = crate::statements::flagged_failure_lines(top, run, report);
+    if !flagged.is_empty() {
+        incomplete.push(flagged.join("\n"));
+    }
     // Each flaky pass of the run (contract §7.2, "Tests outside the change").
     if let Ok(state) = crate::state::load_from_dir(dir, run) {
         incomplete.extend(crate::run_record::flaky_lines(&state));
@@ -934,6 +939,20 @@ mod tests {
                 }
             );
         }
+        // Each flagged failure is one short bullet list item in the block.
+        let flagged = adlc_block(
+            None,
+            "- 🟡 follow-ups",
+            true,
+            &["- ⚠️ Check `build` failed and was flagged".to_owned()],
+            false,
+            None,
+            None,
+        );
+        assert_eq!(
+            flagged,
+            "## 🧭 ADLC\n\n- ⚠️ Check `build` failed and was flagged\n\n- 🟡 follow-ups\n"
+        );
     }
 
     fn mutation_tool_error_body_rows() {

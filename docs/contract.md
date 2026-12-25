@@ -3636,7 +3636,7 @@ proof. Other intent sources never use Run C.
 | Run C applies, C1 fails with named head failures, C2 fails no new named test | Not proof | Refused `base-proof-red-at-head`; the head failures stay recorded and the builder makes each new test fail on its own |
 | Run C applies, C1 fails and its log names no failed test | Not run | Refused `base-proof-red-at-head`; today's next action to start again |
 
-A failed test is a **known base failure** when it is outside the change and the run's known-base-failure record names it by target and name. The record keeps each test that the core saw fail on the exact run base in this run, with its target, name, step, log and failure lines. Its sources are Run A of `base-proof` on each try, the exported base check at `test-first` and the base runs of `build` and `static-checks`. One failure on the run base is enough, and the failure lines do not have to match. The setting `test.knownBaseFailures` selects `warn` (the default) or `ask`; with `ask`, each case keeps the earlier behaviour.
+A failed test is a **known base failure** when it is outside the change and the run's known-base-failure record names it by target and name. The record keeps each test that the core saw fail on the exact run base in this run, with its target, name, step, log and failure lines. Its sources are Run A of `base-proof` on each try, the exported base check at `test-first` and the base runs of `build` and `static-checks`. One failure on the run base is enough, and the failure lines do not have to match. The setting `test.onFailure` selects `flag` (the default) or `ask`; `test.knownBaseFailures` reads `warn` as `flag` and `ask` as `ask`. With `ask`, each case keeps the earlier behaviour.
 
 On a red base whose base failures are outside the change, the core first runs the red-base rerun below before Run B. Its result is the outcome in the table. When it makes the base green, Run B follows the green-base rows.
 
@@ -3646,7 +3646,7 @@ below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest rep
 to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
 one. Otherwise it uses the first nonblank captured output line, if there is one. It scrubs known credentials before
 showing the line. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
-the red-base rule below applies when every failed base test is outside the change and `test.knownBaseFailures` is `warn`; otherwise its refusal names the failed tests and says that no test run at HEAD changes this result.
+the red-base rule below applies when every failed base test is outside the change and `test.onFailure` is `flag`; otherwise its refusal names the failed tests and says that no test run at HEAD changes this result.
 
 Before it accepts the proof, the core checks that:
 
@@ -3674,7 +3674,7 @@ A base failure is named when all of these hold:
 - The log names at least one failed test, and fewer than 200. A name comes from a failed-test line of a built-in pack
   (`mutation.stopAt`), as in [the failed tests of a step](#the-failed-tests-of-a-step).
 - The step is `base-proof`, or the step is `test-first` and every failed test is outside the change. The exported
-  base check at `test-first` refuses a red base when a failed test is in the change or `test.knownBaseFailures` is
+  base check at `test-first` refuses a red base when a failed test is in the change or `test.onFailure` is
   `ask`.
 
 The core adds each named failed test to the run's known-base-failure record (`known-base-failures.json`). The record
@@ -3702,7 +3702,7 @@ the base failures alone with the same form that `build` uses for named failed te
 5. When the whole rerun fails or does not run, the base stays red.
 
 A named rerun that fails or does not run, and a whole rerun that fails, keep the rules below.
-Then Run B runs. With `test.knownBaseFailures` set to `warn`, and every failed test of Run A outside the change, Run B
+Then Run B runs. With `test.onFailure` set to `flag`, and every failed test of Run A outside the change, Run B
 proves the change, with kind `new-failure-on-red-base`, when all of these hold:
 
 - Its whole log names at least one test that the branch adds or edits, by the kinds of "A test outside the change
@@ -3711,7 +3711,7 @@ proves the change, with kind `new-failure-on-red-base`, when all of these hold:
   the run base tree before the overlay. This guards against a runner that stops at its first failed target. When the
   command cannot run a test alone and a test file of the branch exists at the base, this condition fails.
 
-When all failed tests of Run A are not outside the change, or `test.knownBaseFailures` is `ask`, the earlier rule
+When all failed tests of Run A are not outside the change, or `test.onFailure` is `ask`, the earlier rule
 applies: Run B fails at the same command as Run A, its whole log names each base failure as failed, and its log names
 one more failed test that is not a base failure. A test runner can stop at its first failed unit. When Run B fails each
 base failure, it ran no further than Run A. So the other failed test also ran on the base, and passed there, or the
@@ -3774,7 +3774,7 @@ This does not change `build`. The tests and the Appendix checks must still pass 
 
 Run A refuses as `base-proof` does: a reported test failure is a red base, and a command that ran no test refuses
 `base-proof-no-test-ran` ([no recognized test run](#base-proof-no-recognized-test-run)). Any other
-failure counts as a red base. When `test.knownBaseFailures` is `warn` and every failed test of Run A is outside the
+failure counts as a red base. When `test.onFailure` is `flag` and every failed test of Run A is outside the
 change, the exported base check uses the red-base rule of [`base-proof`](#base-proof-a-red-base): the core records the
 failed tests as known base failures, and Run B proves the change when it fails a test of the branch that passes alone
 or does not exist on the plain base. With `ask`, or when a failed test is in the change, the refusal names the failed
@@ -4171,7 +4171,7 @@ the ticket that waives tests, before it can use a cache or a skip.
 
 The run's checks read the test commands and the checks from `.adlc/config.json` at the run's **config commit**
 (`At::Run` in [`config.rs`](../crates/adlc-packs/src/config.rs)). They never read the working tree. The config commit
-also gives `test.budgetSeconds`, `test.ownerAfterSeconds`, `test.selection` and `mutation.runawayMinutes`. The mutation mode comes from the run
+also gives `test.budgetSeconds`, `test.ownerAfterSeconds`, `test.onFailure`, `test.selection` and `mutation.runawayMinutes`. The mutation mode comes from the run
 base only, when `start` fixes it (§6, "Mutation: off").
 
 - The config commit starts as the run base.
@@ -4529,8 +4529,9 @@ token are available ([`base_ci.rs`](../crates/adlc-core/src/base_ci.rs)).
 #### Tests that failed before the change
 
 `test-first` runs the test command before the change. A test that fails then and that the run did not write was
-already failing. `build` cannot fix such a test, so a `build` failure in only such tests goes to the owner at once.
-The check still fails.
+already failing. `build` cannot fix such a test. With `test.onFailure: "flag"`, the core records the failure as `fail`
+and goes on ("Build failure: the core goes on"); with `"ask"`, a `build` failure in only such tests goes to the owner
+at once. The check still fails.
 
 - When the test command of `test-first` fails at `HEAD`, the core reads its failed tests as "`build`: a failed test
   command" reads them (§11.1, "Rerun of failed tests by name"). It reads them with the configured command, before
@@ -4563,8 +4564,9 @@ Then the refusal has the cause `test-failed-before-change`, and:
 
 - Its message shows the failure and names the tests. It adds the sentence of "The base test run" about the run base.
   With no base test run, it says that none is recorded.
-- It adds no try. The run opens `handover-build` with `retry` and `stop` at once, and `done` refuses with
-  `waiting-for-owner` until the owner answers.
+- Under `ask`, it adds no try. The run opens `handover-build` with `retry` and `stop` at once, and `done` refuses
+  with `waiting-for-owner` until the owner answers. Under `flag`, the core flags the failure and goes on ("Build
+  failure: the core goes on").
 - Its next action tells the builder not to change code or those tests, and tells the owner to fix the tests on the
   base branch, or to fix the machine or its setup.
 
@@ -4617,15 +4619,15 @@ record names it by target and name. The record has each test that the core saw f
 this run, with its source step, log and failure lines. Its sources are Run A of `base-proof`, the exported base check at `test-first` and the base runs of `build` and
 `static-checks`. One failure on the run base is enough, and the failure lines do not have to match.
 
-When `test.knownBaseFailures` is `warn` (the default) and every failed test of the `build` or `static-checks` check
-is a known base failure, the step passes with the record when the base run of this check passes the test or fails it
-with other lines. The base verdict is then `seen-on-base`. The statement carries one `known-base-failures` evidence
-entry (§9.2). The `done` reply has a warning notice with the tests, the run base, and the source step and log of each
-base failure. It says when the base passed a test in another run, and when the failure lines differ. The gate stays
-green and names the tests in its notice. The ADLC block of the pull request has a warning with the same list and says
-that the CI of the pull request runs these tests again. No try is spent, and no owner question opens. A failed test
-that the base never failed keeps the earlier path. A test of `test-first` or a test that the change adds or edits
-never passes by this rule. With `ask`, each case keeps the earlier path.
+When `test.onFailure` is `flag` (the default; `test.knownBaseFailures` `warn`) and every failed test of the `build`
+or `static-checks` check is a known base failure, the step passes with the record when the base run of this check
+passes the test or fails it with other lines. The base verdict is then `seen-on-base`. The statement carries one
+`known-base-failures` evidence entry (§9.2). The `done` reply has a warning notice with the tests, the run base, and
+the source step and log of each base failure. It says when the base passed a test in another run, and when the failure
+lines differ. The gate stays green and names the tests in its notice. The ADLC block of the pull request has a warning
+with the same list and says that the CI of the pull request runs these tests again. No try is spent, and no owner
+question opens. A failed test that the base never failed keeps the earlier path. A test of `test-first` or a test that
+the change adds or edits never passes by this rule. With `ask`, each case keeps the earlier path.
 
 The core verifies a failed test command itself
 ([`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs)). It runs only the failed tests of the command on an
@@ -4750,8 +4752,9 @@ gate,
 
 #### Build failure: the owner after the time limit
 
-The core asks the owner with `handover-build` at the first of these two events. It adds no try and opens the question
-at once ([`steps.rs`](../crates/adlc-packs/src/steps.rs) and [`engine.rs`](../crates/adlc-core/src/engine.rs)).
+Under `test.onFailure: "ask"`, the core asks the owner with `handover-build` at the first of these two events. It adds
+no try and opens the question at once. Under `flag`, the core flags the failure and goes on
+([`steps.rs`](../crates/adlc-packs/src/steps.rs) and [`engine.rs`](../crates/adlc-core/src/engine.rs)).
 
 - **The same failure repeats on an unchanged tree.** The failed-test record names the tree at `HEAD` and the command
   key of a selected test command. The rerun of only the named failed tests fails again, and every failed test is
@@ -4763,12 +4766,13 @@ at once ([`steps.rs`](../crates/adlc-packs/src/steps.rs) and [`engine.rs`](../cr
   check that the core cannot verify on the run base. When the total is more than `test.ownerAfterSeconds`, the core
   asks the owner. The message gives the total and the limit, and the question names the base verdict for the tree.
   `test.ownerAfterSeconds` is a whole number from 0 to 7200 seconds. Its default is the step budget
-  (`test.budgetSeconds`). `0` asks the owner at the first failure that the core cannot verify on the base. The run
-  reads the key from the config at the run base only, as `test.budgetSeconds`. The config reader refuses a value
-  outside the bounds and names the range. A pass of `build`, a base move, an owner `retry`, `fix`, `rerun` or
-  `continue`, and an automatic round reset the total. A failure that the core verifies on the run base passes `build`
-  instead ("Tests that fail the same way on the run base") and asks nothing. When the verdict is `passes-on-base`,
-  the question recommends `fix` and shows the proof.
+  (`test.budgetSeconds`). With `test.onFailure: "flag"`, crossing the limit flags the failure and the core goes on
+  ("Build failure: the core goes on"). With `"ask"`, `0` asks the owner at the first failure that the core cannot
+  verify on the base. The run reads the key from the config at the run base only, as `test.budgetSeconds`. The config
+  reader refuses a value outside the bounds and names the range. A pass of `build`, a base move, an owner `retry`,
+  `fix`, `rerun` or `continue`, and an automatic round reset the total. A failure that the core verifies on the run
+  base passes `build` instead ("Tests that fail the same way on the run base") and asks nothing. When the verdict is
+  `passes-on-base` under `"ask"`, the question recommends `fix` and shows the proof.
 
 `adlc-next doctor` shows the active value in an `owner-after` line. `test.ownerAfterSeconds` is the ninth key of
 `test` (§11, "Repository `test` settings").
@@ -4833,42 +4837,61 @@ vectors in [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl
 
 #### Build failure: the core goes on
 
-A failure at `build` that the agent cannot fix within its automatic rounds does not stop the run and asks the owner
-nothing. The core records the failure and goes on through the steps that are safe, so the owner gets a draft pull
-request with the failure at the top ([`engine.rs`](../crates/adlc-core/src/engine.rs)).
+Under `test.onFailure: "flag"` (the default), a failed test or check command after plan approval never asks the owner
+and never stops the run. The core records the failure and goes on to the next step. "Goes on" is not "passes": the
+statement has result `fail`, the gate stays red, and the pull request lists each flagged failure.
 
-The rule applies when all of these hold:
+One settler, [`settle`](../crates/adlc-core/src/engine/handover.rs), decides `Repair` or `ContinueFlagged` for every
+check cause. No other code opens a handover for a check under `flag`. The failed check causes are the timeouts, a
+failure before the change, a repeat on an unchanged tree, the owner time limit, a static check that failed on the
+base, a red base at `base-proof`, and the other failed test, check, static, lint, format, baseline and mutation check
+causes. `mutation-runaway` is a cost decision, not a failed check, and keeps its owner question.
 
-- A counted refusal at `build` reaches a round limit (§7.2, "Rules for `done`: an unresolved end"). Only a cause that
-  gets automatic rounds counts. A handover that always waits for the owner still waits.
-- At `build`, a time limit (`test-command-timed-out`, `budget-exhausted`, `environment-timed-out` or
-  `test-timed-out`) also goes on recorded. The message says which command stopped at which limit. A time limit at
-  `test-first` still asks the owner.
-- The run is signal-driven and has steps after `build`.
-- It is no eval run, and no human gate policy settles the handover.
+The core flags the failure and continues when all of these hold:
+
+- The setting is `flag`. A cause that the agent cannot repair, such as a timeout, a failure before the change, a
+  repeat on an unchanged tree, a static check that failed on the base, a red base or the owner time limit, flags at
+  once. A cause that the agent can repair gets its tries and automatic rounds first; when they are spent, or when the
+  time limit is crossed, the core flags it and continues.
+- The step is a check step after plan approval: `test-first`, `base-proof`, `build`, `static-checks` or `mutation`.
+- The run is signal-driven and has a step after the open one.
+- It is no eval run.
 
 Then the core does what the owner's `continue` does ("Build failure: fix or continue"), with no question:
 
-- It checks that the checkout is clean, saves `built.json`, and records a `build` statement with result `fail` and one
-  `build-failure-continued` evidence entry. The summary says that the core chose to go on.
-- It logs `build-continued` with `by: "core"`, and opens the next step.
+- It checks that the checkout is clean, saves `built.json`, and records a `<step>` statement with result `fail` and
+  one `build-failure-continued` evidence entry. The record names the failed tests, the command, the failure summary
+  and the cause, and says `flagged: true`. Its summary includes the failed check output and any builder blocker
+  report.
+- It logs a `failure-flagged` event with `by: "core"`, the step, cause, tests, command, and `first: true` for the
+  first flagged failure of the run. For `build`, it also logs `build-continued` with `by: "core"`.
+- It clears the step's tries and opens the next step. The step is not a pass and gets no certificate from the gate.
 - The refusal keeps the code and the message of the last check. Its next action tells the agent to show the owner one
   message word for word, to wait for no reply, and to call `next`.
-- The message names the reached limit, says that the gate stays red and that the pull request stays a draft, and
-  names the move for a fix that reaches the default branch: `adlc-next move --run <id>`. It asks nothing.
+- The message names the failed tests or the reached limit, says that the gate stays red and CI decides, and names the
+  move for a fix that reaches the default branch: `adlc-next move --run <id>`. It asks nothing. Only the first
+  flagged failure of the run adds the one notice line that says ADLC flagged it and will not ask about failed checks
+  again in this run. A later flagged failure adds no such line.
+- The pull request does not become a draft because of a flagged failure in this slice. Its body lists each flagged
+  failure as one short bullet item, like the follow-ups list, and the run report artifact names the failed tests, the
+  commands, the failure lines, the base verdict and what the builder tried.
+- The gate stays red from the failed statement (§10, "Continued build failures").
 
-When the core cannot record the failure, such as on a checkout that is not clean, the run ends as "Rules for `done`:
-an unresolved end" says. Nothing gets weaker: `build` has no pass, the gate stays red (§10, "Continued build
-failures"), and `pull-request` keeps the pull request a draft.
+When the core cannot record the failure, such as on a checkout that is not clean, it keeps its stop path. Nothing
+gets weaker: the step has no pass and the gate stays red.
 
+The `a_failed_check_after_plan_approval_is_flagged_and_the_next_step_opens` table test in
+[`engine.rs`](../crates/adlc-core/src/engine.rs) covers each check step after plan approval, the owner time limit,
+the statement, the log event and the first-only notice.
 `a_build_failure_at_the_round_limit_goes_on_with_no_owner_question` in
-[`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs) pins the statement, the log event, the open
-step and the message.
+[`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs) pins the build path.
 
 #### Static checks that failed on the base
 
 A static check can already fail on the run base, for example with a type error, a format error or a lint finding
-elsewhere in the project. The builder cannot fix such a failure, so the owner decides at once. The check still fails.
+elsewhere in the project. The builder cannot fix such a failure. With `test.onFailure: "flag"`, the core records the
+failure as `fail` and goes on ("Build failure: the core goes on"); with `"ask"`, the owner decides at once. The check
+still fails.
 
 When a static check fails at `static-checks` with an exit code, the core runs the same check once more on an export of
 the run base. The export is the one that `base-proof` uses, with the checkout's installed dependencies. The check gets
@@ -4895,8 +4918,8 @@ all of these hold:
 Then:
 
 - The message shows each failure and says that the checks also fail on the run base, before the change.
-- It adds no try. The run opens `handover-static-checks` with `retry` and `stop` at once, and `done` refuses with
-  `waiting-for-owner` until the owner answers.
+- Under `ask`, it adds no try. The run opens `handover-static-checks` with `retry` and `stop` at once, and `done`
+  refuses with `waiting-for-owner` until the owner answers. Under `flag`, the core flags the failure and goes on.
 - Its next action tells the builder not to change code, and tells the owner to fix the failures on the base branch,
   or to fix the machine or its setup.
 
@@ -5010,10 +5033,10 @@ named failed tests first.
   failed command is the command key of the selected test command, and the rerun of the named failed tests fails
   again, the core reuses the last result. It runs no full test command, and refuses with the earlier failure and
   says that nothing changed since it. A new commit runs the checks again as today. When every failure is outside the
-  change, the core asks the owner at once instead ("Build failure: the owner after the time limit") or passes `build`
-  or `static-checks` when the base fails the same way ("Tests that fail the same way on the run base"). If the run has
-  no base verdict for the tree at that point, the core runs the cheap narrow base run first and saves its verdict, so
-  the question carries it.
+  change, the core flags the failure and goes on under `flag`, or asks the owner at once under `ask` ("Build
+  failure: the owner after the time limit"), or passes `build` or `static-checks` when the base fails the same way
+  ("Tests that fail the same way on the run base"). If the run has no base verdict for the tree at that point, the
+  core runs the cheap narrow base run first and saves its verdict, so the question carries it.
 
 The core removes the failed-test record when the full check runs and when a checked step fails only in verified
 run-base failures, so an older record never starts a rerun. The rerun runs under the same step budget as a test command
@@ -5080,9 +5103,9 @@ holds a second `--`, runs as configured. The check is `cargo_fewer_threads_sets_
 
 | Rerun | Result |
 |---|---|
-| Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test goes to the owner instead (see "`build`: a test command stopped at its time limit"). |
+| Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test is flagged under `flag` and goes to the owner under `ask` (see "`build`: a test command stopped at its time limit"). |
 | Fails, or not allowed, in only tests that fail the same way on the run base | The step passes with the record, spends no try and the run goes on (see "Tests that fail the same way on the run base"). |
-| Fails, or not allowed, in only tests that failed at `test-first` | The refusal goes to the owner at once and spends no try (see "Tests that failed before the change"). |
+| Fails, or not allowed, in only tests that failed at `test-first` | Under `flag`, the core flags the failure and goes on ("Build failure: the core goes on"). Under `ask`, the refusal goes to the owner at once and spends no try (see "Tests that failed before the change"). |
 | Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
 | Passes | A flaky pass. The test command counts as passed, so it spends no try. |
 
@@ -9339,12 +9362,16 @@ These lines are not follow-ups: a follow-up is a review finding below the autofi
 only those. A failed check stays with the other check lines of the block.
 `base_failure_rows` in [`statements.rs`](../crates/adlc-core/src/statements.rs) pins the lines.
 
-When the latest `build` statement after the base boundary has valid `build-failure-continued` evidence
-(§9.2), the block also adds one line for it (§6, "Build failure: fix or continue"):
+When the latest check statement after the base boundary has valid `build-failure-continued` evidence (§9.2), the
+block adds one line for it. An owner's `continue` at `build` keeps the detailed line of "Build failure: fix or
+continue". Each flagged failure is one short bullet list item, in the same shape as a published follow-ups item:
 
-| Step | The line |
+| Failure | The line |
 |---|---|
-| `build` | `` ⚠️ Build failed …; the owner chose `continue` to run the remaining safe phases. `` Says that build did not pass and that the gate stays red until the failure is fixed. |
+| Owner `continue` at `build` | `` ⚠️ Build failed …; the owner chose `continue` to run the remaining safe phases. `` Says that build did not pass and that the gate stays red until the failure is fixed. |
+| Flagged failure | `- ⚠️ Check \`build\` failed and was flagged`, or with the published run report URL, `- ⚠️ [Check \`build\` failed and was flagged](<url>)`. One bullet per flagged failure, with a short headline only. The failed tests, commands, failure lines, base verdict and what the builder tried are only in the run report artifact, not in the body. |
+
+A flagged failure does not make the pull request a draft in this slice. The ready or draft state is a later change.
 
 When the run repaired head failures of a retroactive run (§6, "`base-proof`: a red head"), the block adds one line
 for each head failure: `- 🔧 The run repaired head failure \`<test>\` from the commits at \`<head>\` in commit
@@ -9585,6 +9612,7 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 |---|---|
 | Run level, with its meter of four dots, such as `full ●●●○` | The core's current run level |
 | Follow-ups (counts): the hint, then the follow-ups list, as nested lists. The heading counts defects and suggestions as the follow-ups summary does, such as `Follow-ups (defects: 1 high · suggestions: 1 low)` | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
+| Flagged failures (n): each failed check that the core flagged and continued, folded under its step, cause, failed tests, command and bounded failure summary. The section says that the gate stays red and CI decides | The `build-failure-continued` evidence of each `fail` statement with `flagged: true` (§6, "Build failure: the core goes on") |
 | Disputed (n severity): a folded list of each disputed finding as the follow-ups list shows it, with `Verifier reason:` and the reason. The summary names the counts by severity, such as `Disputed (1 medium)` | The review records |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Done when (n): one row for each Done-when line, each outside state and the premortem, with what backs it and what the records show | The spec at the commit, the statements of the certificate chain, and the premortem records of the run folder. See "The Done-when table" below |
@@ -10451,7 +10479,8 @@ workflow file or test job that does not count. None of these lines fails doctor.
 
 **Owner after time.** In a repository, doctor prints one `owner-after` line after the `broad-tests` lines. It shows
 the active value of `test.ownerAfterSeconds` from the working-tree `.adlc/config.json` (§6, "Build failure: the owner
-after the time limit").
+after the time limit"). Under `flag`, that is the time before the core flags a failed check; under `ask`, before it asks
+the owner.
 
 | Line | When |
 |---|---|
@@ -18814,6 +18843,11 @@ A **refusal** always names the next action and its audience:
   folder (§6, "`build`: a check whose program is in a package folder"). The agent can rewrite that check, so the owner
   has nothing to resolve. The refusal quotes the line that names the package, and its next action tells the agent to
   rewrite the check.
+- When the saved refusal of the step is a failed check, the core settles it with the check rule (§6, "Build failure:
+  the core goes on") and does not dispatch the triage judge. Under `flag`, the failure is flagged with the report's
+  command as one line in the flag, and the run goes on unless the checkout changed. Under `ask`, the core opens the
+  owner handover without a triage dispatch. When the checkout is unchanged since the saved refusal, the core reuses
+  the saved result and runs no check command again; only a changed checkout runs the step's checks again.
 - The report is nonempty text of at most 2000 bytes. It cannot accompany `text` or `question`, and an interrupted check
   must be resolved first. The core refuses control characters other than newline, and bidirectional formatting
   characters. Invalid reports get `bad-request`, as do the refused reports above. An eval run cannot ask a person, so
@@ -19012,7 +19046,9 @@ One function decides each stop: [`stop_point.rs`](../crates/adlc-core/src/stop_p
   gets new automatic rounds.
 - An eval run gets the automatic retry too (§7.5).
 
-These handovers always wait for the owner:
+Under `test.onFailure: "flag"`, no failed check cause reaches a handover: the settler flags it and the run goes on
+(§6, "Build failure: the core goes on"). The handovers below wait for the owner under `"ask"`, for non-check causes,
+and for `mutation-runaway`:
 
 - a handover that the core opens at once, such as a test command stopped at its time limit, a red base at
   `base-proof`, a feedback round that needs a plan revision (`round-plan-revision`), or tests that failed before the
@@ -19055,9 +19091,10 @@ recognized blocker (§6, "Mutation: continue after a blocker").
 
 - The rule applies when a counted refusal uses up the tries at a step after planning at a round limit. Only a cause
   that gets automatic rounds ends the run. Every handover in
-  the list "These handovers always wait for the owner" above still waits for the owner. At `build` on a signal-driven
-  run with remaining safe phases, the core goes on with the failure recorded instead of ending the run (§6, "Build
-  failure: the core goes on").
+  the list "These handovers always wait for the owner" above still waits for the owner. Under `test.onFailure:
+  "flag"`, a failed check cause with remaining safe steps is flagged and the run goes on instead of ending (§6,
+  "Build failure: the core goes on"). Under `"ask"`, at `build` on a signal-driven run with remaining safe phases, the
+  core goes on with the failure recorded instead of ending the run.
 - A human gate policy that settles `handover` gets its one retry first (§12, "Repository `humanGates`"). The run ends
   when the tries run out after that retry. An eval run keeps its `handover` policy (§7.5).
 - The core opens no question. It first writes `unresolved` to the run log, with `by: "core"`, `step`, `code`,
@@ -19113,7 +19150,7 @@ run:
 
 | Question id | When |
 | --- | --- |
-| `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run. While `static-checks`, `mutation`, `review` or `pull-request` is open, `handover-build` stays open from the failed `build` (§6, "Build failure: fix or continue"). At `build`, after proof files that do not match the approved records, or when a feedback round needs a plan revision, it also offers `revise plan` (§11.2, "Proof files and the inventory"; §6, "Plan revision in a feedback round") |
+| `handover-<step>` | A handover at the open step: after the tries of a cause with no automatic retry, for an immediate cause, after setup refusals, after spent reminders or for a blocker report. When the open step is past the last step, it can be any step of the run. While `static-checks`, `mutation`, `review` or `pull-request` is open, `handover-build` stays open from the failed `build` (§6, "Build failure: fix or continue"). At `build`, after proof files that do not match the approved records, or when a feedback round needs a plan revision, it also offers `revise plan` (§11.2, "Proof files and the inventory"; §6, "Plan revision in a feedback round"). Under `test.onFailure: "flag"`, this entry matches no question whose cause is a failed check: the core flags it and goes on (§6, "Build failure: the core goes on"). `ask` allows those questions |
 | `not-run-<step>` | A step that could not run, such as review without a provider key. The step is one of `test-first`, `base-proof`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation`, `review`, `second-opinion` and `visual-check`. It can also be a step that the signals want and the run's step table does not have (§5), but not `premortem`: the core never asks about it |
 | `advisory-<id>` | An advisory that blocks the run |
 | `measure-<pack>.<practice>.targets` | Targets of a measurement that the changed files raise and the approved plan does not cover (§11.2, "Targets outside the approved plan") |
@@ -19148,8 +19185,9 @@ the Git-visible working tree and the [local ignored files](#local-ignored-files)
 - A `test-failed` refusal at `build` never repeats: its `done` runs the checks again. A failed test can be a flake or
   fail on the run base too, so only the rerun rules of §6, "`build`: a failed test command", can tell. A failure after
   that counts a try, and the stop decision of "the automatic retry" applies, except that a repeat of outside tests on
-  an unchanged tree or failed checks past `test.ownerAfterSeconds` asks the owner at once (§6, "Build failure: the
-  owner after the time limit"). The same holds for "a repeat after a retry" below.
+  an unchanged tree or failed checks past `test.ownerAfterSeconds` asks the owner at once under `ask`, and flags
+  the failure under `flag` (§6, "Build failure: the owner after the time limit" and "Build failure: the core goes
+  on"). The same holds for "a repeat after a retry" below.
 - On an unchanged repeat, and on a repeat after a retry, a `handover-build` for a failed test suite never offers
   `continue` and offers `rerun` once: the next `done` runs the build checks again on the same tree. The core logs a
   `build-rerun` event and gives the step its tries again. The core does not recommend `fix` when the failed tests are
@@ -25252,25 +25290,27 @@ The evidence blob has schema `adlc.known-base-failures/1`
 Unknown fields, another schema, an object id that is not a full Git object id or an invalid source are refused. The core
 reads the record only when it is valid, names the step and tree of its statement, and matches the entry's digest.
 
-A `build` step whose failure was carried forward while the owner answers `handover-build` or after the owner chose
-`continue`, or a `mutation` step that could not complete on that same failed tree (§6, "Build failure: fix or
-continue"), has one `build-failure-continued` evidence entry. It appears
-only on a `build` or `mutation` statement with result `fail`, so it never rides on a pass. The chain check refuses
-another placement or a repeated entry as `bad-result`. The `statements.build-failure-continued-*` vectors in
-[`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin this.
+A check step whose failure was carried forward while the owner answers `handover-build`, after the owner chose
+`continue`, or after the core flagged it under `test.onFailure: "flag"` (§6, "Build failure: fix or continue" and
+"Build failure: the core goes on"), has one `build-failure-continued` evidence entry. It appears only on a `test-first`,
+`base-proof`, `build`, `static-checks` or `mutation` statement with result `fail`, so it never rides on a pass. The chain
+check refuses another placement or a repeated entry as `bad-result`. The `statements.build-failure-continued-*`
+vectors in [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin this.
 
 The evidence blob has schema `adlc.build-failure-continued/1`
 ([`ContinuedFailure`](../crates/adlc-evidence/src/continued_failure.rs)):
 
 | Field | Meaning |
 |---|---|
-| `step` | `build`, `static-checks` or `mutation`, the step of the statement |
+| `step` | `test-first`, `base-proof`, `build`, `static-checks` or `mutation`, the step of the statement |
 | `tree` | The full Git tree id that failed |
 | `base` | The full Git commit id of the run base |
 | `cause` | Optional refusal cause, such as `test-failed` |
 | `tests` | Optional sorted, deduplicated failed test names, at most 200 |
-| `summary` | Bounded, scrubbed summary of the failure, at most 4 KiB, non-empty |
+| `summary` | Bounded, scrubbed summary of the failure, at most 4 KiB, non-empty. For a flagged failure it includes the builder blocker report when there is one |
 | `ownerReply` | Optional scrubbed words from the owner's `continue` reply, at most 1 KiB |
+| `command` | Optional failed command, at most 4 KiB |
+| `flagged` | `true` when the core flagged the failure under `test.onFailure: "flag"`; absent for the owner's `continue` |
 
 #### Eval statements
 
@@ -26798,19 +26838,23 @@ statement with the record never makes mutation pass, so the gate stays red.
 `not_run_step_without_a_waiver_fails_enforce_and_warns` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pin
 the finding and the lines.
 
-#### Continued build failures
+#### Continued check failures
 
-A `build` or `mutation` statement with `build-failure-continued` evidence (§6, "Build failure: fix or continue") has
-result `fail`. The gate keeps it red:
+A `test-first`, `base-proof`, `build`, `static-checks` or `mutation` statement with `build-failure-continued`
+evidence (§6, "Build failure: fix or continue" and "Build failure: the core goes on") has result `fail`. The gate
+keeps it red:
 
 - Such a statement never makes its step pass, and no `not-run-waiver` applies to it.
-- The gate never certifies a run whose `build` check failed and has no accepted answer or verified base record.
-- The status comment names each latest such `build` or `mutation` statement in one line, stating that the step failed
-  (or that `mutation` did not complete on the failed build tree), naming `build-failure-continued`, and stating that
-  the step still fails the gate.
+- The gate never certifies a run whose check failed and has no accepted answer, verified base record or passing
+  result.
+- The status comment names each latest such statement in one line: the step, the failed tests by name, the
+  `build-failure-continued` evidence, and that the step still fails the gate. For a flagged failure, the status
+  comment and the run log keep the full test names.
 
-The `continued failure` row of `not_run_step_without_a_waiver_fails_enforce_and_warns` in
-[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pins the red gate and the line.
+The `continued failure` and `open build handover` rows of
+`not_run_step_without_a_waiver_fails_enforce_and_warns` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) pin the
+red gate and the lines. The `statements.build-failure-continued-*` vectors in
+[`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin each check step.
 
 #### Flaky passes
 
@@ -32539,7 +32583,7 @@ refuses these without changing them:
 #### Repository `test` settings
 
 Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles`, `budgetSeconds`, `ownerAfterSeconds`,
-`broadTests`, `ciChecks`, `selection`, `gitConfig`, `broadCommand` and `knownBaseFailures`. Each scope needs two keys:
+`broadTests`, `ciChecks`, `selection`, `gitConfig`, `broadCommand`, `knownBaseFailures` and `onFailure`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
@@ -32563,14 +32607,24 @@ checks that each tracked test data file matches a `test.scopes` entry (§7.1, "M
 
 `test.budgetSeconds` is the fifth key of `test`. It sets the step budget. See "Time limits for `start` and `done`".
 
-`test.ownerAfterSeconds` is the ninth key of `test`. It sets the time that failed `build` checks may add up to before
-the core asks the owner. The value is a whole number from 0 to 7200. Absent means the step budget. The run reads it
-from the run base only. See "Build failure: the owner after the time limit" in §6.
+`test.onFailure` is the tenth key of `test`. It sets what a failed test or check command after plan approval does. It
+is `"flag"` (the default) or `"ask"`. Any other value, `null` included, refuses with the key and its next action. The
+run reads it from the run base only. With `"flag"`, the core flags the failure, records it as `fail`, and goes on; it
+never asks the owner about a failed check and never stops the run for one. With `"ask"`, each owner question of today
+stays. The mutation runaway pause is a cost decision, not a failed check, so it keeps its question. See "Build failure:
+the core goes on" and "Refusals" in §6 and §7.2.
+
+`test.ownerAfterSeconds` is the ninth key of `test`. It sets the time that failed `build` checks may add up to. With
+`test.onFailure: "flag"`, it is when the core flags the failure and goes on. With `"ask"`, it is when the core asks
+the owner. The value is a whole number from 0 to 7200. Absent means the step budget. The run reads it from the run
+base only. See "Build failure: the owner after the time limit" in §6.
 
 `test.knownBaseFailures` selects what `build`, `static-checks` and the red-base rule do when every failed test is a
 known base failure that the base passes or fails with other lines in the current check. It is `"warn"` (the default)
 or `"ask"`. Any other value, `null` included, refuses with the key and its fix. The run reads it from the run base
-only. With `"ask"`, each case keeps the earlier behaviour. See "Tests that fail the same way on the run base" in §6.
+only. `"warn"` reads as `test.onFailure: "flag"` and `"ask"` reads as `test.onFailure: "ask"`. A config that sets both
+keys to different meanings is refused with the two keys and the action to set both to the same meaning or remove one.
+With `"ask"`, each case keeps the earlier behaviour. See "Tests that fail the same way on the run base" in §6.
 
 `test.broadTests` and `test.ciChecks` are the sixth and seventh keys of `test`. They let CI run the broad tests. See
 "Broad tests in CI" in §11.1.
@@ -34404,6 +34458,9 @@ The log records these answer events:
 - `owner-model` answers also record `cause`. `cause` is null on success.
 - The log also records `auto-retry` when the core retries a step itself: `ts`, `by` (`core`), `step`, `code`, `cause`
   and `tries` (§7.2, "Rules for `done`: the automatic retry"). It is not an answer: no question is open.
+- A flagged failed check records `failure-flagged` with `ts`, `by` (`core`), `step`, `cause`, `tests`, `command` and
+  `first` (`true` for the first flagged failure of the run), and for `build` also `build-continued` with `by: "core"`
+  (§6, "Build failure: the core goes on").
 - A fallback stop names the cause in `stopped.reason`.
 
 #### Retroactive mode in the state

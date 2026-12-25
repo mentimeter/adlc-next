@@ -302,7 +302,14 @@ fn known_question(repo: &Repo, st: &RunState, id: &str) -> Result<bool, Refusal>
         open: steps.get(st.open).map(String::as_str),
         reopened: false,
     });
-    Ok(crate::owner_waits::pattern(id, &steps, at).is_some())
+    Ok(crate::owner_waits::pattern(
+        id,
+        &steps,
+        at,
+        None,
+        adlc_packs::config::OnFailureSetting::Flag,
+    )
+    .is_some())
 }
 
 /// The selected recommendation, when this answer replaces it rather than an open question.

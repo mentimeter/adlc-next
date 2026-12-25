@@ -789,8 +789,8 @@ fn build_known_command(
 
 fn known_enabled(ctx: &Ctx) -> bool {
     !matches!(
-        crate::config::test_known_base_failures(ctx.top, crate::config::At::Run(ctx.run_dir)),
-        Ok(crate::config::KnownBaseFailuresSetting::Ask)
+        crate::config::test_on_failure(ctx.top, crate::config::At::Run(ctx.run_dir)),
+        Ok(crate::config::OnFailureSetting::Ask)
     )
 }
 

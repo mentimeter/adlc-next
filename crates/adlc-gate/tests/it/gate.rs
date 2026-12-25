@@ -5227,7 +5227,7 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         );
         assert_eq!(
             report.text.contains(
-                "Step `mutation` did not complete on the failed build tree; the `build-failure-continued` evidence records why. The step still fails the gate."
+                "Step `mutation` did not complete on the failed build tree in 1 test: `pipe::case`; the `build-failure-continued` evidence records why. The step still fails the gate."
             ),
             case == "continued failure",
             "{case}: {}",
@@ -5236,7 +5236,7 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         assert_eq!(
             report.text.contains("Missing passing `build` statement")
                 && report.text.contains(
-                    "Step `build` failed in 1 test and its failure was carried through the remaining safe phases; the `build-failure-continued` evidence records the failure. The step still fails the gate."
+                    "Step `build` failed in 1 test: `pipe::case` and its failure was carried through the remaining safe phases; the `build-failure-continued` evidence records the failure. The step still fails the gate."
                 ),
             case == "open build handover",
             "{case}: {}",

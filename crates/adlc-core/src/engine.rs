@@ -1314,6 +1314,8 @@ impl Engine {
                 text,
                 vec![crate::tool_ignore::ACCEPT.into(), "stop".into()],
                 Need::Decision,
+                None,
+                self.on_failure_setting(repo, st),
             );
             let next = if Self::is_subagent_holder(st) {
                 crate::build_steps::HAND_BACK.into()
@@ -1337,7 +1339,40 @@ impl Engine {
             || next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT))
         .then(|| next.clone());
         let run_dir = state::run_dir(&repo.common_dir, &st.run);
-        if let Some(immediate) = Self::immediate_handover(step) {
+        // The check settler: under `test.onFailure: "flag"`, a check cause that the agent
+        // cannot repair, or that passed the time limit, is recorded as failed and the run
+        // goes on. No other path opens a handover for a check under `flag`.
+        let refusal_cause = handover::refusal_cause(step, code);
+        let settle_cause = refusal_cause.filter(|cause| handover::check_cause(cause));
+        if owner_fix.is_none()
+            && !st.eval
+            && self.eval.is_none()
+            && crate::owner_waits::after_planning(step)
+            && settle_cause.is_some()
+            && self.flag_settlement(repo, st, step, settle_cause, false)
+                == handover::Settlement::ContinueFlagged
+            && self.can_continue_step(repo, st, step)
+        {
+            let facts = handover::facts_now(&repo.top, &run_dir, step, code, None, now_millis());
+            let why = Self::flag_why(step, settle_cause, &facts);
+            if let Some(refusal) = self.flagged_refusal(
+                st,
+                repo,
+                step,
+                code,
+                message.clone(),
+                facts,
+                &why,
+                None,
+                None,
+                None,
+            ) {
+                return refusal;
+            }
+        }
+        let flag_check_cause = settle_cause.is_some()
+            && self.on_failure_setting(repo, st) == adlc_packs::config::OnFailureSetting::Flag;
+        if let Some(immediate) = Self::immediate_handover(step).filter(|_| !flag_check_cause) {
             // The owner decides at once, and the refusal adds no try.
             st.nudges.remove(step);
             let before_change = adlc_packs::trace::noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE);
@@ -1420,9 +1455,19 @@ impl Engine {
                     decorated.options,
                     decorated.recommended,
                     Need::OwnerFix,
+                    refusal_cause,
+                    self.on_failure_setting(repo, st),
                 )
             } else {
-                Self::open_handover_with(st, step, text, options, Need::OwnerFix)
+                Self::open_handover_with(
+                    st,
+                    step,
+                    text,
+                    options,
+                    Need::OwnerFix,
+                    refusal_cause,
+                    self.on_failure_setting(repo, st),
+                )
             };
             let next = Self::handover_next(st, &id, &text);
             let next = self.after_opening_build_handover(st, repo, next);
@@ -1508,15 +1553,34 @@ impl Engine {
         // At `build` with remaining safe steps, the core goes on with the failure recorded
         // instead of an end or a question (contract §6, "Build failure: the core goes on").
         let continues = reaches_end && can_continue_build;
+        // Under `test.onFailure: "flag"`, any failed check whose tries or rounds are spent
+        // is flagged and the run goes on to the next step.
+        let flagged_continue = !free
+            && auto
+            && limit.is_some()
+            && !st.eval
+            && self.table.signal_driven()
+            && self.eval.is_none()
+            && self.can_continue_step(repo, st, step)
+            && cause.as_deref().is_some_and(handover::check_cause)
+            && self.flag_settlement(repo, st, step, cause.as_deref(), true)
+                == handover::Settlement::ContinueFlagged;
         let ends = reaches_end;
         let round = (auto && decision == crate::stop_point::Outcome::Round).then_some(round_key);
         let facts = failure.facts.clone().unwrap_or_default();
         // The state before this try, so a retry or an end that the log does not record is not
         // saved.
         let before = auto.then(|| st.clone());
-        let counted = Self::count_refusal_unless(st, failure, free, round, ends, || {
-            adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))
-        });
+        let counted = Self::count_refusal_unless(
+            st,
+            failure,
+            free,
+            round,
+            ends,
+            cause.as_deref(),
+            self.on_failure_setting(repo, st),
+            || adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir)),
+        );
         let next = match counted {
             // From the second counted try at `plan`, the planner's edits have not fixed the
             // refusal. It may come from the core, so the planner can report a blocker (contract
@@ -1557,6 +1621,28 @@ impl Engine {
                 format!("{next} {note}")
             }
             Counted::Handover(id, text) => {
+                if cause.as_deref().is_some_and(handover::check_cause)
+                    && self.flag_settlement(repo, st, step, cause.as_deref(), true)
+                        == handover::Settlement::ContinueFlagged
+                    && self.can_continue_step(repo, st, step)
+                {
+                    st.questions.retain(|question| question.id != id);
+                    st.waiting_for = WaitingFor::Agent;
+                    st.counted_refusal = Some(state::CountedRefusal {
+                        step: step.into(),
+                        message: message.clone(),
+                        next: next.clone(),
+                        code: Some(code.into()),
+                        fingerprint: facts.tree.clone(),
+                        facts: Some(facts.clone()),
+                    });
+                    let why = Self::flag_why(step, cause.as_deref(), &facts);
+                    if let Some(next) =
+                        self.flag_and_continue(st, repo, step, None, &why, None, None)
+                    {
+                        return Refusal::new(code, message, next);
+                    }
+                }
                 const BUILD_TIME_LIMITS: [&str; 4] = [
                     adlc_packs::steps::TIMED_OUT_CAUSE,
                     "test-timed-out",
@@ -1640,6 +1726,8 @@ impl Engine {
                             decorated.options,
                             decorated.recommended,
                             crate::stop_point::need_of(&facts),
+                            cause.as_deref(),
+                            self.on_failure_setting(repo, st),
                         );
                         Self::handover_next(st, &id, &text)
                     }
@@ -1653,6 +1741,16 @@ impl Engine {
                 }
             }
             Counted::Unresolved => {
+                // Under `test.onFailure: "flag"`, a failed check whose tries or rounds are
+                // spent goes on before any unresolved-end or mutation-blocker path.
+                if flagged_continue
+                    && let Some(next) = {
+                        let why = Self::flag_why(step, cause.as_deref(), &facts);
+                        self.flag_and_continue(st, repo, step, limit, &why, None, None)
+                    }
+                {
+                    return Refusal::new(code, message, next);
+                }
                 // A recognized mutation-check blocker goes to guarded preflight before the
                 // unresolved-stop path. Other failures keep the normal stop behavior.
                 let deferred = if from_check {
@@ -1804,49 +1902,115 @@ impl Engine {
         Ok(true)
     }
 
-    /// What the agent reads after the core ended the run at an unresolved failure. A builder or
-    /// planner subagent returns to the main agent, whose next packet holds the report.
-    /// Records the failed `build` as `fail` with `build-failure-continued` evidence and logs
-    /// `build-continued`, so the run can go on through its remaining safe steps (contract §6,
-    /// "Build failure: fix or continue"). `by` is the log's actor and `decider` the words for
-    /// who chose it. Returns the notice of the recorded statement. The caller moves the run on.
-    fn record_build_continued(
+    /// The repository `test.onFailure` setting of the run base.
+    pub(crate) fn on_failure_setting(
+        &self,
+        repo: &Repo,
+        st: &RunState,
+    ) -> adlc_packs::config::OnFailureSetting {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        adlc_packs::config::test_on_failure(&repo.top, adlc_packs::config::At::Run(&dir))
+            .unwrap_or_default()
+    }
+
+    /// The settler for the open step's failed check.
+    pub(crate) fn flag_settlement(
+        &self,
+        repo: &Repo,
+        st: &RunState,
+        step: &str,
+        cause: Option<&str>,
+        exhausted: bool,
+    ) -> handover::Settlement {
+        let setting = self.on_failure_setting(repo, st);
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let limit = adlc_packs::steps::owner_after_seconds(&repo.top, &dir);
+        let elapsed = if step == "build" {
+            std::time::Duration::from_millis(st.build_failure_ms)
+        } else {
+            std::time::Duration::ZERO
+        };
+        handover::settle(cause, elapsed, limit, exhausted, setting)
+    }
+
+    /// Whether `step` can flag a failure and move to its next step. A signal-driven run is
+    /// needed to record the failed statement, and the run needs a step after the open one.
+    fn can_continue_step(&self, repo: &Repo, st: &RunState, step: &str) -> bool {
+        adlc_evidence::CONTINUED_FAILURE_STEPS.contains(&step)
+            && self.table.signal_driven()
+            && self.eval.is_none()
+            && !st.eval
+            && !crate::test_report::later_steps(repo, st).is_empty()
+    }
+
+    /// Whether a `failure-flagged` event is already in the run log.
+    fn failure_was_flagged(dir: &Path) -> bool {
+        std::fs::read_to_string(dir.join("log.jsonl")).is_ok_and(|log| {
+            log.lines().any(|line| {
+                serde_json::from_str::<Value>(line)
+                    .is_ok_and(|event| event["event"] == "failure-flagged")
+            })
+        })
+    }
+
+    /// Records the failed check `step` as `fail` with `build-failure-continued` evidence and
+    /// logs its continuation, so the run can go on through its remaining safe steps (contract
+    /// §6, "Build failure: fix or continue"). `by` is the log's actor and `decider` the words
+    /// for who chose it. Returns the notice of the recorded statement and the record. The
+    /// caller moves the run on.
+    #[allow(clippy::too_many_arguments)]
+    fn record_continued(
         &self,
         st: &mut RunState,
         repo: &Repo,
+        step: &str,
         reply: Option<&str>,
         by: &str,
         decider: &str,
-    ) -> Result<Option<String>, Refusal> {
-        if !crate::test_report::can_continue_build(repo, st, self.table.signal_driven()) {
+        flagged: bool,
+        report: Option<&str>,
+    ) -> Result<(Option<String>, adlc_evidence::ContinuedFailure, bool), Refusal> {
+        if !self.can_continue_step(repo, st, step) {
             return Err(Refusal::new(
                 "not-ready",
-                "Cannot continue past `build`: no remaining phases exist in this run.",
+                format!("Cannot continue past `{step}`: no remaining phases exist in this run."),
                 "Reply `fix`, `retry` or `stop` instead.",
             ));
         }
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        crate::statements::require_clean(repo, "build", crate::statements::DONE_CLEAN_NEXT)?;
-        let clean = crate::statements::clean_head(repo, "build")?;
+        crate::statements::require_clean(repo, step, crate::statements::DONE_CLEAN_NEXT)?;
+        let clean = crate::statements::clean_head(repo, step)?;
         adlc_packs::changes::record_built(&repo.top, &dir)
             .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
-        let record = crate::test_report::build_continued_failure_record(repo, st, reply, decider)?;
+        let record = crate::test_report::continued_failure_record(
+            repo, st, step, reply, decider, flagged, report,
+        )?;
         let recorded = crate::statements::record_continued_failure(
             repo,
             st,
-            "build",
+            step,
             &self.table,
             Some(&clean),
             self.eval.as_ref(),
             &record,
         )?;
+        let first_flagged = flagged && !Self::failure_was_flagged(&dir);
+        if flagged {
+            state::append_log(
+                &dir,
+                &json!({"ts":now_millis(),"event":"failure-flagged","by":by,"step":step,"cause":record.cause,"tests":record.tests,"command":record.command,"first":first_flagged}),
+            )
+            .map_err(|e| state_io(&dir, &e))?;
+        }
+        if step == "build" {
+            state::append_log(
+                &dir,
+                &json!({"ts":now_millis(),"event":"build-continued","by":by,"step":step,"cause":record.cause,"tests":record.tests}),
+            )
+            .map_err(|e| state_io(&dir, &e))?;
+        }
         crate::publication::publish(repo, st)?;
-        state::append_log(
-            &dir,
-            &json!({"ts":now_millis(),"event":"build-continued","by":by,"step":"build","cause":record.cause,"tests":record.tests}),
-        )
-        .map_err(|e| state_io(&dir, &e))?;
-        Ok(recorded.notice)
+        Ok((recorded.notice, record, first_flagged))
     }
 
     /// Records the failed `build` as carried forward after the owner chose `continue`, and
@@ -1859,7 +2023,8 @@ impl Engine {
         by: &str,
         decider: &str,
     ) -> Result<Option<String>, Refusal> {
-        let notice = self.record_build_continued(st, repo, reply, by, decider)?;
+        let (notice, _, _) =
+            self.record_continued(st, repo, "build", reply, by, decider, false, None)?;
         st.build_fix_scope = None;
         st.retried = None;
         st.build_failure_ms = 0;
@@ -1888,7 +2053,7 @@ impl Engine {
         }
         let before = st.clone();
         if self
-            .record_build_continued(st, repo, None, "core", "ADLC")
+            .record_continued(st, repo, "build", None, "core", "ADLC", false, None)
             .is_err()
         {
             *st = before;
@@ -1915,12 +2080,77 @@ impl Engine {
         }
     }
 
-    /// The core carries a `build` failure that reached a round limit through the remaining
-    /// safe steps, with no owner question (contract §6, "Build failure: the core goes on").
-    /// The step stays `fail`, the gate stays red and the pull request stays a draft. Returns
-    /// the agent's next action, with the one message for the owner, or `None` when the core
-    /// cannot record the failure, such as on a checkout that is not clean: then the run ends
-    /// as before.
+    /// The core carries the failed check `step` through the remaining safe steps, with no
+    /// owner question (contract §6, "Build failure: the core goes on"). The step stays `fail`
+    /// and the gate stays red. Returns the agent's next action, with the one message for the
+    /// owner, or `None` when the core cannot record the failure, such as on a checkout that is
+    /// not clean: then the run keeps its earlier path.
+    #[allow(clippy::too_many_arguments)]
+    fn go_on_at_step(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        limit: Option<crate::stop_point::Limit>,
+        why: &str,
+        flagged: bool,
+        report: Option<&str>,
+        report_command: Option<&str>,
+    ) -> Option<String> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let before = st.clone();
+        let (notice, _, first_flagged) =
+            match self.record_continued(st, repo, step, None, "core", "ADLC", flagged, report) {
+                Ok(value) => value,
+                Err(_) => {
+                    *st = before;
+                    return None;
+                }
+            };
+        st.flail.remove(step);
+        st.nudges.remove(step);
+        st.waits.remove(step);
+        st.setup_refusals.remove(step);
+        st.plan_problems.remove(step);
+        st.counted_refusal = None;
+        if step == "build" {
+            st.build_fix_scope = None;
+            st.retried = None;
+            st.build_failure_ms = 0;
+        }
+        st.open += 1;
+        st.waiting_for = WaitingFor::Agent;
+        let next_step = state::step_id(&dir, st.open).unwrap_or_else(|| "pull-request".into());
+        let message = crate::test_report::continued_message(
+            step,
+            &st.run,
+            limit,
+            why,
+            notice.as_deref(),
+            report_command,
+            first_flagged,
+        );
+        Some(format!(
+            "ADLC recorded step `{step}` as failed and went on to step `{next_step}`. Show the owner the text below, word for word. It asks no question, so wait for no reply. Then call next and do the work of step `{next_step}`.\n\n{message}"
+        ))
+    }
+
+    /// [`Self::go_on_at_step`] with the flag state from the repository setting.
+    #[allow(clippy::too_many_arguments)]
+    fn flag_and_continue(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        limit: Option<crate::stop_point::Limit>,
+        why: &str,
+        report: Option<&str>,
+        report_command: Option<&str>,
+    ) -> Option<String> {
+        self.go_on_at_step(st, repo, step, limit, why, true, report, report_command)
+    }
+
+    /// The build-specific wrapper kept for existing callers.
     fn go_on_at_build(
         &self,
         st: &mut RunState,
@@ -1928,28 +2158,69 @@ impl Engine {
         limit: Option<crate::stop_point::Limit>,
         why: &str,
     ) -> Option<String> {
+        let flagged =
+            self.on_failure_setting(repo, st) == adlc_packs::config::OnFailureSetting::Flag;
+        self.go_on_at_step(st, repo, "build", limit, why, flagged, None, None)
+    }
+
+    /// The agent's next action when the core flags a failed check and continues.
+    #[allow(clippy::too_many_arguments)]
+    fn flagged_refusal(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        code: &'static str,
+        message: String,
+        facts: state::RefusalFacts,
+        why: &str,
+        limit: Option<crate::stop_point::Limit>,
+        report: Option<&str>,
+        report_command: Option<&str>,
+    ) -> Option<Refusal> {
         let before = st.clone();
-        let notice = match self.carry_build_failure(st, repo, None, "core", "ADLC") {
-            Ok(notice) => notice,
-            Err(_) => {
-                *st = before;
-                return None;
-            }
+        st.counted_refusal = Some(state::CountedRefusal {
+            step: step.into(),
+            message: message.clone(),
+            next: String::new(),
+            code: Some(code.into()),
+            fingerprint: facts.tree.clone(),
+            facts: Some(facts),
+        });
+        let Some(next) = self.flag_and_continue(st, repo, step, limit, why, report, report_command)
+        else {
+            *st = before;
+            return None;
         };
-        st.flail.remove("build");
-        st.nudges.remove("build");
-        st.waits.remove("build");
-        st.setup_refusals.remove("build");
-        st.plan_problems.remove("build");
-        st.counted_refusal = None;
-        st.open += 1;
-        st.waiting_for = WaitingFor::Agent;
-        let next_step = state::step_id(&state::run_dir(&repo.common_dir, &st.run), st.open)
-            .unwrap_or_else(|| "pull-request".into());
-        let message = crate::test_report::continued_message(&st.run, limit, why, notice.as_deref());
-        Some(format!(
-            "ADLC recorded step `build` as failed and went on to step `{next_step}`. Show the owner the text below, word for word. It asks no question, so wait for no reply. Then call next and do the work of step `{next_step}`.\n\n{message}"
-        ))
+        Some(Refusal::new(code, message, next))
+    }
+
+    /// The owner sentence for a failed check the core flags, with its failed tests.
+    fn flag_why(step: &str, cause: Option<&str>, facts: &state::RefusalFacts) -> String {
+        let clause = handover::cause_clause(cause).unwrap_or("the check failed");
+        let mut why = format!("Step `{step}` failed a check: {clause}.");
+        if let Some(cause) = cause
+            && matches!(
+                cause,
+                "test-command-timed-out"
+                    | "test-timed-out"
+                    | "environment-timed-out"
+                    | "budget-exhausted"
+            )
+        {
+            why = Self::build_limit_why(facts, cause);
+        }
+        let names: Vec<String> = facts
+            .tests
+            .iter()
+            .filter(|name| handover::plain(name))
+            .take(10)
+            .map(|name| format!("`{name}`"))
+            .collect();
+        if !names.is_empty() {
+            why.push_str(&format!(" Failed tests: {}.", names.join(", ")));
+        }
+        why
     }
 
     fn unresolved_next(st: &RunState, report: &str) -> String {
@@ -2119,8 +2390,15 @@ impl Engine {
                     &action,
                     &format!("give the agent {FLAIL_LIMIT} more tries."),
                 );
-                let (id, text) =
-                    Self::open_handover_with(st, step, text, Self::retry_stop(), Need::OwnerFix);
+                let (id, text) = Self::open_handover_with(
+                    st,
+                    step,
+                    text,
+                    Self::retry_stop(),
+                    Need::OwnerFix,
+                    None,
+                    adlc_packs::config::OnFailureSetting::Ask,
+                );
                 Refusal::new(code, message, Self::handover_next(st, &id, &text))
             }
         }
@@ -2230,6 +2508,19 @@ impl Engine {
         }
         adlc_packs::trace::cause("unchanged-repeat");
         st.nudges.remove(step);
+        // Under `test.onFailure: "flag"`, the same failed check on an unchanged checkout is
+        // flagged and the run goes on instead of opening a handover or ending the run.
+        if facts.cause.as_deref().is_some_and(handover::check_cause)
+            && self.flag_settlement(repo, st, step, facts.cause.as_deref(), true)
+                == handover::Settlement::ContinueFlagged
+            && self.can_continue_step(repo, st, step)
+        {
+            st.counted_refusal = Some(saved.clone());
+            let why = Self::flag_why(step, facts.cause.as_deref(), &facts);
+            if let Some(next) = self.flag_and_continue(st, repo, step, None, &why, None, None) {
+                return Some(Refusal::new("not-ready", saved.message.clone(), next));
+            }
+        }
         // The repeat counts as a try with no check run, and the normal stop decision
         // gives the round or ends the run (contract §7.2, "an unchanged repeat").
         let failure = state::CountedRefusal {
@@ -2272,9 +2563,16 @@ impl Engine {
         let continues = reaches_end && can_continue_build;
         let ends = reaches_end;
         let round = (auto && decision == crate::stop_point::Outcome::Round).then_some(round_key);
-        let counted = Self::count_refusal_unless(st, failure, false, round, ends, || {
-            adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))
-        });
+        let counted = Self::count_refusal_unless(
+            st,
+            failure,
+            false,
+            round,
+            ends,
+            saved_cause.as_deref(),
+            self.on_failure_setting(repo, st),
+            || adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir)),
+        );
         let refusal = match counted {
             Counted::Saved => Refusal::new("not-ready", saved.message.clone(), saved.next.clone()),
             Counted::AutoRetried => {
@@ -2385,6 +2683,18 @@ impl Engine {
         st.nudges.remove(step);
         // The handover quotes this refusal. An agent repeat on the same checkout still hands over.
         st.counted_refusal = Some(failure.clone());
+        if facts.cause.as_deref().is_some_and(handover::check_cause)
+            && self.on_failure_setting(repo, st) == adlc_packs::config::OnFailureSetting::Flag
+        {
+            let why = format!(
+                "Nothing changed since the last retry at step `{step}`. {}",
+                Self::flag_why(step, facts.cause.as_deref(), facts)
+            );
+            if let Some(next) = self.flag_and_continue(st, repo, step, None, &why, None, None) {
+                return Some(Refusal::new(code, failure.message.clone(), next));
+            }
+            return None;
+        }
         let (id, text) = if step == "build" {
             let can_continue =
                 crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
@@ -2405,9 +2715,19 @@ impl Engine {
                 decorated.options,
                 decorated.recommended,
                 Need::Decision,
+                facts.cause.as_deref(),
+                self.on_failure_setting(repo, st),
             )
         } else {
-            Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Decision)
+            Self::open_handover_with(
+                st,
+                step,
+                text,
+                Self::retry_stop(),
+                Need::Decision,
+                facts.cause.as_deref(),
+                self.on_failure_setting(repo, st),
+            )
         };
         // A fix on the default branch reaches the run only by a move, so the next action names it.
         let mut next = Self::handover_next(st, &id, &text);
@@ -2453,12 +2773,15 @@ impl Engine {
     /// the first time that the tries at the step run out, the core gives the agent new tries
     /// itself and opens no handover. With `ends`, tries that run out after that open no
     /// handover either: the caller ends the run.
+    #[allow(clippy::too_many_arguments)]
     fn count_refusal_unless(
         st: &mut RunState,
         mut failure: state::CountedRefusal,
         free: bool,
         round: Option<String>,
         ends: bool,
+        cause: Option<&str>,
+        setting: adlc_packs::config::OnFailureSetting,
         fingerprint: impl FnOnce() -> Option<String>,
     ) -> Counted {
         let state::CountedRefusal {
@@ -2533,8 +2856,16 @@ impl Engine {
         if step == "test-first" && crate::test_command::missing(message) {
             st.test_command_recovery = true;
         }
+        if setting == adlc_packs::config::OnFailureSetting::Flag
+            && cause.is_some_and(handover::check_cause)
+        {
+            // The caller settles a check under `flag`; if it could not, the run must not
+            // ask the owner about the check.
+            return Counted::Unresolved;
+        }
         let need = crate::stop_point::need_of(&failure.facts.clone().unwrap_or_default());
-        let (id, text) = Self::open_handover_with(st, step, text, Self::retry_stop(), need);
+        let (id, text) =
+            Self::open_handover_with(st, step, text, Self::retry_stop(), need, cause, setting);
         Counted::Handover(id, text)
     }
 
@@ -2553,11 +2884,13 @@ impl Engine {
             ReportOutcome::GoOn { fallback, .. }
                 if self.eval.is_some()
                     || st.eval
-                    || crate::human_gates::retries_handover(
-                        repo,
-                        st,
-                        &format!("{HANDOVER_PREFIX}build"),
-                    ) =>
+                    || (self.on_failure_setting(repo, st)
+                        != adlc_packs::config::OnFailureSetting::Flag
+                        && crate::human_gates::retries_handover(
+                            repo,
+                            st,
+                            &format!("{HANDOVER_PREFIX}build"),
+                        )) =>
             {
                 fallback
             }
@@ -2597,6 +2930,8 @@ impl Engine {
             question.options,
             question.recommended,
             Need::Decision,
+            Some("test-failed"),
+            self.on_failure_setting(repo, st),
         );
         let _ = self.keep_build_handover_running(st, repo);
         self.packet(st, repo)
@@ -2648,8 +2983,15 @@ impl Engine {
                     &next,
                     "try again after you fix the setup.",
                 );
-                let (id, text) =
-                    Self::open_handover_with(st, step, text, Self::retry_stop(), Need::Setup);
+                let (id, text) = Self::open_handover_with(
+                    st,
+                    step,
+                    text,
+                    Self::retry_stop(),
+                    Need::Setup,
+                    None,
+                    self.on_failure_setting(repo, st),
+                );
                 Self::handover_next(st, &id, &text)
             }
         };
@@ -2798,6 +3140,7 @@ impl Engine {
     }
 
     /// [`Self::open_handover_with`] with an optional recommendation and reason.
+    #[allow(clippy::too_many_arguments)]
     fn open_handover_recommended(
         st: &mut RunState,
         step: &str,
@@ -2805,8 +3148,11 @@ impl Engine {
         options: Vec<String>,
         recommended: Option<(String, String)>,
         need: Need,
+        cause: Option<&str>,
+        setting: adlc_packs::config::OnFailureSetting,
     ) -> (String, String) {
-        let (id, mut text) = Self::open_handover_with(st, step, text, options, need);
+        let (id, mut text) =
+            Self::open_handover_with(st, step, text, options, need, cause, setting);
         if let Some((answer, reason)) = recommended
             && let Some(open) = st.questions.iter_mut().find(|q| q.id == id)
         {
@@ -2830,12 +3176,15 @@ impl Engine {
 
     /// Opens `handover-<step>` for the owner. Every handover names its [`Need`]: what the owner
     /// is needed for (contract §7.2, "Rules for `done`: the automatic retry").
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_handover_with(
         st: &mut RunState,
         step: &str,
         text: String,
         options: Vec<String>,
         need: Need,
+        cause: Option<&str>,
+        setting: adlc_packs::config::OnFailureSetting,
     ) -> (String, String) {
         let text = if crate::owner_waits::after_planning(step) {
             let message = crate::owner_message::OwnerMessage::from_legacy(step, &text, &options);
@@ -2843,16 +3192,19 @@ impl Engine {
         } else {
             text
         };
-        Self::open_handover_raw(st, step, text, options, need)
+        Self::open_handover_raw(st, step, text, options, need, cause, setting)
     }
 
     /// Opens `handover-<step>` with the text already rendered for the owner.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_handover_raw(
         st: &mut RunState,
         step: &str,
         text: String,
         options: Vec<String>,
         need: Need,
+        cause: Option<&str>,
+        setting: adlc_packs::config::OnFailureSetting,
     ) -> (String, String) {
         let id = format!("{HANDOVER_PREFIX}{step}");
         // The `stop` choice names the resumption (contract §7.1, "Resume a stopped run").
@@ -2869,7 +3221,7 @@ impl Engine {
             ..Default::default()
         };
         // The save checks the question again against the run's whole step list.
-        crate::owner_waits::check_handover(step, st, &question);
+        crate::owner_waits::check_handover(step, st, &question, cause, setting);
         st.questions.push(question);
         (id, text)
     }
@@ -5261,6 +5613,28 @@ mod tests {
         Engine::new(repo.to_path_buf(), stubs())
     }
 
+    /// Commits `test.onFailure: "ask"` so a test pins the earlier owner questions.
+    fn commit_ask_setting(top: &Path) {
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"onFailure":"ask"}}).to_string(),
+        )
+        .unwrap();
+        crate::testutil::git(top, &["add", ".adlc/config.json"]).unwrap();
+        crate::testutil::git(
+            top,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Ask on failed checks",
+            ],
+        )
+        .unwrap();
+    }
+
     fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
         let mut req = json!({ "session": "s-1", "op": op });
         for (k, v) in extra.as_object().unwrap() {
@@ -5559,6 +5933,7 @@ mod tests {
         ];
         for (name, id, approval, check, replies, rounds) in rows {
             let repo = temp_repo(&format!("auto-retry-{name}"));
+            commit_ask_setting(&repo);
             let (engine, run) = after_plan(&repo, approval, id, check);
             let common = git::discover(&repo).unwrap().common_dir;
             let handover = format!("handover-{id}");
@@ -5998,8 +6373,15 @@ mod tests {
         ];
         for (name, text, options, offers_stop) in rows {
             let mut st = blocker_state();
-            let (id, returned) =
-                Engine::open_handover_raw(&mut st, "plan", text, options, Need::Decision);
+            let (id, returned) = Engine::open_handover_raw(
+                &mut st,
+                "plan",
+                text,
+                options,
+                Need::Decision,
+                None,
+                adlc_packs::config::OnFailureSetting::Ask,
+            );
             let saved = st.questions.iter().find(|q| q.id == id).unwrap();
             assert_eq!(returned, saved.text, "{name}");
             let resume = format!("`adlc-next resume --run {}`", st.run);
@@ -6032,6 +6414,8 @@ mod tests {
                 saved.text.clone(),
                 saved.options.clone(),
                 Need::Decision,
+                None,
+                adlc_packs::config::OnFailureSetting::Ask,
             );
             assert_eq!(twice, saved.text, "{name}");
         }
@@ -6240,6 +6624,432 @@ mod tests {
         std::fs::write(dir.join("review.json"), state.to_string()).unwrap();
     }
 
+    fn test_first_times_out_flag(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause(adlc_packs::steps::TIMED_OUT_CAUSE);
+        Outcome::NotReady {
+            message: "The test command `./cargo test` ran for 600 s, and the core stopped it at the step time limit.".into(),
+            next: "Do not change the tests or the test command for this.".into(),
+        }
+    }
+
+    fn mutation_baseline_fails(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause("baseline-failed");
+        Outcome::NotReady {
+            message: "Mutation baseline failed in test `lock::tests::free`.".into(),
+            next: "Fix the test, then call done.".into(),
+        }
+    }
+
+    /// With the default setting, a failed check after plan approval never asks the owner and
+    /// never stops the run: it records the step as `fail` and opens the next step. Each row is
+    /// one check step of the fixed order after plan approval.
+    #[test]
+    fn a_failed_check_after_plan_approval_is_flagged_and_the_next_step_opens() {
+        type Check = fn(&CheckCtx) -> Outcome;
+        let rows: [(&str, &str, Check, &str); 5] = [
+            (
+                "test-first",
+                "base-proof",
+                test_first_times_out_flag,
+                "test-command-timed-out",
+            ),
+            (
+                "base-proof",
+                "build",
+                base_proof_base_red,
+                "base-proof-base-red",
+            ),
+            (
+                "build",
+                "static-checks",
+                build_fails_before_the_change,
+                "test-failed-before-change",
+            ),
+            (
+                "static-checks",
+                "mutation",
+                static_check_fails_on_the_base,
+                "static-check-failed-on-base",
+            ),
+            (
+                "mutation",
+                "review",
+                mutation_baseline_fails,
+                "baseline-failed",
+            ),
+        ];
+        for (step, next, check, cause) in rows {
+            let top = temp_repo(&format!("flag-check-{step}"));
+            crate::testutil::git(
+                &top,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Base",
+                ],
+            )
+            .unwrap();
+            let mk = |id, check| Step {
+                id,
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check,
+                dispatch: None,
+            };
+            let next_check: Check = if next == "static-checks" {
+                static_check_fails_on_the_base
+            } else {
+                passes_any
+            };
+            let engine = Engine::new(
+                top.to_path_buf(),
+                crate::steps::signal_test_table(vec![
+                    mk(step, check),
+                    mk(next, next_check),
+                    mk("pull-request", passes_any),
+                ]),
+            );
+            let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+            assert_eq!(started["ok"], true, "{step}: {started}");
+            let run = started["run"].as_str().unwrap().to_string();
+            let repo = git::discover(&top).unwrap();
+            let dir = state::run_dir(&repo.common_dir, &run);
+            let mut st = state::load(&repo.common_dir, &run).unwrap();
+            // A valid ticket lets the signals state check read the run after a proof step.
+            let ticket_path = top
+                .join(".adlc/changes")
+                .join(st.folder())
+                .join("ticket.json");
+            std::fs::create_dir_all(ticket_path.parent().unwrap()).unwrap();
+            let ticket = json!({
+                "schema":"adlc.ticket/1",
+                "id":run,
+                "title":"Synthetic change",
+                "request":{"text":"Synthetic request","source":{"kind":"text","ref":null}},
+                "scope":["src/**"],
+                "signals":[],
+                "steps":[step, next, "pull-request"],
+                "size":"quick",
+                "decisions":[],
+                "tests":{"required":false,"skipReason":"synthetic"},
+                "links":{"issue":null,"stack":{"parent":null}}
+            })
+            .to_string();
+            std::fs::write(&ticket_path, &ticket).unwrap();
+            let ticket_rel = format!(".adlc/changes/{}/ticket.json", st.folder());
+            std::fs::write(
+                dir.join("ticket-seal.json"),
+                json!({
+                    "schema":"adlc.ticket-seal/1",
+                    "path":ticket_rel,
+                    "sha256":adlc_evidence::sha256(ticket.as_bytes()).trim_start_matches("sha256:"),
+                    "frozen":false
+                })
+                .to_string(),
+            )
+            .unwrap();
+            crate::testutil::git(&top, &["add", ticket_path.to_str().unwrap()]).unwrap();
+            crate::testutil::git(
+                &top,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Synthetic ticket",
+                ],
+            )
+            .unwrap();
+            std::fs::write(dir.join("base-proof.json"), "{}").unwrap();
+            crate::signals::set_steps_for_test(&dir, &mut st, &[step, next, "pull-request"])
+                .unwrap();
+            st.open = 0;
+            st.status = RunStatus::Open;
+            st.waiting_for = WaitingFor::Agent;
+            st.questions.clear();
+            st.answers.clear();
+            state::save_atomic(&dir, &st).unwrap();
+
+            let mut reply = Value::Null;
+            let mut opened = false;
+            for _ in 0..20 {
+                reply = ask(&engine, "done", json!({}));
+                assert_eq!(reply["ok"], false, "{step}: {reply}");
+                let st = state::load(&repo.common_dir, &run).unwrap();
+                assert_eq!(st.status, RunStatus::Open, "{step}: the run does not stop");
+                assert_eq!(st.waiting_for, WaitingFor::Agent, "{step}: {reply}");
+                assert!(st.questions.is_empty(), "{step}: {:?}", st.questions);
+                assert!(
+                    st.stopped.is_none(),
+                    "{step}: the run did not stop: {:?}",
+                    st.stopped
+                );
+                if st.open == 1 {
+                    opened = true;
+                    break;
+                }
+                let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+                assert!(
+                    !next.contains(&format!("answer handover-{step}")),
+                    "{step}: {reply}"
+                );
+            }
+            assert!(opened, "{step}: the next step opens: {reply}");
+            let next_action = reply["refusal"]["next"].as_str().unwrap_or_default();
+            assert!(
+                next_action.contains(&format!("went on to step `{next}`")),
+                "{step}: {reply}"
+            );
+            let st = state::load(&repo.common_dir, &run).unwrap();
+            assert_eq!(st.open, 1, "{step}: the next step opens");
+            let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+            let flagged: Vec<Value> = log
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|event| event["event"] == "failure-flagged")
+                .collect();
+            assert_eq!(flagged.len(), 1, "{step}: {log}");
+            assert_eq!(flagged[0]["step"], step, "{step}: {log}");
+            assert_eq!(flagged[0]["cause"], cause, "{step}: {log}");
+            assert_eq!(flagged[0]["by"], "core", "{step}: {log}");
+            assert_eq!(flagged[0]["first"], true, "{step}: {log}");
+            assert!(
+                next_action.contains("ADLC flagged this failed check"),
+                "{step}: {reply}"
+            );
+            let chain = adlc_evidence::read_chain(&top, &run).unwrap();
+            let statement: adlc_evidence::Statement =
+                serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+            assert_eq!(statement.predicate.step, step, "{step}");
+            assert_eq!(
+                statement.predicate.result,
+                adlc_evidence::StepResult::Fail,
+                "{step}"
+            );
+            assert!(
+                adlc_evidence::failed_and_continued(&statement),
+                "{step}: {statement:?}"
+            );
+            assert_eq!(
+                state::step_id(&dir, st.open).as_deref(),
+                Some(next),
+                "{step}: the next step opens"
+            );
+            // A second flagged failure in the same run gives no notice line in chat.
+            if next == "static-checks" {
+                let reply = ask(&engine, "done", json!({}));
+                let next_action = reply["refusal"]["next"].as_str().unwrap_or_default();
+                assert!(
+                    next_action.contains("went on to step `pull-request`"),
+                    "{step}: {reply}"
+                );
+                assert!(
+                    !next_action.contains("ADLC flagged this failed check"),
+                    "{step}: no second chat notice: {reply}"
+                );
+                let st = state::load(&repo.common_dir, &run).unwrap();
+                assert_eq!(st.open, 2, "{step}: the second next step opens");
+                assert!(st.questions.is_empty(), "{step}: {:?}", st.questions);
+                let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+                let flagged: Vec<Value> = log
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .filter(|event| event["event"] == "failure-flagged")
+                    .collect();
+                assert_eq!(flagged.len(), 2, "{step}: {log}");
+                assert_eq!(flagged[1]["first"], false, "{step}: {log}");
+            }
+        }
+        // The owner time limit under `flag` is the time after which the core flags the
+        // check and continues, with the statement still `fail`.
+        let top = temp_repo("flag-check-owner-after");
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":"./cargo test","ownerAfterSeconds":0}}).to_string(),
+        )
+        .unwrap();
+        crate::testutil::git(&top, &["add", ".adlc/config.json"]).unwrap();
+        crate::testutil::git(&top, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]).unwrap();
+        let mk = |id, check| Step {
+            id,
+            instruction: "Call done.",
+            may_write: &[],
+            why: "Test hooks",
+            check,
+            dispatch: None,
+        };
+        let engine = Engine::new(
+            top.to_path_buf(),
+            crate::steps::signal_test_table(vec![
+                mk("build", build_fails_with_test_failed),
+                mk("static-checks", passes_any),
+                mk("pull-request", passes_any),
+            ]),
+        );
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap().to_string();
+        let repo = git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let mut st = state::load(&repo.common_dir, &run).unwrap();
+        crate::signals::set_steps_for_test(
+            &dir,
+            &mut st,
+            &["build", "static-checks", "pull-request"],
+        )
+        .unwrap();
+        st.open = 0;
+        st.status = RunStatus::Open;
+        st.waiting_for = WaitingFor::Agent;
+        st.questions.clear();
+        st.answers.clear();
+        state::save_atomic(&dir, &st).unwrap();
+        let reply = ask(&engine, "done", json!({}));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("went on to step `static-checks`"),
+            "{reply}"
+        );
+        let st = state::load(&repo.common_dir, &run).unwrap();
+        assert_eq!(st.open, 1, "{reply}");
+        assert!(st.questions.is_empty(), "{:?}", st.questions);
+        let chain = adlc_evidence::read_chain(&top, &run).unwrap();
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+        assert_eq!(statement.predicate.step, "build");
+        assert_eq!(statement.predicate.result, adlc_evidence::StepResult::Fail);
+        assert!(adlc_evidence::failed_and_continued(&statement));
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        assert!(
+            log.lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|event| event["event"] == "failure-flagged"
+                    && event["cause"] == adlc_packs::steps::OWNER_AFTER_CAUSE),
+            "{log}"
+        );
+    }
+
+    /// A blocker report about a saved failed check settles by the check rule: no triage
+    /// judge, no owner question under `flag`, and the saved result is reused so the check
+    /// does not run again.
+    #[test]
+    fn a_blocker_report_about_a_failed_check_reuses_the_saved_result_and_dispatches_no_triage() {
+        let report = "The test command failed in a test outside the change.\n\nRun this in the repository root:\n\n```bash\n./fix-the-check\n```\n\nIt fixes the machine. To undo it, revert it. Then reply `retry`.";
+        for ask_mode in [false, true] {
+            let label = if ask_mode {
+                "blocker-check-ask"
+            } else {
+                "blocker-check-flag"
+            };
+            let top = temp_repo(label);
+            if ask_mode {
+                commit_ask_setting(&top);
+            }
+            crate::testutil::git(
+                &top,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Base",
+                ],
+            )
+            .unwrap();
+            let mk = |id, check| Step {
+                id,
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check,
+                dispatch: None,
+            };
+            let engine = Engine::new(
+                top.to_path_buf(),
+                crate::steps::signal_test_table(vec![
+                    mk("build", build_fails_and_counts),
+                    mk("static-checks", passes_any),
+                    mk("pull-request", passes_any),
+                ]),
+            );
+            let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+            let run = started["run"].as_str().unwrap().to_string();
+            let repo = git::discover(&top).unwrap();
+            let dir = state::run_dir(&repo.common_dir, &run);
+            let mut st = state::load(&repo.common_dir, &run).unwrap();
+            st.capabilities.insert("judgeDispatch".into(), true);
+            crate::signals::set_steps_for_test(
+                &dir,
+                &mut st,
+                &["build", "static-checks", "pull-request"],
+            )
+            .unwrap();
+            st.open = 0;
+            st.status = RunStatus::Open;
+            st.waiting_for = WaitingFor::Agent;
+            st.questions.clear();
+            st.answers.clear();
+            state::save_atomic(&dir, &st).unwrap();
+            let first = ask(&engine, "done", json!({}));
+            assert_eq!(first["ok"], false, "{label}: {first}");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("checks-run")).map_or(0, |text| text.len()),
+                1,
+                "{label}: the first check ran once"
+            );
+            let reply = ask(&engine, "done", json!({"reason":report}));
+            assert_eq!(
+                std::fs::read_to_string(dir.join("checks-run")).map_or(0, |text| text.len()),
+                1,
+                "{label}: the blocker report ran no check again"
+            );
+            assert_ne!(
+                reply["refusal"]["code"], "judge-dispatch",
+                "{label}: no triage dispatch: {reply}"
+            );
+            let st = state::load(&repo.common_dir, &run).unwrap();
+            assert!(st.stopped.is_none(), "{label}: the run did not stop");
+            if ask_mode {
+                assert_eq!(st.waiting_for, WaitingFor::Owner, "{label}: {reply}");
+                assert!(
+                    st.questions.iter().any(|q| q.id == "handover-build"),
+                    "{label}: {:?}",
+                    st.questions
+                );
+            } else {
+                assert_eq!(st.open, 1, "{label}: the next step opens");
+                assert!(st.questions.is_empty(), "{label}: {:?}", st.questions);
+                assert_eq!(st.waiting_for, WaitingFor::Agent, "{label}: {reply}");
+                let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+                assert!(
+                    next.contains("went on to step `static-checks`"),
+                    "{label}: {reply}"
+                );
+                assert!(
+                    next.contains("./fix-the-check"),
+                    "{label}: the report command is in the flag: {reply}"
+                );
+                let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+                assert!(
+                    log.lines()
+                        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                        .any(
+                            |event| event["event"] == "failure-flagged" && event["step"] == "build"
+                        ),
+                    "{label}: {log}"
+                );
+            }
+        }
+    }
+
     /// A build handover stays open while the safe steps after `build` run on the same tree.
     /// Each row: name, the owner's answer at `pull-request`, and what the run does after it.
     #[test]
@@ -6253,6 +7063,7 @@ mod tests {
         ];
         for (name, answer, reopens_build) in rows {
             let top = temp_repo(&format!("open-build-handover-{name}"));
+            commit_ask_setting(&top);
             crate::testutil::git(
                 &top,
                 &[
@@ -6495,6 +7306,7 @@ mod tests {
         ];
         for (name, step, check, named) in rows {
             let top = temp_repo(name);
+            commit_ask_setting(&top);
             crate::testutil::git(
                 &top,
                 &[
@@ -6552,7 +7364,7 @@ mod tests {
             std::fs::create_dir_all(top.join(".adlc")).unwrap();
             std::fs::write(
                 top.join(".adlc/config.json"),
-                json!({"test":{"command":"./cargo test","ownerAfterSeconds":limit}}).to_string(),
+                json!({"test":{"command":"./cargo test","ownerAfterSeconds":limit,"onFailure":"ask"}}).to_string(),
             )
             .unwrap();
             crate::testutil::git(&top, &["add", ".adlc/config.json"]).unwrap();
@@ -6633,7 +7445,8 @@ mod tests {
         std::fs::create_dir_all(top.join(".adlc")).unwrap();
         std::fs::write(
             top.join(".adlc/config.json"),
-            json!({"test":{"command":"./cargo test","ownerAfterSeconds":0}}).to_string(),
+            json!({"test":{"command":"./cargo test","ownerAfterSeconds":0,"onFailure":"ask"}})
+                .to_string(),
         )
         .unwrap();
         crate::testutil::git(&top, &["add", ".adlc/config.json"]).unwrap();
@@ -6702,6 +7515,8 @@ mod tests {
             "Synthetic handover.".into(),
             Engine::retry_stop(),
             Need::Decision,
+            None,
+            adlc_packs::config::OnFailureSetting::Ask,
         );
         let mut st = original.clone();
         Engine::keep_counted_tries(&mut st, passed, Some("custom"));

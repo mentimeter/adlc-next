@@ -1175,6 +1175,8 @@ fn mutation(ctx: &CheckCtx) -> Outcome {
                                 summary
                             },
                             owner_reply: None,
+                            command: build_failure.command,
+                            flagged: build_failure.flagged,
                         }),
                     }
                 } else {
@@ -1906,7 +1908,7 @@ pub(crate) fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<S
         // phases, built and checked its tree too. The chain check allows those records only
         // on the matching statements.
         let failed_continued = adlc_evidence::built_with_base_failures(&statement)
-            || adlc_evidence::built_with_continued_failure(&statement);
+            || adlc_evidence::failed_and_continued(&statement);
         if statement.predicate.result != adlc_evidence::StepResult::Pass && !failed_continued {
             continue;
         }

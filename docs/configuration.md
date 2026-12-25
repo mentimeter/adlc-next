@@ -76,14 +76,19 @@ Commit the file before you start a run.
   such as `build`. The value is a whole number from 300 to 3600. The default is 1500.
   The run reads it from the base branch only, so a change cannot raise its own limit.
   [The contract](contract.md#time-limits-for-start-and-done) has the exact rule.
-- `test.ownerAfterSeconds` is optional. It is the time, in seconds, that failed `build` checks may add up to before the
-  core asks the owner how to go on. The value is a whole number from 0 to 7200. The default is the step budget. `0`
-  asks the owner at the first failure that the core cannot verify on the run base.
+- `test.onFailure` is optional. It sets what a failed test or check after plan approval does. `"flag"` is the
+  default: the run records the failure as `fail`, tells the owner once, and goes on to the pull request. The gate
+  stays red and CI decides. `"ask"` keeps every owner question. The run reads it from the run base only.
+  [The contract](contract.md#repository-test-settings) has the exact rule.
+- `test.ownerAfterSeconds` is optional. It is the time, in seconds, that failed `build` checks may add up to. With
+  `test.onFailure: "flag"`, it is when the core flags the failure and goes on. With `"ask"`, it is when the core asks
+  the owner. The value is a whole number from 0 to 7200. The default is the step budget.
   The run reads it from the base branch only, so a change cannot raise its own limit.
   [The contract](contract.md#build-failure-the-owner-after-the-time-limit) has the exact rule.
 - `test.knownBaseFailures` is optional. It sets what `build` and the exported base check do when every failed test is
   a known base failure that the base passes or fails with other lines in the current check. `"warn"` is the default:
-  the run goes on with a warning record. `"ask"` keeps the earlier refusal or owner question. The run reads it from
+  the run goes on with a warning record, the same as `test.onFailure: "flag"`. `"ask"` keeps the earlier refusal or
+  owner question, the same as `test.onFailure: "ask"`. If both keys are set, they must agree. The run reads them from
   the run base only. [The contract](contract.md#repository-test-settings) has the exact rule.
 - `test.broadTests` is optional. With `"ci"`, `build` runs only the test targets of the changed tests and the
   done-when checks, and leaves the broad tests to CI. It needs `test.ciChecks`, the names of the CI checks that run
