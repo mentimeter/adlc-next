@@ -72,6 +72,13 @@ None.
 - `plan_problems` runs at `plan`, `questions` and `plan-approval`; the gate does not call it.
 - `per: practice` reports one problem with the first matching file.
 
+### Test plan
+
+- Unchanged: `crates/adlc-conformance/tests/it/planning.rs`: its plan-problem test reads no `requireNew` list, so no new problem appears.
+- Unchanged: the gate does not check the new rule.
+  - `crates/adlc-gate/tests/it/main.rs`
+  - `crates/adlc-gate/tests/it/practices.rs`
+
 ### Checks
 
 Check 1: `cargo test --offline -p adlc-review --test it external_packs::external_pack_vectors_pass`
