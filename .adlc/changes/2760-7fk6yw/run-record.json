@@ -1,0 +1,57 @@
+{
+  "decisions": [
+    {
+      "answer": "Choose per list entry",
+      "answeredAt": 1798224597477,
+      "askedAt": 1798224597377,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "One record per file",
+        "One record per practice",
+        "Choose per list entry"
+      ],
+      "question": "When a changed path matches the new list in a practice's plan section, what new proof must the plan hold?",
+      "source": "agent"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798224683525,
+      "id": "approval-365c8409131d",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "final": "full",
+    "start": "full"
+  },
+  "run": "T-01MAQ8C155P3HXWQ406Q7FK6YW",
+  "runFiles": {
+    "questions.json": [
+      {
+        "askedByAgent": true,
+        "earlierAnswer": "Choose per list entry",
+        "id": "D2",
+        "options": [
+          {
+            "effect": "Each matching file needs its own create or update record.",
+            "label": "One record per file"
+          },
+          {
+            "effect": "One create or update record covers all matching files of the practice.",
+            "label": "One record per practice"
+          },
+          {
+            "effect": "Each list entry sets `per`: `path` needs a record for each matching file, `practice` needs one record for the practice.",
+            "label": "Choose per list entry"
+          }
+        ],
+        "reason": "Packs differ: stories map to files, eval batches to the whole practice.",
+        "recommended": "Choose per list entry",
+        "text": "When a changed path matches the new list in a practice's plan section, what new proof must the plan hold?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
