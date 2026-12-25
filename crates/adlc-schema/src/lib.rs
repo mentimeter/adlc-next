@@ -529,6 +529,10 @@ pub const SPECS: &[Spec] = &[
             // The paths that the branch changes since the run base, without deleted paths, for
             // the practice's `plan.requireNew` entries.
             opt("changed", Ty::StrList),
+            // The paths that the branch deletes since the run base.
+            opt("deleted", Ty::StrList),
+            // The `paths` globs of the pack's config entry, `**` when absent.
+            opt("configPaths", Ty::StrList),
             req("expect", Ty::Obj),
         ],
         check: |v| {

@@ -35,30 +35,49 @@ impl Run {
     ) -> Self {
         Self::open_options(
             behavior, base_red, hollow, scoped, request, false, true, false, false, false, false,
-            false,
+            false, None,
         )
     }
     pub fn open_config_only(approve: bool) -> Self {
         Self::open_options(
-            true, false, false, false, None, true, approve, false, false, false, false, false,
+            true, false, false, false, None, true, approve, false, false, false, false, false, None,
         )
     }
     /// A behavior change with no test in `B..H`, and a plan that names a repair test.
     pub fn open_untested(approve: bool) -> Self {
         Self::open_options(
-            true, false, false, false, None, false, approve, true, true, false, false, false,
+            true, false, false, false, None, false, approve, true, true, false, false, false, None,
         )
     }
     /// A behavior change with no test in `B..H`, plan files committed without a repair test.
     pub fn open_untested_plan_refused() -> Self {
         Self::open_options(
-            true, false, false, false, None, false, false, true, false, true, true, false,
+            true, false, false, false, None, false, false, true, false, true, true, false, None,
         )
     }
     /// A retroactive run with an enforced practice that has a plan record.
     pub fn open_with_practice() -> Self {
         Self::open_options(
-            true, false, false, false, None, false, true, false, false, false, false, true,
+            true, false, false, false, None, false, true, false, false, false, false, true, None,
+        )
+    }
+    /// A retroactive run at `plan`, before its first `done`: the enforced practice lists
+    /// `require_new` as its `plan.requireNew`, and the plan holds a record for a proof file only.
+    pub fn open_with_require_new(require_new: &str) -> Self {
+        Self::open_options(
+            true,
+            false,
+            false,
+            false,
+            None,
+            false,
+            true,
+            false,
+            false,
+            true,
+            false,
+            true,
+            Some(require_new),
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -75,6 +94,7 @@ impl Run {
         stop_before_plan_done: bool,
         auto_approval: bool,
         practice: bool,
+        require_new: Option<&str>,
     ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
@@ -103,19 +123,20 @@ impl Run {
         };
         if practice {
             std::fs::create_dir_all(repo.0.join("tools/sample-pack")).unwrap();
-            repo.commit(
-                "tools/sample-pack/pack.json",
-                &json!({
-                    "schema":"adlc.external-pack/2", "id":"sample", "version":"0.1.0",
-                    "prose":{"planner":"planner.md"},
-                    "practices":[{
-                        "id":"proof", "when":{"paths":["src/**"]},
-                        "files":{"paths":["evals/**"]},
-                        "plan":{"heading":"Evidence","actions":["create","reuse","update"]}
-                    }]
-                })
-                .to_string(),
-            );
+            let mut manifest = json!({
+                "schema":"adlc.external-pack/2", "id":"sample", "version":"0.1.0",
+                "prose":{"planner":"planner.md"},
+                "practices":[{
+                    "id":"proof", "when":{"paths":["src/**"]},
+                    "files":{"paths":["evals/**"]},
+                    "plan":{"heading":"Evidence","actions":["create","reuse","update"]}
+                }]
+            });
+            if let Some(list) = require_new {
+                manifest["practices"][0]["plan"]["requireNew"] =
+                    serde_json::from_str(list).unwrap();
+            }
+            repo.commit("tools/sample-pack/pack.json", &manifest.to_string());
             repo.commit(
                 "tools/sample-pack/planner.md",
                 "# Sample\n\n## Notes\n\nA pack.\n",

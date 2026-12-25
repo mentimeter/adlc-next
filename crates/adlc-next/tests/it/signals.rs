@@ -3254,7 +3254,7 @@ fn a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proo
         write_plan_with(&r, &id, Some(&reuse_text), Some(&reuse));
         let refused = r.call(&["done"]);
         assert_eq!(refused["ok"], false, "{name}: {refused}");
-        assert_ne!(refused["step"], "plan-approval", "{name}: {refused}");
+        assert_eq!(r.call(&["status"])["step"], "plan", "{name}: {refused}");
         assert!(text_of(&refused).contains(part), "{name}: {refused}");
         assert!(refused.get("questions").is_none(), "{name}: {refused}");
         // The same plan passes with a new or updated record.
@@ -3330,12 +3330,43 @@ fn a_practice_with_a_plan_section_needs_records_for_committed_paths() {
             text_of(&refused).contains("`evals/old.txt`"),
             "{name}: {refused}"
         );
+        assert_eq!(r.call(&["status"])["step"], "plan", "{name}: {refused}");
         assert!(refused.get("questions").is_none(), "{name}: {refused}");
         // The same plan passes with an update record for the changed file.
         write_plan_with(&r, &id, Some(update_section), Some(&update_records));
         let done = r.call(&["done"]);
         assert_eq!(done["step"], "plan-approval", "{name}: {done}");
     }
+
+    // A retroactive run starts with the matching commit already present, so the base is the
+    // run's own base and the plan never names the file.
+    let run = crate::existing_steps::Run::open_with_require_new(
+        r#"[{"paths": ["src/**"], "per": "path"}]"#,
+    );
+    let refused = run.call(&["done"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(text_of(&refused).contains("`src/lib.rs`"), "{refused}");
+    assert!(refused.get("questions").is_none(), "{refused}");
+    assert_eq!(run.call(&["status"])["step"], "plan", "{refused}");
+    let folder = support::planning::folder(&run.repo.0, &run.id);
+    let dir = run.repo.0.join(format!(".adlc/changes/{folder}"));
+    let spec = std::fs::read_to_string(dir.join("spec.md")).unwrap();
+    std::fs::write(
+        dir.join("spec.md"),
+        spec.replace(
+            "| E1 | 1 | create | | `evals/proof.txt` |",
+            "| E1 | 1 | update | `src/lib.rs` | `evals/proof.txt` |",
+        ),
+    )
+    .unwrap();
+    let records = json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
+        {"id": "E1", "outcome": 1, "action": "update", "target": "src/lib.rs",
+         "path": "evals/proof.txt", "expect": "Rows export."}
+    ]}]});
+    std::fs::write(dir.join("practices.json"), records.to_string()).unwrap();
+    run.commit_all();
+    let done = run.call(&["done"]);
+    assert_eq!(done["step"], "questions", "{done}");
 }
 
 #[test]

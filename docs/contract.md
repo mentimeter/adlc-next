@@ -31256,10 +31256,14 @@ An entry of `plan.requireNew` has these keys:
 - A wrong shape or an unknown key in the list or in an entry refuses the pack.
 - The core checks the rule at `plan`, `questions` and `plan-approval`, with the check of the records (§4, "Practice
   sections"). It reads only paths and records. A per-target judgment of the measurement never removes a required record.
-- A record is new proof when its action is `create` or `update`. For `per: path`, its `target` or `path` is the file.
-  A `reuse` or `delete` record is not new proof.
+- A record is new proof when its action is `create` or `update`. For `per: path`, its `target` or `path` is the file,
+  and one record covers one file, so each matching file needs a record of its own. A `reuse` or `delete` record is not
+  new proof.
 - The checked paths are the files that the spec plans to change and the files that the branch changes since the run base,
-  without the files that the change deletes, limited to the `paths` globs of the pack's `packs.external` entry.
+  without the files that the change deletes, limited to the `paths` globs of the pack's `packs.external` entry. A file
+  that the change deletes needs no new proof, even when the spec names it.
+- When the core cannot read the files that the branch changes, the step is refused and names the read error. It never
+  counts an unread change as no change.
 - The rule applies to normal and retroactive runs alike, and never asks the owner a question.
 
 **The `review` section.** It adds one reviewer to `review` (§6, "Review: choosing reviewers").
