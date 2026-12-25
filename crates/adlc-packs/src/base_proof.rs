@@ -266,15 +266,25 @@ pub(crate) fn test_first(
     let mut tree = tree::Tree::new(ctx.top, &base, &head, tests)?;
     tree.validate_tests(tests)?;
     let commands = selected.commands();
+    let narrowed = crate::test_targets::for_changed_tests_at(ctx.top, selected, tests, &base);
+    let narrowed_commands = narrowed.commands();
+    let a_selected = narrowed_in(ctx.top, selected, &tree, tests);
+    let a_commands = a_selected.commands();
+    let a_narrowed = a_commands != commands;
+    let red_b = if a_narrowed {
+        &narrowed_commands
+    } else {
+        &commands
+    };
     let runs = run_ab(
         ctx,
         "test-first",
         &mut tree,
         tests,
         AbCommands {
-            a: &commands,
-            b: &commands,
-            red_b: &commands,
+            a: &a_commands,
+            b: &narrowed_commands,
+            red_b,
             cached_a: None,
         },
     )?;
@@ -1018,7 +1028,8 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     // the outcome is the same refusal in seconds instead of four full runs.
     let run_c = head_run.is_some();
     if let Some((_, head_tests)) = &head_run {
-        let narrowed = crate::test_targets::for_changed_tests(ctx.top, &selected, head_tests);
+        let narrowed =
+            crate::test_targets::for_changed_tests_at(ctx.top, &selected, head_tests, &proof.base);
         let narrowed_commands = narrowed.commands();
         let every_narrowed = narrowed_commands.len() == commands.len()
             && narrowed_commands
@@ -1042,8 +1053,12 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             }
         }
     } else if repair_head_run(run_c, &after_head_tests) {
-        let narrowed =
-            crate::test_targets::for_changed_tests(ctx.top, &selected, &after_head_tests);
+        let narrowed = crate::test_targets::for_changed_tests_at(
+            ctx.top,
+            &selected,
+            &after_head_tests,
+            &proof.base,
+        );
         let narrowed_commands = narrowed.commands();
         let every_narrowed = narrowed_commands.len() == commands.len()
             && narrowed_commands
@@ -1069,7 +1084,8 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     }
     // Run B and Run C2 roll the changed test files over the tree. The test command runs
     // only those files when the runner can narrow to them.
-    let narrowed = crate::test_targets::for_changed_tests(ctx.top, &selected, &proof.tests);
+    let narrowed =
+        crate::test_targets::for_changed_tests_at(ctx.top, &selected, &proof.tests, &proof.base);
     let narrowed_commands = narrowed.commands();
     let mut tree = tree::Tree::new(ctx.top, &proof.base, &proof.head, &proof.tests)?;
     // Check before Run A as well as before overlay: no proof can follow a link.
@@ -1133,7 +1149,8 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             c1
         };
         tree.overlay(&tests)?;
-        let narrowed_c = crate::test_targets::for_changed_tests(ctx.top, &selected, &tests);
+        let narrowed_c =
+            crate::test_targets::for_changed_tests_at(ctx.top, &selected, &tests, &proof.base);
         let c_commands = narrowed_c.commands();
         let (c2, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &c_commands)?;
         tree.verify_tree(&tests, true)?;

@@ -1019,6 +1019,120 @@ fn late_test_first_checks_inline_tests_after_the_build_boundary() {
 }
 
 #[cfg(unix)]
+fn write_script(top: &Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = top.join(name);
+    write(top, name, &format!("#!/bin/sh\n{body}\n"));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn logged_args(state: &Path, folder: &str, log: &str) -> String {
+    let text = std::fs::read_to_string(state.join("output").join(folder).join(log)).unwrap();
+    text.lines()
+        .find_map(|line| line.strip_prefix("ARGS: "))
+        .unwrap_or_else(|| panic!("{log} has no command arguments: {text}"))
+        .trim()
+        .to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn late_test_first_limits_both_runs_to_the_changed_tests() {
+    let failing_script = |explain: &str| {
+        format!(
+            "printf 'ARGS: %s\\n' \"$*\"\nif grep -q 'assert!(false)' tests/it/old.rs; then\necho 'running 1 test'\necho '{explain}'\necho 'test result: FAILED. 0 passed; 1 failed'\nexit 101\nfi\necho 'running 1 test'\necho 'test result: ok. 1 passed'\nexit 0"
+        )
+    };
+    for (name, command, script_name, script, expected, falls_back) in [
+        (
+            "a Cargo test module",
+            "./cargo test",
+            "cargo",
+            failing_script("test old::missing ... FAILED"),
+            "test --test it -- old::",
+            false,
+        ),
+        (
+            "a command the pack cannot limit",
+            "./check",
+            "check",
+            failing_script("failed"),
+            "",
+            true,
+        ),
+    ] {
+        let mut s = Scenario::new(command, true);
+        write(&s.top, "tests/it/main.rs", "mod old;\n");
+        write(&s.top, "tests/it/old.rs", "#[test]\nfn old() {}\n");
+        write_script(&s.top, script_name, &script);
+        support::commit(&s.top);
+        s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+        changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+        write(
+            &s.top,
+            "tests/it/old.rs",
+            "#[test]\nfn old() {\n    assert!(false);\n}\n",
+        );
+        support::commit(&s.top);
+        let (result, trace) = adlc_packs::trace::recording(|| {
+            steps::test_first_on_base(&s.ctx(), &s.base, &s.base, false)
+        });
+        assert!(
+            result.is_ok(),
+            "{name}: {:?}",
+            result.err().map(|error| error.message)
+        );
+        for log in ["run-a.log", "run-b.log"] {
+            assert_eq!(
+                logged_args(&s.state, "test-first", log),
+                expected,
+                "{name}: {log}"
+            );
+        }
+        assert_eq!(
+            trace.causes.contains(&"test-narrow-fallback"),
+            falls_back,
+            "{name}: {:?}",
+            trace.causes
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn base_proof_run_b_reads_a_changed_harness_at_the_run_base() {
+    let mut s = Scenario::new("./cargo test", true);
+    write(&s.top, "tests/it/main.rs", "mod old;\n");
+    write(&s.top, "tests/it/old.rs", "#[test]\nfn old() {}\n");
+    write_script(
+        &s.top,
+        "cargo",
+        "printf 'ARGS: %s\\n' \"$*\"\nif grep -q 'assert!(false)' tests/it/old.rs; then\necho 'running 1 test'\necho 'test old::missing ... FAILED'\necho 'test result: FAILED. 0 passed; 1 failed'\nexit 101\nfi\necho 'running 1 test'\necho 'test result: ok. 1 passed'\nexit 0",
+    );
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    write(&s.top, "tests/it/main.rs", "mod old;\nmod new;\n");
+    write(&s.top, "tests/it/new.rs", "#[test]\nfn new() {}\n");
+    write(
+        &s.top,
+        "tests/it/old.rs",
+        "#[test]\nfn old() {\n    assert!(false);\n}\n",
+    );
+    support::commit(&s.top);
+    let proof = base_proof::check(&s.ctx(), &s.base).unwrap();
+    assert_eq!(proof.evidence()["kind"], "test-report");
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-a.log"),
+        "test --test it"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-b.log"),
+        "test --test it -- new:: old::"
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn base_tree_stays_in_the_kept_folder_after_success_refusal_timeout_and_signal() {
     for (body, budget) in [

@@ -592,6 +592,152 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
     turbo_affected_cases();
 }
 
+/// A changed test harness that only gains a plain `mod` line narrows the Cargo command to
+/// the added modules at `test-first` and at `build` with `broadTests: "ci"`.
+/// Each row: name, whether CI runs the broad tests, and the Cargo arguments expected.
+#[cfg(unix)]
+#[test]
+fn a_changed_harness_limits_test_first_and_build_ci_to_the_added_modules() {
+    for (name, ci, expected) in [
+        ("test-first", false, "test --test it -- new:: old::"),
+        ("build with ci", true, "test --test it -- new:: old::"),
+    ] {
+        let s = Scenario::new(
+            &format!("harness-ci-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        let mut test = json!({"command":"./cargo test","selection":"configured"});
+        if ci {
+            test["broadTests"] = json!("ci");
+            test["ciChecks"] = json!(["tests"]);
+        }
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({ "test": test }).to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+        std::fs::write(s.top.join("tests/it/main.rs"), "mod old;\n").unwrap();
+        std::fs::write(s.top.join("tests/it/old.rs"), "#[test]\nfn old() {}\n").unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > .git/cargo-args\nexit_code=$(cat .git/cargo-exit 2>/dev/null || echo 101)\nif [ \"$exit_code\" = 0 ]; then echo 'test new::case ... ok'; else echo 'test new::case ... FAILED'; fi\nexit \"$exit_code\"\n",
+            0o755,
+        );
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join(".git/cargo-exit"), if ci { "0" } else { "101" }).unwrap();
+        std::fs::write(s.top.join("tests/it/main.rs"), "mod old;\nmod new;\n").unwrap();
+        std::fs::write(s.top.join("tests/it/new.rs"), "#[test]\nfn new() {}\n").unwrap();
+        std::fs::write(
+            s.top.join("tests/it/old.rs"),
+            "#[test]\nfn old() {\n    assert!(true);\n}\n",
+        )
+        .unwrap();
+        support::commit(&s.top);
+        let verdict = if ci {
+            steps::build(&s.ctx())
+        } else {
+            steps::test_first(&s.ctx())
+        };
+        assert_eq!(verdict, Verdict::Pass, "{name}");
+        let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
+        assert_eq!(args.trim_end(), expected, "{name}");
+    }
+}
+
+/// A late `test-first` reuses the passing result of `build` for the failure-at-HEAD check
+/// across the run's own record commit. A changed test or source file makes the result stale.
+/// Each row: name, the change after build, whether the record still applies, and whether the
+/// failure-at-HEAD check runs the test command again.
+#[cfg(unix)]
+#[test]
+fn late_test_first_reuses_builds_pass_across_the_run_record_commit() {
+    type Change = (String, String);
+    let rows: [(&str, Change, bool, Option<bool>); 3] = [
+        (
+            "a run-record commit",
+            (
+                format!(".adlc/changes/{RUN}/run-record.json"),
+                "{}\n".to_string(),
+            ),
+            true,
+            Some(false),
+        ),
+        (
+            "a changed test file",
+            (
+                "tests/it/old.rs".to_string(),
+                "#[test]\nfn old() {\n    assert_eq!(shipping::answer(), 2);\n}\n// Changed after build.\n".to_string(),
+            ),
+            false,
+            Some(true),
+        ),
+        (
+            "a changed source file",
+            (
+                "src/lib.rs".to_string(),
+                "pub fn answer() -> u32 { 3 }\n".to_string(),
+            ),
+            false,
+            None,
+        ),
+    ];
+    for (name, change, applies, runs) in rows {
+        let s = Scenario::new(
+            &format!("late-reuse-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{"command":"./cargo test","selection":"configured","broadTests":"ci","ciChecks":["tests"]}})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(s.top.join("src/lib.rs"), "pub fn answer() -> u32 { 1 }\n").unwrap();
+        std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+        std::fs::write(s.top.join("tests/it/main.rs"), "mod old;\n").unwrap();
+        std::fs::write(s.top.join("tests/it/old.rs"), "#[test]\nfn old() {}\n").unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/cargo-args\nif grep -q 'pub fn answer() -> u32 { 1 }' src/lib.rs; then echo 'running 1 test'; echo 'test old::case ... FAILED'; echo 'test result: FAILED. 0 passed; 1 failed'; exit 101; fi\necho 'running 1 test'\necho 'test old::case ... ok'\necho 'test result: ok. 1 passed'\nexit 0\n",
+            0o755,
+        );
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        let start = support::git(&s.top, &["rev-parse", "HEAD"]);
+        std::fs::write(s.top.join("src/lib.rs"), "pub fn answer() -> u32 { 2 }\n").unwrap();
+        std::fs::write(
+            s.top.join("tests/it/old.rs"),
+            "#[test]\nfn old() {\n    assert_eq!(shipping::answer(), 2);\n}\n",
+        )
+        .unwrap();
+        support::commit(&s.top);
+        let boundary = support::git(&s.top, &["rev-parse", "HEAD"]);
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{name}");
+        let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
+        assert_eq!(args.trim_end(), "test --test it -- old::", "{name}");
+        let _ = std::fs::remove_file(s.top.join(".git/cargo-args"));
+        std::fs::create_dir_all(s.top.join(change.0.as_str()).parent().unwrap()).unwrap();
+        std::fs::write(s.top.join(change.0.as_str()), change.1.as_str()).unwrap();
+        support::commit(&s.top);
+        let reuse = steps::load_check_results(&s.state).unwrap();
+        assert_eq!(steps::reuse_valid(&s.ctx(), &reuse), applies, "{name}");
+        if let Some(runs) = runs {
+            let result = steps::test_first_on_base(&s.ctx(), &start, &boundary, true);
+            let error = result.expect_err("the red base refuses test-first");
+            assert_eq!(error.cause, Some("base-proof-base-red"), "{name}: {error}");
+            assert_eq!(
+                s.state.join("output/test-first/test.log").exists(),
+                runs,
+                "{name}"
+            );
+        }
+    }
+}
+
 /// With `test.broadTests` set to `ci`, `build` narrows a `turbo run test --affected` command to
 /// the one workspace package of the changed tests (contract §11.1, "Related test selection").
 /// When a changed test is in no package other than the root, the command runs as configured.
