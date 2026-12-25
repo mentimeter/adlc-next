@@ -13,7 +13,7 @@ A practice of an external pack can list paths whose changes need new proof, and 
 
 ## Behavior choices
 
-- Each list entry sets `per`: `path` needs a new or updated record for each matching file, `practice` needs one for the practice. (D1)
+- Each list entry sets `per`: `path` needs a new or updated record for each matching file, `practice` needs one for the practice. (D2)
 - A practice without a plan section, such as the reference Storybook practice, cannot use the list. Its measurement already fails on a missing story.
 - The rule applies to normal and retroactive runs. The final gate does not check it again.
 
