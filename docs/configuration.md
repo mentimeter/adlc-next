@@ -14,7 +14,7 @@ every setting, with its exact rules.
 
 ## Repository settings
 
-`adlc-next init` creates `.adlc/config.json` with the `test`, `signing` and `packs` sections. It writes no `models` section, so the built-in model defaults apply.
+`adlc-next init` creates `.adlc/config.json` with the `signing`, `test` and `packs` sections. It writes top-level keys in the order `gate`, `signing`, `models`, `test`, `packs`, `humanGates`, `repositoryChecks`, then other keys in their current order. It writes no `models` section, so the built-in model defaults apply.
 Commit the file before you start a run.
 
 > `.adlc/config.json` is a **trust root**. A change to it during a run adds checks and needs plan approval.

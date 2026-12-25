@@ -513,8 +513,8 @@ fn package_managers_and_missing_dependency() {
         let v: Value = serde_json::from_str(&config).unwrap();
         assert_eq!(v["test"]["command"], expected);
         assert!(config.ends_with('\n'));
-        assert!(config.find("\"test\"") < config.find("\"signing\""));
-        assert!(config.find("\"signing\"") < config.find("\"packs\""));
+        assert!(config.find("\"signing\"") < config.find("\"test\""));
+        assert!(config.find("\"test\"") < config.find("\"packs\""));
         assert!(!config.contains("\"models\""), "{config}");
         assert!(text.contains("packs: typescript (package.json)"), "{text}");
         assert!(
@@ -967,21 +967,27 @@ fn signing_email_cases() {
 }
 
 #[test]
-fn append_preserves_prefix_order_indent_and_line_endings() {
+fn append_preserves_indent_line_endings_and_writes_canonical_key_order() {
     for (indent, newline) in [("  ", "\n"), ("\t", "\r\n")] {
         let r = Repo::new();
-        let prefix = format!(
-            "{{{newline}{indent}\"zeta\": {{\"nested\": \"}}\"}},{newline}{indent}\"alpha\": 7"
-        );
-        let original = format!("{prefix}{newline}}}{newline}");
+        let zeta = "\"zeta\": {\"nested\": \"}}\"}";
+        let alpha = "\"alpha\": 7";
+        let original =
+            format!("{{{newline}{indent}{zeta},{newline}{indent}{alpha}{newline}}}{newline}");
         r.put(".adlc/config.json", &original);
         let text = r.success();
         let merged = r.config();
-        assert!(merged.starts_with(&prefix), "{merged}");
-        assert!(
-            merged.contains(&format!(",{newline}{indent}\"signing\":")),
-            "{merged}"
-        );
+        assert!(merged.contains(&format!("{indent}{zeta}")), "{merged}");
+        assert!(merged.contains(&format!("{indent}{alpha}")), "{merged}");
+        let keys = ["signing", "packs", "zeta", "alpha"];
+        let mut previous = 0;
+        for key in keys {
+            let at = merged
+                .find(&format!("{newline}{indent}\"{key}\":"))
+                .unwrap_or_else(|| panic!("{key} missing from {merged}"));
+            assert!(at >= previous, "{key} is out of order in {merged}");
+            previous = at;
+        }
         if newline == "\r\n" {
             assert!(!merged.replace("\r\n", "").contains('\n'));
         }
@@ -995,6 +1001,37 @@ fn append_preserves_prefix_order_indent_and_line_endings() {
             text.contains("signing: kept") && text.contains("models: built-in defaults apply"),
             "{text}"
         );
+
+        let full = format!(
+            "{{{newline}{indent}\"repositoryChecks\": [],{newline}{indent}\"humanGates\": {{\"promptApproval\": \"allowed\"}},{newline}{indent}\"test\": {{\"command\": \"custom test\"}},{newline}{indent}\"signals\": {{}},{newline}{indent}\"models\": {{}},{newline}{indent}\"signing\": {{\"mode\": \"unsigned\"}},{newline}{indent}\"gate\": {{\"mode\": \"warn\"}},{newline}{indent}\"zeta\": 1,{newline}{indent}\"alpha\": 2{newline}}}{newline}"
+        );
+        let r = Repo::new();
+        r.put(".adlc/config.json", &full);
+        r.success();
+        let merged = r.config();
+        let keys = [
+            "gate",
+            "signing",
+            "models",
+            "test",
+            "packs",
+            "humanGates",
+            "repositoryChecks",
+            "signals",
+            "zeta",
+            "alpha",
+        ];
+        let mut previous = 0;
+        for key in keys {
+            let at = merged
+                .find(&format!("{newline}{indent}\"{key}\":"))
+                .unwrap_or_else(|| panic!("{key} missing from {merged}"));
+            assert!(at >= previous, "{key} is out of order in {merged}");
+            previous = at;
+        }
+        if newline == "\r\n" {
+            assert!(!merged.replace("\r\n", "").contains('\n'));
+        }
     }
 }
 

@@ -1,5 +1,39 @@
 {
-  "packs": {"use": ["accessibility", "rust-lint", "typescript-lint"]},
+  "gate": {
+    "mode": "warn"
+  },
+  "signing": {
+    "mode": "git",
+    "emailDomain": "mentimeter.com"
+  },
+  "models": {
+    "strengths": {
+      "cheap": "vmc/adlc-cheap",
+      "mid": "vmc/adlc-mid",
+      "frontier": "vmc/adlc-frontier"
+    },
+    "roles": {
+      "planner": "vmc/adlc-frontier",
+      "builder": "vmc/adlc-mid",
+      "reviewer": "vmc/adlc-mid",
+      "reviewer.correctness": "vmc/adlc-prosecutor-correctness",
+      "reviewer.contract": "vmc/adlc-prosecutor-contract",
+      "reviewer.tests": "vmc/adlc-prosecutor-tests",
+      "reviewer.security": "vmc/adlc-prosecutor-security",
+      "reviewer.spec-diff": "vmc/adlc-prosecutor-diff",
+      "reviewer.accessibility": "vmc/adlc-prosecutor-diff",
+      "reviewer.dismissal": "vmc/adlc-prosecutor-verifier",
+      "reviewer.fix": "vmc/adlc-mid",
+      "verifier": "vmc/adlc-prosecutor-verifier",
+      "fixer": "vmc/adlc-mid",
+      "second-opinion": "vmc/adlc-frontier",
+      "premortem": "vmc/adlc-spec",
+      "approver": "vmc/adlc-spec",
+      "tour": "vmc/adlc-mid",
+      "triage": "vmc/adlc-cheap"
+    },
+    "virtualFamilies": ["vmc"]
+  },
   "test": {
     "command": "cargo test --workspace --offline",
     "dataFiles": ["conformance/vectors/**/*.jsonl"],
@@ -146,6 +180,13 @@
       }
     ]
   },
+  "packs": {"use": ["accessibility", "rust-lint", "typescript-lint"]},
+  "humanGates": {
+    "promptApproval": "allowed",
+    "promptRefreeze": "allowed",
+    "proxyAnswers": "allowed",
+    "chatApproval": "allowed"
+  },
   "repositoryChecks": [
     {
       "name": "verb-table",
@@ -253,46 +294,5 @@
       "command": "cargo clippy --offline --all-targets -p adlc-review-fixtures -- -D warnings",
       "paths": ["crates/adlc-review-fixtures/**"]
     }
-  ],
-  "gate": {
-    "mode": "warn"
-  },
-  "signing": {
-    "mode": "git",
-    "emailDomain": "mentimeter.com"
-  },
-  "humanGates": {
-    "promptApproval": "allowed",
-    "promptRefreeze": "allowed",
-    "proxyAnswers": "allowed",
-    "chatApproval": "allowed"
-  },
-  "models": {
-    "strengths": {
-      "cheap": "vmc/adlc-cheap",
-      "mid": "vmc/adlc-mid",
-      "frontier": "vmc/adlc-frontier"
-    },
-    "roles": {
-      "planner": "vmc/adlc-frontier",
-      "builder": "vmc/adlc-mid",
-      "reviewer": "vmc/adlc-mid",
-      "reviewer.correctness": "vmc/adlc-prosecutor-correctness",
-      "reviewer.contract": "vmc/adlc-prosecutor-contract",
-      "reviewer.tests": "vmc/adlc-prosecutor-tests",
-      "reviewer.security": "vmc/adlc-prosecutor-security",
-      "reviewer.spec-diff": "vmc/adlc-prosecutor-diff",
-      "reviewer.accessibility": "vmc/adlc-prosecutor-diff",
-      "reviewer.dismissal": "vmc/adlc-prosecutor-verifier",
-      "reviewer.fix": "vmc/adlc-mid",
-      "verifier": "vmc/adlc-prosecutor-verifier",
-      "fixer": "vmc/adlc-mid",
-      "second-opinion": "vmc/adlc-frontier",
-      "premortem": "vmc/adlc-spec",
-      "approver": "vmc/adlc-spec",
-      "tour": "vmc/adlc-mid",
-      "triage": "vmc/adlc-cheap"
-    },
-    "virtualFamilies": ["vmc"]
-  }
+  ]
 }
