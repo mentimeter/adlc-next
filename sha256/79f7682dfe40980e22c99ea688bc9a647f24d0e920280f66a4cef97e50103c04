@@ -1,0 +1,1 @@
+{"paths":["conformance/vectors/planning/practices.jsonl","crates/adlc-core/src/practice_records.rs","crates/adlc-next/tests/it/signals.rs","crates/adlc-schema/src/lib.rs"],"schema":"adlc.confirmed-findings/1"}
