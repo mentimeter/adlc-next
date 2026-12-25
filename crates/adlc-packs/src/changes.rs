@@ -141,6 +141,27 @@ fn snapshot_paths(top: &Path, paths: &[String]) -> Result<Value, PackError> {
     Ok(json!({"files":files}))
 }
 
+/// A change snapshot without the run's own recognized data files: direct entries under
+/// `.adlc/changes/<folder>/` whose name [`adlc_evidence::run_data::listed`] names. A later
+/// step changes these files without changing the code that a passing result covers.
+pub(crate) fn without_run_data(folder: &str, snapshot: &Value) -> Value {
+    let mut out = snapshot.clone();
+    let Some(files) = out.get_mut("files").and_then(Value::as_array_mut) else {
+        return out;
+    };
+    let prefix = format!(".adlc/changes/{folder}/");
+    files.retain(|file| {
+        let Some(path) = file["path"].as_str() else {
+            return true;
+        };
+        let Some(name) = path.strip_prefix(&prefix) else {
+            return true;
+        };
+        !adlc_evidence::run_data::listed(name)
+    });
+    out
+}
+
 /// Paths whose content or presence changed, independent of snapshot entry order.
 pub fn differ(before: &Value, after: &Value) -> Vec<String> {
     let files = |snapshot: &Value| -> BTreeMap<String, Value> {

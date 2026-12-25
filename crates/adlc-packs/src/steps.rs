@@ -89,8 +89,22 @@ pub fn reuse_valid(ctx: &Ctx, reuse: &CheckResults) -> bool {
     reuse.binary_version == crate::binary_version()
         && reuse.env_policy == ENV_POLICY
         && reuse.config_digest == config_digest(ctx.top, ctx.run_dir)
-        && crate::changes::snapshot(ctx.top, ctx.run_dir)
-            .is_ok_and(|snapshot| snapshot == reuse.snapshot)
+        && crate::changes::snapshot(ctx.top, ctx.run_dir).is_ok_and(|snapshot| {
+            crate::changes::without_run_data(ctx.folder, &snapshot)
+                == crate::changes::without_run_data(ctx.folder, &reuse.snapshot)
+        })
+}
+
+/// Whether a passing check-results record for this tree and inputs holds a passing run of
+/// `command`. The record ignores the run's own recognized data files.
+fn reused_test_pass(ctx: &Ctx, command: &str) -> bool {
+    load_check_results(ctx.run_dir).is_some_and(|reuse| {
+        reuse_valid(ctx, &reuse)
+            && reuse
+                .runs
+                .iter()
+                .any(|run| run.command == command && run.cwd == ".")
+    })
 }
 
 /// Stamps the checked git tree into the passing check-results record, when the record is
@@ -734,8 +748,9 @@ pub fn review_selected(
         }
     }
     tests.sort();
-    Ok(Some(crate::test_targets::for_changed_tests(
-        ctx.top, &selected, &tests,
+    let base = changes::base(ctx.run_dir)?;
+    Ok(Some(crate::test_targets::for_changed_tests_at(
+        ctx.top, &selected, &tests, &base,
     )))
 }
 
@@ -835,7 +850,9 @@ fn test_first_check(
         .cloned()
         .collect();
     let has_data_only = code_tests.len() < tests.len();
-    let at_head = crate::test_targets::for_changed_tests(ctx.top, &selected, &code_tests);
+    let run_base = changes::base(ctx.run_dir)?;
+    let at_head =
+        crate::test_targets::for_changed_tests_at(ctx.top, &selected, &code_tests, &run_base);
     let proof = match base {
         Some((base, advanced)) => match crate::base_proof::test_first(ctx, base, &tests, &selected)
         {
@@ -1044,6 +1061,11 @@ fn run_test_first_at_head(
 ) -> Result<(), PackError> {
     let configured = configured.commands();
     for (index, command) in selected.commands().into_iter().enumerate() {
+        // A passing result of the same command on this code, such as from `build`, makes
+        // the command pass at HEAD without a run.
+        if reused_test_pass(ctx, command) {
+            continue;
+        }
         let id = command_id("test", index);
         let limits = limits(ctx, "test-first", &id)?;
         let ran = run_scoped_test(ctx, command, &limits)
@@ -5578,8 +5600,9 @@ fn narrow_for_ci(
         }
     }
     tests.sort();
-    Ok(crate::test_targets::for_changed_tests(
-        ctx.top, &selected, &tests,
+    let base = changes::base(ctx.run_dir)?;
+    Ok(crate::test_targets::for_changed_tests_at(
+        ctx.top, &selected, &tests, &base,
     ))
 }
 

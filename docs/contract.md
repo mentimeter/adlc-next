@@ -3677,8 +3677,13 @@ paths. The core requires that:
 
 The core then runs two proofs:
 
-- **Run A** tests the starting tree alone and must pass.
-- **Run B** tests a fresh export of that same tree, with the committed `test-first` files overlaid. It must fail.
+- **Run A** tests the starting tree alone and must pass. It runs the changed tests that the starting tree has, as
+  `base-proof` Run A does.
+- **Run B** tests a fresh export of that same tree, with the committed `test-first` files overlaid. It must fail. It
+  runs the changed tests, as `base-proof` Run B does.
+
+Each run limits its Cargo command to the changed tests in the forms of "Cargo test targets at `test-first`". A command
+that the pack cannot limit runs as configured, and the step records the cause `test-narrow-fallback`.
 
 A timeout or signal is not proof. The two runs use the same isolated exports as `base-proof` and never write the
 checkout. They share the `test-first` budget with the other `test-first` checks. Logs go to
@@ -3739,6 +3744,10 @@ or to stop the run and start a new one that proves the change with a failing tes
 round. Review and mutation fixes are checked as in any run.
 
 Before `build`, nothing changes: a `test-first` with nothing built yet still needs a failing test.
+
+When `build` passed a test command on the same code, the failure-at-HEAD check uses that passing result and does not
+run the command again. The comparison ignores the run's own recognized data files under `.adlc/changes/<folder>/`. A
+change to a test file or a source file since the passing result makes the command run again.
 
 #### No new test
 
@@ -28537,9 +28546,13 @@ selected Cargo command to the targets and test modules of the changed test files
   name filter or `--` argument.
 - Each covered test file is one of these forms:
   - `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`. The command gets `--test <name>`, with no filter for
-    that file.
+    that file. A changed harness `<crate>/tests/<name>/main.rs` that only gains plain `mod <module>;` lines since the
+    run base gets `-- <module>::` filters for the added modules instead, when [`harness_added_modules`](../crates/adlc-packs/src/test_targets.rs)
+    accepts the change against the harness at the run base. Any other change of a harness keeps the whole target. At
+    `base-proof`, Run A keeps its rule and runs the whole target.
   - A test module of a target, `<crate>/tests/<name>/<module>.rs`. The command gets `--test <name>` and a
-    `<module>::` filter.
+    `<module>::` filter. When another file of the target names the module, the command runs its whole target with
+    `--test <name>` and no filter.
   - A library test file in `<crate>/src/`. The command gets `--lib` and a module filter (see below).
   - A shared test file under `<crate>/tests/support/` that a target or a library file includes (see below).
 - That crate's `Cargo.toml` names its package and has no `[[test]]` table and no `autotests` key.
@@ -28589,8 +28602,12 @@ A **test module of a target** is a file `<crate>/tests/<name>/<module>.rs` for w
 - No other Rust file of the target names the module as `<module>::` at the start of a path, or as `crate::<module>`,
   `super::<module>` or `self::<module>`. A group after `crate::`, `super::` or `self::` that holds the word
   `<module>`, such as `use crate::{<module>, other};` over one line or more, names it too. Such a module is a shared
-  support module. A path segment after another name, such as `demo::<module>::item`, names a module of another crate
-  and does not count. Neither does text in a comment or in a string or character literal.
+  support module. A bare `<module>::` path names it only in the harness that declares the module, or in a file that
+  imports the module by a local path or a local glob such as `crate::*` or `super::*`. A path segment in a `use`
+  group whose path starts with another crate does not count, on one line or more, and neither does a bare
+  `<module>::` path of such an import. When the core cannot read a `use` statement, it counts the module as used. A
+  path segment after another name, such as `demo::<module>::item`, names a module of another crate and does not count.
+  Neither does text in a comment or in a string or character literal.
 
 A file in a deeper folder of a target, such as `<crate>/tests/<name>/<folder>/<module>.rs`, is not a test module of
 a target. Only a file under `<crate>/tests/support/` takes the shared test file rule.
@@ -29071,7 +29088,7 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 
 | Runner | Configured command | Narrowed command |
 |---|---|---|
-| Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--lib` for library test modules, one `--test <name>` per integration target, and `-- <module>::` filters for test modules of a target, library test modules and shared test files |
+| Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--lib` for library test modules, one `--test <name>` per integration target, and `-- <module>::` filters for test modules of a target, added modules of a changed harness, library test modules and shared test files. A test module that another file of its target names runs its whole target with `--test <name>` and no filter |
 | cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset per target: `package(=<p>) & kind(=test) & binary(=<t>)`, and `test(/^<module>::/)` for test modules |
 | Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
 | Vitest, Jest | A pnpm script with more than one workspace filter | `pnpm --dir <folder>`, the narrowed script of the one filtered package that holds every changed test file |
@@ -29297,7 +29314,8 @@ own rules.
   running binary (`running`). Without a change, the field is `null`. So a core update never makes mutation run a
   broader command.
 
-**Reuse.** A later step compares the change snapshot now with the kept one:
+**Reuse.** A later step compares the change snapshot now with the kept one. Changes to the run's own recognized data
+files under `.adlc/changes/<folder>/` do not count as a change:
 
 | Change since the kept selection | The step runs | `selection` |
 |---|---|---|
@@ -29611,7 +29629,8 @@ passing build with deferred checks also records `deferred-checks` evidence on it
 
 - A later check reads the check-results record.
 - It reuses a run only when the git tree, change snapshot, config digest, binary version, environment policy,
-  command and working directory all match.
+  command and working directory all match. The run's own recognized data files under `.adlc/changes/<folder>/` do not
+  count in the change snapshot, so a run record commit does not make a passing result stale.
 - A review quick rerun reuses a passing test command on the same tree. `build` reuses passing Appendix checks and,
   when every selected test command passed on the same tree, its test run and proof.
 - A check that reruns records its fresh passing runs.

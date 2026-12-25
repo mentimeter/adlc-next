@@ -52,6 +52,35 @@ fn fallback_reason(first: NarrowFallback, next: NarrowFallback) -> NarrowFallbac
 /// or test files of the changed test files it covers. A command it cannot limit stays as it is.
 /// `test-first` uses it at HEAD, and `build` uses it when CI runs the broad tests.
 pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) -> SelectedTest {
+    let before = |_: &str| None;
+    for_changed_tests_with(top, selected, tests, &before)
+}
+
+/// [`for_changed_tests`], reading a changed Cargo test harness at `base`: a harness that
+/// only gained plain `mod` lines narrows to the added modules.
+pub fn for_changed_tests_at(
+    top: &Path,
+    selected: &SelectedTest,
+    tests: &[String],
+    base: &str,
+) -> SelectedTest {
+    let before = |file: &str| -> Option<String> {
+        let out =
+            crate::changes::git(top, &["cat-file", "blob", &format!("{base}:{file}")]).ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8(out.stdout).ok()
+    };
+    for_changed_tests_with(top, selected, tests, &before)
+}
+
+fn for_changed_tests_with(
+    top: &Path,
+    selected: &SelectedTest,
+    tests: &[String],
+    harness_before: &dyn Fn(&str) -> Option<String>,
+) -> SelectedTest {
     let runs = selected.runs();
     let narrowed = |command: &str| -> String {
         let paths = runs
@@ -71,7 +100,7 @@ pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) 
         if covered.is_empty() {
             return command.to_string();
         }
-        let attempt = cargo_test_targets_why(top, command, &covered)
+        let attempt = cargo_test_targets_why(top, command, &covered, harness_before)
             .or_else(|first| {
                 js_test_targets_why(top, command, &covered)
                     .map_err(|next| fallback_reason(first, next))
@@ -650,13 +679,15 @@ fn script_js_test_targets(
 /// When one file is a whole target, the command has no filter, so every target runs all
 /// its tests.
 pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
-    cargo_test_targets_why(top, command, files).ok()
+    let before = |_: &str| None;
+    cargo_test_targets_why(top, command, files, &before).ok()
 }
 
 fn cargo_test_targets_why(
     top: &Path,
     command: &str,
     files: &[&str],
+    harness_before: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, NarrowFallback> {
     let runner_form = || NarrowFallback::RunnerForm;
     let file_category = || NarrowFallback::FileCategory;
@@ -685,7 +716,7 @@ fn cargo_test_targets_why(
     let mut filters: Vec<String> = Vec::new();
     let mut whole = false;
     for file in files {
-        for covered in covered_targets(top, file).ok_or_else(file_category)? {
+        for covered in covered_targets(top, file, harness_before).ok_or_else(file_category)? {
             let dir = covered.dir.as_str();
             let package =
                 package_name(&top.join(dir).join("Cargo.toml")).ok_or_else(file_category)?;
@@ -775,8 +806,33 @@ struct CoveredTarget {
 /// library source file whose module path Cargo finds from `src/lib.rs`, and a file under
 /// `tests/support/` that a test target or library file includes with `#[path]` or
 /// `include!`.
-fn covered_targets(top: &Path, file: &str) -> Option<Vec<CoveredTarget>> {
+fn covered_targets(
+    top: &Path,
+    file: &str,
+    harness_before: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<CoveredTarget>> {
     if let Some((dir, target)) = target_of(file) {
+        // A changed harness that only gained plain `mod` lines runs the added modules.
+        if file.ends_with("/main.rs")
+            && let Some(before) = harness_before(file)
+            && let Some(modules) = harness_added_modules(top, file, &before)
+        {
+            let mut covered = Vec::new();
+            for module_file in modules {
+                let (module_dir, module_target, module) = module_of(top, &module_file)?;
+                push_covered(
+                    &mut covered,
+                    module_dir,
+                    NarrowTarget::Integration {
+                        target: module_target,
+                        filter: Some(format!("{module}::")),
+                    },
+                );
+            }
+            if !covered.is_empty() {
+                return Some(covered);
+            }
+        }
         return Some(vec![CoveredTarget {
             dir: dir.to_string(),
             target: NarrowTarget::Integration {
@@ -791,6 +847,15 @@ fn covered_targets(top: &Path, file: &str) -> Option<Vec<CoveredTarget>> {
             target: NarrowTarget::Integration {
                 target,
                 filter: Some(format!("{module}::")),
+            },
+        }]);
+    }
+    if let Some((dir, target, _)) = shared_module_of(top, file) {
+        return Some(vec![CoveredTarget {
+            dir: dir.to_string(),
+            target: NarrowTarget::Integration {
+                target,
+                filter: None,
             },
         }]);
     }
@@ -1831,6 +1896,22 @@ fn test_module<'a>(
     file: &'a str,
     allow_used: bool,
 ) -> Option<(&'a str, String, String)> {
+    test_module_inner(top, file, allow_used, false)
+}
+
+/// The crate folder, the test target and the module name of a test module file that another
+/// file of its target names in their code, when the harness otherwise meets every condition
+/// of [`module_of`]. A whole target covers every test that can use the module.
+fn shared_module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, String, String)> {
+    test_module_inner(top, file, false, true)
+}
+
+fn test_module_inner<'a>(
+    top: &Path,
+    file: &'a str,
+    allow_used: bool,
+    require_used: bool,
+) -> Option<(&'a str, String, String)> {
     let (dir, rest) = match file.split_once("/tests/") {
         Some((dir, rest)) if !dir.contains("/tests/") => (dir, rest),
         _ => ("", file.strip_prefix("tests/")?),
@@ -1858,8 +1939,6 @@ fn test_module<'a>(
     for line in main.lines() {
         if line.trim_end() == declaration && !above.trim_start().starts_with("#[") {
             declared = true;
-        } else if !allow_used && names_module(line, module) {
-            return None;
         }
         if !line.trim().is_empty() {
             above = line;
@@ -1868,14 +1947,20 @@ fn test_module<'a>(
     if !declared || names_module_in_group(&main, module) {
         return None;
     }
+    let main_names = file_names_module(&main, module, true);
+    if (require_used || !allow_used) && main_names {
+        return None;
+    }
     // Read every other Rust file of the target, at most `FILES` of them. A file that names
     // the module as a local path makes it a shared support module, which no module filter
     // of a narrowed selection can cover. The `allow_used` reader accepts it, and still
-    // refuses a file that reaches the module by a path (`steps::test_module`).
+    // refuses a file that reaches the module by a path (`steps::test_module`). The
+    // `require_used` reader accepts a file only when another file names the module.
     const FILES: usize = 512;
     let (own, main_file) = (folder.join(module_file), folder.join("main.rs"));
     let mut folders = vec![folder];
     let mut read = 0;
+    let mut used_by_other = false;
     while let Some(next) = folders.pop() {
         for entry in std::fs::read_dir(&next).ok()? {
             let entry = entry.ok()?;
@@ -1889,15 +1974,25 @@ fn test_module<'a>(
             {
                 read += 1;
                 let text = crate::test_imports::code_only(&std::fs::read_to_string(&path).ok()?);
-                if read > FILES
-                    || (!allow_used
-                        && (text.lines().any(|line| names_module(line, module))
-                            || names_module_in_group(&text, module)))
-                {
+                let names = read <= FILES && file_names_module(&text, module, false);
+                if read > FILES {
                     return None;
+                }
+                if names {
+                    if allow_used {
+                        continue;
+                    }
+                    if require_used {
+                        used_by_other = true;
+                    } else {
+                        return None;
+                    }
                 }
             }
         }
+    }
+    if require_used && !used_by_other {
+        return None;
     }
     Some((dir, target.to_string(), module.to_string()))
 }
@@ -1956,6 +2051,178 @@ pub(crate) fn harness_added_modules(top: &Path, file: &str, before: &str) -> Opt
         }
     }
     (kept == before.len() && !added.is_empty()).then_some(added)
+}
+
+/// Whether the code `text` of a file names `module` as a local module.
+///
+/// A path segment in a `use` group whose path starts with another crate does not count, on
+/// one line or more. A bare `<module>::` path counts only in the harness that declares the
+/// module, or in a file that imports the module by a local path or a local glob such as
+/// `crate::*` or `super::*`. When the core cannot read the `use` statements, it keeps the
+/// conservative answer: the module is used.
+fn file_names_module(text: &str, module: &str, harness_declares: bool) -> bool {
+    let Some(masked) = mask_foreign_uses(text, module) else {
+        return text.lines().any(|line| names_module(line, module))
+            || names_module_in_group(text, module);
+    };
+    if names_module_in_group(&masked, module)
+        || local_path_names_module(&masked, module)
+        || local_use_root_names_module(&masked, module)
+    {
+        return true;
+    }
+    (harness_declares || local_glob_names_module(&masked)) && bare_names_module(&masked, module)
+}
+
+/// Whether a `use` statement starts with `module`, such as `use module::item;`. The core
+/// cannot tell whether that is a local module, so it names it.
+fn local_use_root_names_module(text: &str, module: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.match_indices("use").any(|(start, _)| {
+        let end = start + "use".len();
+        if (start > 0 && word_byte(bytes[start - 1]))
+            || bytes.get(end).copied().is_some_and(word_byte)
+        {
+            return false;
+        }
+        let rest = text[end..].trim_start();
+        let rest = rest.strip_prefix("::").unwrap_or(rest).trim_start();
+        rest.strip_prefix(module)
+            .is_some_and(|after| after.trim_start().starts_with("::"))
+    })
+}
+
+fn word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// `code` with every `use` statement whose path starts with another crate replaced by spaces.
+/// `None` when a `use` statement cannot be read.
+fn mask_foreign_uses(code: &str, module: &str) -> Option<String> {
+    let bytes = code.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut at = 0usize;
+    while let Some(found) = code[at..].find("use") {
+        let start = at + found;
+        let end = start + "use".len();
+        at = end;
+        let before_ok = start == 0 || !word_byte(bytes[start - 1]);
+        let after_ok = bytes.get(end).is_none_or(|byte| !word_byte(*byte));
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let mut index = end;
+        let mut depth = 0i32;
+        let mut statement_end = None;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'{' | b'(' | b'[' => depth += 1,
+                b'}' | b')' | b']' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return None;
+                    }
+                }
+                b';' if depth == 0 => {
+                    statement_end = Some(index + 1);
+                    break;
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        let statement_end = statement_end?;
+        let mut root_at = end;
+        while root_at < statement_end && bytes[root_at].is_ascii_whitespace() {
+            root_at += 1;
+        }
+        let mut external = false;
+        if bytes.get(root_at..root_at + 2) == Some(b"::") {
+            external = true;
+            root_at += 2;
+            while root_at < statement_end && bytes[root_at].is_ascii_whitespace() {
+                root_at += 1;
+            }
+        }
+        let root_start = root_at;
+        while root_at < statement_end && word_byte(bytes[root_at]) {
+            root_at += 1;
+        }
+        if root_at > root_start && !external {
+            let root = std::str::from_utf8(&bytes[root_start..root_at]).ok()?;
+            if !matches!(root, "crate" | "super" | "self") && root != module {
+                external = true;
+            }
+        }
+        if external {
+            for byte in &mut out[start..statement_end] {
+                if *byte != b'\n' && *byte != b'\r' {
+                    *byte = b' ';
+                }
+            }
+        }
+        at = statement_end;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn local_path_names_module(text: &str, module: &str) -> bool {
+    let local = |path: &str| {
+        ["crate", "super", "self"].iter().any(|keyword| {
+            path.strip_suffix(keyword)
+                .is_some_and(|rest| !rest.bytes().last().is_some_and(word_byte))
+        })
+    };
+    text.match_indices(module).any(|(at, _)| {
+        let end = at + module.len();
+        if text.as_bytes().get(end).copied().is_some_and(word_byte) {
+            return false;
+        }
+        text[..at].strip_suffix("::").is_some_and(local)
+    })
+}
+
+fn local_glob_names_module(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    ["crate", "super", "self"].iter().any(|keyword| {
+        text.match_indices(keyword).any(|(at, _)| {
+            let end = at + keyword.len();
+            if (at > 0 && word_byte(bytes[at - 1]))
+                || bytes.get(end).copied().is_some_and(word_byte)
+            {
+                return false;
+            }
+            let Some(rest) = text[end..].trim_start().strip_prefix("::") else {
+                return false;
+            };
+            let rest = rest.trim_start();
+            rest.starts_with('*')
+                || rest.strip_prefix('{').is_some_and(|group| {
+                    let group = group.split('}').next().unwrap_or(group);
+                    group
+                        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '*'))
+                        .any(|part| part == "*")
+                })
+        })
+    })
+}
+
+fn bare_names_module(text: &str, module: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.match_indices(module).any(|(at, _)| {
+        let end = at + module.len();
+        if bytes.get(end).copied().is_some_and(word_byte) {
+            return false;
+        }
+        let before = &text[..at];
+        match before.strip_suffix("::") {
+            Some(path) => ["crate", "super", "self"].iter().any(|keyword| {
+                path.strip_suffix(keyword)
+                    .is_some_and(|rest| !rest.bytes().last().is_some_and(word_byte))
+            }),
+            None => (at == 0 || !word_byte(bytes[at - 1])) && text[end..].starts_with("::"),
+        }
+    })
 }
 
 /// Whether `line` names `module` as a local path: `<module>::` at the start of a path, or
@@ -3336,7 +3603,7 @@ mod tests {
             ("crates/core/tests/it/own.rs", "pub fn helper() {}\n"),
             (
                 "crates/core/tests/it/deep/y.rs",
-                "fn f() { bare::helper(); super::super::parent::helper(); }\nuse self::own;\n",
+                "use crate::bare;\nfn f() { bare::helper(); super::super::parent::helper(); }\nuse self::own;\n",
             ),
             (
                 "crates/core/tests/it/foo.rs",
@@ -3463,6 +3730,33 @@ mod tests {
                 &["crates/core/tests/it/doctor.rs"],
                 "cargo test --offline -p demo-core --test it -- doctor::",
             ),
+            // A shared test module that another file of the target names runs its target.
+            (
+                core,
+                &["crates/core/tests/it/support.rs"],
+                "cargo test --offline -p demo-core --test it",
+            ),
+            (
+                core,
+                &["crates/core/tests/it/bare.rs"],
+                "cargo test --offline -p demo-core --test it",
+            ),
+            (
+                core,
+                &[
+                    "crates/core/tests/it/parent.rs",
+                    "crates/core/tests/it/own.rs",
+                ],
+                "cargo test --offline -p demo-core --test it",
+            ),
+            (
+                core,
+                &[
+                    "crates/core/tests/it/foo.rs",
+                    "crates/core/tests/it/support.rs",
+                ],
+                "cargo test --offline -p demo-core --test it",
+            ),
             (
                 both,
                 &[
@@ -3566,6 +3860,174 @@ mod tests {
         }
     }
 
+    /// Each row: name, extra text in the harness that declares `dashboard`, the text of
+    /// `other.rs`, and whether `other.rs` names the local module `dashboard`.
+    #[test]
+    fn a_bare_module_path_and_a_foreign_use_group_name_a_local_module_only_when_they_can() {
+        type Row<'a> = (&'a str, &'a str, &'a str, bool);
+        let rows: &[Row] = &[
+            (
+                "a foreign group over lines and its bare path",
+                "",
+                "use adlc_core::{\n    dashboard::{self, State},\n};\nfn f() { dashboard::heavy_load_warning(load); }\n",
+                false,
+            ),
+            (
+                "a foreign group on one line",
+                "",
+                "use adlc_core::{ dashboard::{self, State} };\n",
+                false,
+            ),
+            (
+                "a foreign use path and a bare path",
+                "",
+                "use adlc_core::dashboard::State;\nfn f() { dashboard::heavy_load_warning(load); }\n",
+                false,
+            ),
+            (
+                "a bare path without a local import",
+                "",
+                "fn f() { dashboard::heavy_load_warning(load); }\n",
+                false,
+            ),
+            (
+                "a use path of this crate",
+                "",
+                "use crate::dashboard;\n",
+                true,
+            ),
+            (
+                "a use group of this crate",
+                "",
+                "use crate::{dashboard, other};\n",
+                true,
+            ),
+            (
+                "a path from super",
+                "",
+                "fn f() { super::dashboard::item(); }\n",
+                true,
+            ),
+            (
+                "a local glob and a bare path",
+                "",
+                "use crate::*;\nfn f() { dashboard::item(); }\n",
+                true,
+            ),
+            (
+                "a bare path in the harness that declares the module",
+                "fn f() { dashboard::item(); }\n",
+                "",
+                true,
+            ),
+            (
+                "a use that cannot be read",
+                "",
+                "use adlc_core::{\n    dashboard::item\n",
+                true,
+            ),
+        ];
+        for (index, (name, main_extra, other, used)) in rows.iter().enumerate() {
+            let top = adlc_conformance::fixture::Scratch::temp(&format!("module-use-{index}"));
+            let folder = top.join("crates/core/tests/it");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                top.join("crates/core/Cargo.toml"),
+                "[package]\nname = \"demo-core\"\nversion = \"0.1.0\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("main.rs"),
+                format!("mod dashboard;\nmod other;\n{main_extra}"),
+            )
+            .unwrap();
+            std::fs::write(folder.join("dashboard.rs"), "#[test]\nfn t() {}\n").unwrap();
+            std::fs::write(folder.join("other.rs"), other).unwrap();
+            assert_eq!(
+                module_of(&top, "crates/core/tests/it/dashboard.rs").is_none(),
+                *used,
+                "{name}"
+            );
+        }
+    }
+
+    /// Each row: name, the harness at the run base, the harness now, the changed files, and
+    /// the narrowed command, or `None` for the configured command.
+    #[test]
+    fn a_changed_harness_keeps_a_module_filter_only_for_added_plain_mod_lines() {
+        type Row<'a> = (
+            &'a str,
+            Option<&'a str>,
+            &'a str,
+            &'a [&'a str],
+            Option<&'a str>,
+        );
+        let all = &["tests/it/main.rs", "tests/it/new.rs", "tests/it/old.rs"][..];
+        let harness_and_old = &["tests/it/main.rs", "tests/it/old.rs"][..];
+        let rows: &[Row] = &[
+            (
+                "only plain mod lines added",
+                Some("mod old;\n"),
+                "mod old;\nmod new;\n",
+                all,
+                Some("cargo test --offline --test it -- new:: old::"),
+            ),
+            (
+                "a new function in the harness",
+                Some("mod old;\n"),
+                "mod old;\nmod new;\nfn f() {}\n",
+                harness_and_old,
+                Some("cargo test --offline --test it"),
+            ),
+            (
+                "a removed mod line",
+                Some("mod old;\nmod gone;\n"),
+                "mod old;\nmod new;\n",
+                harness_and_old,
+                Some("cargo test --offline --test it"),
+            ),
+            (
+                "a path module",
+                Some("mod old;\n"),
+                "mod old;\n#[path = \"new.rs\"]\nmod new;\n",
+                harness_and_old,
+                Some("cargo test --offline --test it"),
+            ),
+            (
+                "no harness at the run base",
+                None,
+                "mod old;\nmod new;\n",
+                all,
+                Some("cargo test --offline --test it"),
+            ),
+        ];
+        for (index, (name, before, now, changed, expected)) in rows.iter().enumerate() {
+            let top = adlc_conformance::fixture::Scratch::temp(&format!("harness-narrow-{index}"));
+            let folder = top.join("tests/it");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                top.join("Cargo.toml"),
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+            )
+            .unwrap();
+            std::fs::write(folder.join("main.rs"), now).unwrap();
+            std::fs::write(folder.join("new.rs"), "#[test]\nfn new() {}\n").unwrap();
+            std::fs::write(folder.join("old.rs"), "#[test]\nfn old() {}\n").unwrap();
+            let harness_before = |file: &str| {
+                (file == "tests/it/main.rs")
+                    .then(|| before.map(str::to_owned))
+                    .flatten()
+            };
+            assert_eq!(
+                cargo_test_targets_why(&top, "cargo test --offline", changed, &harness_before)
+                    .ok()
+                    .as_deref(),
+                *expected,
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn anything_unproven_keeps_the_configured_command() {
         let top = workspace();
@@ -3609,8 +4071,9 @@ mod tests {
             ("make test", NarrowFallback::RunnerForm),
             ("", NarrowFallback::RunnerForm),
         ] {
+            let before = |_: &str| None;
             assert_eq!(
-                cargo_test_targets_why(&top, command, &core),
+                cargo_test_targets_why(&top, command, &core, &before),
                 Err(reason),
                 "{command}"
             );
@@ -3634,10 +4097,6 @@ mod tests {
             &[],
             // A shared support module, attributes on the declaration, a module in a deeper
             // folder, an undeclared file and a crate with a `[[test]]` table.
-            &["crates/core/tests/it/support.rs"],
-            &["crates/core/tests/it/bare.rs"],
-            &["crates/core/tests/it/parent.rs"],
-            &["crates/core/tests/it/own.rs"],
             &["crates/core/tests/it/pathed.rs"],
             &["crates/core/tests/it/gated.rs"],
             &["crates/core/tests/it/deep/x.rs"],
@@ -3645,18 +4104,15 @@ mod tests {
             &["crates/core/tests/it/undeclared.rs"],
             &["crates/core/tests/it/main.rs.orig"],
             &["crates/custom/tests/it/foo.rs"],
-            &[
-                "crates/core/tests/it/foo.rs",
-                "crates/core/tests/it/support.rs",
-            ],
         ] {
             assert_eq!(
                 cargo_test_targets(&top, "cargo test --offline -p demo-core", files),
                 None,
                 "{files:?}"
             );
+            let before = |_: &str| None;
             assert_eq!(
-                cargo_test_targets_why(&top, "cargo test --offline -p demo-core", files),
+                cargo_test_targets_why(&top, "cargo test --offline -p demo-core", files, &before),
                 Err(NarrowFallback::FileCategory),
                 "{files:?}"
             );
