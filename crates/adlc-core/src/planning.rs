@@ -14,7 +14,7 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact+keys; no(Recommended)-in-labels; scopeOnly:true if scope-only; single-answer: don't ask."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; example(state+input); exact numeric boundaries; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact+keys; no(Recommended)-in-labels; scope-only→scopeOnly:true; single-answer: don't ask."
     };
 }
 pub(crate) use standard_questions;
@@ -214,7 +214,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     // chosen question threshold. Keep the checks and the question format.
     let brief = brief.replace(
         standard_questions!(),
-        "check conflicts, relied-on behavior changes, safety, hidden scope/risk; per question: name file/behavior, offer 2–3 alternatives as {label,effect} (effect: what it does for users), recommend one safe option verbatim with one-line reason, scopeOnly:true if only for scope; options:[]: suggest free-text answer.",
+        "check conflicts, relied-on behavior changes, safety, hidden scope/risk; per question: name file/behavior, example(state+input), exact numeric boundaries, offer 2–3 alternatives as {label,effect} (effect: what it does for users), recommend one safe option verbatim with one-line reason, scope-only→scopeOnly:true; options:[]: suggest free-text answer.",
     );
     format!("{brief}\n{guidance}").into()
 }
@@ -223,14 +223,14 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
     // Make room in the signal-specific brief without changing the default one.
     let threshold = match level {
         QuestionsLevel::Default => "Ask about each concern.",
-        QuestionsLevel::CloseCalls => "Ask only on close calls; record others.",
+        QuestionsLevel::CloseCalls => "Close calls only; record others.",
         QuestionsLevel::EveryChoice => "Ask about each choice.",
     };
     let brief = brief
         .replacen(
             request_check_plan!(),
             // Not format!: the test edit text holds the `{testFiles}` placeholder.
-            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; 2–3 {label,effect} choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe); one-line reason; options:[]: free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
+            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Example(state+input); exact numeric boundaries. Name file/behavior; 2–3 {label,effect} choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe); one-line reason; options:[]: free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
             1,
         )
         .replacen(
@@ -242,12 +242,12 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
         .replacen(build_route!(), SHORT_BUILD_ROUTE, 1)
         .replacen(settled_choice!(), "", 1);
     format!(
-        "{brief}\nOutside dependency? Under ## Outside states, list reachable states; otherwise omit the section. One line per state, no tables:\n- <dependency> — <state>: <behavior>. Test: `<file>`\n- <dependency> — <state>: <behavior>. Cannot happen: <reason>\nTest paths: pack testFiles or test.dataFiles globs; use / separators."
+        "{brief}\nOutside dependency? ## Outside states: list reachable states; otherwise omit the section. One line per state, no tables:\n- <dependency> — <state>: <behavior>. Test: `<file>`\n- <dependency> — <state>: <behavior>. Cannot happen: <reason>\nPaths: pack testFiles or test.dataFiles globs; use / separators."
     )
 }
 
 const BRIEF: &str = concat!(
-    r#"Read request verbatim in `{requestFile}`.
+    r#"Read request verbatim: `{requestFile}`.
 Write .adlc/changes/{folder}/ticket.json+spec.md. questions.json: [{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true quotes answer.
 "#,
     planner_done!(),
@@ -261,7 +261,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
     settled_choice!(),
     build_route!(),
     r#"
-Above ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue-link. {textLimits} Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test plan skips Changed tests. Done-when line N: one Check N runnable at repo-root, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts.
+Above ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue-link. {textLimits} Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test-plan skips Changed tests. Done-when line N: one Check N runnable at repo-root, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts.
 "#,
     spec_order!(),
     r#"
@@ -2112,6 +2112,7 @@ pub(crate) mod tests {
             "follow request",
             "smaller change",
             "Recommend one option verbatim; one-line reason",
+            "example(state+input)",
         ] {
             assert!(rendered.contains(text), "Missing {text}: {rendered}");
         }
