@@ -381,31 +381,72 @@ pub fn mutation_coverage_lines(
 }
 
 /// The `mutation-scopes` line (contract §7.1, "Mutation scopes"): whether each tracked code
-/// file is in a `test.scopes` entry, so that its mutants run that entry's command. No line
-/// without scopes.
+/// file and each tracked test data file is in a `test.scopes` entry, so that a change runs
+/// that entry's command. No line without scopes.
 pub fn mutation_scope_line(top: &Path) -> Option<String> {
     use adlc_packs::mutation::{ScopeCover, scope_cover};
     let line = match scope_cover(top) {
         Ok(ScopeCover::NoScopes) => return None,
         Ok(ScopeCover::Covered { scopes }) => format!(
-            "mutation-scopes: ok ({scopes} test.scopes {} cover every code file)",
+            "mutation-scopes: ok ({scopes} test.scopes {} cover every code file and data file)",
             entries(scopes)
         ),
-        Ok(ScopeCover::Uncovered { files, .. }) => {
+        Ok(ScopeCover::Uncovered {
+            files, data_files, ..
+        }) => {
             let command = adlc_packs::config::test_command(top, adlc_packs::config::At::Worktree)
                 .ok()
                 .flatten()
                 .unwrap_or_default();
             let named = files
                 .iter()
+                .chain(data_files.iter())
                 .take(3)
                 .map(|file| format!("`{file}`"))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let what = match (files.is_empty(), data_files.is_empty()) {
+                (false, true) => format!(
+                    "{} code {}",
+                    files.len(),
+                    if files.len() == 1 { "file" } else { "files" }
+                ),
+                (true, false) => format!(
+                    "{} data {}",
+                    data_files.len(),
+                    if data_files.len() == 1 {
+                        "file"
+                    } else {
+                        "files"
+                    }
+                ),
+                (false, false) => format!(
+                    "{} code {} and {} data {}",
+                    files.len(),
+                    if files.len() == 1 { "file" } else { "files" },
+                    data_files.len(),
+                    if data_files.len() == 1 {
+                        "file"
+                    } else {
+                        "files"
+                    }
+                ),
+                (true, true) => unreachable!("uncovered needs a code or data file"),
+            };
+            let effect = match (files.is_empty(), data_files.is_empty()) {
+                (false, true) => format!(
+                    "A change to them runs every mutant with test.command (`{command}`), the whole suite, which can take hours. The mutation result names this in testCommandFallback."
+                ),
+                (true, false) => {
+                    format!("A change to them runs test.command (`{command}`), the whole suite.")
+                }
+                (false, false) => format!(
+                    "A change to a code file runs every mutant with test.command (`{command}`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. A change to a data file runs test.command (`{command}`), the whole suite."
+                ),
+                (true, true) => unreachable!("uncovered needs a code or data file"),
+            };
             format!(
-                "mutation-scopes: warning: no test.scopes entry covers {} code {}, such as {named}. A change to them runs every mutant with test.command (`{command}`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: add a test.scopes entry that covers them.",
-                files.len(),
-                if files.len() == 1 { "file" } else { "files" }
+                "mutation-scopes: warning: no test.scopes entry covers {what}, such as {named}. {effect} Fix: add a test.scopes entry that covers them."
             )
         }
         Err(error) => format!("mutation-scopes: warning: {}", error.message),

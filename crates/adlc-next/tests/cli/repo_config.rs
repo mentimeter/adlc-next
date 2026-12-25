@@ -59,10 +59,37 @@ fn repository_config_is_accepted_by_every_reader() {
             "{command} has a character the command runner refuses"
         );
     }
-    // Core, conformance, the binary tests and the schema share one scope; every other scope
-    // belongs to exactly one crate. The scripts scope and the OpenCode adapter scope belong to no
-    // crate.
-    assert_eq!(scopes.len(), crates.len() - 1);
+    // Doctor's mutation-scope check finds no tracked test data file without a scope.
+    if let adlc_packs::mutation::ScopeCover::Uncovered { data_files, .. } =
+        adlc_packs::mutation::scope_cover(&root).unwrap()
+    {
+        assert!(
+            data_files.is_empty(),
+            "tracked test data files without a test.scopes entry: {data_files:?}"
+        );
+    }
+    // Core, conformance, the binary tests and the schema share one scope; every other crate
+    // scope belongs to exactly one crate. The scripts scope, the OpenCode adapter scope and each
+    // vector folder scope belong to no crate.
+    assert_eq!(scopes.len(), crates.len() - 1 + VECTOR_FOLDERS.len());
+    for folder in VECTOR_FOLDERS {
+        let paths = serde_json::json!([format!("conformance/vectors/{folder}/**")]);
+        let matching: Vec<_> = scopes
+            .iter()
+            .filter(|scope| scope["paths"] == paths)
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "expected exactly one scope for conformance/vectors/{folder}"
+        );
+        assert!(
+            matching[0]["command"]
+                .as_str()
+                .is_some_and(|command| command.starts_with("cargo test --offline -p ")),
+            "expected a cargo test command for conformance/vectors/{folder}"
+        );
+    }
     let opencode: Vec<_> = scopes
         .iter()
         .filter(|scope| scope["paths"] == serde_json::json!(OPENCODE_PATHS))
@@ -449,6 +476,21 @@ const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
 const CORE_AND_CONFORMANCE_COMMAND: &str =
     "cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema";
 const OPENCODE_PATHS: &[&str] = &["adapters/opencode/**"];
+const VECTOR_FOLDERS: &[&str] = &[
+    "evidence",
+    "gate",
+    "lint",
+    "mutator",
+    "packs",
+    "path-rules",
+    "planning",
+    "retroactive",
+    "review",
+    "run-state",
+    "signals",
+    "signing",
+    "test-first",
+];
 // The name filters select every test that reads a file under adapters/opencode/: the Node tests
 // that `opencode_adapter` runs, the tests that start the plugin through its driver, and the tests
 // that compare an installed plugin or skill with the adapter's files.
@@ -527,18 +569,60 @@ fn repository_contract_top_level_vectors_and_core_use_core_and_conformance_tests
 }
 
 #[test]
-fn repository_conformance_data_read_by_other_crates_uses_full_tests() {
-    // Other crates read these vectors and fixtures, so a scoped run would skip their tests.
+fn repository_vector_data_and_core_use_core_and_the_vector_scope_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join(".adlc/config.json")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let scopes = value["test"]["scopes"].as_array().unwrap();
+    for (data, folder) in [
+        ("conformance/vectors/evidence/scrub.jsonl", "evidence"),
+        ("conformance/vectors/gate/practices.jsonl", "gate"),
+        ("conformance/vectors/lint/rust.jsonl", "lint"),
+        ("conformance/vectors/mutator/substitute.jsonl", "mutator"),
+        ("conformance/vectors/packs/external-packs.jsonl", "packs"),
+        ("conformance/vectors/path-rules/glob.jsonl", "path-rules"),
+        (
+            "conformance/vectors/planning/decision-links.jsonl",
+            "planning",
+        ),
+        (
+            "conformance/vectors/retroactive/base-proof.jsonl",
+            "retroactive",
+        ),
+        ("conformance/vectors/review/reviewers.jsonl", "review"),
+        ("conformance/vectors/run-state/stats.jsonl", "run-state"),
+        ("conformance/vectors/signals/rules.jsonl", "signals"),
+        ("conformance/vectors/signing/identity.jsonl", "signing"),
+        (
+            "conformance/vectors/test-first/test-data.jsonl",
+            "test-first",
+        ),
+    ] {
+        let paths = serde_json::json!([format!("conformance/vectors/{folder}/**")]);
+        let scope = scopes
+            .iter()
+            .find(|scope| scope["paths"] == paths)
+            .unwrap_or_else(|| panic!("missing scope for {folder}"));
+        let command = scope["command"].as_str().unwrap();
+        let selected = select_test_command(
+            &root,
+            adlc_packs::config::At::Worktree,
+            &[
+                "crates/adlc-next/src/main.rs".into(),
+                "docs/contract.md".into(),
+                data.into(),
+            ],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            selected.commands(),
+            [CORE_AND_CONFORMANCE_COMMAND, command],
+            "{data}"
+        );
+    }
+    // Fixtures and documents outside test.scopes still run the full tests.
     for data in [
-        "conformance/vectors/lint/rust.jsonl",
-        "conformance/vectors/signals/rules.jsonl",
-        "conformance/vectors/evidence/scrub.jsonl",
-        "conformance/vectors/signing/identity.jsonl",
-        "conformance/vectors/review/reviewers.jsonl",
-        "conformance/vectors/retroactive/base-proof.jsonl",
-        "conformance/vectors/mutator/substitute.jsonl",
-        "conformance/vectors/path-rules/glob.jsonl",
-        "conformance/vectors/planning/decision-links.jsonl",
         "conformance/packs/rust/test-repo/src/lib.rs",
         "conformance/README.md",
     ] {

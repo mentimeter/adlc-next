@@ -10505,22 +10505,25 @@ does: with `tools`, it runs the `tools.dir` command, with a limit of 5 seconds, 
 [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs) pin this.
 
 **Mutation scopes.** Mutation runs the mutants of each file with the command of its `test.scopes` entry (§11,
-"Scoped test commands"). A change to a code file that no entry covers runs every mutant with `test.command`. So in a
-repository whose working-tree `.adlc/config.json` has `test.scopes`, doctor prints one `mutation-scopes` line after the
-mutation coverage lines. It reads the files that `git ls-files` lists and keeps those that a built-in pack owns, that
-are not test files and that no entry covers.
+"Scoped test commands"). A change to a code file that no entry covers runs every mutant with `test.command`. A change
+to a test data file (`test.dataFiles`) that no entry covers runs `test.command`. So in a repository whose working-tree
+`.adlc/config.json` has `test.scopes`, doctor prints one `mutation-scopes` line after the mutation coverage lines. It
+reads the files that `git ls-files` lists. It keeps the code files that a built-in pack owns, that are not test files
+and that no entry covers, and the test data files that `test.dataFiles` covers and that no entry covers.
 
 | Line | When |
 |---|---|
-| `mutation-scopes: ok (<n> test.scopes entries cover every code file)` | No such file. |
-| `mutation-scopes: warning: no test.scopes entry covers <k> code files, such as <up to 3 files>. A change to them runs every mutant with test.command (<command>), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: add a test.scopes entry that covers them.` | At least one such file. |
+| `mutation-scopes: ok (<n> test.scopes entries cover every code file and data file)` | No such file. |
+| `mutation-scopes: warning: no test.scopes entry covers <k> code files, such as <up to 3 files>. A change to them runs every mutant with test.command (<command>), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: add a test.scopes entry that covers them.` | At least one such code file and no such data file. |
+| `mutation-scopes: warning: no test.scopes entry covers <k> data files, such as <up to 3 files>. A change to them runs test.command (<command>), the whole suite. Fix: add a test.scopes entry that covers them.` | At least one such data file and no such code file. |
+| `mutation-scopes: warning: no test.scopes entry covers <k> code files and <m> data files, such as <up to 3 files>. A change to a code file runs every mutant with test.command (<command>), the whole suite, which can take hours. The mutation result names this in testCommandFallback. A change to a data file runs test.command (<command>), the whole suite. Fix: add a test.scopes entry that covers them.` | At least one such code file and at least one such data file. |
 | `mutation-scopes: warning: <error>` | Doctor cannot read the config or list the files. |
 
 - A repository without `test.scopes` gets no line. The warning does not fail doctor.
 - A scope that the core derives during a run (§11, "Scoped test commands", rule 7) can still cover a file that this
   line names.
 - `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
-  [`doctor_pack_tools.rs`](../crates/adlc-core/src/doctor_pack_tools_tests.rs) pins this.
+  [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) pins this.
 
 **Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after
 the pack tool lines. The tests need the first number of that range, such as 24 for `>=24`. With alternatives, the
@@ -28629,7 +28632,7 @@ When mutants run `test.command` for another reason than one selected command, th
 
 - With a fallback, mutation prints a `test command fallback:` line to stderr before the first mutant runs. The line
   names `test.command`, the files and the reason. The passing step summary holds the same line.
-- `doctor` warns about code files that no entry covers (§7.1, "Mutation scopes").
+- `doctor` warns about code files and test data files that no entry covers (§7.1, "Mutation scopes").
 - The checks are `mutation_runs_the_mutants_of_each_scope_with_its_command`,
   `mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back` and
   `the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests` in
@@ -32300,7 +32303,8 @@ backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 
 `test.results` is the third key of `test`. See "Per-test results at `build`".
 
-`test.dataFiles` is the fourth key of `test`. It lists the test data globs. See "Test data files" in §6.
+`test.dataFiles` is the fourth key of `test`. It lists the test data globs. See "Test data files" in §6. Doctor
+checks that each tracked test data file matches a `test.scopes` entry (§7.1, "Mutation scopes").
 
 `test.budgetSeconds` is the fifth key of `test`. It sets the step budget. See "Time limits for `start` and `done`".
 
