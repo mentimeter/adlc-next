@@ -1771,7 +1771,7 @@ fn status_counts_simulated_answers_by_moment_and_policy() {
         (
             "handover",
             json!({"policy":"retry","retries":1}),
-            "handover-build",
+            "handover-stub-one",
             vec!["retry", "stop"],
             None,
             "handover",
@@ -1781,7 +1781,7 @@ fn status_counts_simulated_answers_by_moment_and_policy() {
         (
             "handover",
             json!({"policy":"stop"}),
-            "handover-build",
+            "handover-stub-one",
             vec!["retry", "stop"],
             None,
             "handover",
