@@ -33,8 +33,9 @@ None.
 
 ## Changed tests
 
-- `crates/adlc-next/tests/it/signals.rs`: add the check that the planner's notes name the rule.
-- `conformance/vectors/planning/practices.jsonl`: add the row for a file outside the pack's config paths.
+- `crates/adlc-next/tests/it/signals.rs`: new run tests for planned and committed paths, plus the check that the planner's notes name the rule.
+- `conformance/vectors/packs/external-packs.jsonl`: new rows for valid and refused lists; no existing row changes.
+- `conformance/vectors/planning/practices.jsonl`: new rows for refused and passing plans, plus the row for a file outside the pack's config paths.
 
 ---
 
