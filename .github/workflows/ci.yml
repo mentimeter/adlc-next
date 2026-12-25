@@ -155,6 +155,13 @@ jobs:
           # shellcheck disable=SC2086 # PACKAGES is a list of separate arguments.
           cargo nextest archive --locked $PACKAGES --profile ci --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
 
+      # Every name after --exact in a test.scopes command must still be a test in its named
+      # packages. A renamed or deleted test would otherwise leave a scope that runs less.
+      - name: Check scoped test names
+        run: |
+          cargo nextest list --locked --workspace --profile ci --message-format json > "$RUNNER_TEMP/scope-tests.json"
+          node .github/scripts/scope-tests.ts "$RUNNER_TEMP/scope-tests.json"
+
       # Each shard plans its tests from this list and these timings, so every shard plans the
       # same split. The binaries are built already, so the list compiles nothing. The list holds
       # only the tests that the plan selects.
