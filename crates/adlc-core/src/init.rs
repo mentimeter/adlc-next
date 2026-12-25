@@ -517,6 +517,98 @@ pub(crate) fn real_config_path(top: &Path) -> Result<bool, Refusal> {
     check_type(&top.join(".adlc/config.json"), false)
 }
 
+/// The order of top-level keys in `.adlc/config.json`. Other keys follow, in their
+/// current relative order.
+const CONFIG_KEY_ORDER: [&str; 7] = [
+    "gate",
+    "signing",
+    "models",
+    "test",
+    "packs",
+    "humanGates",
+    "repositoryChecks",
+];
+
+struct ConfigMembers(Vec<(String, Box<serde_json::value::RawValue>)>);
+
+impl<'de> serde::Deserialize<'de> for ConfigMembers {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MembersVisitor;
+        impl<'de> serde::de::Visitor<'de> for MembersVisitor {
+            type Value = ConfigMembers;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut members = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let value = map.next_value::<Box<serde_json::value::RawValue>>()?;
+                    members.push((key, value));
+                }
+                Ok(ConfigMembers(members))
+            }
+        }
+        deserializer.deserialize_map(MembersVisitor)
+    }
+}
+
+/// Rewrite only the top-level key order of a valid config object. Each member keeps its
+/// bytes, indentation and relative order among keys not in `CONFIG_KEY_ORDER`.
+fn canonical_top_level_order(text: &str) -> String {
+    let Ok(ConfigMembers(mut members)) = serde_json::from_str::<ConfigMembers>(text) else {
+        return text.to_owned();
+    };
+    if members.is_empty() {
+        return text.to_owned();
+    }
+    members.sort_by_key(|(key, _)| {
+        CONFIG_KEY_ORDER
+            .iter()
+            .position(|known| known == key)
+            .unwrap_or(CONFIG_KEY_ORDER.len())
+    });
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let compact = !text.contains(['\r', '\n']);
+    let indent = text
+        .lines()
+        .find_map(|line| {
+            let trimmed = line.trim_start_matches([' ', '\t']);
+            (trimmed.starts_with('"') && trimmed.len() < line.len())
+                .then_some(&line[..line.len() - trimmed.len()])
+        })
+        .unwrap_or("  ");
+    let close = text
+        .rfind('}')
+        .expect("validated object has a closing brace");
+    let mut out = String::from("{");
+    for (index, (key, value)) in members.iter().enumerate() {
+        if !compact {
+            out.push_str(newline);
+            out.push_str(indent);
+        } else if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&serde_json::to_string(key).expect("JSON keys serialize"));
+        out.push(':');
+        if !compact {
+            out.push(' ');
+        }
+        out.push_str(value.get());
+        if !compact && index + 1 < members.len() {
+            out.push(',');
+        }
+    }
+    if !compact {
+        out.push_str(newline);
+    }
+    out.push('}');
+    out.push_str(&text[close + 1..]);
+    out
+}
+
 /// Add the owner's test command without importing init's other defaults.
 pub(crate) fn write_test_command(top: &Path, command: &str) -> Result<(), Refusal> {
     let folder = top.join(".adlc");
@@ -561,6 +653,7 @@ pub(crate) fn write_test_command(top: &Path, command: &str) -> Result<(), Refusa
             &[("test", json!({"command": command}))],
         )
     };
+    let merged = canonical_top_level_order(&merged);
     validate(&merged)?;
     crate::settings::repository_plan_review(&value)?;
     adlc_signals::RepoRules::from_config_json(Some(&merged)).map_err(|e| refused(e.to_string()))?;
@@ -966,6 +1059,9 @@ fn initialize(
     }
     if applied.contains(&"packs.storybook") && proposals.moves_builtin_storybook() {
         lines.push("storybook: the move is a plain commit to the base branch, made without adlc-next. A run cannot start while the base config names `storybook`, and open pull requests fail the gate until the base has the move".into());
+    }
+    if !additions.is_empty() || !applied.is_empty() {
+        merged = canonical_top_level_order(&merged);
     }
     if original.as_deref() != Some(merged.as_str()) {
         validate(&merged)?;
