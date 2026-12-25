@@ -10778,8 +10778,9 @@ Restart Claude Code after a change to its hooks. The command says so when one ch
 
 Restart OpenCode after a change to its plugin. Existing sessions may continue with the loaded integration until the
 restart. These commands refuse when OpenCode reads a different config folder from doctor's install folder. Align the
-folders and retry. These commands and doctor refuse symlinks in the integration folders or managed files. Move the
-link and retry.
+folders and retry. Setup, disable and uninstall refuse symlinks in the integration folders or managed files. Doctor
+removes a symlink at a managed path and installs the managed file or folder in its place. It does not change the link
+target. Move any other path of the wrong type, then retry.
 
 #### Update the core: `adlc-next update`
 

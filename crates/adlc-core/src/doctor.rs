@@ -1777,8 +1777,75 @@ const INTEGRATION_DIRS: [&str; 5] = [
     "skills/adlc-pr-artifact",
 ];
 
-// Only touch the files doctor owns. Never traverse a symlink in an integration folder.
-pub(crate) fn check_integration_paths(config: &Path) -> io::Result<()> {
+/// What a managed path must be.
+#[derive(Clone, Copy)]
+pub(crate) enum ManagedKind {
+    Dir,
+    File,
+}
+
+/// What a path check does with a symbolic link at a managed path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkAction {
+    Refuse,
+    Remove,
+}
+
+/// Check that `path` is absent or has the managed kind. With `LinkAction::Remove`, the check
+/// removes a symbolic link at `path` and leaves its target untouched.
+pub(crate) fn check_managed_path(
+    path: &Path,
+    kind: ManagedKind,
+    links: LinkAction,
+) -> io::Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let file_type = meta.file_type();
+    let matches = match kind {
+        ManagedKind::Dir => file_type.is_dir(),
+        ManagedKind::File => file_type.is_file(),
+    };
+    if matches {
+        return Ok(());
+    }
+    if file_type.is_symlink() && links == LinkAction::Remove {
+        return remove_link(path);
+    }
+    Err(io::Error::other(match kind {
+        ManagedKind::Dir => format!(
+            "{} is not a directory or is a symlink. Move it, then retry",
+            path.display()
+        ),
+        ManagedKind::File => format!(
+            "{} is not a regular file. Move it, then retry",
+            path.display()
+        ),
+    }))
+}
+
+fn remove_link(path: &Path) -> io::Result<()> {
+    // On Unix, remove_file removes a link to a folder too. On Windows, a folder link needs remove_dir.
+    let result = match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) => match std::fs::remove_dir(path) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(error),
+        },
+    };
+    result.map_err(|e| {
+        io::Error::other(format!(
+            "Cannot remove the link {}: {e}. Check its permissions, then retry",
+            path.display()
+        ))
+    })
+}
+
+// Only touch the files doctor owns. Never traverse a symlink in an integration folder. Parent
+// folders come first, so removing a link never checks paths below its target.
+fn check_integration_paths_with(config: &Path, links: LinkAction) -> io::Result<()> {
     for name in [
         "plugins",
         "plugins/adlc-next",
@@ -1788,34 +1855,20 @@ pub(crate) fn check_integration_paths(config: &Path) -> io::Result<()> {
         "skills/adlc-pr-artifact",
         "skills/adlc-pr-artifact/assets",
     ] {
-        let path = config.join(name);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(io::Error::other(format!(
-                    "{} is not a directory or is a symlink. Move it, then retry",
-                    path.display()
-                )));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        check_managed_path(&config.join(name), ManagedKind::Dir, links)?;
     }
     for name in INTEGRATION_FILES {
-        let path = config.join(name);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_file() => {}
-            Ok(_) => {
-                return Err(io::Error::other(format!(
-                    "{} is not a regular file. Move it, then retry",
-                    path.display()
-                )));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        check_managed_path(&config.join(name), ManagedKind::File, links)?;
     }
-    check_agents_skill_path()
+    check_agents_skill_path(links)
+}
+
+pub(crate) fn check_integration_paths(config: &Path) -> io::Result<()> {
+    check_integration_paths_with(config, LinkAction::Refuse)
+}
+
+fn clear_integration_links(config: &Path) -> io::Result<()> {
+    check_integration_paths_with(config, LinkAction::Remove)
 }
 
 fn agents_skill_file() -> io::Result<PathBuf> {
@@ -1837,32 +1890,11 @@ fn agents_skill_file() -> io::Result<PathBuf> {
 /// The `adlc-next` skill folder and file follow the same rules as the other managed files.
 /// Its parent folders may be symlinks, for example when the person shares `skills` between
 /// harnesses.
-fn check_agents_skill_path() -> io::Result<()> {
+fn check_agents_skill_path(links: LinkAction) -> io::Result<()> {
     let file = agents_skill_file()?;
     let folder = file.parent().expect("skill folder");
-    match std::fs::symlink_metadata(folder) {
-        Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => {
-            return Err(io::Error::other(format!(
-                "{} is not a directory or is a symlink. Move it, then retry",
-                folder.display()
-            )));
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    match std::fs::symlink_metadata(&file) {
-        Ok(meta) if meta.file_type().is_file() => {}
-        Ok(_) => {
-            return Err(io::Error::other(format!(
-                "{} is not a regular file. Move it, then retry",
-                file.display()
-            )));
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
+    check_managed_path(folder, ManagedKind::Dir, links)?;
+    check_managed_path(&file, ManagedKind::File, links)
 }
 
 fn remove_skill_file(path: &Path) -> io::Result<()> {
@@ -2035,7 +2067,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     let mut current = true;
     match opencode_state {
         crate::harness_setup::State::On => {
-            check_integration_paths(&config)?;
+            clear_integration_links(&config)?;
             current &= install_integration(&config, pin, out)?;
         }
         crate::harness_setup::State::Off => writeln!(
@@ -2054,7 +2086,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     {
         // The adapter files follow this core: hook.mjs, the commands, the skills and the pin.
         let mut quiet = Vec::new();
-        let changed = crate::claude_install::enable(&target, None, pin, &mut quiet)?;
+        let changed = crate::claude_install::refresh(&target, pin, &mut quiet)?;
         current &= !changed;
         writeln!(
             out,

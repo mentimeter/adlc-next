@@ -242,6 +242,61 @@ fn doctor_refreshes_the_recorded_harnesses_and_disable_keeps_them_off() {
     assert_eq!(bed.record(), Value::Null);
 }
 
+#[cfg(unix)]
+#[test]
+fn doctor_clears_symlinks_in_claude_code_paths() {
+    use std::os::unix::fs::symlink;
+
+    // (managed path, is a folder)
+    for (path, is_dir) in [
+        ("skills/adlc-next", true),
+        ("skills/adlc-next/SKILL.md", false),
+        ("adlc-next", true),
+        ("commands/adlc-next-update.md", false),
+    ] {
+        let bed = Bed::new("doctor-clear-symlink");
+        assert!(bed.run(&["setup", "claude-code"], &[]).status.success());
+        let external = bed.repo.join("external").join(path);
+        let link_target = if is_dir {
+            fs::create_dir_all(&external).unwrap();
+            fs::write(external.join("SKILL.md"), "external").unwrap();
+            external.join("SKILL.md")
+        } else {
+            fs::create_dir_all(external.parent().unwrap()).unwrap();
+            fs::write(&external, "external").unwrap();
+            external.clone()
+        };
+        let managed = bed.claude().join(path);
+        if is_dir {
+            fs::remove_dir_all(&managed).unwrap();
+        } else {
+            fs::remove_file(&managed).unwrap();
+        }
+        symlink(&external, &managed).unwrap();
+        let before = fs::read(&link_target).unwrap();
+
+        let output = bed.run(&["doctor"], &[]);
+        let text = Bed::text(&output);
+        assert!(output.status.success(), "{path}: {output:?}");
+        assert!(
+            text.contains("claude-code-adapter: updated"),
+            "{path}: {text}"
+        );
+        assert_eq!(fs::read(&link_target).unwrap(), before, "{path}");
+        assert!(
+            !fs::symlink_metadata(&managed)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "{path}"
+        );
+        assert!(managed.exists(), "{path}");
+        let output = bed.run(&["doctor"], &[]);
+        assert!(output.status.success(), "{path}: {output:?}");
+        assert!(!Bed::text(&output).contains("claude-code-adapter: updated"));
+    }
+}
+
 #[test]
 fn setup_refuses_bad_arguments() {
     let bed = Bed::new("setup-usage");

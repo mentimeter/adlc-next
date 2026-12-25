@@ -38,16 +38,16 @@ const SKILL_FILES: [&str; 5] = [
     crate::doctor::PR_ARTIFACT_SKILL[0].0,
     crate::doctor::PR_ARTIFACT_SKILL[1].0,
 ];
-/// `skills` itself is not checked: a user can keep it as a link to their own folder.
-/// A folder comes before its parent, so that removal empties the parent first.
+/// `skills` itself is not checked: a user can keep it as a link to their own folder. Each parent
+/// comes before its children, so a link removal never checks a path below the link target.
 const OWNED_DIRS: [&str; 7] = [
     "adlc-next",
     "commands",
     "skills/adlc-next",
     "skills/adlc-next-report-issue",
     "skills/adlc-next-user-config",
-    "skills/adlc-pr-artifact/assets",
     "skills/adlc-pr-artifact",
+    "skills/adlc-pr-artifact/assets",
 ];
 /// Where the report skill finds the pin, relative to its folder, under OpenCode and here.
 const OPENCODE_SKILL_PIN: &str = "../../plugins/adlc-next/binary.json";
@@ -448,20 +448,9 @@ pub fn update_file(
     Ok(FileChange::Changed { backup })
 }
 
-fn check_owned_paths(dir: &Path) -> io::Result<()> {
+fn check_owned_paths(dir: &Path, links: crate::doctor::LinkAction) -> io::Result<()> {
     for name in OWNED_DIRS {
-        let path = dir.join(name);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(io::Error::other(format!(
-                    "{} is not a directory or is a symlink. Move it, then retry",
-                    path.display()
-                )));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        crate::doctor::check_managed_path(&dir.join(name), crate::doctor::ManagedKind::Dir, links)?;
     }
     for name in OWNED_FILES
         .map(|(name, _)| name)
@@ -469,18 +458,11 @@ fn check_owned_paths(dir: &Path) -> io::Result<()> {
         .chain([PIN_FILE, LEGACY_COMMAND_FILE])
         .chain(SKILL_FILES)
     {
-        let path = dir.join(name);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_file() => {}
-            Ok(_) => {
-                return Err(io::Error::other(format!(
-                    "{} is not a regular file. Move it, then retry",
-                    path.display()
-                )));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        crate::doctor::check_managed_path(
+            &dir.join(name),
+            crate::doctor::ManagedKind::File,
+            links,
+        )?;
     }
     Ok(())
 }
@@ -528,6 +510,21 @@ pub fn enable(
     pin: &Path,
     out: &mut impl Write,
 ) -> io::Result<bool> {
+    enable_with(target, project, pin, crate::doctor::LinkAction::Refuse, out)
+}
+
+/// Doctor's refresh: like `enable`, and it removes a link at a managed path before it installs.
+pub(crate) fn refresh(target: &Target, pin: &Path, out: &mut impl Write) -> io::Result<bool> {
+    enable_with(target, None, pin, crate::doctor::LinkAction::Remove, out)
+}
+
+fn enable_with(
+    target: &Target,
+    project: Option<&Path>,
+    pin: &Path,
+    links: crate::doctor::LinkAction,
+    out: &mut impl Write,
+) -> io::Result<bool> {
     if project.is_none() && !target.dir.is_dir() {
         writeln!(
             out,
@@ -536,7 +533,7 @@ pub fn enable(
         )?;
         return Ok(false);
     }
-    check_owned_paths(&target.dir)?;
+    check_owned_paths(&target.dir, links)?;
     let mut skills = vec![
         (NEXT_SKILL_FILE, crate::doctor::NEXT_SKILL.to_string()),
         (REPORT_SKILL_FILE, report_skill()),
@@ -663,7 +660,7 @@ pub fn remove_all(
     project: Option<&Path>,
     out: &mut impl Write,
 ) -> io::Result<bool> {
-    check_owned_paths(&target.dir)?;
+    check_owned_paths(&target.dir, crate::doctor::LinkAction::Refuse)?;
     let commands = adapter_commands(&target.command_dir);
     let mut files = vec![target.dir.join("settings.json")];
     if let Some(project) = project {
