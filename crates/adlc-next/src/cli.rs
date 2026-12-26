@@ -185,10 +185,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     );
     let has_rest_run = verb_accepts_run_flag && rest.iter().any(|arg| arg == "--run");
     let remote = rest.iter().any(|arg| arg == "--remote");
-    let current_repo = if remote {
-        None
-    } else {
+    let current_repo = if !remote && (run_id.is_some() || has_rest_run) {
         adlc_core::git::discover(&cwd).ok()
+    } else {
+        None
     };
     if !remote
         && (run_id.is_some() || has_rest_run)
