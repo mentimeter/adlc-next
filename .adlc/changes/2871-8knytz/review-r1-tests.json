@@ -1,0 +1,12 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/src/state.rs",
+      "line": 1310,
+      "risk": "missing-test",
+      "text": "`working_tree_for` selects the worktree with the run's branch checked out and falls back to the first worktree when none matches, but every lookup test in `crates/adlc-next/tests/cli/cli.rs` uses a repository with a single worktree on the run's branch, where both paths return the same folder. Add a test case with a linked worktree (and a case where the run's branch is not checked out) to verify both branches."
+    }
+  ]
+}
