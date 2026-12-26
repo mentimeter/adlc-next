@@ -28970,9 +28970,13 @@ included files. Each including file gives the filter:
 
 - A test module of a target, such as `tests/it/full_lifecycle.rs`, gives its top-level module filter, such as
   `full_lifecycle::`.
-- The root file of a target, such as `tests/it/main.rs`, gives `<name>::` for a `#[path]` module, or the whole target
-  for `include!`.
+- The root file of a target, such as `tests/it/main.rs`, gives the whole target for a `#[path]` module or `include!`.
+  A helper can be called by any test of the target, so no module filter applies.
 - A library source file gives the filter of a library test file, plus `--lib`.
+
+A file under `tests/` that a harness `tests/<name>/main.rs` includes with a plain `#[path = "…"] mod <name>;`,
+directly or through other included files, maps to that harness as a whole target. A file that several harnesses
+include maps to each of them.
 
 The module subtree of the filter holds at least one test that libtest names. A file that a plain `mod` line inside an
 included module declares stays in the top-level module of that included module, such as `support::` for a file that
@@ -28997,12 +29001,17 @@ A **test module of a target** is a file `<crate>/tests/<name>/<module>.rs` for w
 A file in a deeper folder of a target, such as `<crate>/tests/<name>/<folder>/<module>.rs`, is not a test module of
 a target. Only a file under `<crate>/tests/support/` takes the shared test file rule.
 
-When every covered file is limited to a filter, the command also gets `--` and one filter per module, such as
-`cargo test --offline -p demo --test it -- worktree:: merged_branch::` or
+Each covered test file narrows on its own. A file that maps to a target with no filter makes that target run whole
+(`--test <name>` with no filter for that target). It does not remove the filters of other targets. A file that the
+core cannot map at all, but whose package it can read, widens to that package only (`-p <package>`). Only a file
+whose package the core cannot read keeps the command as configured.
+
+When at least one covered file is limited to a filter, the command also gets `--` and one filter per module of those
+files, such as `cargo test --offline -p demo --test it -- worktree:: merged_branch::` or
 `cargo test --offline -p demo --lib --test it -- session_title:: full_lifecycle::`. libtest runs a test that matches any
-filter. One `--lib` and one `--test <name>` per target come before `--`. When one covered file is a whole target, the
-command gets no filter. A filter that matches no failing test cannot pass the step: Cargo exits with 0, and `test-first`
-refuses because no test failed. The core never adds a filter whose module subtree holds no test.
+filter. One `--lib` and one `--test <name>` per target come before `--`. A filter that matches no failing test cannot
+pass the step: Cargo exits with 0, and `test-first` refuses because no test failed. The core never adds a filter whose
+module subtree holds no test.
 
 A changed test data file has no target of its own. At `test-first`, when changed pack tests or test modules allow
 narrowing the command, the core runs the narrowed command first and falls back to the configured command only if the
@@ -29473,11 +29482,11 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 
 | Runner | Configured command | Narrowed command |
 |---|---|---|
-| Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--lib` for library test modules, one `--test <name>` per integration target, and `-- <module>::` filters for test modules of a target, added modules of a changed harness, library test modules and shared test files. A test module that another file of its target names runs its whole target with `--test <name>` and no filter |
+| Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--lib` for library test modules, one `--test <name>` per integration target, and `-- <module>::` filters for test modules of a target, added modules of a changed harness, library test modules and shared test files. A test module that another file of its target names runs its whole target with `--test <name>` and no filter. Each file narrows on its own: a whole target drops only its own filters, and a file that maps to no target widens to its own package when the core can read it |
 | cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset appended to the command, the OR of one clause for each covered target: `package(=<p>) & kind(=test) & binary(=<t>)` with `& (test(/^<module>::/))` for an integration test module (a whole target has no test filter), and `package(=<p>) & (kind(=lib) | kind(=proc-macro)) & (test(/^<module>::/))` for a library test module |
 | Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
 | Vitest, Jest | A pnpm script with more than one workspace filter | `pnpm --dir <folder>`, the narrowed script of the one filtered package that holds every changed test file |
-| Vitest, Jest | `turbo run <task>`, directly or through a root `package.json` script, such as a `--affected` run | `turbo run <task> --filter=<package> -- <files>` for the one workspace package that holds every changed test file |
+| Vitest, Jest | `turbo run <task>`, directly or through a root `package.json` script, such as a `--affected` run | `turbo run <task> --filter=<package> -- <files>` for the one workspace package that holds the changed test files, or one `--filter=<package>` per package when they are in several workspace packages |
 | Node test runner | `node --test` with known options | The changed test files |
 | RSpec | `rspec` or `bin/rspec`, directly or through `bundle exec` | The changed test files |
 | Rails | `rails test` or `bin/rails test`, directly or through `bundle exec` | The changed test files |
@@ -29501,24 +29510,26 @@ and "Runner-related changes" or an agent's plan selects the tests. Mutation stil
 script, with the reason `the test command names more than one workspace filter`.
 
 A `turbo run <task>` command can mark every package as affected, for example when one changed file is a dependency of
-the root package. So the pack narrows such a command to one package
+the root package. So the pack narrows such a command to the workspace packages that hold the changed test files
 ([`turbo_test_targets`](../crates/adlc-packs/src/test_targets.rs)) when all of these hold:
 
 - The command is `turbo run <task>`, directly or after `npx`, `pnpm`, `pnpm exec`, `yarn` or `bunx`. Or it runs a
   script of the root `package.json` through npm, pnpm, Yarn or Bun, and the script is such a command, after only
   `TURBO_*` variable assignments.
 - Its only options are `--affected`, `--continue`, `--output-logs=`, `--log-order=`, `--concurrency=` and `--ui=`.
-- Exactly one workspace package other than the root holds every changed test file
-  ([`one_package`](../crates/adlc-packs/src/mutation/workspace.rs)). Its `package.json` has a plain package name.
-- The `<task>` script of that package is a plain `vitest run` or `jest` command.
+- Each changed test file is in one workspace package other than the root, and each such package has a plain package
+  name ([`file_packages`](../crates/adlc-packs/src/mutation/workspace.rs)).
+- The `<task>` script of each such package is a plain `vitest run` or `jest` command.
 
 The narrowed command leaves out `--affected` and the variable assignments, and keeps the other options. A script
 starts turbo through its package manager: `pnpm exec turbo`, `yarn turbo`, `npx --no-install turbo` or `bunx turbo`.
-The files are relative to the package folder, after `--runTestsByPath` for Jest. Files in more than one package get no
-narrowing: a file filter of one package can match no file in another, and the runner then fails. Any other case runs
-the configured command, logs the cause `test-narrow-fallback` and records the reason in the `done` line field
-`testNarrowFallback`: `runner-form`, `file-category`, `data-file`, `not-one-package`, `package-not-selected` or
-`unquotable`. A changed test data file gives one `data-file:<path>` entry for each such file.
+With one package, the files are relative to the package folder, after `--` and `--runTestsByPath` for Jest. With
+several packages, the command has one `--filter=<package>` per package and no file list, because a file filter of one
+package can match no file in another and the runner then fails. Any other case runs the configured command, logs the
+cause `test-narrow-fallback` and records the reason in the `done` line field `testNarrowFallback`: `runner-form`,
+`file-category`, `data-file`, `not-one-package`, `package-not-selected` or `unquotable`. A changed test data file
+gives one `data-file:<path>` entry for each such file. A file whose package cannot be read keeps the command as
+configured and records its reason.
 
 The pinning tests are `check_accepts_literal_quoted_characters` in
 [`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs),
@@ -29796,15 +29807,18 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
 - `ci`: `build` limits each selected Cargo, Vitest or Jest command to the test targets or test files of the changed
   tests: Cargo by "Cargo test targets at `test-first`", including `--lib` library test modules and the targets that
   include a changed shared test file, and Vitest (`vitest run`) or Jest (`jest`, directly or through a plain
-  `package.json` script) to the changed JS/TS test files. A `turbo run` command narrows to one workspace package
-  ("Supported narrowing"). The changed tests are the changed test and test data files and the tests of test-first.
+  `package.json` script) to the changed JS/TS test files. A `turbo run` command narrows to the workspace packages
+  that hold those files ("Supported narrowing"). Each changed file narrows on its own: one file that maps to no test
+  target widens only its own target or package, never the whole command. The changed tests are the changed test and
+  test data files, the changed library source files with inline tests and the tests of test-first. A changed source
+  file with no tests of its own adds no target; CI runs its dependents.
 - When a `test.scopes` entry covers a changed test data file, the command of that entry runs as configured. Each other
   selected command still narrows on its own changed test files. A changed data file that the entry does not cover does
   not stop its narrowing.
 - A changed test data file that no `test.scopes` entry covers keeps the rule of "Scoped test commands": `test.command`
   runs as configured.
-- A command that the pack cannot limit runs as configured. Examples are a command of another pack, and a library source
-  file or shared test file whose module path the core cannot read.
+- A command that the pack cannot limit runs as configured. Examples are a command of another pack, and a test file
+  whose package the core cannot read.
 - A command that runs as configured because it covers a changed test data file records the entry `data-file:<path>` in
   `testNarrowFallback` ([`for_changed_tests_with_data_at`](../crates/adlc-packs/src/test_targets.rs)).
 - When rule 8 of "Scoped test commands" selects `test.command` and every uncovered file is inert, `build` runs the
@@ -29814,8 +29828,9 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
 - The limit holds for each `build` run: the first one, the scoped build after review, and the build checks that
   `static-checks` runs on a moved tree. It holds for the quick test rerun after a review or second-opinion fix when
   the rerun has no kept selection: the changed tests of the fix diff, the tests of test-first and the affected tests
-  of the plan. The base proof runs its commands as configured. Mutation follows "Scoped test commands", or the kept
-  selection of "One selection per tree".
+  of the plan. A changed library source file with inline tests narrows to its `--lib <module>::` filter. A changed
+  source file with no tests of its own adds no target; CI runs its dependents. The base proof runs its commands as
+  configured. Mutation follows "Scoped test commands", or the kept selection of "One selection per tree".
 - Mutation with `ci` selects the chain of its scope commands in place of `test.command`, when it has scope commands
   and the change has no uncovered code file ("Scoped test commands"). So its classic baseline runs the same package
   commands as the mutants, and a file whose scope baseline fails runs the selected command. When an uncovered code

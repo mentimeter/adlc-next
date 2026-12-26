@@ -743,7 +743,8 @@ pub fn review_selected(
             .iter()
             .filter(|path| {
                 ctx.top.join(path).is_file()
-                    && crate::test_data::is_test_or_data(packs, &data, path)
+                    && (crate::test_data::is_test_or_data(packs, &data, path)
+                        || crate::test_targets::library_test_file(ctx.top, path))
             })
             .cloned()
             .collect();
@@ -6129,7 +6130,9 @@ fn narrow_for_ci_with(
     let mut tests: Vec<String> = changed
         .iter()
         .filter(|path| {
-            ctx.top.join(path).is_file() && crate::test_data::is_test_or_data(packs, &data, path)
+            ctx.top.join(path).is_file()
+                && (crate::test_data::is_test_or_data(packs, &data, path)
+                    || crate::test_targets::library_test_file(ctx.top, path))
         })
         .cloned()
         .collect();

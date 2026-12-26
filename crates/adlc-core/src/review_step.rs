@@ -417,28 +417,29 @@ pub(crate) fn advance(
             }
         }
         let _ = crate::build_steps::statement_state(ctx, &mut pack);
-        let Some(selected) = adlc_packs::steps::review_selected(
-            &pack,
-            paths,
-            run_config.map_or(
-                adlc_packs::config::At::Worktree,
-                adlc_packs::config::At::Run,
-            ),
-        )
-        .map_err(|e| e.to_string())?
+        let at = run_config.map_or(
+            adlc_packs::config::At::Worktree,
+            adlc_packs::config::At::Run,
+        );
+        let Some(selected) =
+            adlc_packs::steps::review_selected(&pack, paths, at).map_err(|e| e.to_string())?
         else {
             return Ok(());
         };
         let commands: Vec<String> = selected.commands().into_iter().map(str::to_owned).collect();
-        crate::state::append_log(
-            ctx.state_dir,
-            &serde_json::json!({
-                "event":"review-test-scope", "ts":crate::engine::now_millis(),
-                "step":kind.id(), "round":round, "full":selected.paths.is_none(),
-                "selectionUnavailable": unavailable,
-                "commands":commands.iter().map(|c| adlc_review::scrub::evidence_text(c)).collect::<Vec<_>>(),
-            }),
-        )
+        let mut entry = serde_json::json!({
+            "event":"review-test-scope", "ts":crate::engine::now_millis(),
+            "step":kind.id(), "round":round, "full":selected.paths.is_none(),
+            "selectionUnavailable": unavailable,
+            "commands":commands.iter().map(|c| adlc_review::scrub::evidence_text(c)).collect::<Vec<_>>(),
+        });
+        if adlc_packs::config::ci_checks(ctx.top, at)
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            entry["broadTests"] = serde_json::json!("ci");
+        }
+        crate::state::append_log(ctx.state_dir, &entry)
         .map_err(|e| format!("Cannot log the review test commands: {e}. Make the run folder writable, then call done."))?;
         rerun_result(
             round,

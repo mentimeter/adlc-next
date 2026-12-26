@@ -351,7 +351,7 @@ mod tests {
             (
                 "two packages with different targets",
                 &[wire, plan],
-                json!([{"command": "cargo test --offline -p base -p demo --test it --test plan", "paths": [wire, plan]}]),
+                json!([{"command": "cargo test --offline -p base -p demo --test it --test plan -- wire::", "paths": [wire, plan]}]),
             ),
             (
                 "a workspace command names the one owning package",
@@ -364,9 +364,9 @@ mod tests {
                 json!([{"command": "cargo test -p lint -p demo --offline --test it -- rules:: flow::", "paths": [rules, flow]}]),
             ),
             (
-                "a whole target runs without a filter",
+                "a whole target drops only its own filters",
                 &[plan, flow],
-                json!([{"command": "cargo test --offline -p demo --test plan --test it", "paths": [plan, flow]}]),
+                json!([{"command": "cargo test --offline -p demo --test plan --test it -- flow::", "paths": [plan, flow]}]),
             ),
             ("a test data file has no narrowed form", &[data], json!([])),
             (
