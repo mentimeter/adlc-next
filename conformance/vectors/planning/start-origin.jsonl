@@ -1,0 +1,10 @@
+{"id":"start-origin.origin-no-link","section":"8","issue":2893,"scenario":"notice","expect":{"notice":"This session was started by another session and is not linked to it, so the owner's prompts for this run show only in this chat."}}
+{"id":"start-origin.leader-link","section":"12","issue":2893,"scenario":"leader-link","expect":{"notice":false}}
+{"id":"start-origin.no-origin","section":"8","issue":2893,"scenario":"no-origin","expect":{"notice":false}}
+{"id":"start-origin.same-session","section":"8","issue":2893,"scenario":"same-session","expect":{"notice":false}}
+{"id":"start-origin.empty-origin","section":"8","issue":2893,"scenario":"empty-origin","expect":{"notice":false}}
+{"id":"start-origin.judge-refusal","section":"8","issue":2893,"scenario":"judge-refusal","expect":{"notice":"This session was started by another session and is not linked to it, so the owner's prompts for this run show only in this chat.","refusal":true}}
+{"id":"start-origin.triage-retry","section":"8","issue":2893,"scenario":"triage-retry","expect":{"notice":"This session was started by another session and is not linked to it, so the owner's prompts for this run show only in this chat.","refusal":true}}
+{"id":"start-origin.later-next","section":"8","issue":2893,"scenario":"later-next","expect":{"notice":"This session was started by another session and is not linked to it, so the owner's prompts for this run show only in this chat.","laterNotice":false}}
+{"id":"start-origin.bad-type","section":"8","issue":2893,"scenario":"bad-type","expect":{"code":"bad-request"}}
+{"id":"start-origin.too-long","section":"8","issue":2893,"scenario":"too-long","expect":{"code":"bad-request"}}

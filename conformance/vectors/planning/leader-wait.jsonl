@@ -1,3 +1,14 @@
 {"id":"leader-wait.status-question","section":"7.2","issue":2670,"scenario":"status-question","expect":{"ask":"planner","present":["leaderWait","ask","questions","questionPrompt","instruction","forward"],"absent":["approvalPrompt"],"instructionIncludes":["questionPrompt","continue"],"answerBy":"owner","answerText":"TSV","logSource":"leader-prompt","adopts":false}}
 {"id":"leader-wait.status-approval","section":"7.2","issue":2670,"scenario":"status-approval","expect":{"ask":"approval","present":["leaderWait","ask","questions","approvalPrompt","instruction"],"absent":["questionPrompt","openSpec"],"instructionIncludes":["approvalPrompt","continue"],"answerBy":"owner","answerText":"approve","approvalSource":"chat","actor":"person","adopts":false}}
 {"id":"leader-wait.turn-ended","section":"8","issue":2670,"scenario":"turn-ended","expect":{"noticeSession":"remote","noticeIncludes":["waits for the owner","status"],"duplicateNotice":false,"repeatNotice":false}}
+{"id":"leader-wait.resend-idle","section":"8","issue":2893,"scenario":"resend-idle","expect":{"wakeMs":60000,"notices":3,"exhaustedEvent":"leader-notice-exhausted"}}
+{"id":"leader-wait.delivery-failed-resends","section":"8","issue":2893,"scenario":"delivery-failed","expect":{"wakeMs":60000,"notices":2}}
+{"id":"leader-wait.no-delivery-report","section":"8","issue":2893,"scenario":"no-delivery","expect":{"notice":true,"wake":false}}
+{"id":"leader-wait.status-acknowledges","section":"12","issue":2893,"scenario":"status-ack","expect":{"wakeMs":60000,"ackEvent":"leader-wait-acknowledged","noticeAfterAck":false}}
+{"id":"leader-wait.new-wait-restarts","section":"8","issue":2893,"scenario":"new-wait","expect":{"wakeMs":60000,"firstNotices":3,"secondNotices":3,"secondExhaustedEvent":"leader-notice-exhausted"}}
+{"id":"leader-wait.repeat-turn-suppressed","section":"8","issue":2893,"scenario":"repeat-turn","expect":{"duplicate":true,"duplicateNotice":false}}
+{"id":"leader-wait.claude-code-no-resend","section":"8","issue":2893,"scenario":"claude-code","expect":{"wake":false}}
+{"id":"leader-wait.planner-handback","section":"12","issue":2893,"scenario":"planner-handback","expect":{"noticeSession":"remote","noticeIncludes":["waits for the owner","status"]}}
+{"id":"leader-wait.pending-wake","section":"8","issue":2893,"scenario":"pending-wake","expect":{"wakeMs":60000,"awayMs":180000,"notices":3,"exhaustedEvent":"leader-notice-exhausted"}}
+{"id":"leader-wait.pending-wake-away-first","section":"8","issue":2893,"scenario":"pending-wake-away-first","expect":{"wakeMs":60000,"awayMs":30000}}
+{"id":"leader-wait.pending-wake-answered","section":"8","issue":2893,"scenario":"pending-wake-answered","expect":{"wakeMs":60000,"duplicate":true}}

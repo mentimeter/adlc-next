@@ -462,6 +462,10 @@ pub(crate) struct TurnWake {
     /// (contract §8, "Turn ended and nudges").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// A second wake for the same session with a later deadline, such as an owner-away wake
+    /// that shares the session with a leader-notice resend. The earlier wake is the map entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<Box<TurnWake>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

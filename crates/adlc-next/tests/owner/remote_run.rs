@@ -58,6 +58,13 @@ fn edit_state(repo: &Path, run: &str, edit: impl FnOnce(&mut Value)) {
     std::fs::write(state_path(repo, run), value.to_string()).unwrap();
 }
 
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
 fn ask_question(repo: &Path, run: &str, id: &str, options: &[&str]) {
     edit_state(repo, run, |st| {
         st["questions"]
@@ -2136,6 +2143,39 @@ fn leader_plan_approval(label: &str) -> (Model, String) {
     (model, run)
 }
 
+fn child_turn_ended(model: &mut Model, session: &str, turn_id: &str, harness: &str) -> Value {
+    model.one(Call::send_with(
+        "turn-ended",
+        json!({"session":session,"harness":harness,"turnId":turn_id}),
+    ))
+}
+
+fn report_wake_delivery(model: &mut Model, session: &str, wait: &str, delivered: bool) -> Value {
+    model.one(Call::send_with(
+        "leader-notice",
+        json!({"session":session,"wait":wait,"delivered":delivered,"harness":"opencode"}),
+    ))
+}
+
+fn run_scheduled_wake(model: &mut Model, session: &str, armed: &Value) -> Value {
+    let wake_id = armed["wakeId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the delivery reply arms no wakeId: {armed}"));
+    let generation = armed["wakeGeneration"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the delivery reply arms no wakeGeneration: {armed}"));
+    model.one(Call::send_with(
+        "turn-ended",
+        json!({"session":session,"harness":"opencode","wake":true,"turnId":wake_id,"wakeGeneration":generation}),
+    ))
+}
+
+fn has_log_event(entries: &[Value], event: &str, needle: &str) -> bool {
+    entries
+        .iter()
+        .any(|entry| entry["event"] == event && entry.to_string().contains(needle))
+}
+
 /// Contract §7.2, "Packet field: `ask`", and §12, "Leader answers": the recorded leader pulls
 /// the waiting child run's wait through `status`, gets the same form or approval prompt, and
 /// the owner's pick keeps the child run as holder. A child turn end notifies the leader.
@@ -2462,9 +2502,1112 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     case.at()
                 );
             }
+            "resend-idle" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                let first = child_turn_ended(&mut model, "holder", "turn-resend-1", "opencode");
+                assert_eq!(
+                    first["leaderNotice"]["session"],
+                    "remote",
+                    "{}: {first}",
+                    case.at()
+                );
+                let wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
+                assert!(
+                    first.get("wakeAfterMs").is_none(),
+                    "{}: the first notice waits for a delivery report: {first}",
+                    case.at()
+                );
+                let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let mut delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert_eq!(
+                    delivery["wakeAfterMs"],
+                    wake_ms,
+                    "{}: {delivery}",
+                    case.at()
+                );
+                let mut armed = delivery.clone();
+                let mut notices = 1u64;
+                for index in 2..=3u64 {
+                    let resent = run_scheduled_wake(&mut model, "holder", &armed);
+                    assert_eq!(
+                        resent["leaderNotice"]["wait"],
+                        wait.as_str(),
+                        "{}: {resent}",
+                        case.at()
+                    );
+                    notices += 1;
+                    delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                    if index < 3 {
+                        assert_eq!(
+                            delivery["wakeAfterMs"],
+                            wake_ms,
+                            "{}: {delivery}",
+                            case.at()
+                        );
+                        armed = delivery.clone();
+                    } else {
+                        assert!(
+                            delivery.get("wakeAfterMs").is_none(),
+                            "{}: the third notice arms no wake: {delivery}",
+                            case.at()
+                        );
+                    }
+                }
+                assert_eq!(
+                    notices,
+                    expect["notices"].as_u64().unwrap(),
+                    "{}",
+                    case.at()
+                );
+                let exhausted = expect["exhaustedEvent"].as_str().unwrap();
+                assert!(
+                    has_log_event(&model.log(&run), exhausted, &wait),
+                    "{}: no {exhausted} log entry for {wait}",
+                    case.at()
+                );
+                let extra = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert!(
+                    extra.get("wakeAfterMs").is_none(),
+                    "{}: no fourth notice is armed: {extra}",
+                    case.at()
+                );
+            }
+            "delivery-failed" => {
+                let (mut model, _) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                let first = child_turn_ended(&mut model, "holder", "turn-failed-1", "opencode");
+                let wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
+                let delivery = report_wake_delivery(&mut model, "holder", &wait, false);
+                assert_eq!(
+                    delivery["wakeAfterMs"],
+                    expect["wakeMs"].as_u64().unwrap(),
+                    "{}: {delivery}",
+                    case.at()
+                );
+                let resent = run_scheduled_wake(&mut model, "holder", &delivery);
+                assert_eq!(
+                    resent["leaderNotice"]["wait"],
+                    wait.as_str(),
+                    "{}: {resent}",
+                    case.at()
+                );
+                assert_eq!(expect["notices"], json!(2), "{}", case.at());
+            }
+            "no-delivery" => {
+                let (mut model, _) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                let first = child_turn_ended(&mut model, "holder", "turn-none-1", "opencode");
+                assert_eq!(
+                    first.get("leaderNotice").is_some(),
+                    expect["notice"].as_bool().unwrap(),
+                    "{}: {first}",
+                    case.at()
+                );
+                assert_eq!(
+                    first.get("wakeAfterMs").is_some(),
+                    expect["wake"].as_bool().unwrap(),
+                    "{}: {first}",
+                    case.at()
+                );
+                let later = child_turn_ended(&mut model, "holder", "turn-none-2", "opencode");
+                assert!(
+                    later.get("wakeAfterMs").is_none(),
+                    "{}: no resend without a delivery report: {later}",
+                    case.at()
+                );
+            }
+            "status-ack" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                let first = child_turn_ended(&mut model, "holder", "turn-ack-1", "opencode");
+                let wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
+                let delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert_eq!(
+                    delivery["wakeAfterMs"],
+                    expect["wakeMs"].as_u64().unwrap(),
+                    "{}: {delivery}",
+                    case.at()
+                );
+                let status = model.one(Call::send_with(
+                    "status",
+                    json!({"session":"remote","run":run,"capabilities":{"questions":true,"approvalPrompt":true}}),
+                ));
+                assert_eq!(status["ok"], true, "{}: {status}", case.at());
+                let ack_event = expect["ackEvent"].as_str().unwrap();
+                assert!(
+                    has_log_event(&model.log(&run), ack_event, &wait),
+                    "{}: no {ack_event} log entry for {wait}",
+                    case.at()
+                );
+                let after_ack = run_scheduled_wake(&mut model, "holder", &delivery);
+                assert_eq!(
+                    after_ack.get("leaderNotice").is_some(),
+                    expect["noticeAfterAck"].as_bool().unwrap(),
+                    "{}: {after_ack}",
+                    case.at()
+                );
+                assert!(
+                    after_ack.get("wakeAfterMs").is_none(),
+                    "{}: {after_ack}",
+                    case.at()
+                );
+                let report_after = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert!(
+                    report_after.get("wakeAfterMs").is_none(),
+                    "{}: an acknowledged wait arms no wake: {report_after}",
+                    case.at()
+                );
+            }
+            "new-wait" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                let first = child_turn_ended(&mut model, "holder", "turn-first-1", "opencode");
+                let first_wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
+                let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let mut first_notices = 1u64;
+                let mut delivery = report_wake_delivery(&mut model, "holder", &first_wait, true);
+                assert_eq!(
+                    delivery["wakeAfterMs"],
+                    wake_ms,
+                    "{}: {delivery}",
+                    case.at()
+                );
+                for index in 2..=3u64 {
+                    let resent = run_scheduled_wake(&mut model, "holder", &delivery);
+                    assert_eq!(
+                        resent["leaderNotice"]["wait"],
+                        first_wait.as_str(),
+                        "{}: {resent}",
+                        case.at()
+                    );
+                    first_notices += 1;
+                    delivery = report_wake_delivery(&mut model, "holder", &first_wait, true);
+                    if index < 3 {
+                        assert_eq!(
+                            delivery["wakeAfterMs"],
+                            wake_ms,
+                            "{}: {delivery}",
+                            case.at()
+                        );
+                    } else {
+                        assert!(
+                            delivery.get("wakeAfterMs").is_none(),
+                            "{}: {delivery}",
+                            case.at()
+                        );
+                    }
+                }
+                assert_eq!(
+                    first_notices,
+                    expect["firstNotices"].as_u64().unwrap(),
+                    "{}: the first wait sends three notices",
+                    case.at()
+                );
+                ask_question(&model.repo, &run, "D2", &["JSON", "YAML"]);
+                let next_first =
+                    child_turn_ended(&mut model, "holder", "turn-second-1", "opencode");
+                assert_eq!(
+                    next_first["leaderNotice"]["session"],
+                    "remote",
+                    "{}: {next_first}",
+                    case.at()
+                );
+                let second_wait = next_first["leaderNotice"]["wait"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                assert_ne!(second_wait, first_wait, "{}", case.at());
+                let mut second_notices = 1u64;
+                let mut next_delivery =
+                    report_wake_delivery(&mut model, "holder", &second_wait, true);
+                assert_eq!(
+                    next_delivery["wakeAfterMs"],
+                    wake_ms,
+                    "{}: {next_delivery}",
+                    case.at()
+                );
+                for index in 2..=3u64 {
+                    let resent = run_scheduled_wake(&mut model, "holder", &next_delivery);
+                    assert_eq!(
+                        resent["leaderNotice"]["wait"],
+                        second_wait.as_str(),
+                        "{}: {resent}",
+                        case.at()
+                    );
+                    second_notices += 1;
+                    next_delivery = report_wake_delivery(&mut model, "holder", &second_wait, true);
+                    if index < 3 {
+                        assert_eq!(
+                            next_delivery["wakeAfterMs"],
+                            wake_ms,
+                            "{}: {next_delivery}",
+                            case.at()
+                        );
+                    } else {
+                        assert!(
+                            next_delivery.get("wakeAfterMs").is_none(),
+                            "{}: the third notice arms no wake: {next_delivery}",
+                            case.at()
+                        );
+                    }
+                }
+                assert_eq!(
+                    second_notices,
+                    expect["secondNotices"].as_u64().unwrap(),
+                    "{}: the new wait sends three notices again",
+                    case.at()
+                );
+                let exhausted = expect["secondExhaustedEvent"].as_str().unwrap();
+                assert!(
+                    has_log_event(&model.log(&run), exhausted, &second_wait),
+                    "{}: no {exhausted} log entry for {second_wait}",
+                    case.at()
+                );
+                let extra = report_wake_delivery(&mut model, "holder", &second_wait, true);
+                assert!(
+                    extra.get("wakeAfterMs").is_none(),
+                    "{}: no fourth notice is armed for the new wait: {extra}",
+                    case.at()
+                );
+            }
+            "repeat-turn" => {
+                let (mut model, _) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                let first = child_turn_ended(&mut model, "holder", "turn-repeat", "opencode");
+                assert!(
+                    first.get("leaderNotice").is_some(),
+                    "{}: {first}",
+                    case.at()
+                );
+                let duplicate = child_turn_ended(&mut model, "holder", "turn-repeat", "opencode");
+                assert_eq!(
+                    duplicate["duplicate"],
+                    expect["duplicate"],
+                    "{}: {duplicate}",
+                    case.at()
+                );
+                assert_eq!(
+                    duplicate.get("leaderNotice").is_some(),
+                    expect["duplicateNotice"].as_bool().unwrap(),
+                    "{}: {duplicate}",
+                    case.at()
+                );
+            }
+            "claude-code" => {
+                let (mut model, _) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                let first = child_turn_ended(&mut model, "holder", "turn-claude", "claude-code");
+                assert_eq!(
+                    first.get("wakeAfterMs").is_some(),
+                    expect["wake"].as_bool().unwrap(),
+                    "{}: {first}",
+                    case.at()
+                );
+            }
+            "planner-handback" => {
+                let mut model = Model::asking_first(&format!("leader-wait-{}", case.line));
+                root(&mut model, "remote");
+                model.one(Call::send_with(
+                    "tool-before",
+                    json!({"session":"holder","parentSession":null,"leaderSession":"remote","tool":"read","args":{"path":"README.md"}}),
+                ));
+                let started = model.one(Call::send_with(
+                    "start",
+                    json!({"session":"holder","request":"Export rows"}),
+                ));
+                let run = started["run"].as_str().unwrap().to_owned();
+                adlc_core::state::record_parent(&model.repo.join(".git"), "planner", "holder")
+                    .unwrap();
+                support::planning::write_plan(&model.repo, &run);
+                let folder = support::planning::folder(&model.repo, &run);
+                let question = json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]);
+                std::fs::write(
+                    model
+                        .repo
+                        // adlc-lint-ignore run-data-reference -- writes the planner question fixture for the waiting run
+                        .join(format!(".adlc/changes/{folder}/questions.json")),
+                    question.to_string(),
+                )
+                .unwrap();
+                let planner_done = model.one(Call::send_with(
+                    "done",
+                    json!({"session":"planner","capabilities":{"questions":false}}),
+                ));
+                assert_eq!(
+                    planner_done["waitingFor"],
+                    "owner",
+                    "{}: {planner_done}",
+                    case.at()
+                );
+                let planner_end =
+                    child_turn_ended(&mut model, "planner", "turn-planner", "opencode");
+                assert!(
+                    planner_end.get("leaderNotice").is_none_or(Value::is_null),
+                    "{}: the planner turn end must not carry the leader notice: {planner_end}",
+                    case.at()
+                );
+                let back = model.one(Call::send_with("next", json!({"session":"holder"})));
+                assert_eq!(back["ok"], true, "{}: {back}", case.at());
+                let main_end = child_turn_ended(&mut model, "holder", "turn-main", "opencode");
+                let notice = main_end
+                    .get("leaderNotice")
+                    .filter(|value| !value.is_null())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}: the main holder's turn end after next has no leader notice: planner={planner_end}, main={main_end}",
+                            case.at()
+                        )
+                    });
+                assert_eq!(
+                    notice["session"],
+                    expect["noticeSession"],
+                    "{}: {notice}",
+                    case.at()
+                );
+                let text = notice["text"].as_str().unwrap();
+                for part in expect["noticeIncludes"].as_array().unwrap() {
+                    let part = part.as_str().unwrap();
+                    assert!(text.contains(part), "{}: {part}: {text}", case.at());
+                }
+            }
+            "pending-wake" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                model.replay(vec![Call::write(
+                    ".git/personal/settings.json",
+                    support::planning::asking_first(json!({"owner":{"away":"5m"}})),
+                )]);
+                let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let away_ms = expect["awayMs"].as_u64().unwrap();
+                edit_state(&model.repo, &run, |st| {
+                    st["asked"]["D1"] =
+                        json!(epoch_ms().saturating_sub(300_000u64.saturating_sub(away_ms)));
+                });
+                let first = child_turn_ended(&mut model, "holder", "turn-pending-1", "opencode");
+                let wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
+                let away_id = first["wakeId"].as_str().unwrap().to_owned();
+                let away_generation = first["wakeGeneration"].as_u64().unwrap();
+                let away_wake = first["wakeAfterMs"].as_u64().unwrap();
+                assert!(
+                    away_wake > wake_ms && away_wake <= away_ms,
+                    "{}: the away wake starts after the leader resend: {first}",
+                    case.at()
+                );
+                let original = state(&model.repo, &run);
+                let original_deadline = original["turn_wakes"]["holder"]["deadline"]
+                    .as_u64()
+                    .unwrap();
+                assert_eq!(
+                    original["turn_wakes"]["holder"]["turnId"],
+                    away_id.as_str(),
+                    "{}: the away wake keeps its identity in state: {original}",
+                    case.at()
+                );
+                assert_eq!(
+                    original["turn_wakes"]["holder"]["generation"],
+                    json!(away_generation),
+                    "{}: the away wake keeps its generation in state: {original}",
+                    case.at()
+                );
+                let delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert_eq!(
+                    delivery["wakeAfterMs"],
+                    wake_ms,
+                    "{}: the leader resend is armed before the away wake: {delivery}",
+                    case.at()
+                );
+                assert_eq!(
+                    delivery["wakeId"],
+                    "leader-notice",
+                    "{}: the leader resend fires first: {delivery}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                let primary = &saved["turn_wakes"]["holder"];
+                assert_eq!(
+                    primary["turnId"],
+                    "leader-notice",
+                    "{}: the leader resend is first in state: {saved}",
+                    case.at()
+                );
+                let queued = &primary["queued"];
+                assert_eq!(
+                    queued["turnId"],
+                    away_id.as_str(),
+                    "{}: the away wake keeps its identity behind the leader resend: {saved}",
+                    case.at()
+                );
+                assert_eq!(
+                    queued["generation"],
+                    json!(away_generation),
+                    "{}: the away wake keeps its generation behind the leader resend: {saved}",
+                    case.at()
+                );
+                assert_eq!(
+                    queued["deadline"],
+                    json!(original_deadline),
+                    "{}: the away wake keeps its original deadline: {saved}",
+                    case.at()
+                );
+                let mut armed = delivery;
+                let mut notices = 1u64;
+                let mut last_resent = Value::Null;
+                for index in 2..=3u64 {
+                    let resent = run_scheduled_wake(&mut model, "holder", &armed);
+                    assert_eq!(
+                        resent["leaderNotice"]["wait"],
+                        wait.as_str(),
+                        "{}: {resent}",
+                        case.at()
+                    );
+                    assert_eq!(
+                        resent["wakeId"],
+                        away_id.as_str(),
+                        "{}: the away wake keeps its identity after a leader resend: {resent}",
+                        case.at()
+                    );
+                    assert_eq!(
+                        resent["wakeGeneration"],
+                        json!(away_generation),
+                        "{}: the away wake keeps its generation after a leader resend: {resent}",
+                        case.at()
+                    );
+                    let remaining = resent["wakeAfterMs"].as_u64().unwrap_or_else(|| {
+                        panic!(
+                            "{}: the away wake is still armed after a leader resend: {resent}",
+                            case.at()
+                        )
+                    });
+                    assert!(
+                        remaining > wake_ms && remaining <= away_wake,
+                        "{}: the away wake keeps its original deadline: {resent}",
+                        case.at()
+                    );
+                    let saved = state(&model.repo, &run);
+                    let tracked = &saved["turn_wakes"]["holder"];
+                    assert_eq!(
+                        tracked["turnId"],
+                        away_id.as_str(),
+                        "{}: the away wake is the next wake in state: {saved}",
+                        case.at()
+                    );
+                    assert_eq!(
+                        tracked["generation"],
+                        json!(away_generation),
+                        "{}: the away wake keeps its generation in state: {saved}",
+                        case.at()
+                    );
+                    let tracked_deadline = tracked["deadline"].as_u64().unwrap();
+                    assert!(
+                        tracked_deadline.abs_diff(original_deadline) <= 1_000,
+                        "{}: the away wake keeps its original deadline: {saved}",
+                        case.at()
+                    );
+                    last_resent = resent;
+                    notices += 1;
+                    let next_delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                    if index < 3 {
+                        assert_eq!(
+                            next_delivery["wakeAfterMs"],
+                            wake_ms,
+                            "{}: {next_delivery}",
+                            case.at()
+                        );
+                        assert_eq!(
+                            next_delivery["wakeId"],
+                            "leader-notice",
+                            "{}: the leader resend fires before the away wake: {next_delivery}",
+                            case.at()
+                        );
+                        armed = next_delivery;
+                    } else {
+                        assert!(
+                            next_delivery.get("wakeAfterMs").is_none(),
+                            "{}: the third notice arms no leader wake: {next_delivery}",
+                            case.at()
+                        );
+                    }
+                }
+                assert_eq!(
+                    notices,
+                    expect["notices"].as_u64().unwrap(),
+                    "{}",
+                    case.at()
+                );
+                let exhausted = expect["exhaustedEvent"].as_str().unwrap();
+                assert!(
+                    has_log_event(&model.log(&run), exhausted, &wait),
+                    "{}: no {exhausted} log entry for {wait}",
+                    case.at()
+                );
+                let extra = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert!(
+                    extra.get("wakeAfterMs").is_none(),
+                    "{}: no fourth notice is armed: {extra}",
+                    case.at()
+                );
+                // The owner-away wake survived all three leader notices and fires on its
+                // own deadline.
+                edit_state(&model.repo, &run, |st| {
+                    st["asked"]["D1"] = json!(1);
+                });
+                let away = run_scheduled_wake(&mut model, "holder", &last_resent);
+                assert!(
+                    away["nudge"]
+                        .as_str()
+                        .is_some_and(|nudge| nudge.contains("D1: CSV")),
+                    "{}: the away wake records the owner's answer: {away}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                assert_eq!(
+                    saved["answers"][0]["by"],
+                    json!("away"),
+                    "{}: {saved}",
+                    case.at()
+                );
+            }
+            "pending-wake-away-first" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                model.replay(vec![Call::write(
+                    ".git/personal/settings.json",
+                    support::planning::asking_first(json!({"owner":{"away":"5m"}})),
+                )]);
+                let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let away_ms = expect["awayMs"].as_u64().unwrap();
+                edit_state(&model.repo, &run, |st| {
+                    st["asked"]["D1"] =
+                        json!(epoch_ms().saturating_sub(300_000u64.saturating_sub(away_ms)));
+                });
+                let first = child_turn_ended(&mut model, "holder", "turn-away-first-1", "opencode");
+                let wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
+                let away_id = first["wakeId"].as_str().unwrap().to_owned();
+                let away_generation = first["wakeGeneration"].as_u64().unwrap();
+                let away_wake = first["wakeAfterMs"].as_u64().unwrap();
+                assert!(
+                    away_wake > 0 && away_wake <= away_ms && away_wake < wake_ms,
+                    "{}: the away wake starts before the leader resend: {first}",
+                    case.at()
+                );
+                let delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert_eq!(
+                    delivery["wakeId"],
+                    away_id.as_str(),
+                    "{}: the earlier away wake is returned: {delivery}",
+                    case.at()
+                );
+                assert_eq!(
+                    delivery["wakeGeneration"],
+                    json!(away_generation),
+                    "{}: the away wake keeps its identity: {delivery}",
+                    case.at()
+                );
+                let remaining = delivery["wakeAfterMs"].as_u64().unwrap_or_else(|| {
+                    panic!(
+                        "{}: the away wake carries its remaining delay: {delivery}",
+                        case.at()
+                    )
+                });
+                assert!(
+                    remaining > 0 && remaining <= away_wake && remaining < wake_ms,
+                    "{}: the earlier wake keeps its remaining delay: {delivery}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                let primary = &saved["turn_wakes"]["holder"];
+                assert_eq!(
+                    primary["turnId"],
+                    away_id.as_str(),
+                    "{}: the away wake is first in state: {saved}",
+                    case.at()
+                );
+                let queued = &primary["queued"];
+                assert_eq!(
+                    queued["turnId"],
+                    "leader-notice",
+                    "{}: the leader resend stays armed: {saved}",
+                    case.at()
+                );
+                assert!(
+                    queued["deadline"].as_u64().unwrap() > primary["deadline"].as_u64().unwrap(),
+                    "{}: the leader resend keeps its later deadline: {saved}",
+                    case.at()
+                );
+                edit_state(&model.repo, &run, |st| {
+                    st["asked"]["D1"] = json!(1);
+                });
+                let away = run_scheduled_wake(&mut model, "holder", &delivery);
+                assert!(
+                    away["nudge"]
+                        .as_str()
+                        .is_some_and(|nudge| nudge.contains("D1: CSV")),
+                    "{}: the away wake records the owner's answer: {away}",
+                    case.at()
+                );
+                assert_eq!(
+                    away["wakeId"],
+                    "leader-notice",
+                    "{}: the leader resend stays armed after the away wake fires: {away}",
+                    case.at()
+                );
+                let leader_remaining = away["wakeAfterMs"].as_u64().unwrap_or_else(|| {
+                    panic!(
+                        "{}: the leader resend keeps its remaining delay: {away}",
+                        case.at()
+                    )
+                });
+                assert!(
+                    leader_remaining > 0 && leader_remaining <= wake_ms,
+                    "{}: the leader resend keeps its delay: {away}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                assert_eq!(
+                    saved["answers"][0]["by"],
+                    json!("away"),
+                    "{}: {saved}",
+                    case.at()
+                );
+                assert_eq!(
+                    saved["turn_wakes"]["holder"]["turnId"],
+                    "leader-notice",
+                    "{}: the leader resend remains tracked: {saved}",
+                    case.at()
+                );
+            }
+            "pending-wake-answered" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                model.replay(vec![Call::write(
+                    ".git/personal/settings.json",
+                    support::planning::asking_first(json!({"owner":{"away":"5m"}})),
+                )]);
+                let first = child_turn_ended(&mut model, "holder", "turn-answered-1", "opencode");
+                let wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
+                let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let away_id = first["wakeId"].as_str().unwrap().to_owned();
+                let away_generation = first["wakeGeneration"].as_u64().unwrap();
+                let away_wake = first["wakeAfterMs"].as_u64().unwrap();
+                assert!(
+                    away_wake > wake_ms,
+                    "{}: the away wake starts after the leader resend: {first}",
+                    case.at()
+                );
+                let delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert_eq!(
+                    delivery["wakeAfterMs"],
+                    wake_ms,
+                    "{}: the leader resend is armed before the away wake: {delivery}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                let primary = &saved["turn_wakes"]["holder"];
+                assert_eq!(
+                    primary["turnId"],
+                    "leader-notice",
+                    "{}: the leader resend is first in state: {saved}",
+                    case.at()
+                );
+                let queued = &primary["queued"];
+                assert_eq!(
+                    queued["turnId"],
+                    away_id.as_str(),
+                    "{}: the away wake is queued with the leader resend: {saved}",
+                    case.at()
+                );
+                assert_eq!(
+                    queued["generation"],
+                    json!(away_generation),
+                    "{}: the away wake keeps its generation: {saved}",
+                    case.at()
+                );
+                let answered = model.one(Call::send_with(
+                    "answer",
+                    json!({"session":"holder","question":"D1","text":"CSV"}),
+                ));
+                assert_eq!(answered["ok"], true, "{}: {answered}", case.at());
+                let wake = run_scheduled_wake(&mut model, "holder", &delivery);
+                assert!(
+                    wake.get("leaderNotice").is_none_or(Value::is_null),
+                    "{}: the answered wait adds no leader notice: {wake}",
+                    case.at()
+                );
+                assert!(
+                    wake.get("wakeAfterMs").is_none()
+                        && wake.get("wakeId").is_none()
+                        && wake.get("wakeGeneration").is_none(),
+                    "{}: the answered wait drops the queued away wake: {wake}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                assert!(
+                    saved["turn_wakes"].get("holder").is_none(),
+                    "{}: no wake remains for the answered question: {saved}",
+                    case.at()
+                );
+                let stale = model.one(Call::send_with(
+                    "turn-ended",
+                    json!({"session":"holder","harness":"opencode","wake":true,"turnId":away_id,"wakeGeneration":away_generation}),
+                ));
+                assert_eq!(
+                    stale["duplicate"],
+                    expect["duplicate"],
+                    "{}: the dropped away wake is not accepted: {stale}",
+                    case.at()
+                );
+                assert!(
+                    stale.get("wakeAfterMs").is_none(),
+                    "{}: the dropped away wake is no longer armed: {stale}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                assert!(
+                    saved["answers"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|answer| answer["by"] != json!("away")),
+                    "{}: no away answer was recorded: {saved}",
+                    case.at()
+                );
+            }
             other => panic!("{}: unknown scenario {other}", case.at()),
         }
     }
+}
+
+const ORIGIN_NOTICE: &str = "This session was started by another session and is not linked to it, so the owner's prompts for this run show only in this chat.";
+
+fn expect_no_notice(reply: &Value, at: &str) {
+    assert!(
+        reply.get("notice").is_none() || reply["notice"].is_null(),
+        "{at}: unexpected notice: {reply}"
+    );
+}
+
+/// A scratch repository and a `serve` process for the start-origin scenarios that dispatch a judge.
+fn origin_serve(
+    label: &str,
+) -> (
+    adlc_conformance::fixture::Scratch,
+    adlc_conformance::core::Serve,
+) {
+    let scratch = support::scratch_repo(label);
+    let repo = scratch.path.clone();
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    )
+    .unwrap();
+    for args in [
+        vec!["config", "user.name", "Synthetic"],
+        vec!["config", "user.email", "a@example.org"],
+        vec!["add", "."],
+        vec!["commit", "--no-gpg-sign", "-m", "Base"],
+    ] {
+        support::git(&repo, &args);
+    }
+    let serve = adlc_conformance::core::Serve::start_with_env(
+        Path::new(support::BIN),
+        &repo,
+        &[("ADLC_NEXT_STEP_TABLE", "builtin")],
+    )
+    .unwrap();
+    (scratch, serve)
+}
+
+/// Contract §7.2, §8 "Session undo", and §12: a run started by another session with no lead
+/// link shows one fixed notice at start, and only in that case.
+#[test]
+fn an_unlinked_start_from_another_session_shows_one_notice() {
+    let cases = adlc_conformance::vectors::load("planning/start-origin.jsonl").unwrap();
+    assert!(!cases.is_empty());
+    for case in &cases {
+        let expect = case.get("expect");
+        let at = case.at();
+        let label = format!("start-origin-{}", case.line);
+        match case.str("scenario") {
+            "notice" => {
+                let mut model = Model::new(&label);
+                let started = model.one(Call::send_with(
+                    "start",
+                    json!({"session":"child","request":"Add a note","startOrigin":"origin-session"}),
+                ));
+                assert_eq!(started["ok"], true, "{at}: {started}");
+                assert_eq!(started["notice"], expect["notice"], "{at}: {started}");
+                assert_eq!(ORIGIN_NOTICE, started["notice"].as_str().unwrap(), "{at}");
+            }
+            "leader-link" => {
+                let mut model = Model::new(&label);
+                model.one(Call::send_with(
+                    "tool-before",
+                    json!({"session":"child","parentSession":null,"leaderSession":"leader","tool":"read","args":{"path":"README.md"}}),
+                ));
+                let started = model.one(Call::send_with(
+                    "start",
+                    json!({"session":"child","request":"Add a note","startOrigin":"origin-session"}),
+                ));
+                assert_eq!(started["ok"], true, "{at}: {started}");
+                expect_no_notice(&started, &at);
+            }
+            "no-origin" => {
+                let mut model = Model::new(&label);
+                let started = model.one(Call::send_with(
+                    "start",
+                    json!({"session":"child","request":"Add a note"}),
+                ));
+                assert_eq!(started["ok"], true, "{at}: {started}");
+                expect_no_notice(&started, &at);
+            }
+            "same-session" => {
+                let mut model = Model::new(&label);
+                let started = model.one(Call::send_with(
+                    "start",
+                    json!({"session":"child","request":"Add a note","startOrigin":"child"}),
+                ));
+                assert_eq!(started["ok"], true, "{at}: {started}");
+                expect_no_notice(&started, &at);
+            }
+            "empty-origin" => {
+                let mut model = Model::new(&label);
+                let started = model.one(Call::send_with(
+                    "start",
+                    json!({"session":"child","request":"Add a note","startOrigin":""}),
+                ));
+                assert_eq!(started["ok"], true, "{at}: {started}");
+                expect_no_notice(&started, &at);
+            }
+            "judge-refusal" => {
+                let (_scratch, mut serve) = origin_serve(&label);
+                let mut judge = adlc_conformance::core::HarnessJudge::answering([json!({
+                    "verdicts":[
+                        {"signal":"behavior-change","verdict":"add","reason":"Synthetic change"},
+                        {"signal":"unclear-request","verdict":"none","reason":"Clear request"}
+                    ]
+                })]);
+                let reply = judge.ask(
+                    &mut serve,
+                    json!({"id":"start","op":"start","session":"child",
+                        "request":"Fix a typo in the documentation","startOrigin":"origin-session"}),
+                    std::time::Duration::from_secs(60),
+                );
+                assert_eq!(expect["refusal"], json!(true), "{at}");
+                assert!(
+                    !judge.refusals.is_empty(),
+                    "{at}: the judge was not dispatched: {reply}"
+                );
+                for refused in &judge.refusals {
+                    expect_no_notice(refused, &at);
+                }
+                assert_eq!(reply["ok"], true, "{at}: {reply}");
+                assert_eq!(reply["notice"], expect["notice"], "{at}: {reply}");
+            }
+            "triage-retry" => {
+                let (_scratch, mut serve) = origin_serve(&label);
+                let mut request = json!({
+                    "id":"start","op":"start","session":"child",
+                    "request":"Fix a typo in the documentation","startOrigin":"origin-session",
+                    "capabilities":{"triageDispatch":true}
+                });
+                let refused = serve
+                    .ask(&request.to_string(), std::time::Duration::from_secs(60))
+                    .unwrap();
+                assert_eq!(expect["refusal"], json!(true), "{at}");
+                assert_eq!(refused["ok"], false, "{at}: {refused}");
+                assert_eq!(
+                    refused["refusal"]["code"], "judge-dispatch",
+                    "{at}: {refused}"
+                );
+                assert!(
+                    refused["refusal"]["next"]
+                        .as_str()
+                        .is_some_and(|next| next.contains("triageReplies")),
+                    "{at}: {refused}"
+                );
+                expect_no_notice(&refused, &at);
+                let brief = refused["refusal"]["dispatch"]["brief"]
+                    .as_str()
+                    .unwrap_or_default();
+                let packet = brief
+                    .split_once("Read the file ")
+                    .and_then(|(_, rest)| rest.split_once(" and follow it."))
+                    .map(|(path, _)| Path::new(path).to_path_buf())
+                    .unwrap_or_else(|| {
+                        panic!("{at}: the judge brief names no packet file: {refused}")
+                    });
+                let id = packet.file_stem().unwrap().to_string_lossy().into_owned();
+                let text = std::fs::read_to_string(&packet).unwrap();
+                let asked: Vec<String> = text
+                    .lines()
+                    .rev()
+                    .find_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .and_then(|data| {
+                        data["undecided"].as_array().map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| item["signal"].as_str().map(str::to_owned))
+                                .collect()
+                        })
+                    })
+                    .unwrap_or_default();
+                let verdicts: Vec<Value> = json!([
+                    {"signal":"behavior-change","verdict":"add","reason":"Synthetic change"},
+                    {"signal":"unclear-request","verdict":"none","reason":"Clear request"}
+                ])
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|verdict| {
+                    verdict["signal"]
+                        .as_str()
+                        .is_some_and(|signal| asked.iter().any(|asked| asked == signal))
+                })
+                .cloned()
+                .collect();
+                let mut replies = serde_json::Map::new();
+                replies.insert(id, Value::String(json!({"verdicts": verdicts}).to_string()));
+                request["id"] = json!("start-retry");
+                request["triageReplies"] = Value::Object(replies);
+                let reply = serve
+                    .ask(&request.to_string(), std::time::Duration::from_secs(60))
+                    .unwrap();
+                assert_eq!(reply["ok"], true, "{at}: {reply}");
+                assert_eq!(reply["notice"], expect["notice"], "{at}: {reply}");
+            }
+            "later-next" => {
+                let mut model = Model::new(&label);
+                let started = model.one(Call::send_with(
+                    "start",
+                    json!({"session":"child","request":"Add a note","startOrigin":"origin-session"}),
+                ));
+                assert_eq!(started["ok"], true, "{at}: {started}");
+                assert_eq!(started["notice"], expect["notice"], "{at}: {started}");
+                let next = model.one(Call::send_with("next", json!({"session":"child"})));
+                assert_eq!(next["ok"], true, "{at}: {next}");
+                assert_eq!(
+                    next.get("notice").is_some() && !next["notice"].is_null(),
+                    expect["laterNotice"].as_bool().unwrap(),
+                    "{at}: {next}"
+                );
+            }
+            "bad-type" => {
+                let mut model = Model::new(&label);
+                let started = model.one(Call::send_with(
+                    "start",
+                    json!({"session":"child","request":"Add a note","startOrigin":7}),
+                ));
+                assert_eq!(started["ok"], false, "{at}: {started}");
+                assert_eq!(
+                    started["refusal"]["code"], expect["code"],
+                    "{at}: {started}"
+                );
+            }
+            "too-long" => {
+                let mut model = Model::new(&label);
+                let started = model.one(Call::send_with(
+                    "start",
+                    json!({"session":"child","request":"Add a note","startOrigin":"x".repeat(513)}),
+                ));
+                assert_eq!(started["ok"], false, "{at}: {started}");
+                assert_eq!(
+                    started["refusal"]["code"], expect["code"],
+                    "{at}: {started}"
+                );
+            }
+            other => panic!("{at}: unknown scenario {other}"),
+        }
+    }
+}
+
+/// Contract §12, "Prompts in the leader chat": the real OpenCode plugin carries a child's
+/// operator-child metadata to the core, the child's turn end posts the core's wake text to the
+/// lead, and the lead's completed form records the owner's answer with source `leader-prompt`.
+#[test]
+fn a_lead_chat_answers_a_child_question_through_the_plugin() {
+    let mut model = Model::asking_first("leader-route-plugin");
+    root(&mut model, "remote");
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"session":"holder","request":"Export rows"}),
+    ));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap().to_owned();
+    support::planning::write_plan(&model.repo, &run);
+    let folder = support::planning::folder(&model.repo, &run);
+    let question = json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]);
+    std::fs::write(
+        model
+            .repo
+            // adlc-lint-ignore run-data-reference -- writes the planner question fixture for the waiting run
+            .join(format!(".adlc/changes/{folder}/questions.json")),
+        question.to_string(),
+    )
+    .unwrap();
+    let waiting = model.one(Call::send_with("done", json!({"session":"holder"})));
+    assert_eq!(waiting["waitingFor"], "owner", "{waiting}");
+    let test = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../adapters/opencode/test/leader-route.test.mjs");
+    let settings = model.repo.join(".git/personal/settings.json");
+    let output = match adlc_conformance::core::isolated_command("node")
+        .arg("--test")
+        .arg(&test)
+        .current_dir(&model.repo)
+        .env("ADLC_NEXT_BIN", support::BIN)
+        .env("ADLC_RUN", &run)
+        .env("ADLC_NEXT_STEP_TABLE", "planning")
+        .env("ADLC_NEXT_SETTINGS", &settings)
+        .env("XDG_STATE_HOME", model.repo.join(".git/isolated-state"))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_CEILING_DIRECTORIES")
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip(
+                "a_lead_chat_answers_a_child_question_through_the_plugin",
+                "the program `node`",
+                "Install Node 24.",
+            );
+            return;
+        }
+        Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
+    };
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = model.log(&run);
+    let logged = log
+        .iter()
+        .find(|entry| {
+            entry["request"]["op"] == "answer"
+                && entry["request"]["source"] == "leader-prompt"
+                && entry["request"]["question"] == "D1"
+        })
+        .unwrap_or_else(|| panic!("no leader-prompt answer in the log: {log:?}"));
+    assert_eq!(logged["request"]["session"], "remote", "{logged}");
+    let saved = state(&model.repo, &run);
+    let answer = saved["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|answer| answer["question"] == "D1")
+        .unwrap_or_else(|| panic!("no recorded answer to D1: {saved}"));
+    assert_eq!(answer["by"], "owner", "{saved}");
+    assert_eq!(answer["text"], "CSV", "{saved}");
+    assert!(
+        log.iter().any(|entry| {
+            let text = entry.to_string();
+            text.contains("\"leader-notice\"") && text.contains("\"delivered\":true")
+        }),
+        "the log holds no leader-notice delivery report: {log:?}"
+    );
 }
 
 /// Contract §12, "Leader answers": an opted-in leader chat approves the plan or asks for a
