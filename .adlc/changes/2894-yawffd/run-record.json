@@ -1,0 +1,121 @@
+{
+  "decisions": [
+    {
+      "answer": "one notice at start only, once per run; never use origin for ancestry, authorisation or consent.",
+      "answeredAt": 1798311625167,
+      "id": "D1",
+      "kind": "planning",
+      "question": "When an agent starts a run with no lead link, how should the core say so?",
+      "source": "context"
+    },
+    {
+      "answer": "check first; fix only a real gap, with a test first showing whether normal planner hand-back leaves a lasting gap.",
+      "answeredAt": 1798311625167,
+      "id": "D2",
+      "kind": "planning",
+      "question": "A subagent holder: check first, document now, or fix now?",
+      "source": "context"
+    },
+    {
+      "answer": "retry",
+      "answeredAt": 1798313101995,
+      "id": "handover-plan",
+      "kind": "handover",
+      "source": "owner"
+    },
+    {
+      "answer": "Lead calls status",
+      "answeredAt": 1798313285947,
+      "askedAt": 1798313241177,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Lead calls status",
+        "Message was delivered",
+        "Whichever comes first"
+      ],
+      "question": "A wake tells the lead chat that a child run waits for the owner. What should count as the lead having received it, so that the core stops sending it again?",
+      "source": "owner"
+    },
+    {
+      "answer": "Twice, one minute apart",
+      "answeredAt": 1798313286459,
+      "askedAt": 1798313241177,
+      "id": "D4",
+      "kind": "planning",
+      "options": [
+        "Twice, one minute apart",
+        "Once, after one minute",
+        "Five times, growing gaps"
+      ],
+      "question": "How often should the core send the wake again when the lead has not received it?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798313439137,
+      "id": "approval-50ca89630605",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "scope rule",
+        "signal": "trust-root-change",
+        "to": "deep"
+      }
+    ],
+    "final": "deep",
+    "start": "light"
+  },
+  "run": "T-01MASVKFEXJ38FJN3H81YAWFFD",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "The wait counts as received when the lead asks adlc-next for the run's status during that wait. A posted message alone does not stop a resend.",
+            "label": "Lead calls status"
+          },
+          {
+            "effect": "The wait counts as received when the plugin reports that the message reached the lead chat. The core sends it again only after a failed delivery.",
+            "label": "Message was delivered"
+          },
+          {
+            "effect": "Either a status call or a delivered message stops the resend.",
+            "label": "Whichever comes first"
+          }
+        ],
+        "reason": "Only a status call shows that the lead acted; a delivered message can sit unread in a busy chat.",
+        "recommended": "Lead calls status",
+        "text": "A wake tells the lead chat that a child run waits for the owner. What should count as the lead having received it, so that the core stops sending it again?"
+      },
+      {
+        "id": "D4",
+        "options": [
+          {
+            "effect": "At most three wakes for each wait: the first, then one 60 seconds after each earlier wake. Then the core stops and logs it.",
+            "label": "Twice, one minute apart"
+          },
+          {
+            "effect": "At most two wakes for each wait: the first and one 60 seconds later.",
+            "label": "Once, after one minute"
+          },
+          {
+            "effect": "At most six wakes for each wait, sent 1, 2, 4, 8 and 16 minutes after the one before.",
+            "label": "Five times, growing gaps"
+          }
+        ],
+        "reason": "It covers a lost message or a busy lead while it keeps repeats in the lead chat few.",
+        "recommended": "Twice, one minute apart",
+        "text": "How often should the core send the wake again when the lead has not received it?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
