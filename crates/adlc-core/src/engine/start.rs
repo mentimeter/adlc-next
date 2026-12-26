@@ -1304,6 +1304,7 @@ impl Engine {
                 recommended_changes: Vec::new(),
                 recommended_frozen: false,
                 waits: BTreeMap::new(),
+                last_intro_phase: None,
                 counted_refusal: None,
                 pending_mutation_skip: None,
                 retried: None,
@@ -1659,6 +1660,7 @@ impl Engine {
                     .collect(),
             );
             super::size_notice::update(&repo.top, &dir, &mut st, &mut reply, true)?;
+            crate::phase_intro::record(&mut st, &reply);
             notifier::Transition::start(settings.notify_waiting)
                 .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
             let _ = record_dispatch(&dir, &st, &reply);

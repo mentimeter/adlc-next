@@ -1,6 +1,8 @@
 //! The one line that the main agent tells the owner when the run enters a new phase (contract
 //! §7.2, "Packet field: `phaseIntro`"). The lines are fixed text, so every run explains a phase
 //! the same way.
+use crate::state::RunState;
+use serde_json::Value;
 use std::path::Path;
 
 /// Why the run went back to a phase it had passed. P4 Build has a line for each reason.
@@ -48,15 +50,19 @@ pub(crate) fn line(
     })
 }
 
-/// The line for the step at `open` of the run in `dir`, from the phases of that step and the
-/// step before it in the run's schedule.
-pub(crate) fn for_step(dir: &Path, open: usize) -> Option<&'static str> {
+/// The line for the step at `open` of the run in `dir`, from the recorded phase of the last
+/// intro that the main agent got, or the phase of the step before it in the run's schedule
+/// when the run has no record.
+pub(crate) fn for_step(dir: &Path, open: usize, recorded: Option<u8>) -> Option<&'static str> {
     let steps = crate::state::step_ids(dir)?;
     let step = steps.get(open)?;
     let current = adlc_signals::steps::phase(step)?;
-    let previous = match open.checked_sub(1) {
-        None => None,
-        Some(index) => Some(adlc_signals::steps::phase(steps.get(index)?)?),
+    let previous = match recorded {
+        Some(phase) => Some(phase),
+        None => match open.checked_sub(1) {
+            None => None,
+            Some(index) => Some(adlc_signals::steps::phase(steps.get(index)?)?),
+        },
     };
     let why = if crate::reopen::resolution_at(dir, open) {
         Return::MergeResolution
@@ -70,6 +76,17 @@ pub(crate) fn for_step(dir: &Path, open: usize) -> Option<&'static str> {
         why,
         steps.iter().any(|step| step == "plan"),
     )
+}
+
+/// Records the phase of the intro line that `reply` gives the main agent, if it gives one.
+pub(crate) fn record(st: &mut RunState, reply: &Value) {
+    if reply.get("phaseIntro").and_then(Value::as_str).is_some()
+        && let Some(phase) = reply["stepPhase"]["number"]
+            .as_u64()
+            .and_then(|number| u8::try_from(number).ok())
+    {
+        st.last_intro_phase = Some(phase);
+    }
 }
 
 #[cfg(test)]

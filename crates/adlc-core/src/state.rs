@@ -681,6 +681,14 @@ pub struct RunState {
     /// Consecutive waits for dispatched output, by step id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waits: BTreeMap<String, u32>,
+    /// The phase of the last intro line that the main agent got (contract §7.2, "Packet field:
+    /// `phaseIntro`"). Absent on older runs.
+    #[serde(
+        default,
+        rename = "lastIntroPhase",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_intro_phase: Option<u8>,
     /// Last counted refusal, until another `done` or handover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counted_refusal: Option<CountedRefusal>,
@@ -2435,6 +2443,7 @@ pub(crate) mod tests {
             recommended_changes: Vec::new(),
             recommended_frozen: false,
             waits: BTreeMap::new(),
+            last_intro_phase: None,
             counted_refusal: None,
             pending_mutation_skip: None,
             retried: None,

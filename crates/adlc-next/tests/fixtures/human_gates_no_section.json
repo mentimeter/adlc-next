@@ -218,7 +218,6 @@
       ],
       "nextStep": "Next step for not-run-build: reply `continue` or `stop`. Then 2 more questions.",
       "ok": true,
-      "phaseIntro": "**P1 Plan again:** checking the plan after a new signal.",
       "position": [
         2,
         3
@@ -331,7 +330,6 @@
       ],
       "nextStep": "Next step for not-run-mutation: reply `continue` or `stop`. Then 1 more question.",
       "ok": true,
-      "phaseIntro": "**P1 Plan again:** checking the plan after a new signal.",
       "position": [
         2,
         3
@@ -433,7 +431,6 @@
       ],
       "nextStep": "Next step: reply `continue` or `stop`.",
       "ok": true,
-      "phaseIntro": "**P1 Plan again:** checking the plan after a new signal.",
       "position": [
         2,
         3
@@ -491,7 +488,6 @@
         ".adlc/changes/<folder>/**"
       ],
       "ok": true,
-      "phaseIntro": "**P1 Plan again:** checking the plan after a new signal.",
       "position": [
         2,
         3

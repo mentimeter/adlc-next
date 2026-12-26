@@ -2071,6 +2071,9 @@ impl Engine {
             let relay_size = op != "status" && !subagent_caller && !continuing_work_subagent;
             super::size_notice::update(&repo.top, &dir, &mut st, &mut reply, relay_size)?;
         }
+        if !subagent_caller && !continuing_work_subagent {
+            crate::phase_intro::record(&mut st, &reply);
+        }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         if !uncertain_io
             && !reply["refusal"]["code"]
