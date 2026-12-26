@@ -32,9 +32,9 @@
       "answer": "File issue, then start an adlc-next run.",
       "by": "context",
       "id": "D5",
+      "noChange": true,
       "question": "How do we start?",
-      "specSection": null,
-      "noChange": true
+      "specSection": null
     }
   ],
   "id": "T-01MASE49YWVWMY2X664WK1XTWH",
@@ -74,19 +74,28 @@
       "from": "request",
       "id": "behavior-change",
       "reason": "harness judge: The request changes core and gate logic so spec-linked agreed decisions affect run level and plan approval behavior."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
     }
   ],
-  "size": "light",
+  "size": "full",
   "steps": [
     "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
     "build",
     "static-checks",
     "mutation",
     "review"
   ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Keep a light run light when its only owner step is an agreed decision"
 }
