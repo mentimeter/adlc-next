@@ -16,7 +16,7 @@ A light run now moves to full when the start context holds agreed decisions. The
 - Agreed decisions cost light + plan approval: the run stays light and adds only a plan approval.
 - One shared rule used by both the core and the pull request check decides when an agreed decision counts.
 - A decision that the owner answered at the questions step keeps its current rules.
-- The repository's human gate setting decides who approves, as for a planner question.
+- Follow the gate setting: the repository's `planApproval.owner-decision` value decides who approves, as for a planner question. Under the standard or autonomous preset, the rules can approve, so the owner may not see the agreed decisions.
 
 ## Out of scope
 

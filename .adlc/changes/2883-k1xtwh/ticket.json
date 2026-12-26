@@ -35,6 +35,13 @@
       "noChange": true,
       "question": "How do we start?",
       "specSection": null
+    },
+    {
+      "answer": "Follow the gate setting",
+      "by": "owner",
+      "id": "D6",
+      "question": "Today the full level makes a person approve the plan, so the owner always sees the agreed decisions. With the existing owner-decision gate, the standard and autonomous presets let the rules approve instead. Who approves a light run's agreed decisions?",
+      "specSection": "Behavior choices"
     }
   ],
   "id": "T-01MASE49YWVWMY2X664WK1XTWH",
