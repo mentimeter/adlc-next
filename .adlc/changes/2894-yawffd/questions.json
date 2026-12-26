@@ -1,0 +1,24 @@
+[
+  {
+    "id": "D3",
+    "text": "A wake tells the lead chat that a child run waits for the owner. What should count as the lead having received it, so that the core stops sending it again?",
+    "options": [
+      {"label": "Lead calls status", "effect": "The wait counts as received when the lead asks adlc-next for the run's status during that wait. A posted message alone does not stop a resend."},
+      {"label": "Message was delivered", "effect": "The wait counts as received when the plugin reports that the message reached the lead chat. The core sends it again only after a failed delivery."},
+      {"label": "Whichever comes first", "effect": "Either a status call or a delivered message stops the resend."}
+    ],
+    "recommended": "Lead calls status",
+    "reason": "Only a status call shows that the lead acted; a delivered message can sit unread in a busy chat."
+  },
+  {
+    "id": "D4",
+    "text": "How often should the core send the wake again when the lead has not received it?",
+    "options": [
+      {"label": "Twice, one minute apart", "effect": "At most three wakes for each wait: the first, then one 60 seconds after each earlier wake. Then the core stops and logs it."},
+      {"label": "Once, after one minute", "effect": "At most two wakes for each wait: the first and one 60 seconds later."},
+      {"label": "Five times, growing gaps", "effect": "At most six wakes for each wait, sent 1, 2, 4, 8 and 16 minutes after the one before."}
+    ],
+    "recommended": "Twice, one minute apart",
+    "reason": "It covers a lost message or a busy lead while it keeps repeats in the lead chat few."
+  }
+]
