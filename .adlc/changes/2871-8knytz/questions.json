@@ -19,7 +19,8 @@
     "recommended": "All listed commands",
     "reason": "The issue's done-when needs every command, and one shared lookup covers them at little extra cost.",
     "scopeOnly": true,
-    "askedByAgent": true
+    "askedByAgent": true,
+    "earlierAnswer": "All listed commands"
   },
   {
     "id": "D2",
@@ -36,6 +37,7 @@
     ],
     "recommended": "Leave archive as is",
     "reason": "A local archive is a new command, not a lookup change; the --remote forms stay as they are.",
-    "askedByAgent": true
+    "askedByAgent": true,
+    "earlierAnswer": "Leave archive as is"
   }
 ]
