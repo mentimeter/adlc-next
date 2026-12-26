@@ -3372,16 +3372,20 @@ fn failed_first_vectors_pass() {
             .get("step")
             .and_then(Value::as_str)
             .unwrap_or("build");
+        let mut command = json!({
+            "command": case.str("command"),
+            "exit": "exit code 101",
+            "tests": case.get("tests"),
+            "tail": "",
+        });
+        if let Some(targets) = case.value.get("targets") {
+            command["targets"] = targets.clone();
+        }
         let record = json!({
             "schema": "adlc.failed-tests/1",
             "step": step,
             "tree": null,
-            "commands": [{
-                "command": case.str("command"),
-                "exit": "exit code 101",
-                "tests": case.get("tests"),
-                "tail": "",
-            }],
+            "commands": [command],
         });
         let before: Vec<String> = case
             .value
@@ -6654,6 +6658,206 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
     known_base_rows();
     static_checks_rows();
     static_checks_repeat_rows();
+    nextest_base_rows();
+}
+
+/// A fake `cargo nextest` that prints libtest-json-plus output. It passes on a build with
+/// `.git/build-ok`, fails when `head.txt` or `base-fail` exists, and otherwise passes.
+#[cfg(unix)]
+const NEXTEST_BASE_CARGO: &str = r#"#!/bin/sh
+pass() { printf '%s\n' '{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"shipping","test_binary":"passing","kind":"test"}}' '{"type":"test","event":"started","name":"shipping::passing$lock::free"}' '{"type":"test","event":"ok","name":"shipping::passing$lock::free","exec_time":0.01}' '{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.01,"nextest":{"crate":"shipping","test_binary":"passing","kind":"test"}}'; exit 0; }
+fail() { printf '%s\n' '{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"shipping","test_binary":"passing","kind":"test"}}' '{"type":"test","event":"started","name":"shipping::passing$lock::free"}' "{\"type\":\"test\",\"event\":\"failed\",\"name\":\"shipping::passing\$lock::free\",\"exec_time\":0.01,\"stdout\":\"thread 'lock::free' (123) panicked at tests/passing.rs:3:5:\\n$(cat fail.txt)\\n\"}" '{"type":"suite","event":"failed","passed":0,"failed":1,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.01,"nextest":{"crate":"shipping","test_binary":"passing","kind":"test"}}'; exit 101; }
+[ -f .git/build-ok ] && pass
+[ -f fail.txt ] && fail
+[ -f head.txt ] && fail
+[ -f base-fail ] && fail
+pass
+"#;
+
+/// The nextest rows of the run-base failure rule: the build check and a moved-tree
+/// `static-checks` check name the failed test by package, binary and name, rerun only it
+/// with a filterset on the run base, and take the run-base rule.
+#[cfg(unix)]
+fn nextest_base_rows() {
+    let command = "./cargo nextest run --offline -p shipping --test passing";
+    let filterset = "-E (package(=shipping) & kind(=test) & binary(=passing) & test(=lock::free))";
+    // Build rows: (case, fail.txt at the base, the change's files, verified).
+    for (name, base_fail, change, verified) in [
+        (
+            "nextest the same failure on the base",
+            Some("boom"),
+            vec![("src/flaky.rs", "// Synthetic change.\n")],
+            true,
+        ),
+        (
+            "nextest a base that passes",
+            None,
+            vec![("fail.txt", "boom\n")],
+            false,
+        ),
+    ] {
+        let calls_scratch =
+            adlc_conformance::target_scratch!(&format!("calls-{}", name.replace(' ', "-")));
+        let calls = calls_scratch.path.join("calls");
+        let s = Scenario::new(
+            &format!("on-base-{}", name.replace(' ', "-")),
+            false,
+            command,
+        );
+        logging_cargo(&s, &calls, NEXTEST_BASE_CARGO);
+        if let Some(text) = base_fail {
+            std::fs::write(s.top.join("fail.txt"), format!("{text}\n")).unwrap();
+        }
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        for (path, text) in change {
+            std::fs::write(s.top.join(path), text).unwrap();
+        }
+        support::commit(&s.top);
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+        let Verdict::NotReady { message, .. } = verdict else {
+            panic!("{name}: the check still fails, got {verdict:?}");
+        };
+        assert_eq!(
+            trace
+                .causes
+                .contains(&adlc_packs::base_failures::BUILD_CAUSE),
+            verified,
+            "{name}: {:?}",
+            trace.causes
+        );
+        assert!(
+            message.contains("`lock::free` in `-p shipping --test passing`"),
+            "{name}: {message}"
+        );
+        let calls_text = std::fs::read_to_string(&calls).unwrap_or_default();
+        let base_run = calls_text
+            .lines()
+            .find(|line| line.contains("--no-fail-fast"));
+        assert_eq!(
+            base_run.is_some(),
+            verified || name.contains("passes"),
+            "{name}: {calls_text}"
+        );
+        if verified {
+            assert!(
+                base_run.is_some_and(|line| line.contains(filterset)),
+                "{name}: {calls_text}"
+            );
+        }
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let record = adlc_packs::base_failures::statement_record(&s.state, "build", &tree);
+        assert_eq!(record.is_some(), verified, "{name}");
+        if let Some(record) = record {
+            let [command_record] = record.commands.as_slice() else {
+                panic!("{name}: one command: {record:?}");
+            };
+            assert_eq!(command_record.command, command);
+            assert_eq!(
+                command_record
+                    .tests
+                    .iter()
+                    .map(|test| (test.target.as_str(), test.name.as_str()))
+                    .collect::<Vec<_>>(),
+                [("-p shipping --test passing", "lock::free")]
+            );
+        }
+    }
+    // A moved tree makes `static-checks` rerun the nextest command and apply the rule.
+    let calls_scratch = adlc_conformance::target_scratch!("calls-nextest-static-checks");
+    let calls = calls_scratch.path.join("calls");
+    let s = Scenario::new("static-base-nextest", false, command);
+    logging_cargo(&s, &calls, NEXTEST_BASE_CARGO);
+    std::fs::write(s.top.join("fail.txt"), "base failure\n").unwrap();
+    std::fs::write(s.top.join("base-fail"), "").unwrap();
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":command,"selection":"configured"},"staticChecks":{"rust/check":"true"}})
+            .to_string(),
+    )
+    .unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join(".git/build-ok"), "").unwrap();
+    assert_eq!(
+        steps::prepare_without_test_first(&s.ctx()),
+        Verdict::Pass,
+        "static nextest"
+    );
+    assert_eq!(
+        steps::build(&s.ctx()),
+        Verdict::Pass,
+        "static nextest build"
+    );
+    std::fs::remove_file(s.top.join(".git/build-ok")).unwrap();
+    std::fs::write(s.top.join("head.txt"), "changed\n").unwrap();
+    support::commit(&s.top);
+    let (verdict, trace) = adlc_packs::trace::recording(|| steps::static_checks(&s.ctx()));
+    assert!(
+        matches!(verdict, Verdict::NotReady { .. }),
+        "static nextest: {verdict:?}"
+    );
+    assert!(
+        trace
+            .causes
+            .contains(&adlc_packs::base_failures::BUILD_CAUSE),
+        "static nextest: {:?}",
+        trace.causes
+    );
+    let calls_text = std::fs::read_to_string(&calls).unwrap_or_default();
+    assert!(
+        calls_text
+            .lines()
+            .any(|line| line.contains("--no-fail-fast") && line.contains(filterset)),
+        "static nextest: {calls_text}"
+    );
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::base_failures::statement_record(&s.state, "static-checks", &tree)
+        .expect("static-checks base failure record");
+    let [command_record] = record.commands.as_slice() else {
+        panic!("static nextest: one command: {record:?}");
+    };
+    assert_eq!(
+        command_record
+            .tests
+            .iter()
+            .map(|test| (test.target.as_str(), test.name.as_str()))
+            .collect::<Vec<_>>(),
+        [("-p shipping --test passing", "lock::free")]
+    );
+    // Human nextest output names no test, so the refusal keeps the exit code only and says so.
+    let s = Scenario::new("nextest-unreadable", false, command);
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' 'FAIL [ 0.1s] (1/1) shipping::passing lock::free' 'error: test run failed'\nexit 101\n",
+        0o755,
+    );
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join("src/flaky.rs"), "// Synthetic change.\n").unwrap();
+    support::commit(&s.top);
+    assert_eq!(
+        steps::prepare_without_test_first(&s.ctx()),
+        Verdict::Pass,
+        "unreadable nextest"
+    );
+    let Verdict::NotReady { message, .. } = steps::build(&s.ctx()) else {
+        panic!("unreadable nextest: the check fails");
+    };
+    assert!(
+        message.contains("names no failed test that the core can read"),
+        "unreadable nextest: {message}"
+    );
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    assert!(
+        adlc_packs::base_failures::statement_record(&s.state, "build", &tree).is_none(),
+        "unreadable nextest: no base failure record"
+    );
 }
 
 /// [`BASE_FAILURE_CARGO`] for a command that stops at its first failed target. With
@@ -7356,6 +7560,7 @@ fn static_checks_repeat_rows() {
             command: command.into(),
             exit: "exit code 101".into(),
             tests: vec!["lock::free".into()],
+            targets: Vec::new(),
             tail: String::new(),
         }],
     );

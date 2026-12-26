@@ -727,6 +727,17 @@ pub(crate) fn run_test_with_env(
         }
     }
     effective.extend(env.iter().copied());
+    if crate::nextest::is_nextest_run(command)
+        || chain_parts(command).is_some_and(|parts| {
+            parts
+                .iter()
+                .any(|part| crate::nextest::is_nextest_run(part))
+        })
+    {
+        for (name, value) in crate::nextest::ENV {
+            effective.push((name, std::ffi::OsStr::new(value)));
+        }
+    }
     let env: &[(&str, &std::ffi::OsStr)] = &effective;
     let Some(parts) = chain_parts(command) else {
         return run_with_env_inner(top, command, None, limits, env, remove_env, true);

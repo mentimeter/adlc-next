@@ -35,7 +35,7 @@
     "virtualFamilies": ["vmc"]
   },
   "test": {
-    "command": "cargo test --workspace --offline",
+    "command": "cargo nextest run --workspace --offline",
     "dataFiles": ["conformance/vectors/**/*.jsonl"],
     "selection": "auto",
     "broadTests": "ci",
@@ -64,119 +64,119 @@
           "conformance/vectors/learn/**",
           "docs/**"
         ],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema"
       },
       {
         "paths": ["adapters/opencode/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-next -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration adapter_binary_missing adapter_opencode_"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-next -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration adapter_binary_missing adapter_opencode_"
       },
       {
         "paths": ["crates/adlc-base/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-base"
+        "command": "cargo nextest run --offline -p adlc-base"
       },
       {
         "paths": ["crates/adlc-pack-model/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-pack-model"
+        "command": "cargo nextest run --offline -p adlc-pack-model"
       },
       {
         "paths": ["crates/adlc-evidence-fixtures/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-evidence-fixtures"
+        "command": "cargo nextest run --offline -p adlc-evidence-fixtures"
       },
       {
         "paths": ["crates/adlc-evidence/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-evidence"
+        "command": "cargo nextest run --offline -p adlc-evidence"
       },
       {
         "paths": ["crates/adlc-gate/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-gate"
+        "command": "cargo nextest run --offline -p adlc-gate"
       },
       {
         "paths": ["crates/adlc-lint/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-lint"
+        "command": "cargo nextest run --offline -p adlc-lint"
       },
       {
         "paths": ["crates/adlc-models/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-models"
+        "command": "cargo nextest run --offline -p adlc-models"
       },
       {
         "paths": ["crates/adlc-mutator/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-mutator"
+        "command": "cargo nextest run --offline -p adlc-mutator"
       },
       {
         "paths": ["crates/adlc-packs/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-packs"
+        "command": "cargo nextest run --offline -p adlc-packs"
       },
       {
         "paths": ["crates/adlc-paths/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-paths"
+        "command": "cargo nextest run --offline -p adlc-paths"
       },
       {
         "paths": ["crates/adlc-review-fixtures/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-review-fixtures"
+        "command": "cargo nextest run --offline -p adlc-review-fixtures"
       },
       {
         "paths": ["crates/adlc-review/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-review"
+        "command": "cargo nextest run --offline -p adlc-review"
       },
       {
         "paths": ["crates/adlc-signals/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-signals"
+        "command": "cargo nextest run --offline -p adlc-signals"
       },
       {
         "paths": ["crates/adlc-ticket/**", "docs/decisions/**"],
-        "command": "cargo test --offline -p adlc-ticket"
+        "command": "cargo nextest run --offline -p adlc-ticket"
       },
       {
         "paths": ["conformance/vectors/evidence/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-evidence -p adlc-gate -p adlc-next -p adlc-review -- --exact chain::vectors_match_check_statements cli::scrub_conformance_vectors_run_through_binary cli::statements_conformance_vectors_run_through_binary core::scrub_vectors core::statements_vectors core::usage_vectors evidence::scrub_vectors_match_the_pure_function gate::run_data_verbatim_patch_id_vectors learn::findings_vectors_pass patch_id::patch_id_whitespace_vectors patch_id::run_data_patch_id_vectors publication_probe::mirror_branch_vectors_pass resolution::resolution_vectors scrub::evidence_scrub_vectors_give_the_same_result_in_review_packets vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite verify::usage_local_check::usage_local_check_conformance_vector_runs_through_binary"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-evidence -p adlc-gate -p adlc-next -p adlc-review -- --exact chain::vectors_match_check_statements cli::scrub_conformance_vectors_run_through_binary cli::statements_conformance_vectors_run_through_binary core::scrub_vectors core::statements_vectors core::usage_vectors evidence::scrub_vectors_match_the_pure_function gate::run_data_verbatim_patch_id_vectors learn::findings_vectors_pass patch_id::patch_id_whitespace_vectors patch_id::run_data_patch_id_vectors publication_probe::mirror_branch_vectors_pass resolution::resolution_vectors scrub::evidence_scrub_vectors_give_the_same_result_in_review_packets vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite verify::usage_local_check::usage_local_check_conformance_vector_runs_through_binary"
       },
       {
         "paths": ["conformance/vectors/gate/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-gate -p adlc-packs -- --exact base_move::base_move_vectors_pass gate::a_holding_countersignature_is_named_in_the_status_comment_contract gate::feedback_round_vectors_pass gate::owner_countersignature_vectors_pass_contract gate::review_eval_vectors_pass practices::practice_gate_vectors_pass publication::publication_source_vectors_pass stack::stack_vectors_pass stack::stacked_base_vectors_pass test_record::test_growth_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-gate -p adlc-packs -- --exact base_move::base_move_vectors_pass gate::a_holding_countersignature_is_named_in_the_status_comment_contract gate::feedback_round_vectors_pass gate::owner_countersignature_vectors_pass_contract gate::review_eval_vectors_pass practices::practice_gate_vectors_pass publication::publication_source_vectors_pass stack::stack_vectors_pass stack::stacked_base_vectors_pass test_record::test_growth_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
       },
       {
         "paths": ["conformance/vectors/lint/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-lint -p adlc-packs -p adlc-schema -- --exact common_rules::committed_cases_and_rules_do_not_hold_credential_shapes common_rules::common_rules_compile_match_exactly_and_cover_the_table lint_core_vectors::the_common_rule_vectors_hold_with_every_pack_off rule_cases::ignore_vectors_match_engine_behavior rust_rules::rust_rules_compile_match_exactly_and_cover_the_table selective::selective_report_matches_full_load tests::lint_vectors_are_typed_and_pin_the_contract_section typescript_rules::typescript_cases_match_exactly_on_both_grammars vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-lint -p adlc-packs -p adlc-schema -- --exact common_rules::committed_cases_and_rules_do_not_hold_credential_shapes common_rules::common_rules_compile_match_exactly_and_cover_the_table lint_core_vectors::the_common_rule_vectors_hold_with_every_pack_off rule_cases::ignore_vectors_match_engine_behavior rust_rules::rust_rules_compile_match_exactly_and_cover_the_table selective::selective_report_matches_full_load tests::lint_vectors_are_typed_and_pin_the_contract_section typescript_rules::typescript_cases_match_exactly_on_both_grammars vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
       },
       {
         "paths": ["conformance/vectors/mutator/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-mutator -p adlc-packs -- --exact core::mutator_run_tests core::mutator_substitute core::mutator_test_repos mutation_pack::kill_evidence_vectors_hold mutation_pack::rust_pack_from_its_data_files_only mutation_script_unit::related_python_vectors_hold mutation_script_unit::related_unavailable_vectors_hold mutation_switched::switch_verdict_vectors_pass rust_test_repo::listed_mutants_have_their_outcomes rust_test_repo::run_tests_vectors_hold_on_the_test_repo select::every_select_vector_keeps_exactly_its_mutants_and_shadow_runs_all substitute::every_substitute_vector_in_order vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::fixture_mutants_apply_cleanly vectors::ids_are_unique_across_the_suite vectors::test_repo_vectors_name_real_files_and_lines"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-mutator -p adlc-packs -- --exact core::mutator_run_tests core::mutator_substitute core::mutator_test_repos mutation_pack::kill_evidence_vectors_hold mutation_pack::rust_pack_from_its_data_files_only mutation_script_unit::related_python_vectors_hold mutation_script_unit::related_unavailable_vectors_hold mutation_switched::switch_verdict_vectors_pass rust_test_repo::listed_mutants_have_their_outcomes rust_test_repo::run_tests_vectors_hold_on_the_test_repo select::every_select_vector_keeps_exactly_its_mutants_and_shadow_runs_all substitute::every_substitute_vector_in_order vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::fixture_mutants_apply_cleanly vectors::ids_are_unique_across_the_suite vectors::test_repo_vectors_name_real_files_and_lines"
       },
       {
         "paths": ["conformance/vectors/packs/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-evidence -p adlc-next -p adlc-packs -p adlc-review -- --exact auto_selection::tests::auto_selection_rows external_packs::external_pack_vectors_pass external_packs::prose_that_addresses_an_agent_stays_framed_team_guidance lint_core_vectors::every_floor_rule_kind_has_an_all_packs_off_vector lint_core_vectors::lint_core_vectors_pass manual_checks::manual_check_vectors_pass measure_check_vectors::measure_check_vectors_pass measure_judgment_vectors::measure_judgment_vectors_pass measure_verdict_vectors::measure_verdict_vectors_pass mutation_related_unit::build_selects_the_packages_of_rust_changes_or_asks_an_agent mutation_script_unit::related_python_vectors_hold pack_policy::pack_policy_vectors_pass reconcile_vectors::file_reconcile_vectors_pass rule_pack_vectors::every_floor_rule_has_a_refusal_vector rule_pack_vectors::rule_pack_vectors_pass steps::failed_first_vectors_pass steps::static_base_vectors_pass test_modules::test_module_vectors test_results::runner_results_vectors_pass test_results::test_results_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite visual::compare_vectors_pass visual_check_vectors::ladder_vectors_pass"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-evidence -p adlc-next -p adlc-packs -p adlc-review -- --exact auto_selection::tests::auto_selection_rows external_packs::external_pack_vectors_pass external_packs::prose_that_addresses_an_agent_stays_framed_team_guidance lint_core_vectors::every_floor_rule_kind_has_an_all_packs_off_vector lint_core_vectors::lint_core_vectors_pass manual_checks::manual_check_vectors_pass measure_check_vectors::measure_check_vectors_pass measure_judgment_vectors::measure_judgment_vectors_pass measure_verdict_vectors::measure_verdict_vectors_pass mutation_related_unit::build_selects_the_packages_of_rust_changes_or_asks_an_agent mutation_script_unit::related_python_vectors_hold pack_policy::pack_policy_vectors_pass reconcile_vectors::file_reconcile_vectors_pass rule_pack_vectors::every_floor_rule_has_a_refusal_vector rule_pack_vectors::rule_pack_vectors_pass steps::failed_first_vectors_pass steps::static_base_vectors_pass test_modules::test_module_vectors test_results::runner_results_vectors_pass test_results::test_results_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite visual::compare_vectors_pass visual_check_vectors::ladder_vectors_pass"
       },
       {
         "paths": ["conformance/vectors/path-rules/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-paths -- --exact core::path_rules_glob core::path_rules_tool_before fixture::tests::only_nonempty_symlink_fixtures_need_symlinks restored::forced_checkout_and_pathless_patch_vectors_name_the_whole_worktree restored::review_vectors_have_specific_denials_in_protected_and_broad_steps vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::file_copy_folder_review_vectors_give_the_rule_specific_denial vectors::file_copy_folder_vectors_name_the_protected_file_in_denials vectors::glob_vectors_agree_with_the_reference_matcher vectors::glob_vectors_pass vectors::ids_are_unique_across_the_suite vectors::isolated_copy_check_vectors_name_the_protected_descendant vectors::late_dash_folder_vectors_check_the_protected_subtree vectors::tool_before_vectors_pass"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-paths -- --exact core::path_rules_glob core::path_rules_tool_before fixture::tests::only_nonempty_symlink_fixtures_need_symlinks restored::forced_checkout_and_pathless_patch_vectors_name_the_whole_worktree restored::review_vectors_have_specific_denials_in_protected_and_broad_steps vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::file_copy_folder_review_vectors_give_the_rule_specific_denial vectors::file_copy_folder_vectors_name_the_protected_file_in_denials vectors::glob_vectors_agree_with_the_reference_matcher vectors::glob_vectors_pass vectors::ids_are_unique_across_the_suite vectors::isolated_copy_check_vectors_name_the_protected_descendant vectors::late_dash_folder_vectors_check_the_protected_subtree vectors::tool_before_vectors_pass"
       },
       {
         "paths": ["conformance/vectors/planning/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -p adlc-ticket -- --exact confirm::security_tests::expiry_expired_page_refuses_and_does_not_stop core_update::tests::cancel_and_a_superseded_page_change_nothing decision_links::decision_link_vectors engine::tests::ask_opens_questions_without_flail eval_handover_stop_vectors::each_stop_names_its_reason_and_counts_apart_from_retries eval_stop_reply_vectors::a_policy_stop_replies_with_the_stopped_packet eval_stop_reply_vectors::a_refusal_that_stops_the_run_is_the_reply init::formatter_ignore_vectors_drive_doctor_and_init init::repository_check_proposal_vectors_drive_init_and_doctor owner_confirmation::blocked_resume_needs_the_owner_to_confirm_the_current_page owner_wait_vectors::a_wake_while_the_planner_runs_gets_a_quiet_packet owner_wait_vectors::eval_answers_name_the_policy_and_dispatch_the_planner owner_wait_vectors::planner_questions_wait_for_the_owner_without_a_dispatch plan_hygiene_locked::active_locked_approval_revision_allows_only_scoped_git_commands plan_hygiene_locked::locked_approval_dirty_spec_refusal_requires_owner_to_commit_only_spec plan_hygiene_stages::revised_approval_done_checks_extras_before_probing_the_new_plan plan_review::chat_team_review_skip_is_bound_to_the_covered_plan planning::issue_done_when_vectors_run_at_plan planning::scope_boundary_vectors_shape_the_first_planner_brief planning::the_owner_confirms_a_question_that_the_agent_asked_before practice_records::tests::practice_vectors_pass remote_decision::the_owner_signs_a_remote_approval_on_the_core_page_in_a_chat_on_their_own_clone remote_run::a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder remote_run::remote_answer_records_the_owner_answer_without_moving_the_run restart_stopped_run::refuses_mixed_restart_then_checks_from_the_merge_base_after_removal review::owner_accept_of_a_handover_passes_review_with_needs_attention route_pin::the_owner_re_pins_on_the_core_page_in_a_top_level_chat run_hygiene_vectors::check_line_vectors_run_at_planning_stages run_hygiene_vectors::issue_repository_vectors_execute_through_serve run_hygiene_vectors::run_folder_vectors_execute_through_plan_done run_hygiene_vectors::spec_readability_vectors_run_at_planning_stages run_hygiene_vectors::start_ignore_vectors_execute_through_serve run_hygiene_vectors::validation_retry_vectors_do_not_request_a_premature_commit settle_question_vectors::settle_question_vectors_pass signals::signal_start_local_exclude_vectors start_context::start_context_vectors tests::locked_approval_vectors_require_scenario_specific_expectations tests::run_folder_vectors_validate_files_and_named_refusals tests::stage_hygiene_vectors_validate_scenarios_and_expectations tests::start_ignore_vectors_require_the_matching_expectation vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -p adlc-ticket -- --exact confirm::security_tests::expiry_expired_page_refuses_and_does_not_stop core_update::tests::cancel_and_a_superseded_page_change_nothing decision_links::decision_link_vectors engine::tests::ask_opens_questions_without_flail eval_handover_stop_vectors::each_stop_names_its_reason_and_counts_apart_from_retries eval_stop_reply_vectors::a_policy_stop_replies_with_the_stopped_packet eval_stop_reply_vectors::a_refusal_that_stops_the_run_is_the_reply init::formatter_ignore_vectors_drive_doctor_and_init init::repository_check_proposal_vectors_drive_init_and_doctor owner_confirmation::blocked_resume_needs_the_owner_to_confirm_the_current_page owner_wait_vectors::a_wake_while_the_planner_runs_gets_a_quiet_packet owner_wait_vectors::eval_answers_name_the_policy_and_dispatch_the_planner owner_wait_vectors::planner_questions_wait_for_the_owner_without_a_dispatch plan_hygiene_locked::active_locked_approval_revision_allows_only_scoped_git_commands plan_hygiene_locked::locked_approval_dirty_spec_refusal_requires_owner_to_commit_only_spec plan_hygiene_stages::revised_approval_done_checks_extras_before_probing_the_new_plan plan_review::chat_team_review_skip_is_bound_to_the_covered_plan planning::issue_done_when_vectors_run_at_plan planning::scope_boundary_vectors_shape_the_first_planner_brief planning::the_owner_confirms_a_question_that_the_agent_asked_before practice_records::tests::practice_vectors_pass remote_decision::the_owner_signs_a_remote_approval_on_the_core_page_in_a_chat_on_their_own_clone remote_run::a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder remote_run::remote_answer_records_the_owner_answer_without_moving_the_run restart_stopped_run::refuses_mixed_restart_then_checks_from_the_merge_base_after_removal review::owner_accept_of_a_handover_passes_review_with_needs_attention route_pin::the_owner_re_pins_on_the_core_page_in_a_top_level_chat run_hygiene_vectors::check_line_vectors_run_at_planning_stages run_hygiene_vectors::issue_repository_vectors_execute_through_serve run_hygiene_vectors::run_folder_vectors_execute_through_plan_done run_hygiene_vectors::spec_readability_vectors_run_at_planning_stages run_hygiene_vectors::start_ignore_vectors_execute_through_serve run_hygiene_vectors::validation_retry_vectors_do_not_request_a_premature_commit settle_question_vectors::settle_question_vectors_pass signals::signal_start_local_exclude_vectors start_context::start_context_vectors tests::locked_approval_vectors_require_scenario_specific_expectations tests::run_folder_vectors_validate_files_and_named_refusals tests::stage_hygiene_vectors_validate_scenarios_and_expectations tests::start_ignore_vectors_require_the_matching_expectation vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
       },
       {
         "paths": ["conformance/vectors/retroactive/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-next -p adlc-packs -p adlc-signals -- --exact base_proof::base_proof_vectors_run_in_process config_only_vectors::config_only_vectors_pass config_only_vectors::proof_schema_accepts_config_only_kind retroactive_vectors::entry_vectors_pass retroactive_vectors::intent_vectors_pass retroactive_vectors::owner_vectors_pass retroactive_vectors::quality_repairs_vectors_pass retroactive_vectors::refusal_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-next -p adlc-packs -p adlc-signals -- --exact base_proof::base_proof_vectors_run_in_process config_only_vectors::config_only_vectors_pass config_only_vectors::proof_schema_accepts_config_only_kind retroactive_vectors::entry_vectors_pass retroactive_vectors::intent_vectors_pass retroactive_vectors::owner_vectors_pass retroactive_vectors::quality_repairs_vectors_pass retroactive_vectors::refusal_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
       },
       {
         "paths": ["conformance/vectors/review/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-packs -p adlc-review -- --exact choice::reviewer_choice_vectors_pass duplicates::calibration_vectors_pass harness::harness_answer_vectors_pass round::design_change_vectors_pass round::fixer_reply_vectors_pass round::large_file_vectors_pass round::tag_verdict_vectors_pass steps::team_lint_vectors_pass team_rules::rule_control_vectors_pass team_rules::team_rule_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-packs -p adlc-review -- --exact choice::reviewer_choice_vectors_pass duplicates::calibration_vectors_pass harness::harness_answer_vectors_pass round::design_change_vectors_pass round::fixer_reply_vectors_pass round::large_file_vectors_pass round::tag_verdict_vectors_pass steps::team_lint_vectors_pass team_rules::rule_control_vectors_pass team_rules::team_rule_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
       },
       {
         "paths": ["conformance/vectors/run-state/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-ticket -- --exact approval::approval_record_vectors_pass blocker_report::tests::blocker_report_vectors decision_judge::tests::decision_judge_vectors engine::tests::handover_text_vectors kept_build_vectors::kept_build_vectors_pass learn::premortem_cover_vectors_pass learn::stats_vectors_pass owner_waits::tests::post_plan_owner_wait_vectors premortem::spend_line_vectors_pass run_hygiene_vectors::listener_vectors_name_only_processes_in_the_worktree run_record_vectors::run_record_vectors_pass run_stats_vectors::record_totals_vectors_pass run_stats_vectors::run_stats_block_vectors_pass run_stats_vectors::run_stats_vectors_pass run_stats_vectors::status_cost_vectors_pass step_table_vectors::step_table_vectors_pass stop_point::tests::the_stop_decision_follows_its_vectors vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-ticket -- --exact approval::approval_record_vectors_pass blocker_report::tests::blocker_report_vectors decision_judge::tests::decision_judge_vectors engine::tests::handover_text_vectors kept_build_vectors::kept_build_vectors_pass learn::premortem_cover_vectors_pass learn::stats_vectors_pass owner_waits::tests::post_plan_owner_wait_vectors premortem::spend_line_vectors_pass run_hygiene_vectors::listener_vectors_name_only_processes_in_the_worktree run_record_vectors::run_record_vectors_pass run_stats_vectors::record_totals_vectors_pass run_stats_vectors::run_stats_block_vectors_pass run_stats_vectors::run_stats_vectors_pass run_stats_vectors::status_cost_vectors_pass step_table_vectors::step_table_vectors_pass stop_point::tests::the_stop_decision_follows_its_vectors vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
       },
       {
         "paths": ["conformance/vectors/signals/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-review -p adlc-signals -- --exact core::signals_rules_and_steps retroactive_vector_id::planner_retroactive_vector_uses_the_signals_prefix_without_an_exemption round::signal_vectors_and_review_select_the_stated_reviewers vectors::approval_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::grant_vectors_pass vectors::human_gate_vectors_pass vectors::ids_are_unique_across_the_suite vectors::practice_vectors_pass vectors::retraction_vectors_pass vectors::rule_vectors_pass vectors::step_vectors_pass vectors::why_vectors_pass"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-review -p adlc-signals -- --exact core::signals_rules_and_steps retroactive_vector_id::planner_retroactive_vector_uses_the_signals_prefix_without_an_exemption round::signal_vectors_and_review_select_the_stated_reviewers vectors::approval_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::grant_vectors_pass vectors::human_gate_vectors_pass vectors::ids_are_unique_across_the_suite vectors::practice_vectors_pass vectors::retraction_vectors_pass vectors::rule_vectors_pass vectors::step_vectors_pass vectors::why_vectors_pass"
       },
       {
         "paths": ["conformance/vectors/signing/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-evidence -p adlc-next -p adlc-signals -p adlc-ticket -- --exact approval::approval_digest_vectors_contract approval::approval_evidence_vectors_contract cli::local_signature_conformance_vectors_run_through_binary cli::signing_conformance_vectors_run_through_binary core::signing_delegated_signer core::signing_identity core::signing_local_signature feedback::owner_page_vectors_pass identity::delegated_signer_vectors_match_the_judgment identity::signing_vectors_match_identity_judgments vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite vectors::remote_decision_vectors_pass"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-evidence -p adlc-next -p adlc-signals -p adlc-ticket -- --exact approval::approval_digest_vectors_contract approval::approval_evidence_vectors_contract cli::local_signature_conformance_vectors_run_through_binary cli::signing_conformance_vectors_run_through_binary core::signing_delegated_signer core::signing_identity core::signing_local_signature feedback::owner_page_vectors_pass identity::delegated_signer_vectors_match_the_judgment identity::signing_vectors_match_identity_judgments vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite vectors::remote_decision_vectors_pass"
       },
       {
         "paths": ["conformance/vectors/test-first/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-packs -- --exact steps::fixture_marker_vectors_pass steps::pytest_outcome_vectors_pass steps::test_outside_run_vectors_pass steps::test_timeout_vectors_pass test_data::test_data_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-packs -- --exact steps::fixture_marker_vectors_pass steps::pytest_outcome_vectors_pass steps::test_outside_run_vectors_pass steps::test_timeout_vectors_pass test_data::test_data_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
       }
     ]
   },
@@ -190,7 +190,7 @@
   "repositoryChecks": [
     {
       "name": "verb-table",
-      "command": "cargo test --offline -p adlc-next --bin adlc-next every_parser_flag_is_in_the_table_and_back",
+      "command": "cargo nextest run --offline -p adlc-next --bin adlc-next every_parser_flag_is_in_the_table_and_back",
       "paths": ["crates/adlc-next/src/cli.rs", "crates/adlc-next/src/verbs.rs", "crates/adlc-gate/src/cli.rs", "crates/adlc-models/src/call.rs"]
     },
     {

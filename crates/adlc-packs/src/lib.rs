@@ -25,6 +25,7 @@ pub mod measure_run;
 pub mod measure_summary;
 pub mod measure_verdict;
 mod module_paths;
+mod nextest;
 mod pack_files;
 pub mod practice_plan;
 pub mod practice_rules;

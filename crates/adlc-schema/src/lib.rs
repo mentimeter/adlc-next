@@ -3470,6 +3470,8 @@ pub const SPECS: &[Spec] = &[
             // The command of a failed-test record and the failed tests it names.
             req("command", Ty::NonEmptyStr),
             req("tests", Ty::StrList),
+            // The failed tests by Cargo target, when the pack names them with a target.
+            opt("targets", Ty::List),
             // The step of the record; `build` when absent.
             opt("step", Ty::NonEmptyStr),
             // The tests that failed at test-first.
@@ -3481,6 +3483,21 @@ pub const SPECS: &[Spec] = &[
         check: |v| {
             if (v["expect"] == "retry") != v.get("rerun").is_some() {
                 return Err("a retry vector names `rerun` and a none vector does not".into());
+            }
+            if let Some(targets) = v.get("targets") {
+                let Some(items) = targets.as_array() else {
+                    return Err("targets must be a list".into());
+                };
+                for item in items {
+                    if item.get("target").and_then(|v| v.as_str()).is_none()
+                        || item.get("name").and_then(|v| v.as_str()).is_none()
+                        || item.as_object().is_some_and(|object| object.len() != 2)
+                    {
+                        return Err(
+                            "each target entry names exactly `target` and `name` strings".into(),
+                        );
+                    }
+                }
             }
             Ok(())
         },

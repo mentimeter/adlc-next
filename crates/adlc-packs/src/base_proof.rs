@@ -547,6 +547,30 @@ impl Runs {
 
 /// The failed tests that the log of command `id` at `step` names, when the log is whole and
 /// names fewer tests than the record keeps (contract §6, "`base-proof`: a red base").
+/// The command that reruns only the failed tests `names` of `command`; a nextest command
+/// uses the targets of `observed` to build its exact filterset.
+fn named_rerun_observed(
+    command: &str,
+    names: &[String],
+    observed: &[adlc_evidence::BaseFailedTest],
+) -> Option<String> {
+    if crate::nextest::is_nextest_run(command) {
+        let tests: Vec<crate::test_targets::FailedTest> = observed
+            .iter()
+            .filter(|test| !test.target.is_empty())
+            .map(|test| crate::test_targets::FailedTest {
+                target: test.target.clone(),
+                name: test.name.clone(),
+            })
+            .collect();
+        if tests.is_empty() {
+            return None;
+        }
+        return crate::failed_tests::named_rerun_tests(command, &tests);
+    }
+    crate::failed_tests::named_rerun(command, names)
+}
+
 fn named_in_full(ctx: &Ctx, step: &str, id: &str) -> Option<Vec<String>> {
     let path = ctx
         .run_dir
@@ -719,7 +743,7 @@ fn run_ab(
             // proves a flaky pass: rerun the failed tests alone, then the whole command
             // once more.
             if let Some(names) = failed_a.clone()
-                && let Some(alone) = crate::failed_tests::named_rerun(a_command, &names)
+                && let Some(alone) = named_rerun_observed(a_command, &names, &observed_a)
             {
                 let rerun_id = format!("{a_id}-rerun");
                 let alone_passed = run_in_tree(ctx, step, tree, &rerun_id, &[alone.as_str()])
@@ -924,9 +948,6 @@ fn guard_branch_tests(
     failed_a: &[String],
     tests: &[String],
 ) -> bool {
-    let mut names: Vec<String> = branch.iter().map(|test| test.name.clone()).collect();
-    names.sort();
-    names.dedup();
     let passes_or_missing =
         |id: &str, result: &Result<(RunResult, Option<String>, String), PackError>| {
             result.as_ref().is_ok_and(|(ran, _, _)| {
@@ -947,13 +968,15 @@ fn guard_branch_tests(
                 }
             })
         };
-    if let Some(alone) = crate::failed_tests::named_rerun(command, &names) {
+    if let Some(alone) = crate::failed_tests::named_rerun_tests(command, branch) {
         let result = run_in_tree(ctx, step, tree, "run-b-guard", &[alone.as_str()]);
         return passes_or_missing("run-b-guard", &result);
     }
     let mut any = false;
-    for (index, name) in names.iter().enumerate() {
-        if let Some(alone) = crate::failed_tests::named_rerun(command, std::slice::from_ref(name)) {
+    for (index, test) in branch.iter().enumerate() {
+        if let Some(alone) =
+            crate::failed_tests::named_rerun_tests(command, std::slice::from_ref(test))
+        {
             any = true;
             let id = format!("run-b-guard-{}", index + 1);
             let result = run_in_tree(ctx, step, tree, &id, &[alone.as_str()]);

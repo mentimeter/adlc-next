@@ -62,11 +62,29 @@ pub fn observed_tests(command: &str, output: &str, roots: &[String]) -> Vec<Base
         return tests;
     }
     let mut tests: Vec<BaseFailedTest> = Vec::new();
-    if command::is_cargo_command(command)
+    if crate::nextest::is_nextest_run(command) {
+        if let Some(report) = crate::nextest::parse_output(output) {
+            for failure in report.failed {
+                if !plain_field(&failure.test.name) {
+                    continue;
+                }
+                let lines = crate::static_base::failure_lines(&failure.output, roots);
+                if !tests.iter().any(|known| {
+                    known.target == failure.test.target && known.name == failure.test.name
+                }) {
+                    tests.push(BaseFailedTest {
+                        target: failure.test.target,
+                        name: failure.test.name,
+                        lines,
+                    });
+                }
+            }
+        }
+    } else if command::is_cargo_command(command)
         && let Some(found) = test_targets::cargo_failed_tests(command, output)
             .or_else(|| test_targets::cargo_identified_failed_tests(command, output))
     {
-        let blocks = failure_blocks(output);
+        let blocks = failure_blocks(command, output);
         for test in &found.tests {
             if !plain_field(&test.name) {
                 continue;
@@ -91,7 +109,7 @@ pub fn observed_tests(command: &str, output: &str, roots: &[String]) -> Vec<Base
             }
         }
     }
-    if tests.is_empty() {
+    if tests.is_empty() && !crate::nextest::is_nextest_run(command) {
         let mut names = crate::failed_tests::names_of(command, output);
         if names.is_empty() {
             names = crate::failed_tests::names(output);
@@ -361,7 +379,17 @@ fn selection(command: &str) -> Option<(usize, usize)> {
 /// or `stderr`-before-`stdout`. Collecting each stream's per-target sequence in order and
 /// zipping them at the end handles every stream interleaving while rejecting mismatched
 /// counts or duplicate `(target, name)` keys.
-fn failure_blocks(output: &str) -> Option<BTreeMap<(String, String), Vec<String>>> {
+fn failure_blocks(command: &str, output: &str) -> Option<BTreeMap<(String, String), Vec<String>>> {
+    if crate::nextest::is_nextest_run(command)
+        && let Some(blocks) = crate::nextest::failure_outputs(output)
+    {
+        return Some(
+            blocks
+                .into_iter()
+                .map(|(key, text)| (key, text.lines().map(str::to_owned).collect()))
+                .collect(),
+        );
+    }
     let mut failed_target_blocks: Vec<Vec<(String, Vec<String>)>> = Vec::new();
     let mut rerun_targets: Vec<String> = Vec::new();
     let mut current: Vec<(String, Vec<String>)> = Vec::new();
@@ -430,6 +458,29 @@ fn failure_blocks(output: &str) -> Option<BTreeMap<(String, String), Vec<String>
 /// It accepts plain commands (§11.1, "Rerun of failed tests by name") and commands with a
 /// target, a name filter or `--`, such as `cargo test --offline -p core --test it`.
 pub fn report(command: &str, output: &str, roots: &[String]) -> Option<Vec<BaseFailedTest>> {
+    if crate::nextest::is_nextest_run(command) {
+        let report = crate::nextest::parse_output(output)?;
+        if !report.complete || report.failed.is_empty() {
+            return None;
+        }
+        let mut tests = Vec::new();
+        for failure in report.failed {
+            let lines = crate::static_base::failure_lines(&failure.output, roots);
+            if lines.is_empty() {
+                return None;
+            }
+            tests.push(BaseFailedTest {
+                target: failure.test.target,
+                name: failure.test.name,
+                lines,
+            });
+        }
+        tests.sort();
+        return tests
+            .windows(2)
+            .all(|pair| (&pair[0].target, &pair[0].name) != (&pair[1].target, &pair[1].name))
+            .then_some(tests);
+    }
     if !command::is_cargo_command(command) {
         return vitest_report(output, roots);
     }
@@ -440,7 +491,7 @@ pub fn report(command: &str, output: &str, roots: &[String]) -> Option<Vec<BaseF
     {
         return None;
     }
-    let blocks = failure_blocks(output)?;
+    let blocks = failure_blocks(command, output)?;
     let mut tests = Vec::new();
     for test in &found.tests {
         let block = blocks.get(&(test.target.clone(), test.name.clone()))?;
@@ -512,6 +563,58 @@ pub fn vitest_report(output: &str, roots: &[String]) -> Option<Vec<BaseFailedTes
 
 /// `command` with `--no-fail-fast` after its `test` word.
 fn insert_no_fail_fast(command: &str) -> Option<String> {
+    let words = adlc_ticket::program::words(command).ok()?;
+    if words
+        .iter()
+        .any(|word| !word.assignment_ok && word.text == "--no-fail-fast")
+    {
+        return None;
+    }
+    if crate::nextest::is_nextest_run(command) {
+        // Insert after the `run` word of `nextest run`.
+        let mut start = 0;
+        let mut seen_nextest = false;
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        let mut offsets = Vec::new();
+        let mut in_quote: Option<char> = None;
+        for (index, ch) in command.char_indices() {
+            match in_quote {
+                Some(quote) if ch == quote => in_quote = None,
+                Some(_) => {}
+                None if ch == '\'' || ch == '"' => in_quote = Some(ch),
+                None if ch.is_whitespace() => {
+                    if index > start {
+                        offsets.push((start, index));
+                    }
+                    start = index + ch.len_utf8();
+                }
+                None => {}
+            }
+        }
+        if start < command.len() {
+            offsets.push((start, command.len()));
+        }
+        for (begin, end) in offsets {
+            let word = &command[begin..end];
+            if word == "nextest" && !seen_nextest {
+                seen_nextest = true;
+                continue;
+            }
+            if seen_nextest && word == "run" {
+                pairs.push((begin, end));
+                break;
+            }
+            if !word.starts_with('-') && word != "cargo" && !word.starts_with('+') {
+                seen_nextest = false;
+            }
+        }
+        let (_, end) = pairs.first().copied()?;
+        return Some(format!(
+            "{} --no-fail-fast{}",
+            &command[..end],
+            &command[end..]
+        ));
+    }
     // The first `test` word, as a whole word in the text.
     let mut start = 0;
     while let Some(found) = command[start..].find("test") {
@@ -531,10 +634,18 @@ fn insert_no_fail_fast(command: &str) -> Option<String> {
     None
 }
 
-/// `command` with `--no-fail-fast` after its `test` word, or `None` when it is no plain
-/// `cargo test` command, already has the flag, has a `--` argument, or names one test
-/// target and at most one package. A stop at the first failed target hides nothing then.
+/// `command` with `--no-fail-fast` after its `test` or `nextest run` word, or `None` when
+/// it is no plain Cargo test command, already has the flag, has a `--` argument, or names
+/// one test target and at most one package. A stop at the first failed target hides
+/// nothing then.
 pub fn no_fail_fast(command: &str) -> Option<String> {
+    if crate::nextest::is_nextest_run(command) {
+        let words = command::words(command);
+        if words.iter().any(|word| word == "--no-fail-fast") {
+            return None;
+        }
+        return insert_no_fail_fast(command);
+    }
     let words = command::words(command);
     let at = words.iter().position(|word| word == "test")?;
     if !command::is_cargo_command(command)
@@ -548,11 +659,33 @@ pub fn no_fail_fast(command: &str) -> Option<String> {
     insert_no_fail_fast(command)
 }
 
-/// `command` with `--no-fail-fast` after its `test` word when it is a whole-suite `cargo
-/// test` command with `--workspace` or without a package selection, or `None` when it is
-/// not, already has the flag, or names a package. The first run of `build` then completes
-/// its report without a second full run (contract §6, "`build`: a failed test command").
+/// `command` with `--no-fail-fast` after its `test` or `nextest run` word when it is a
+/// whole-suite Cargo test command with `--workspace` or without a package selection, or
+/// `None` when it is not, already has the flag, or names a package. The first run of
+/// `build` then completes its report without a second full run (contract §6, "`build`: a
+/// failed test command").
 pub fn upfront_no_fail_fast(command: &str) -> Option<String> {
+    if crate::nextest::is_nextest_run(command) {
+        let words = command::words(command);
+        if words.iter().any(|word| word == "--no-fail-fast") {
+            return None;
+        }
+        let at = words.iter().position(|word| word == "nextest")? + 2;
+        let args = &words[at..];
+        let before_separator: Vec<&String> = args.iter().take_while(|word| *word != "--").collect();
+        let workspace = before_separator
+            .iter()
+            .any(|word| matches!(word.as_str(), "--workspace" | "--all"));
+        let package = before_separator.iter().any(|word| {
+            matches!(word.as_str(), "-p" | "--package")
+                || word.starts_with("--package=")
+                || (word.starts_with("-p") && word.len() > 2)
+        });
+        if !workspace && package {
+            return None;
+        }
+        return insert_no_fail_fast(command);
+    }
     if !command::is_cargo_command(command) {
         return None;
     }
@@ -581,6 +714,13 @@ pub fn upfront_no_fail_fast(command: &str) -> Option<String> {
 /// failed with `output`, or `None` when the first run is no fail-fast report or the command
 /// cannot get the flag.
 fn completion_command(command: &str, output: &str) -> Option<String> {
+    if crate::nextest::is_nextest_run(command) {
+        let first = test_targets::cargo_failed_tests(command, output)?;
+        if !first.fail_fast {
+            return None;
+        }
+        return no_fail_fast(command);
+    }
     let first = test_targets::cargo_failed_tests(command, output)
         .or_else(|| test_targets::cargo_identified_failed_tests(command, output))?;
     if !first.fail_fast || !test_targets::identified_output_agrees(output, &first) {
@@ -600,9 +740,14 @@ fn complete_run(
     command: &str,
     output: &str,
 ) -> Option<(String, i32, String, Vec<BaseFailedTest>)> {
-    let first = test_targets::cargo_failed_tests(command, output)
-        .or_else(|| test_targets::cargo_identified_failed_tests(command, output))?;
-    if !first.fail_fast || !test_targets::identified_output_agrees(output, &first) {
+    let nextest = crate::nextest::is_nextest_run(command);
+    let first = if nextest {
+        test_targets::cargo_failed_tests(command, output)?
+    } else {
+        test_targets::cargo_failed_tests(command, output)
+            .or_else(|| test_targets::cargo_identified_failed_tests(command, output))?
+    };
+    if !first.fail_fast || (!nextest && !test_targets::identified_output_agrees(output, &first)) {
         return None;
     }
     let full = no_fail_fast(command)?;
@@ -715,6 +860,14 @@ fn test_passed(output: &str, name: &str) -> bool {
     })
 }
 
+fn test_passed_in(command: &str, output: &str, test: &test_targets::FailedTest) -> bool {
+    if crate::nextest::is_nextest_run(command) {
+        crate::nextest::test_passed(output, test)
+    } else {
+        test_passed(output, &test.name)
+    }
+}
+
 fn passed_outcomes(
     tests: &[BaseFailedTest],
 ) -> BTreeMap<(String, String), (bool, Vec<String>, i32)> {
@@ -731,12 +884,13 @@ fn passed_outcomes(
 
 fn head_lines_for(
     ctx: &Ctx,
+    command: &str,
     output: &str,
     found: &test_targets::FailedTests,
     test: &test_targets::FailedTest,
 ) -> Option<Vec<String>> {
     let _ = found;
-    let blocks = failure_blocks(output)?;
+    let blocks = failure_blocks(command, output)?;
     let block = blocks.get(&(test.target.clone(), test.name.clone()))?;
     let lines = crate::static_base::failure_lines(&block.join("\n"), &roots(ctx.top));
     (!lines.is_empty()).then_some(lines)
@@ -1115,7 +1269,16 @@ impl Verifier {
                     names,
                 );
             };
-            test_targets::cargo_rerun_tests(command, &found.tests)
+            let Some(rerun) = test_targets::failed_tests_rerun(command, &found.tests) else {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict(
+                        "ADLC could not build a command for only the failed tests".into(),
+                    ),
+                    names,
+                );
+            };
+            rerun
         } else {
             command.to_owned()
         };
@@ -1141,9 +1304,18 @@ impl Verifier {
         };
         let base_log = format!("output/{step}/{id}-base.log");
         if base_ran.passed() {
-            let all_passed = tests
-                .iter()
-                .all(|test| test_passed(&base_output, &test.name));
+            let all_passed = test_targets::cargo_failed_tests(&base_command, &base_output)
+                .is_none()
+                && tests.iter().all(|test| {
+                    test_passed_in(
+                        &base_command,
+                        &base_output,
+                        &test_targets::FailedTest {
+                            target: test.target.clone(),
+                            name: test.name.clone(),
+                        },
+                    )
+                });
             if all_passed {
                 if known_enabled(ctx)
                     && let Some(known) = build_known_command(
@@ -1191,7 +1363,14 @@ impl Verifier {
                 .find(|base_test| base_test.target == test.target && base_test.name == test.name)
             {
                 outcomes.insert(key, (false, base_test.lines.clone(), base_exit));
-            } else if test_passed(&base_output, &test.name) {
+            } else if test_passed_in(
+                &base_command,
+                &base_output,
+                &test_targets::FailedTest {
+                    target: test.target.clone(),
+                    name: test.name.clone(),
+                },
+            ) {
                 outcomes.insert(key, (true, Vec::new(), 0));
             } else {
                 outcomes.insert(key, (false, Vec::new(), base_exit));
@@ -1304,7 +1483,15 @@ impl Verifier {
                 );
             }
         };
-        let narrow_command = test_targets::cargo_rerun_tests(command, &found.tests);
+        let Some(narrow_command) = test_targets::failed_tests_rerun(command, &found.tests) else {
+            return (
+                None,
+                BaseVerdict::NoVerdict(
+                    "ADLC could not build a command for only the failed tests".into(),
+                ),
+                names,
+            );
+        };
         let Ok((base_ran, _)) = base_proof::run_in_export(tree, &narrow_command, &limits, &[])
         else {
             return (
@@ -1335,10 +1522,12 @@ impl Verifier {
         };
         let base_log = format!("output/{step}/{id}-base-narrow.log");
         if base_ran.passed() {
-            let all_passed = found
-                .tests
-                .iter()
-                .all(|test| test_passed(&base_output, &test.name));
+            let all_passed = (found.fail_fast
+                || test_targets::cargo_failed_tests(&narrow_command, &base_output).is_none())
+                && found
+                    .tests
+                    .iter()
+                    .all(|test| test_passed_in(&narrow_command, &base_output, test));
             if all_passed {
                 let head_tests: Vec<BaseFailedTest> = found
                     .tests
@@ -1346,7 +1535,8 @@ impl Verifier {
                     .map(|test| BaseFailedTest {
                         target: test.target.clone(),
                         name: test.name.clone(),
-                        lines: head_lines_for(ctx, output, found, test).unwrap_or_default(),
+                        lines: head_lines_for(ctx, command, output, found, test)
+                            .unwrap_or_default(),
                     })
                     .collect();
                 if known_enabled(ctx)
@@ -1394,7 +1584,7 @@ impl Verifier {
             );
         };
         let base_roots = roots(&tree.path());
-        let base_blocks = failure_blocks(&base_output);
+        let base_blocks = failure_blocks(&narrow_command, &base_output);
         let mut base_tests = Vec::new();
         for test in &base_found.tests {
             let lines = base_blocks
@@ -1424,7 +1614,7 @@ impl Verifier {
             );
         }
         let head_roots = roots(ctx.top);
-        let head_blocks = failure_blocks(output);
+        let head_blocks = failure_blocks(command, output);
         let mut tests = Vec::new();
         let mut outcomes: BTreeMap<(String, String), (bool, Vec<String>, i32)> = BTreeMap::new();
         let mut same = true;
@@ -1927,6 +2117,15 @@ mod tests {
                 "cargo test -p a -p b --test it",
                 Some("cargo test --no-fail-fast -p a -p b --test it"),
             ),
+            (
+                "cargo nextest run --offline -p a",
+                Some("cargo nextest run --no-fail-fast --offline -p a"),
+            ),
+            (
+                "cargo nextest run --workspace --offline -E 'test(a)'",
+                Some("cargo nextest run --no-fail-fast --workspace --offline -E 'test(a)'"),
+            ),
+            ("cargo nextest run --offline --no-fail-fast", None),
             ("pytest tests", None),
             ("cargo build", None),
         ];
@@ -1942,6 +2141,16 @@ mod tests {
                 "cargo test --offline",
                 Some("cargo test --no-fail-fast --offline"),
             ),
+            (
+                "cargo nextest run --workspace --offline",
+                Some("cargo nextest run --no-fail-fast --workspace --offline"),
+            ),
+            (
+                "cargo nextest run --offline",
+                Some("cargo nextest run --no-fail-fast --offline"),
+            ),
+            ("cargo nextest run --offline -p a", None),
+            ("cargo nextest run --workspace --no-fail-fast", None),
             ("cargo test -p a --offline", None),
             ("cargo test --workspace --no-fail-fast", None),
             ("pytest tests", None),

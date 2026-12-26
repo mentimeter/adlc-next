@@ -1265,16 +1265,29 @@ fn outside_run(
     command: &str,
     read_as: &str,
 ) -> Option<PackError> {
-    if !whole && !complete_named_failures(output, setup::failed_test_names(output).len()) {
-        return None;
+    let nextest = crate::nextest::is_nextest_run(read_as);
+    let names = if nextest {
+        crate::failed_tests::names_of(read_as, output)
+    } else {
+        setup::failed_test_names(output)
+    };
+    if !whole {
+        let complete = if nextest {
+            crate::nextest::parse_output(output).is_some_and(|report| report.complete)
+        } else {
+            complete_named_failures(output, names.len())
+        };
+        if !complete {
+            return None;
+        }
     }
     let mut modules = Vec::new();
     for path in tests.iter().filter(|path| unowned_test_file(path)) {
         modules.push(standalone_test_module(top, path)?);
     }
     let found = crate::test_targets::cargo_failed_tests(read_as, output);
-    setup::outside_run_refusal(
-        output,
+    setup::outside_run_names(
+        names,
         &format!("The test command `{command}`"),
         run,
         |name| {
@@ -1320,8 +1333,15 @@ fn failed_before_change(
             None => return before,
         }
     }
-    if !modules.is_empty() && !complete_named_failures(output, found.tests.len()) {
-        return before;
+    if !modules.is_empty() {
+        let complete = if crate::nextest::is_nextest_run(command) {
+            crate::nextest::is_complete(output, &found)
+        } else {
+            complete_named_failures(output, found.tests.len())
+        };
+        if !complete {
+            return before;
+        }
     }
     let targets: BTreeSet<String> = tests
         .iter()
@@ -3043,10 +3063,16 @@ fn has_include(text: &str) -> bool {
 /// error, no process held the output open after the exit, every line that names a failed
 /// target agrees with `found`, and each `failures:` list has the count of its summary.
 fn complete_report(
+    command: &str,
     ran: &command::Ran,
     output: &str,
     found: &crate::test_targets::FailedTests,
 ) -> bool {
+    if crate::nextest::is_nextest_run(command) {
+        return ran.stderr.is_some()
+            && !ran.late_output
+            && crate::nextest::is_complete(output, found);
+    }
     let agrees = |text: &str| {
         let named = crate::test_targets::cargo_named_failures(text);
         named.lists <= usize::from(!found.fail_fast)
@@ -3248,8 +3274,11 @@ impl Reruns {
         }
         let output = full_output(ctx, step, check, ran);
         let found = crate::test_targets::cargo_failed_tests(&check.command, &output)?;
-        // A standalone test module sorts its tests only from a complete report.
-        if self.has_modules() && !self.complete(ctx, step, check, ran, &found) {
+        // A standalone test module sorts its tests only from a complete report. A
+        // nextest command also needs a complete report to record failures by target.
+        if (self.has_modules() || crate::nextest::is_nextest_run(&check.command))
+            && !self.complete(ctx, step, check, ran, &found)
+        {
             return None;
         }
         let mut names = Vec::new();
@@ -3281,7 +3310,9 @@ impl Reruns {
         std::fs::read(log_path(ctx, step, &check.id))
             .ok()
             .filter(|bytes| bytes.len() < command::LOG_BYTES)
-            .is_some_and(|bytes| complete_report(ran, &String::from_utf8_lossy(&bytes), found))
+            .is_some_and(|bytes| {
+                complete_report(&check.command, ran, &String::from_utf8_lossy(&bytes), found)
+            })
     }
 
     /// Records failed targets and tests. A standalone module needs complete named failures;
@@ -3316,7 +3347,7 @@ impl Reruns {
         if !self.unsure.is_empty() || !modules.is_empty() {
             let complete = found.as_ref().filter(|found| {
                 complete_log.is_some()
-                    && complete_report(ran, &output, found)
+                    && complete_report(&check.command, ran, &output, found)
                     && found.tests.iter().all(|test| {
                         let (frozen, changed) = self.kind_of(ctx, test);
                         let recorded = &self.failed.tests;
@@ -3887,6 +3918,7 @@ impl Reruns {
             return Rerun::None;
         }
         let output = full_output(ctx, step, check, ran);
+        let nextest = crate::nextest::is_nextest_run(&check.command);
         let (found, identified) =
             match crate::test_targets::cargo_failed_tests(&check.command, &output) {
                 Some(found) => (found, false),
@@ -3898,9 +3930,13 @@ impl Reruns {
                     None => return Rerun::None,
                 },
             };
-        // A test of a standalone test module or a filtered command needs a complete report so
-        // no omitted failure can be masked.
-        if (self.has_modules() || identified) && !self.complete(ctx, step, check, ran, &found) {
+        // A test of a standalone test module, a filtered command or a nextest command
+        // that runs to its end needs a complete report so no omitted failure can be
+        // masked. A fail-fast nextest run that hides tests runs the whole command again
+        // after the failed tests pass alone.
+        if (self.has_modules() || identified || (nextest && !found.fail_fast))
+            && !self.complete(ctx, step, check, ran, &found)
+        {
             return Rerun::None;
         }
         if found.tests.iter().any(|test| {
@@ -3919,7 +3955,10 @@ impl Reruns {
         if !self.output_names_only(ctx, step, check, ran, &targets, lists) {
             return Rerun::None;
         }
-        let alone = crate::test_targets::cargo_rerun_tests(&check.command, &found.tests);
+        let Some(alone) = crate::test_targets::failed_tests_rerun(&check.command, &found.tests)
+        else {
+            return Rerun::None;
+        };
         let rerun = CheckCommand {
             id: format!("{}-rerun", check.id),
             label: format!("{} (rerun of the failed tests alone)", check.label),
