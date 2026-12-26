@@ -1924,6 +1924,8 @@ fn turn_end_in_the_main_checkout_gives_the_draft_decision_of_the_worktree() {
     let st = state::load(&repo.common_dir, &run).unwrap();
     assert_eq!(st.branch.as_deref(), Some(branch));
     let dir = state::run_dir(&repo.common_dir, &run);
+    // The test writes a synthetic approved spec in the run's worktree.
+    // adlc-lint-ignore run-data-reference -- The test builds a synthetic spec, not run data.
     let relative = format!(".adlc/changes/{}/spec.md", st.folder());
     let spec = worktree.join(&relative);
     std::fs::create_dir_all(spec.parent().unwrap()).unwrap();
