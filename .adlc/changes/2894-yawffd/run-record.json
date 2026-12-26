@@ -85,6 +85,30 @@
       "text": "`owners.delete(id)` runs unconditionally. A delayed earlier wake call that resumed after a newer call stored its owner can reach this line and delete the newer call's entry. The newer call's later `owns()` checks then return false, so its delayed reply skips `clear(); arm(...)` and the wake loses its retry timer. Delete the entry only when `owns()` is true."
     },
     {
+      "group": "disputed",
+      "id": "S1",
+      "line": 937,
+      "path": "adapters/opencode/undo.mjs",
+      "reason": "The cited delete belongs to wake.aborted, not to completion of wake. It invalidates the current owner and clears the timer synchronously before awaiting the abort report. No delete runs when the abort reply arrives. Normal wake replies and delivery reports check owns() after their awaits, and observe also awaits each execution event before reading the next one. A controlled test of the actual turnEnded function held the abort reply, started a newer wake, then resolved the abort while the newer wake was pending. The newer reply still armed its timer. The proposed guard cannot be inserted as written: the cited abort callback has no owner local, and comparing against an earlier wake owner would change the intent of aborting the current wake. The focused adapter tests and configured fake-core test passed; direct unfiltered invocations failed in the separate real-core fixture at setup, not on the claimed race.",
+      "reviewer": "second-opinion",
+      "risk": "lost-wake",
+      "severity": "medium",
+      "step": "second-opinion",
+      "text": "The added `owners.delete(id)` has no `owns()` check in this hunk. Suppose an older wake call for the session finishes after a newer call has set its own owner. The older call then deletes the newer call's owner entry. Then `owns()` returns false for the newer call, so it skips `arm(...)` for its turn-ended reply and for its leader-notice report. The resend timer, or any other tracked wake, is never set. This is the same delayed-reply race that the `owners` map was added to stop, so the map does not fix it. A fix is to delete the entry only when `owners.get(id) === owner`."
+    },
+    {
+      "group": "disputed",
+      "id": "S2",
+      "line": 922,
+      "path": "adapters/opencode/undo.mjs",
+      "reason": "The cited adapter is identical to review revision 9ba20e0fa. The fix removes the outer ownership guard at line 922, but arm() still checks owns() at line 881 before clearing or setting any timer, with no await between that check and the timer operations. The proposed outer check would work but is redundant. The spec requires idle resends and delivery reports; the contract also says to preserve pending wakes of another kind. The in-memory test paused an older timer's delivery report until a newer turn armed a timer, then supplied a valid old wake and verified that only the newer timer was still active. An empty report from the current owner preserved its timer, and a valid report from the current owner replaced its timer. All three existing leader-notice delivery tests passed.",
+      "reviewer": "fix",
+      "risk": "stale-wake",
+      "severity": "medium",
+      "step": "second-opinion",
+      "text": "The fix deletes the `if (owns())` guard together with `clear()`, so `arm(report)` now runs even when the turn that produced the report no longer owns the session. A late report from a superseded turn can therefore arm its wake and replace the active turn's timer. Keep the ownership check and only drop the unconditional `clear()`."
+    },
+    {
       "group": "followUps",
       "id": "R1",
       "line": 1430,
@@ -218,7 +242,7 @@
       "checks": [
         {
           "id": "R1-fix1-1",
-          "reason": "The deletion is in the synchronous abort path, not in a delayed wake continuation. The diff guards the wake reply updates, and the verifier’s probe confirmed that releasing the old reply did not prevent the newer reply from arming its timer.",
+          "reason": "The diff removes the caller-side guard, but the verifier identifies the synchronous ownership check inside arm() before any timer change and confirms that a stale report leaves the newer timer active.",
           "upheld": true
         }
       ]
@@ -233,6 +257,48 @@
           "severity": "medium",
           "tag": null,
           "text": "`owners.delete(id)` runs unconditionally. A delayed earlier wake call that resumed after a newer call stored its owner can reach this line and delete the newer call's entry. The newer call's later `owns()` checks then return false, so its delayed reply skips `clear(); arm(...)` and the wake loses its retry timer. Delete the entry only when `owns()` is true."
+        }
+      ]
+    },
+    "review-r1-second-opinion-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 922,
+          "path": "adapters/opencode/undo.mjs",
+          "risk": "stale-wake",
+          "severity": "medium",
+          "tag": null,
+          "text": "The fix deletes the `if (owns())` guard together with `clear()`, so `arm(report)` now runs even when the turn that produced the report no longer owns the session. A late report from a superseded turn can therefore arm its wake and replace the active turn's timer. Keep the ownership check and only drop the unconditional `clear()`."
+        }
+      ]
+    },
+    "review-r1-second-opinion.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 937,
+          "path": "adapters/opencode/undo.mjs",
+          "risk": "lost-wake",
+          "severity": "medium",
+          "tag": null,
+          "text": "The added `owners.delete(id)` has no `owns()` check in this hunk. Suppose an older wake call for the session finishes after a newer call has set its own owner. The older call then deletes the newer call's owner entry. Then `owns()` returns false for the newer call, so it skips `arm(...)` for its turn-ended reply and for its leader-notice report. The resend timer, or any other tracked wake, is never set. This is the same delayed-reply race that the `owners` map was added to stop, so the map does not fix it. A fix is to delete the entry only when `owners.get(id) === owner`."
+        },
+        {
+          "line": 923,
+          "path": "adapters/opencode/undo.mjs",
+          "risk": "lost-wake",
+          "severity": "medium",
+          "tag": null,
+          "text": "After the leader-notice report, the plugin calls `clear()` before `arm(report)`, and it clears even when the report has no `wakeAfterMs`. The report has none when the wait is acknowledged, after three notices, when the wait changed, and on the silent returns in `Engine::leader_notice`. In those cases the plugin cancels a timer that the turn-ended reply `r` of the same call had just set, such as a spacing or decision wake. The core still keeps that wake in `turn_wakes`, but it never fires. On the core side, `leader_notice` also replaces the session's `turn_wakes` entry with the `leader-notice` wake whenever it arms one. So a pending wake of another kind is lost there too."
+        },
+        {
+          "line": 8,
+          "path": "conformance/vectors/planning/leader-wait.jsonl",
+          "risk": "missing-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "Spec check 2 says that a new wait restarts the count of at most three wakes. The `new-wait` line expects `firstNotices: 3` but only `secondNotices: 2` for the new wait. Either the runner stops before the new wait uses up its count, or the count does not fully restart. In both cases the line does not prove that a new wait gets three notices again. For example, a leftover handled generation with the same `wakeId: \"leader-notice\"` could drop a resend for the new wait, and this line would still pass. Expect three notices for the second wait, and a `leader-notice-exhausted` event for it."
         }
       ]
     },
@@ -327,6 +393,62 @@
           },
           "id": "R1-fix1-1",
           "reason": "Line 937 is in wake.aborted, not a continuation of wake. It invalidates the current owner and clears its timer synchronously before its first await. A delayed wake can only reach the guarded updates after its awaits; it cannot reach this deletion. The fake-timer probe held an old scheduled wake reply across an abort and a newer wake, then released the old reply first. The newer reply still armed its timer, and a subsequent abort cleared it. All three leader-notice tests passed. The suggested owns() guard cannot be used at line 937: owns is local to wake, and aborted must invalidate the current owner rather than check ownership of an earlier call.",
+          "verdict": "dismissed"
+        }
+      ]
+    },
+    "second-opinion-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "git worktree list",
+                "exit": 0
+              },
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "git log --all --oneline -- .adlc/changes/2894-yawffd",
+                "exit": 0
+              },
+              {
+                "command": "git worktree list --porcelain",
+                "exit": 0
+              },
+              {
+                "command": "git diff 9ba20e0fa -- adapters/opencode/undo.mjs",
+                "exit": 0
+              },
+              {
+                "command": "node --test adapters/opencode/test/leader-notice.test.mjs",
+                "exit": 0
+              },
+              {
+                "command": "node --input-type=module -e '\nimport assert from \"node:assert/strict\";\nimport { readFileSync } from \"node:fs\";\nimport { execFileSync } from \"node:child_process\";\nimport { runInNewContext } from \"node:vm\";\nconst path = \"adapters/opencode/undo.mjs\";\nconst reviewed = execFileSync(\"git\", [\"show\", `9ba20e0fa:${path}`], { encoding: \"utf8\" });\nassert.equal(readFileSync(path, \"utf8\"), reviewed);\nconst source = reviewed.slice(reviewed.indexOf(\"function turnEnded(\"), reviewed.indexOf(\"// Forward OpenCode\"));\nfor (const mode of [\"superseded\", \"current-timerless\", \"current-valid\"]) {\n  const active = new Set();\n  const wakeMap = new Map();\n  const buildWake = runInNewContext(`${source}\\nturnEnded`, {\n    setTimeout(_fn, ms) { const timer = { ms }; active.add(timer); return timer; },\n    clearTimeout(timer) { active.delete(timer); },\n  });\n  const {promise: reportStarted, resolve: startReport} = Promise.withResolvers();\n  const {promise: report, resolve: finishReport} = Promise.withResolvers();\n  const wake = buildWake({ session: { synthetic: async () => {} } }, async (_id, op, args) => {\n    if (op === \"leader-notice\") { startReport(); return report; }\n    if (args.turnId === \"new\") return { wakeAfterMs: 200, wakeId: \"new\", wakeGeneration: 1 };\n    return { wakeAfterMs: 100, wakeId: \"old\", wakeGeneration: 1, leaderNotice: { session: \"lead\", text: \"wait\", wait: \"old-wait\" } };\n  }, wakeMap, { apply() {} }, { apply() {} }, { current() {} });\n  const old = wake(\"holder\", true, \"old\", 1);\n  await reportStarted;\n  if (mode === \"superseded\") await wake(\"holder\", false, \"new\");\n  const previous = wakeMap.get(\"holder\");\n  assert.equal(previous.ms, mode === \"superseded\" ? 200 : 100);\n  finishReport(mode === \"current-timerless\" ? {} : { wakeAfterMs: 60000, wakeId: \"leader-notice\", wakeGeneration: 1 });\n  await old;\n  if (mode === \"current-valid\") assert.equal(wakeMap.get(\"holder\").ms, 60000);\n  else assert.strictEqual(wakeMap.get(\"holder\"), previous);\n  assert.deepEqual([...active], [wakeMap.get(\"holder\")]);\n  console.log(`${mode}: expected timer is the only active timer`);\n}'",
+                "exit": 0
+              },
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "adapters/opencode/undo.mjs",
+              "adapters/opencode/test/leader-notice.test.mjs",
+              ".adlc/changes/2894-yawffd/spec.md",
+              "docs/contract.md",
+              "crates/adlc-core/src/second_opinion_step.rs"
+            ]
+          },
+          "id": "R1-fix1-1",
+          "reason": "The cited adapter is identical to review revision 9ba20e0fa. The fix removes the outer ownership guard at line 922, but arm() still checks owns() at line 881 before clearing or setting any timer, with no await between that check and the timer operations. The proposed outer check would work but is redundant. The spec requires idle resends and delivery reports; the contract also says to preserve pending wakes of another kind. The in-memory test paused an older timer's delivery report until a newer turn armed a timer, then supplied a valid old wake and verified that only the newer timer was still active. An empty report from the current owner preserved its timer, and a valid report from the current owner replaced its timer. All three existing leader-notice delivery tests passed.",
           "verdict": "dismissed"
         }
       ]
