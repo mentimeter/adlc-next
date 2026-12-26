@@ -2760,6 +2760,220 @@ fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measur
     assert_eq!(records["digest"], format!("sha256:{hex}"), "{records}");
 }
 
+/// A run of [`plan_started`] whose pack also lists `require_new`, the JSON of
+/// `plan.requireNew`. `name` must name `require_new`.
+fn require_new_started(label: &str, name: &str, require_new: &str) -> (Run, Value) {
+    Run::prepared(name, label, "builtin", docs_answers(2), || {
+        let answers = docs_answers(2);
+        let mut r = Run::with_judge("signals-plan-pack-template", answers[0].clone());
+        r.judge = std::cell::RefCell::new(HarnessJudge::answering(answers));
+        r.table = "builtin";
+        commit_plan_pack(&r);
+        let pack = r.repo.join("tools/sample-pack/pack.json");
+        let text = std::fs::read_to_string(&pack).unwrap().replace(
+            r#""actions": ["create", "reuse", "update", "delete"]}"#,
+            &format!(
+                r#""actions": ["create", "reuse", "update", "delete"], "requireNew": {require_new}}}"#
+            ),
+        );
+        assert!(text.contains("requireNew"), "{text}");
+        std::fs::write(&pack, text).unwrap();
+        r.commit_all();
+        let p = r.call(&["start", "Edit docs/product.txt"]);
+        (r, p)
+    })
+}
+
+#[test]
+fn a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proof() {
+    if signing_fixture::isolated(
+        "signals::a_practice_with_a_plan_section_needs_records_for_the_paths_that_need_new_proof",
+    ) {
+        return;
+    }
+    let reuse_only =
+        json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
+            {"id": "E1", "outcome": 1, "action": "reuse", "target": "scenario:new"},
+            {"id": "E2", "outcome": 2, "action": "reuse", "target": "batch:core"}
+        ]}]})
+        .to_string();
+    let reuse_section = "## Evidence
+| Id | Outcome | Action | Target | File | Expectation or reason |
+|---|---|---|---|---|---|
+| E1 | 1 | reuse | `scenario:new` | | |
+| E2 | 2 | reuse | `batch:core` | | |
+";
+    let with_update = {
+        let mut records: Value = serde_json::from_str(&evidence_records()).unwrap();
+        records["practices"][0]["records"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "E4", "outcome": 1, "action": "update",
+                "target": "docs/product.txt", "path": "evals/extra.txt",
+                "expect": "Product text is good."}));
+        records.to_string()
+    };
+    let update_section = format!(
+        "{EVIDENCE_SECTION}| E4 | 1 | update | `docs/product.txt` | `evals/extra.txt` | Product text is good. |\n"
+    );
+    // (name, `plan.requireNew`, the first records and section, the refusal, the records and
+    // section that pass)
+    let path = r#"[{"paths": ["docs/**"], "per": "path"}]"#;
+    let practice = r#"[{"paths": ["docs/**"], "per": "practice"}]"#;
+    let rows = [
+        (
+            "plan-require-new-path",
+            path,
+            (evidence_records(), EVIDENCE_SECTION.to_owned()),
+            "`docs/product.txt`",
+            (with_update, update_section),
+        ),
+        (
+            "plan-require-new-practice",
+            practice,
+            (reuse_only, reuse_section.to_owned()),
+            "`sample/proof`",
+            (evidence_records(), EVIDENCE_SECTION.to_owned()),
+        ),
+    ];
+    for (index, (name, require_new, (reuse, reuse_text), part, (proof, proof_text))) in
+        rows.into_iter().enumerate()
+    {
+        let (r, p) = require_new_started(
+            &format!("signals-plan-require-new-{index}"),
+            name,
+            require_new,
+        );
+        assert_eq!(p["step"], "plan", "{name}: {p}");
+        let id = p["run"].as_str().unwrap().to_owned();
+        // The planner's notes name the rule so the plan can meet it the first time.
+        let brief_path = r
+            .repo
+            .join(format!(".git/adlc-next/runs/{id}/practices-brief.md"));
+        let brief = std::fs::read_to_string(&brief_path)
+            .unwrap_or_else(|e| panic!("{name}: {brief_path:?}: {e}"));
+        assert!(brief.contains("New proof is required"), "{name}: {brief}");
+        assert!(brief.contains("`docs/**`"), "{name}: {brief}");
+        // A plan that only reuses proof, or lacks proof for the planned path, is refused at the
+        // plan step, before any question.
+        write_plan_with(&r, &id, Some(&reuse_text), Some(&reuse));
+        let refused = r.call(&["done"]);
+        assert_eq!(refused["ok"], false, "{name}: {refused}");
+        assert_eq!(r.call(&["status"])["step"], "plan", "{name}: {refused}");
+        assert!(text_of(&refused).contains(part), "{name}: {refused}");
+        assert!(refused.get("questions").is_none(), "{name}: {refused}");
+        // The same plan passes with a new or updated record.
+        write_plan_with(&r, &id, Some(&proof_text), Some(&proof));
+        let done = r.call(&["done"]);
+        assert_eq!(done["step"], "plan-approval", "{name}: {done}");
+    }
+}
+
+#[test]
+fn a_practice_with_a_plan_section_needs_records_for_committed_paths() {
+    if signing_fixture::isolated(
+        "signals::a_practice_with_a_plan_section_needs_records_for_committed_paths",
+    ) {
+        return;
+    }
+    let reuse_records =
+        json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
+            {"id": "E1", "outcome": 1, "action": "reuse", "target": "evals/old.txt"}
+        ]}]})
+        .to_string();
+    let reuse_section = "## Evidence
+| Id | Outcome | Action | Target | File | Expectation or reason |
+|---|---|---|---|---|---|
+| E1 | 1 | reuse | `evals/old.txt` | | |
+";
+    let update_records =
+        json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
+            {"id": "E1", "outcome": 1, "action": "update", "path": "evals/old.txt",
+             "expect": "Old proof now covers the new case."}
+        ]}]})
+        .to_string();
+    let update_section = "## Evidence
+| Id | Outcome | Action | Target | File | Expectation or reason |
+|---|---|---|---|---|---|
+| E1 | 1 | update | | `evals/old.txt` | Old proof now covers the new case. |
+";
+    // (name, the change to the committed file)
+    type Change = fn(&Run);
+    let rows: [(&str, Change); 2] = [
+        ("plan-require-new-deleted", |r| {
+            // The branch deletes a file that the list names, and its only record for it deletes the file.
+            std::fs::remove_file(r.repo.join("evals/old.txt")).unwrap();
+        }),
+        ("plan-require-new-changed", |r| {
+            // The branch changes a file that the list names.
+            std::fs::write(r.repo.join("evals/old.txt"), "old proof\nchanged\n").unwrap();
+        }),
+    ];
+    for (index, (name, change)) in rows.into_iter().enumerate() {
+        let (r, p) = require_new_started(
+            &format!("signals-plan-require-new-committed-{index}"),
+            name,
+            r#"[{"paths": ["evals/**"], "per": "path"}]"#,
+        );
+        assert_eq!(p["step"], "plan", "{name}: {p}");
+        let id = p["run"].as_str().unwrap().to_owned();
+        if name == "plan-require-new-deleted" {
+            write_plan_with(&r, &id, Some(EVIDENCE_SECTION), Some(&evidence_records()));
+            change(&r);
+            r.commit_all();
+            let done = r.call(&["done"]);
+            assert_eq!(done["step"], "plan-approval", "{name}: {done}");
+            continue;
+        }
+        // A plan that only reuses proof for the changed path is refused at the plan step.
+        write_plan_with(&r, &id, Some(reuse_section), Some(&reuse_records));
+        change(&r);
+        r.commit_all();
+        let refused = r.call(&["done"]);
+        assert_eq!(refused["ok"], false, "{name}: {refused}");
+        assert!(
+            text_of(&refused).contains("`evals/old.txt`"),
+            "{name}: {refused}"
+        );
+        assert_eq!(r.call(&["status"])["step"], "plan", "{name}: {refused}");
+        assert!(refused.get("questions").is_none(), "{name}: {refused}");
+        // The same plan passes with an update record for the changed file.
+        write_plan_with(&r, &id, Some(update_section), Some(&update_records));
+        let done = r.call(&["done"]);
+        assert_eq!(done["step"], "plan-approval", "{name}: {done}");
+    }
+
+    // A retroactive run starts with the matching commit already present, so the base is the
+    // run's own base and the plan never names the file.
+    let run = crate::existing_steps::Run::open_with_require_new(
+        r#"[{"paths": ["src/**"], "per": "path"}]"#,
+    );
+    let refused = run.call(&["done"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(text_of(&refused).contains("`src/lib.rs`"), "{refused}");
+    assert!(refused.get("questions").is_none(), "{refused}");
+    assert_eq!(run.call(&["status"])["step"], "plan", "{refused}");
+    let folder = support::planning::folder(&run.repo.0, &run.id);
+    let dir = run.repo.0.join(format!(".adlc/changes/{folder}"));
+    let spec = std::fs::read_to_string(dir.join("spec.md")).unwrap();
+    std::fs::write(
+        dir.join("spec.md"),
+        spec.replace(
+            "| E1 | 1 | create | | `evals/proof.txt` |",
+            "| E1 | 1 | update | `src/lib.rs` | `evals/proof.txt` |",
+        ),
+    )
+    .unwrap();
+    let records = json!({"schema": "adlc.practices/1", "practices": [{"id": "sample/proof", "records": [
+        {"id": "E1", "outcome": 1, "action": "update", "target": "src/lib.rs",
+         "path": "evals/proof.txt", "expect": "Rows export."}
+    ]}]});
+    std::fs::write(dir.join("practices.json"), records.to_string()).unwrap();
+    run.commit_all();
+    let done = run.call(&["done"]);
+    assert_eq!(done["step"], "questions", "{done}");
+}
+
 #[test]
 fn a_measure_check_names_a_practice_that_the_run_raises_and_measures() {
     if signing_fixture::isolated(

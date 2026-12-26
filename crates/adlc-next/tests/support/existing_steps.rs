@@ -48,7 +48,7 @@ impl Run {
         };
         Self::open_options(
             behavior, base, hollow, scoped, request, false, true, false, false, false, false,
-            false, false,
+            false, false, None,
         )
     }
     pub fn open_config_only(approve: bool) -> Self {
@@ -66,6 +66,7 @@ impl Run {
             false,
             false,
             false,
+            None,
         )
     }
     /// A retroactive run whose base has one test that fails once and then passes.
@@ -84,6 +85,7 @@ impl Run {
             false,
             false,
             false,
+            None,
         )
     }
     /// A behavior change with no test in `B..H`, and a plan that names a repair test.
@@ -102,6 +104,7 @@ impl Run {
             false,
             false,
             false,
+            None,
         )
     }
     /// A behavior change with no test in `B..H`, plan files committed without a repair test.
@@ -120,6 +123,7 @@ impl Run {
             true,
             false,
             false,
+            None,
         )
     }
     /// A retroactive run with an enforced practice that has a plan record.
@@ -138,6 +142,27 @@ impl Run {
             false,
             true,
             false,
+            None,
+        )
+    }
+    /// A retroactive run at `plan`, before its first `done`: the enforced practice lists
+    /// `require_new` as its `plan.requireNew`, and the plan holds a record for a proof file only.
+    pub fn open_with_require_new(require_new: &str) -> Self {
+        Self::open_options(
+            true,
+            BaseTest::None,
+            false,
+            false,
+            None,
+            false,
+            true,
+            false,
+            false,
+            true,
+            false,
+            true,
+            false,
+            Some(require_new),
         )
     }
     /// Commits break one existing test that passes on the base, so build sees `passes-on-base`.
@@ -156,6 +181,7 @@ impl Run {
             false,
             false,
             false,
+            None,
         )
     }
     /// Extra work at base-proof, with the commits' own test failing at the recorded head.
@@ -174,6 +200,7 @@ impl Run {
             false,
             false,
             true,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -191,6 +218,7 @@ impl Run {
         auto_approval: bool,
         practice: bool,
         red_head: bool,
+        require_new: Option<&str>,
     ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
@@ -239,19 +267,20 @@ impl Run {
         };
         if practice {
             std::fs::create_dir_all(repo.0.join("tools/sample-pack")).unwrap();
-            repo.commit(
-                "tools/sample-pack/pack.json",
-                &json!({
-                    "schema":"adlc.external-pack/2", "id":"sample", "version":"0.1.0",
-                    "prose":{"planner":"planner.md"},
-                    "practices":[{
-                        "id":"proof", "when":{"paths":["src/**"]},
-                        "files":{"paths":["evals/**"]},
-                        "plan":{"heading":"Evidence","actions":["create","reuse","update"]}
-                    }]
-                })
-                .to_string(),
-            );
+            let mut manifest = json!({
+                "schema":"adlc.external-pack/2", "id":"sample", "version":"0.1.0",
+                "prose":{"planner":"planner.md"},
+                "practices":[{
+                    "id":"proof", "when":{"paths":["src/**"]},
+                    "files":{"paths":["evals/**"]},
+                    "plan":{"heading":"Evidence","actions":["create","reuse","update"]}
+                }]
+            });
+            if let Some(list) = require_new {
+                manifest["practices"][0]["plan"]["requireNew"] =
+                    serde_json::from_str(list).unwrap();
+            }
+            repo.commit("tools/sample-pack/pack.json", &manifest.to_string());
             repo.commit(
                 "tools/sample-pack/planner.md",
                 "# Sample\n\n## Notes\n\nA pack.\n",

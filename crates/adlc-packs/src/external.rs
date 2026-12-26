@@ -149,6 +149,46 @@ pub struct Plan {
     pub actions: Vec<String>,
     /// The actions whose records need a `reason`.
     pub reason_for: Vec<String>,
+    /// 0 to 16 entries: the changed or planned paths that need a new or updated record.
+    pub require_new: Vec<RequireNew>,
+}
+
+/// The most entries in `plan.requireNew`.
+pub const MAX_REQUIRE_NEW: usize = 16;
+
+/// One `plan.requireNew` entry: a changed or planned path that matches `paths` and no `exclude`
+/// glob needs a `create` or `update` record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequireNew {
+    pub paths: Vec<String>,
+    /// Globs of paths that need no new proof.
+    pub exclude: Vec<String>,
+    pub per: RequirePer,
+}
+
+impl RequireNew {
+    /// Whether `path` needs new proof for this entry: it matches `paths` and no `exclude` glob.
+    pub fn matches(&self, path: &str) -> bool {
+        glob::any_match(&self.paths, path) && !glob::any_match(&self.exclude, path)
+    }
+}
+
+/// What an entry of `plan.requireNew` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequirePer {
+    /// A new or updated record for each matching path.
+    Path,
+    /// One new or updated record for the whole practice.
+    Practice,
+}
+
+impl RequirePer {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Practice => "practice",
+        }
+    }
 }
 
 /// The action names that mean something for files and for the verdict.
@@ -888,7 +928,7 @@ fn parse_plan(id: &str, value: &Value) -> Result<Plan, String> {
         .ok_or_else(|| format!("Practice `{id}` plan must be an object."))?;
     only_keys(
         object,
-        &["heading", "actions", "reasonFor"],
+        &["heading", "actions", "reasonFor", "requireNew"],
         &format!("practices[{id}].plan."),
     )?;
     let heading = object
@@ -950,11 +990,66 @@ fn parse_plan(id: &str, value: &Value) -> Result<Plan, String> {
         None if actions.iter().any(|name| name == "delete") => vec!["delete".to_owned()],
         None => Vec::new(),
     };
+    let require_new = match object.get("requireNew") {
+        None => Vec::new(),
+        Some(value) => parse_require_new(id, value)?,
+    };
     Ok(Plan {
         heading: heading.to_owned(),
         actions,
         reason_for,
+        require_new,
     })
+}
+
+fn parse_require_new(id: &str, value: &Value) -> Result<Vec<RequireNew>, String> {
+    let list = value
+        .as_array()
+        .filter(|list| (1..=MAX_REQUIRE_NEW).contains(&list.len()))
+        .ok_or_else(|| {
+            format!(
+                "Practice `{id}` plan.requireNew must be a list of 1 to {MAX_REQUIRE_NEW} entries."
+            )
+        })?;
+    let mut out = Vec::new();
+    for entry in list {
+        let entry = entry
+            .as_object()
+            .ok_or_else(|| format!("Practice `{id}` plan.requireNew entries must be objects."))?;
+        only_keys(
+            entry,
+            &["paths", "exclude", "per"],
+            &format!("practices[{id}].plan.requireNew[]."),
+        )?;
+        let paths = glob_list(
+            entry.get("paths"),
+            &format!("Practice `{id}` plan.requireNew paths"),
+        )?;
+        if paths.is_empty() {
+            return Err(format!(
+                "Practice `{id}` plan.requireNew entries need `paths`."
+            ));
+        }
+        let exclude = glob_list(
+            entry.get("exclude"),
+            &format!("Practice `{id}` plan.requireNew exclude"),
+        )?;
+        let per = match entry.get("per").and_then(Value::as_str) {
+            Some("path") => RequirePer::Path,
+            Some("practice") => RequirePer::Practice,
+            _ => {
+                return Err(format!(
+                    "Practice `{id}` plan.requireNew `per` must be `path` or `practice`."
+                ));
+            }
+        };
+        out.push(RequireNew {
+            paths,
+            exclude,
+            per,
+        });
+    }
+    Ok(out)
 }
 
 fn parse_report(id: &str, value: &Value) -> Result<Report, String> {

@@ -5,7 +5,7 @@
 //! that the owner approves is the records. Every step that reads the records renders them
 //! again and compares the rendering with the covered text at the moment it uses them.
 use crate::refusal::Refusal;
-use adlc_packs::external::{Files, Loaded, Plan};
+use adlc_packs::external::{Files, Loaded, Plan, RequirePer};
 use adlc_ticket::Problem;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -28,6 +28,8 @@ pub(crate) struct Planned {
     pub id: String,
     pub plan: Plan,
     pub files: Option<Files>,
+    /// The `paths` globs of the pack's config entry. `plan.requireNew` reads only these paths.
+    pub config_paths: Vec<String>,
 }
 
 /// The practices with a `plan` section of every active external pack of the config at `base`,
@@ -46,6 +48,7 @@ pub(crate) fn planned(top: &Path, base: Option<&str>) -> Result<Vec<Planned>, Re
                     id: format!("{}/{}", pack.id, item.id),
                     plan: plan.clone(),
                     files: item.files.clone(),
+                    config_paths: external.config.paths.clone(),
                 });
             }
         }
@@ -730,7 +733,7 @@ pub(crate) fn plan_problems(
     let checked: Vec<Coverage> = active
         .into_iter()
         .map(|practice| {
-            let paths = entries
+            let records: Vec<&Value> = entries
                 .as_ref()
                 .and_then(|file| file.get("practices"))
                 .and_then(Value::as_array)
@@ -739,21 +742,195 @@ pub(crate) fn plan_problems(
                 .filter(|entry| entry.get("id").and_then(Value::as_str) == Some(&practice.id))
                 .filter_map(|entry| entry.get("records").and_then(Value::as_array))
                 .flatten()
-                .filter_map(|record| record.get("path").and_then(Value::as_str))
-                .map(str::to_owned)
                 .collect();
-            Coverage { practice, paths }
+            let text = |record: &Value, key: &str| {
+                record.get(key).and_then(Value::as_str).map(str::to_owned)
+            };
+            let paths = records
+                .iter()
+                .filter_map(|record| text(record, "path"))
+                .collect();
+            let fresh = records
+                .iter()
+                .filter(|record| {
+                    matches!(
+                        record.get("action").and_then(Value::as_str),
+                        Some("create" | "update")
+                    )
+                })
+                .map(|record| {
+                    [text(record, "target"), text(record, "path")]
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                })
+                .collect();
+            Coverage {
+                practice,
+                paths,
+                fresh,
+            }
         })
         .collect();
-    let missing = spec
-        .map(|spec| planned_file_problems(&spec, &checked))
+    let mut missing = spec
+        .as_ref()
+        .map(|spec| planned_file_problems(spec, &checked))
         .unwrap_or_default();
+    if checked
+        .iter()
+        .any(|entry| !entry.practice.plan.require_new.is_empty())
+    {
+        let changed = changed_paths(top, state_dir, base.as_deref()).unwrap_or_else(|unread| {
+            missing.push(unread);
+            Changed {
+                present: Vec::new(),
+                deleted: Vec::new(),
+            }
+        });
+        missing.extend(require_new_problems(spec.as_ref(), &changed, &checked));
+    }
     (problems, missing)
 }
 
 struct Coverage {
     practice: Planned,
     paths: Vec<String>,
+    /// The new proof: for each `create` and `update` record, its `target` and `path`. One record
+    /// covers one file, so the two names are alternatives.
+    fresh: Vec<Vec<String>>,
+}
+
+/// The files that the branch changes since the run base: those that still exist, and those that
+/// the change deletes.
+struct Changed {
+    present: Vec<String>,
+    deleted: Vec<String>,
+}
+
+/// The files that the branch changes since the run base. A run without a base has none. A diff
+/// that cannot be read refuses the step: it never counts as no change.
+fn changed_paths(top: &Path, state_dir: &Path, base: Option<&str>) -> Result<Changed, Problem> {
+    let unread = |why: String| {
+        problem(
+            format!(
+                "Practice rule `plan.requireNew` cannot read the files that the branch changes: {why}"
+            ),
+            "Check the repository and the run base, then call done again.",
+        )
+    };
+    let mut changed = Changed {
+        present: Vec::new(),
+        deleted: Vec::new(),
+    };
+    let Some(base) = base else {
+        return Ok(changed);
+    };
+    let mut diff = adlc_signals::read_diff(top, Some(base)).map_err(|e| unread(e.to_string()))?;
+    crate::ignore_baseline::drop_exempt(top, state_dir, &mut diff)
+        .map_err(|e| unread(e.message))?;
+    for file in &diff.files {
+        if file.status == adlc_signals::Status::Deleted {
+            changed.deleted.push(file.path.clone());
+        } else {
+            changed.present.push(file.path.clone());
+        }
+    }
+    Ok(changed)
+}
+
+/// The files that no assignment of one record to one file reaches: a record covers at most one
+/// file, whichever of its names fits.
+fn uncovered<'a>(files: &[&'a String], records: &[Vec<String>]) -> Vec<&'a String> {
+    fn assign(
+        file: &str,
+        records: &[Vec<String>],
+        owner: &mut [Option<String>],
+        seen: &mut [bool],
+    ) -> bool {
+        for (index, names) in records.iter().enumerate() {
+            if seen[index] || !names.iter().any(|name| name == file) {
+                continue;
+            }
+            seen[index] = true;
+            let free = match owner[index].clone() {
+                Some(other) => assign(&other, records, owner, seen),
+                None => true,
+            };
+            if free {
+                owner[index] = Some(file.to_owned());
+                return true;
+            }
+        }
+        false
+    }
+    let mut owner = vec![None; records.len()];
+    files
+        .iter()
+        .copied()
+        .filter(|file| !assign(file, records, &mut owner, &mut vec![false; records.len()]))
+        .collect()
+}
+
+/// A changed or planned file that a `plan.requireNew` entry lists needs new proof: a `create` or
+/// `update` record, never a `reuse` or `delete` one. `per: path` asks a record for each file,
+/// and `per: practice` one record for the practice. Only the paths and the records count, so no
+/// judgment of a measurement can remove the need. A file that the change deletes needs none,
+/// even when the spec names it.
+fn require_new_problems(
+    spec: Option<&adlc_ticket::spec::Spec>,
+    changed: &Changed,
+    checked: &[Coverage],
+) -> Vec<Problem> {
+    let mut paths: BTreeSet<String> = changed.present.iter().cloned().collect();
+    if let Some(spec) = spec {
+        paths.extend(planned_paths(spec, std::iter::empty()));
+    }
+    for path in &changed.deleted {
+        paths.remove(path);
+    }
+    let mut problems = Vec::new();
+    for entry in checked {
+        let practice = &entry.practice;
+        for (index, rule) in practice.plan.require_new.iter().enumerate() {
+            let number = index + 1;
+            let matching: Vec<&String> = paths
+                .iter()
+                .filter(|path| {
+                    adlc_paths::glob::any_match(&practice.config_paths, path) && rule.matches(path)
+                })
+                .collect();
+            let wording = format!(
+                "plan.requireNew entry {number} (paths {}, per {})",
+                globs(&rule.paths),
+                rule.per.word()
+            );
+            match rule.per {
+                RequirePer::Path => {
+                    for path in uncovered(&matching, &entry.fresh) {
+                        problems.push(problem(
+                            format!(
+                                "Practice `{}` needs a new or updated record for `{path}`: {wording} lists it, and {FILE} has no `create` or `update` record of its own with that target or path.",
+                                practice.id
+                            ),
+                            "Add a `create` or `update` record for the file to practices.json and its practice section, then call done. Reusing old proof does not meet the rule.",
+                        ));
+                    }
+                }
+                RequirePer::Practice => {
+                    if let Some(path) = matching.first().filter(|_| entry.fresh.is_empty()) {
+                        problems.push(problem(
+                            format!(
+                                "Practice `{}` needs a new or updated record: {wording} lists `{path}`, and the practice has no `create` or `update` record.",
+                                practice.id
+                            ),
+                            "Add a `create` or `update` record to practices.json and its practice section, then call done. Reusing old proof does not meet the rule.",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    problems
 }
 
 /// Skip only a simple, explicit reference to one reused or unchanged file. More complex prose
@@ -1028,6 +1205,23 @@ fn brief_text(active: &[Planned], outcomes_hint: bool, retroactive: bool) -> Str
                 practice.plan.reason_for.join(", ")
             ));
         }
+        for rule in &practice.plan.require_new {
+            let excluded = if rule.exclude.is_empty() {
+                String::new()
+            } else {
+                format!(", except {}", globs(&rule.exclude))
+            };
+            let needs = match rule.per {
+                RequirePer::Path => {
+                    "needs its own `create` or `update` record, with the file as `target` or `path`"
+                }
+                RequirePer::Practice => "needs at least one `create` or `update` record",
+            };
+            text.push_str(&format!(
+                "- New proof is required: a changed or planned file under {}{excluded} {needs}. A `reuse` record does not count, and a deleted file needs none.\n",
+                globs(&rule.paths)
+            ));
+        }
         text.push_str(
             "- `create` and `update` need `expect`. `reuse` and `delete` have no `expect`.\n",
         );
@@ -1161,6 +1355,7 @@ mod tests {
             id: "sample/proof".into(),
             plan: item.plan.clone().unwrap(),
             files: item.files.clone(),
+            config_paths: config.paths.clone(),
         }
     }
 
@@ -1174,7 +1369,13 @@ mod tests {
             adlc_conformance::schema::check_vector(FILE, &case.value)
                 .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
             let v = &case.value;
-            let practice = planned_from(&v["practice"]);
+            let mut practice = planned_from(&v["practice"]);
+            if let Some(globs) = v["configPaths"].as_array() {
+                practice.config_paths = globs
+                    .iter()
+                    .filter_map(|glob| glob.as_str().map(str::to_owned))
+                    .collect();
+            }
             let bytes = match v["text"].as_str() {
                 Some(text) => text.as_bytes().to_vec(),
                 None => v["records"].to_string().into_bytes(),
@@ -1189,20 +1390,44 @@ mod tests {
                     if let Some(text) = v["specSection"].as_str() {
                         problems.extend(section_problem(&practice, records, Some((1, text)), true));
                     }
-                    if let Some(text) = v["spec"].as_str() {
-                        let spec = adlc_ticket::spec::parse(text)
-                            .unwrap_or_else(|errors| panic!("{}: {errors:?}", case.at()));
-                        problems.extend(planned_file_problems(
-                            &spec,
-                            &[Coverage {
-                                practice: practice.clone(),
-                                paths: records
-                                    .iter()
-                                    .filter_map(|record| record.path.clone())
-                                    .collect(),
-                            }],
-                        ));
+                    let spec = v["spec"].as_str().map(|text| {
+                        adlc_ticket::spec::parse(text)
+                            .unwrap_or_else(|errors| panic!("{}: {errors:?}", case.at()))
+                    });
+                    let covered = [Coverage {
+                        practice: practice.clone(),
+                        paths: records
+                            .iter()
+                            .filter_map(|record| record.path.clone())
+                            .collect(),
+                        fresh: records
+                            .iter()
+                            .filter(|record| matches!(record.action.as_str(), "create" | "update"))
+                            .map(|record| {
+                                [Some(record.target.clone()), record.path.clone()]
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|name| !name.is_empty())
+                                    .collect()
+                            })
+                            .collect(),
+                    }];
+                    if let Some(spec) = &spec {
+                        problems.extend(planned_file_problems(spec, &covered));
                     }
+                    let list = |key: &str| -> Vec<String> {
+                        v[key]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|path| path.as_str().map(str::to_owned))
+                            .collect()
+                    };
+                    let changed = Changed {
+                        present: list("changed"),
+                        deleted: list("deleted"),
+                    };
+                    problems.extend(require_new_problems(spec.as_ref(), &changed, &covered));
                 }
                 Err(found) => problems = found,
             }
@@ -1269,10 +1494,12 @@ mod tests {
                 Coverage {
                     practice: first.clone(),
                     paths: vec![first_path.into()],
+                    fresh: Vec::new(),
                 },
                 Coverage {
                     practice: second.clone(),
                     paths: vec![second_path.into()],
+                    fresh: Vec::new(),
                 },
             ];
             let found = planned_file_problems(&spec, &checked);
