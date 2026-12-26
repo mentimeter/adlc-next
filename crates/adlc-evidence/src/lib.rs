@@ -101,11 +101,6 @@ pub use retroactive::{retroactive_bytes, retroactive_digest};
 pub const BROAD_TESTS_EVIDENCE: &str = "broad-tests";
 /// The schema of the `broad-tests` evidence.
 pub const BROAD_TESTS_SCHEMA: &str = "adlc.broad-tests/1";
-/// The evidence name of the test commands that a step left to CI (contract §9, "Broad tests
-/// in CI").
-pub const LEFT_TO_CI_EVIDENCE: &str = "left-to-ci";
-/// The schema of the `left-to-ci` evidence.
-pub const LEFT_TO_CI_SCHEMA: &str = "adlc.left-to-ci/1";
 /// The evidence name of the resolved `test.selection: "auto"` of a check (contract §9, "Test
 /// selection evidence").
 pub const TEST_SELECTION_EVIDENCE: &str = "test-selection";

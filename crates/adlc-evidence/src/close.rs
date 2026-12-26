@@ -22,7 +22,6 @@ const NORMAL_RUN_EVIDENCE: &[&str] = &[
     "run-overrides",
     "run-size",
     crate::SIGNER_DELEGATIONS_EVIDENCE,
-    crate::LEFT_TO_CI_EVIDENCE,
 ];
 
 /// Closes a run and reports a log event. Publication failures leave local refs intact.

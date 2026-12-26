@@ -170,7 +170,7 @@ mod tests {
                 },
                 true,
             ),
-            ("other step", |r| r.step = "review".into(), false),
+            ("other step", |r| r.step = "plan".into(), false),
             ("short tree", |r| r.tree = "a".into(), false),
             ("empty summary", |r| r.summary.clear(), false),
             (
