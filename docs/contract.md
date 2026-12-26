@@ -21667,8 +21667,7 @@ lists an idle event but never emits it.
 - The core logs each `leader-notice` delivery result as event `leader-notice`, with `wait`, `session`, `delivered`
   and `harness`. While the same wait is open, the recorded leader has not acknowledged it, and fewer than three
   notices went out for it, the `leader-notice` reply arms the holder's tracked wake with kind `leader-notice`,
-  `wakeAfterMs: 60000`, `wakeId` and `wakeGeneration`. A pending wake of another kind stays armed: the reply returns it
-  with its identity and does not replace it. A failed delivery keeps the same timing as a delivered wake
+  `wakeAfterMs: 60000`, `wakeId` and `wakeGeneration`. A failed delivery keeps the same timing as a delivered wake
   without an acknowledgement. After the third notice for a wait, the reply logs `leader-notice-exhausted` and arms no
   wake.
 - A scheduled wake of kind `leader-notice` returns `leaderNotice` with the same `wait`, although it is a scheduled
