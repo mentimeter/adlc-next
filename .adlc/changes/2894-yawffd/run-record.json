@@ -74,6 +74,16 @@
   },
   "run": "T-01MASVKFEXJ38FJN3H81YAWFFD",
   "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "The spec's Implementation choices keep the existing tracked-wake rule: a newer turn replaces the earlier wake, and each generation is handled once; the lead can still call status.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
     "premortem.json": {
       "items": [
         {
