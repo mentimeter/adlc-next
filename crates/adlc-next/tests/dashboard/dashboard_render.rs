@@ -3,7 +3,7 @@ use crate::support;
 
 use adlc_core::{
     dashboard::{
-        self, Dashboard, Group, Hidden, Progress, Row, Session, State, Step, Times,
+        self, Dashboard, Group, Hidden, Progress, Row, STALL_AFTER, Session, State, Step, Times,
         render::{self, Style},
         width,
     },
@@ -538,12 +538,28 @@ fn tab_title_shows_the_most_urgent_state() {
         ..PLAIN
     };
     for (states, emoji, plain) in [
-        (&[][..], "🧭 adlc", "adlc"),
-        (&[Done, Abandoned][..], "🧭 adlc", "adlc"),
-        (&[Idle, Working, Done][..], "🧭 adlc", "adlc"),
-        (&[Working, Stalled][..], "🧊 1 · adlc", "~ 1 | adlc"),
-        (&[Stalled, Failed, Failed][..], "❌ 2 · adlc", "! 2 | adlc"),
-        (&[Failed, Waiting, Waiting][..], "🙋 2 · adlc", "? 2 | adlc"),
+        (&[][..], "ADLC dashboard", "ADLC dashboard"),
+        (&[Done, Abandoned][..], "ADLC dashboard", "ADLC dashboard"),
+        (
+            &[Idle, Working, Done][..],
+            "ADLC dashboard",
+            "ADLC dashboard",
+        ),
+        (
+            &[Working, Stalled][..],
+            "🧊 1 · ADLC dashboard",
+            "~ 1 | ADLC dashboard",
+        ),
+        (
+            &[Stalled, Failed, Failed][..],
+            "❌ 2 · ADLC dashboard",
+            "! 2 | ADLC dashboard",
+        ),
+        (
+            &[Failed, Waiting, Waiting][..],
+            "🙋 2 · ADLC dashboard",
+            "? 2 | ADLC dashboard",
+        ),
     ] {
         let template = snapshot().runs.remove(0);
         let runs: Vec<Row> = states
@@ -557,6 +573,389 @@ fn tab_title_shows_the_most_urgent_state() {
         assert_eq!(render::tab_title(&runs, PLAIN), emoji, "{states:?}");
         assert_eq!(render::tab_title(&runs, ascii), plain, "{states:?}");
     }
+}
+
+fn tab_row(state: State, run: &str, started: u64, last_event: u64) -> Row {
+    let mut row = snapshot().runs.remove(0);
+    row.state = state;
+    row.group = state.group();
+    row.run = run.into();
+    row.request = "Add note".into();
+    row.status = match state {
+        State::Done => RunStatus::Finished,
+        State::Stopped => RunStatus::Stopped,
+        _ => RunStatus::Open,
+    };
+    row.times.started = started;
+    row.times.last_event = last_event;
+    row
+}
+
+#[test]
+fn tab_report_picks_the_first_group() {
+    use State::*;
+    // (states, root state, kind, label)
+    for (states, state, kind, label) in [
+        (&[][..], "clear", None, None),
+        (&[Done, Abandoned, Stopped][..], "clear", None, None),
+        (&[Idle][..], "idle", None, Some("1 idle")),
+        (&[Idle, Idle][..], "idle", None, Some("2 idle")),
+        (&[Working][..], "working", None, Some("1 working")),
+        (
+            &[Starting, Working, Working][..],
+            "working",
+            None,
+            Some("3 working"),
+        ),
+        (&[Failed][..], "error", None, Some("1 failed")),
+        (&[Failed, Failed][..], "error", None, Some("2 failed")),
+        (&[Stalled][..], "error", None, Some("1 stalled")),
+        (&[Stalled, Stalled][..], "error", None, Some("2 stalled")),
+        (
+            &[Failed, Stalled][..],
+            "error",
+            None,
+            Some("1 failed, 1 stalled"),
+        ),
+        (
+            &[Stalled, Failed, Failed][..],
+            "error",
+            None,
+            Some("2 failed, 1 stalled"),
+        ),
+        (&[Working, Failed][..], "error", None, Some("1 failed")),
+        (
+            &[Waiting][..],
+            "blocked",
+            Some("question"),
+            Some("1 waits for you"),
+        ),
+        (
+            &[Waiting, Waiting][..],
+            "blocked",
+            Some("question"),
+            Some("2 wait for you"),
+        ),
+        (
+            &[Working, Idle, Failed, Waiting, Waiting][..],
+            "blocked",
+            Some("question"),
+            Some("2 wait for you"),
+        ),
+        (
+            &[Done, Working, Idle][..],
+            "working",
+            None,
+            Some("1 working"),
+        ),
+        (&[Done, Idle, Idle][..], "idle", None, Some("2 idle")),
+    ] {
+        let rows: Vec<Row> = states
+            .iter()
+            .enumerate()
+            .map(|(i, state)| tab_row(*state, &format!("T-{i:026}"), 0, NOW))
+            .collect();
+        let report = render::tab_report(&rows, 0);
+        assert_eq!(report.state, state, "{states:?}");
+        assert_eq!(report.kind, kind, "{states:?}");
+        assert_eq!(report.label.as_deref(), label, "{states:?}");
+    }
+
+    // Each open run has one child, in row order, and closed runs have none.
+    let mut rows = vec![
+        tab_row(Waiting, "T-wait", 0, NOW),
+        tab_row(Working, "T-work", 0, NOW),
+        tab_row(Idle, "T-idle", 0, NOW),
+        tab_row(Done, "T-done", 0, NOW),
+    ];
+    rows[1].request = "Fix bug".into();
+    let report = render::tab_report(&rows, 0);
+    assert_eq!(report.state, "blocked");
+    let children: Vec<(&str, &str, &str)> = report
+        .children
+        .iter()
+        .map(|child| (child.id.as_str(), child.state, child.title.as_str()))
+        .collect();
+    assert_eq!(
+        children,
+        vec![
+            ("T-wait", "blocked", "Add note"),
+            ("T-work", "working", "Fix bug"),
+            ("T-idle", "idle", "Add note"),
+        ]
+    );
+}
+
+#[test]
+fn tab_report_ends_a_new_failure() {
+    use State::*;
+    let now = NOW;
+    // (name, rows, seen_at, root state, label)
+    for (name, rows, seen_at, state, label) in [
+        (
+            "a failed run is new",
+            vec![tab_row(Failed, "T-a", 0, now)],
+            now - 1,
+            "error",
+            "1 failed",
+        ),
+        (
+            "a key press at the failure time ends it",
+            vec![tab_row(Failed, "T-a", 0, now)],
+            now,
+            "idle",
+            "1 idle",
+        ),
+        (
+            "a key press after the failure ends it",
+            vec![tab_row(Failed, "T-a", 0, now)],
+            now + 5,
+            "idle",
+            "1 idle",
+        ),
+        (
+            "a later run start ends it",
+            vec![
+                tab_row(Failed, "T-a", 0, now),
+                tab_row(Done, "T-b", now + 1, now + 1),
+            ],
+            0,
+            "idle",
+            "1 idle",
+        ),
+        (
+            "a run started at the failure time ends it",
+            vec![
+                tab_row(Failed, "T-a", 0, now),
+                tab_row(Done, "T-b", now, now),
+            ],
+            0,
+            "idle",
+            "1 idle",
+        ),
+        (
+            "a stalled run is new at last event plus STALL_AFTER",
+            vec![tab_row(Stalled, "T-a", 0, now - STALL_AFTER)],
+            now - 1,
+            "error",
+            "1 stalled",
+        ),
+        (
+            "a key press at the stalled failure time ends it",
+            vec![tab_row(Stalled, "T-a", 0, now - STALL_AFTER)],
+            now,
+            "idle",
+            "1 idle",
+        ),
+        (
+            "a stalled run is new before STALL_AFTER",
+            vec![tab_row(Stalled, "T-a", 0, now - STALL_AFTER + 1)],
+            now,
+            "error",
+            "1 stalled",
+        ),
+        (
+            "a later start ends a stalled failure",
+            vec![
+                tab_row(Stalled, "T-a", 0, now - STALL_AFTER),
+                tab_row(Done, "T-b", now + 1, now + 1),
+            ],
+            0,
+            "idle",
+            "1 idle",
+        ),
+        (
+            "a key press ends only failures it saw",
+            vec![
+                tab_row(Failed, "T-a", 0, now - 10),
+                tab_row(Stalled, "T-b", 0, now - STALL_AFTER),
+            ],
+            now - 5,
+            "error",
+            "1 stalled",
+        ),
+        (
+            "a later start ends only failures before it",
+            vec![
+                tab_row(Failed, "T-a", 0, now),
+                tab_row(Done, "T-b", now + 1, now + 1),
+                tab_row(Failed, "T-c", 0, now + 2),
+            ],
+            0,
+            "error",
+            "1 failed",
+        ),
+        (
+            "a seen failure counts in the idle group",
+            vec![
+                tab_row(Failed, "T-a", 0, now - 10),
+                tab_row(Idle, "T-b", 0, now),
+            ],
+            now - 5,
+            "idle",
+            "2 idle",
+        ),
+    ] {
+        let report = render::tab_report(&rows, seen_at);
+        assert_eq!(report.state, state, "{name}");
+        assert_eq!(report.label.as_deref(), Some(label), "{name}");
+    }
+
+    // A later starting run makes the tab working, and the seen failure shows as idle in its
+    // own status. A new failure keeps error in its own status.
+    let rows = vec![
+        tab_row(Failed, "T-failed", 0, now),
+        tab_row(Starting, "T-starting", now + 1, now + 1),
+    ];
+    let report = render::tab_report(&rows, 0);
+    assert_eq!(
+        report
+            .children
+            .iter()
+            .map(|child| (child.id.as_str(), child.state))
+            .collect::<Vec<_>>(),
+        vec![("T-failed", "idle"), ("T-starting", "working")]
+    );
+    let rows = vec![
+        tab_row(Failed, "T-failed", 0, now),
+        tab_row(Idle, "T-idle", 0, now),
+    ];
+    let report = render::tab_report(&rows, now - 1);
+    assert_eq!(report.state, "error");
+    assert_eq!(
+        report
+            .children
+            .iter()
+            .map(|child| (child.id.as_str(), child.state))
+            .collect::<Vec<_>>(),
+        vec![("T-failed", "error"), ("T-idle", "idle")]
+    );
+}
+
+#[test]
+fn tab_escapes() {
+    use State::*;
+    let now = NOW;
+    let mut wait = tab_row(Waiting, "T-wait", 0, now);
+    wait.request = "Add note".into();
+    let mut work = tab_row(Working, "T-work", 0, now);
+    work.request = "Fix bug".into();
+    let both = render::tab_report(&[wait.clone(), work.clone()], 0);
+    let first = render::tab_escapes(None, &both);
+    assert_eq!(
+        first,
+        concat!(
+            "\x1b]7501;state=blocked:id=T-wait:title=QWRkIG5vdGU=\x1b\\",
+            "\x1b]7501;state=working:id=T-work:title=Rml4IGJ1Zw==\x1b\\",
+            "\x1b]7501;state=blocked:kind=question:app=adlc:msg=MSB3YWl0cyBmb3IgeW91\x1b\\",
+            "\x1b]9;4;3\x07",
+        )
+    );
+    let child1 = first.find("state=blocked:id=T-wait").unwrap();
+    let child2 = first.find("state=working:id=T-work").unwrap();
+    let root = first.find("app=adlc:msg=").unwrap();
+    let spinner = first.find("\x1b]9;4;3\x07").unwrap();
+    assert!(
+        child1 < child2 && child2 < root && root < spinner,
+        "{first:?}"
+    );
+
+    // Nothing changed: write nothing.
+    assert_eq!(render::tab_escapes(Some(&both), &both), "");
+
+    // One run leaves while the spinner stays on: clear it, write the rest, no spinner again.
+    let only_work = render::tab_report(&[work.clone()], 0);
+    assert_eq!(
+        render::tab_escapes(Some(&both), &only_work),
+        concat!(
+            "\x1b]7501;state=clear:id=T-wait\x1b\\",
+            "\x1b]7501;state=working:id=T-work:title=Rml4IGJ1Zw==\x1b\\",
+            "\x1b]7501;state=working:app=adlc:msg=MSB3b3JraW5n\x1b\\",
+        )
+    );
+
+    // The spinner turns off when no run waits or works.
+    let mut idle = work.clone();
+    idle.state = State::Idle;
+    idle.group = idle.state.group();
+    let idle_report = render::tab_report(&[idle.clone()], 0);
+    assert_eq!(
+        render::tab_escapes(Some(&only_work), &idle_report),
+        concat!(
+            "\x1b]7501;state=idle:id=T-work:title=Rml4IGJ1Zw==\x1b\\",
+            "\x1b]7501;state=idle:app=adlc:msg=MSBpZGxl\x1b\\",
+            "\x1b]9;4;0\x07",
+        )
+    );
+    // The spinner turns on again when a run works.
+    assert_eq!(
+        render::tab_escapes(Some(&idle_report), &only_work),
+        concat!(
+            "\x1b]7501;state=working:id=T-work:title=Rml4IGJ1Zw==\x1b\\",
+            "\x1b]7501;state=working:app=adlc:msg=MSB3b3JraW5n\x1b\\",
+            "\x1b]9;4;3\x07",
+        )
+    );
+    // The first report sets the spinner off when no run waits or works.
+    assert_eq!(
+        render::tab_escapes(None, &idle_report),
+        concat!(
+            "\x1b]7501;state=idle:id=T-work:title=Rml4IGJ1Zw==\x1b\\",
+            "\x1b]7501;state=idle:app=adlc:msg=MSBpZGxl\x1b\\",
+            "\x1b]9;4;0\x07",
+        )
+    );
+    // An idle change keeps the spinner off.
+    let mut idle2 = idle.clone();
+    idle2.run = "T-idle".into();
+    let two_idle = render::tab_report(&[idle, idle2], 0);
+    assert_eq!(
+        render::tab_escapes(Some(&idle_report), &two_idle),
+        concat!(
+            "\x1b]7501;state=idle:id=T-work:title=Rml4IGJ1Zw==\x1b\\",
+            "\x1b]7501;state=idle:id=T-idle:title=Rml4IGJ1Zw==\x1b\\",
+            "\x1b]7501;state=idle:app=adlc:msg=MiBpZGxl\x1b\\",
+        )
+    );
+    // A failed run sends no spinner.
+    let failed = tab_row(Failed, "T-failed", 0, now);
+    let error = render::tab_report(std::slice::from_ref(&failed), 0);
+    assert_eq!(
+        render::tab_escapes(Some(&idle_report), &error),
+        concat!(
+            "\x1b]7501;state=clear:id=T-work\x1b\\",
+            "\x1b]7501;state=error:id=T-failed:title=QWRkIG5vdGU=\x1b\\",
+            "\x1b]7501;state=error:app=adlc:msg=MSBmYWlsZWQ=\x1b\\",
+        )
+    );
+    // A working run keeps the spinner on while another run fails, on the first report and
+    // when the failure appears next to the work.
+    let work_failed = render::tab_report(&[failed, work], 0);
+    assert_eq!(work_failed.state, "error");
+    let spinning = concat!(
+        "\x1b]7501;state=error:id=T-failed:title=QWRkIG5vdGU=\x1b\\",
+        "\x1b]7501;state=working:id=T-work:title=Rml4IGJ1Zw==\x1b\\",
+        "\x1b]7501;state=error:app=adlc:msg=MSBmYWlsZWQ=\x1b\\",
+        "\x1b]9;4;3\x07",
+    );
+    assert_eq!(render::tab_escapes(None, &work_failed), spinning);
+    assert_eq!(render::tab_escapes(Some(&error), &work_failed), spinning);
+    // A clear report clears each run that left, then the root and the spinner.
+    let clear = render::tab_report(&[], 0);
+    assert_eq!(
+        render::tab_escapes(Some(&both), &clear),
+        concat!(
+            "\x1b]7501;state=clear:id=T-wait\x1b\\",
+            "\x1b]7501;state=clear:id=T-work\x1b\\",
+            "\x1b]7501;state=clear\x1b\\",
+            "\x1b]9;4;0\x07",
+        )
+    );
+    // Quitting clears the status and the spinner.
+    assert_eq!(
+        render::tab_clear(),
+        "\x1b]7501;state=clear\x1b\\\x1b]9;4;0\x07"
+    );
 }
 
 /// The Claude Code session that [`colour_only_ignores_the_session_variables_of_the_test_process`]

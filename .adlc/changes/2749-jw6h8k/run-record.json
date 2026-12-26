@@ -1,0 +1,307 @@
+{
+  "decisions": [
+    {
+      "answer": "Every part in the issue",
+      "answeredAt": 1798306548287,
+      "askedAt": 1798306425724,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Every part in the issue",
+        "Tab first, icon later",
+        "Title and spinner only"
+      ],
+      "question": "The issue lists several parts: the tab status, the spinner, the new tab title, and the iTerm2 icon that setup and uninstall manage. Which parts must this change ship, and which can wait?",
+      "reply": "1",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798306624994,
+      "id": "approval-687acfdfd290",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "group": "followUps",
+      "id": "R1",
+      "line": 854,
+      "path": "crates/adlc-core/src/dashboard/render.rs",
+      "reviewer": "security",
+      "risk": "terminal-escape-injection",
+      "severity": "low",
+      "step": "review",
+      "text": "`tab_escapes` writes `child.id` (the run id from `row.run`) into the OSC 7501 sequences without encoding, here and in the `state=...:id=...` write on line 860. The titles and labels are base64, but the id is not. An id with ESC, BEL, `:` or `\\` would end the sequence early or add terminal control sequences to the live view's output. A normal run id is a generated id, so a plain caller does not reach this. The packet does not show where `Row.run` comes from. Check that it is always generated, or validate the id before it goes into the escape sequence."
+    },
+    {
+      "group": "followUps",
+      "id": "R2",
+      "line": 167,
+      "path": "crates/adlc-core/src/iterm_icon.rs",
+      "reviewer": "security",
+      "risk": "permission-loss",
+      "severity": "low",
+      "step": "review",
+      "text": "`write_atomic` creates the temp file with the default mode and renames it over the user's `graphic_icons.json` or `graphic_colors.json`. An existing file loses its mode and, where the user owns different ownership or ACLs, those too. Setup and uninstall rewrite files that belong to the user in this way. Copy the permissions of the old file to the temp file before the rename."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 6,
+      "lightLines": 50,
+      "lines": 411,
+      "modules": 1
+    },
+    "final": "full",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "run": "T-01MASPFP2WMFJAXG8HKDJW6H8K",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "The spec sets the ownership rule: remove drops the mentimeter entry only when it equals what install writes, and drops the image only when its bytes equal the embedded PNG. The new iterm_icon_uninstall test covers removing the installed entry and image, and keeping other entries, other mentimeter values, foreign image bytes, non-JSON files and symbolic links.",
+          "status": "dismissed"
+        },
+        {
+          "item": 2,
+          "reason": "The spec defines tab_report over the rows passed to it, comparing a failure time with the latest started time of all rows. A later-started run that is in the rows ends the new failure, which tab_report_ends_a_new_failure tests. A run that has left the rows is outside the pure rule that the spec defines.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "Uninstall is required to remove only entries and an image that setup added, but byte/value equality does not establish ownership. Pre-existing identical entries or an identical image could be removed even when setup did not add them. The spec needs an ownership rule or an explicit exception."
+        },
+        {
+          "kind": "failure-cause",
+          "text": "The new-failure rule compares against starts in the current rows. If a later-started run leaves those rows, an earlier failure can become new again, contrary to the rule that it stops counting after any run starts later. The spec needs to settle whether that acknowledgment must persist and for how long."
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "Status, spinner, title and the iTerm2 icon with setup and uninstall all ship in this change.",
+            "label": "Every part in the issue"
+          },
+          {
+            "effect": "Status, spinner and title ship now. The iTerm2 icon and its setup and uninstall steps wait for a later change.",
+            "label": "Tab first, icon later"
+          },
+          {
+            "effect": "Only the new tab title and the spinner ship now. The status reports and the icon wait.",
+            "label": "Title and spinner only"
+          }
+        ],
+        "reason": "The issue names each part with its own done-when checks, and the parts touch separate code.",
+        "recommended": "Every part in the issue",
+        "scopeOnly": true,
+        "text": "The issue lists several parts: the tab status, the spinner, the new tab title, and the iTerm2 icon that setup and uninstall manage. Which parts must this change ship, and which can wait?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 881,
+          "path": "crates/adlc-core/src/dashboard/render.rs",
+          "risk": "spinner-stops-while-working",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "The spinner is derived from the root state rather than from all runs. If one run is working when another run fails or stalls, the new failure makes the root `error`, so this sends the spinner-off sequence even though work continues. The same problem occurs when the dashboard first opens with that combination of runs."
+        },
+        {
+          "line": 263,
+          "path": "crates/adlc-core/src/iterm_icon.rs",
+          "risk": "partial-install-cannot-recover",
+          "severity": "medium",
+          "text": "A partial install cannot repair itself on a later setup. For example, if `graphic_icons.json` is invalid, this skips it but writes the colors entry; after the user fixes the JSON file and runs setup again, the existing colors entry makes this condition false, so the icon mapping is never added. The same state can result from a write failure after the first entry is installed."
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 854,
+          "path": "crates/adlc-core/src/dashboard/render.rs",
+          "risk": "terminal-escape-injection",
+          "severity": "low",
+          "tag": null,
+          "text": "`tab_escapes` writes `child.id` (the run id from `row.run`) into the OSC 7501 sequences without encoding, here and in the `state=...:id=...` write on line 860. The titles and labels are base64, but the id is not. An id with ESC, BEL, `:` or `\\` would end the sequence early or add terminal control sequences to the live view's output. A normal run id is a generated id, so a plain caller does not reach this. The packet does not show where `Row.run` comes from. Check that it is always generated, or validate the id before it goes into the escape sequence."
+        },
+        {
+          "line": 167,
+          "path": "crates/adlc-core/src/iterm_icon.rs",
+          "risk": "permission-loss",
+          "severity": "low",
+          "tag": null,
+          "text": "`write_atomic` creates the temp file with the default mode and renames it over the user's `graphic_icons.json` or `graphic_colors.json`. An existing file loses its mode and, where the user owns different ownership or ACLs, those too. Setup and uninstall rewrite files that belong to the user in this way. Copy the permissions of the old file to the temp file before the rename."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo nextest run -p adlc-next --test dashboard --test cli -E 'test(tab_report_picks_the_first_group) | test(tab_escapes) | test(iterm_icon_install) | test(iterm_icon_uninstall)'",
+                "exit": 0
+              },
+              {
+                "command": "set -eu\nscratch=$(mktemp -d \"${TMPDIR%/}/opencode/2749-verify.XXXXXX\")\ntrap 'rm -rf \"$scratch\"' EXIT\nrustc --edition=2024 -L dependency=target/debug/deps --extern adlc_core=target/debug/deps/libadlc_core-56b3e216238bfb80.rlib -o \"$scratch/probe\" - <<'RS'\nuse adlc_core::{dashboard::{render::{tab_escapes, tab_report}, Progress, Row, State, Times}, iterm_icon::install, state::{RunStatus, WaitingFor}};\nfn row(state: State, id: &str) -> Row {\n    Row { eval: false, n: 1, group: state.group(), state, repo: String::new(), common_dir: Default::default(), run: id.into(), branch: None, request: id.into(), status: RunStatus::Open, waiting_for: WaitingFor::Agent, steps: vec![], step: None, progress: Progress { done: 0, total: 0 }, times: Times { started: 1, last_event: 2, step_since: 1, step_owner_wait: 0, waiting_since: None, finished: None, stopped: None }, questions: vec![], away_answers: vec![], plan_review: None, running_check: None, mutant_leftover: None, handover: None, harness: None, session: Default::default(), folder: None, open: None, branch_url: None, run_part: None, placeholder: None, health: Default::default() }\n}\nfn main() {\n    let work = row(State::Working, \"T-work\");\n    let prev = tab_report(&[work.clone()], 0);\n    assert!(tab_escapes(None, &prev).ends_with(\"\\x1b]9;4;3\\x07\"));\n    for state in [State::Failed, State::Stalled] {\n        let next = tab_report(&[work.clone(), row(state, \"T-other\")], 0);\n        assert_eq!(next.state, \"error\");\n        assert_eq!(next.children[0].state, \"working\");\n        for prior in [None, Some(&prev)] {\n            assert!(tab_escapes(prior, &next).ends_with(\"\\x1b]9;4;0\\x07\"));\n        }\n    }\n    println!(\"Observed spinner OFF for working+failed/stalled on open and on transition\");\n    let folder = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());\n    let icons = folder.join(\"graphic_icons.json\");\n    let colors = folder.join(\"graphic_colors.json\");\n    std::fs::write(&icons, \"not json\").unwrap();\n    assert!(install(&folder).unwrap().iter().any(|note| note.contains(\"not a JSON object\")));\n    assert!(std::fs::read_to_string(&colors).unwrap().contains(\"#5769E7\"));\n    std::fs::write(&icons, \"{}\").unwrap();\n    assert!(install(&folder).unwrap().is_empty());\n    assert_eq!(std::fs::read_to_string(icons).unwrap(), \"{}\");\n    println!(\"Observed valid icon JSON unchanged after retry; color entry remains installed\");\n}\nRS\n\"$scratch/probe\" \"$scratch\"",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2749-jw6h8k/spec.md",
+              "crates/adlc-core/src/dashboard/render.rs",
+              "crates/adlc-core/src/dashboard/live.rs",
+              "crates/adlc-core/src/dashboard/mod.rs",
+              "crates/adlc-next/tests/dashboard/dashboard_render.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "Spec check 3 and the public contract require the spinner while any run waits or works, independent of root priority. The live view passes all rows to tab_report; the report keeps the working child under an error root, but tab_escapes uses only the root to decide spinner state. The four existing targeted tests passed; they do not assert spinner bytes for that combination. The compiled probe reproduced spinner-off both on open and when a new failure or stall appeared beside continuing work. Deriving spinner state from blocked/working children before comparing reports can fix this without changing root priority or the output protocol.",
+          "tagVerdict": {
+            "reason": "The bug violates the documented public terminal escape contract for the live dashboard.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo nextest run -p adlc-next --test dashboard --test cli -E 'test(tab_report_picks_the_first_group) | test(tab_escapes) | test(iterm_icon_install) | test(iterm_icon_uninstall)'",
+                "exit": 0
+              },
+              {
+                "command": "set -eu\nscratch=$(mktemp -d \"${TMPDIR%/}/opencode/2749-verify.XXXXXX\")\ntrap 'rm -rf \"$scratch\"' EXIT\nrustc --edition=2024 -L dependency=target/debug/deps --extern adlc_core=target/debug/deps/libadlc_core-56b3e216238bfb80.rlib -o \"$scratch/probe\" - <<'RS'\nuse adlc_core::{dashboard::{render::{tab_escapes, tab_report}, Progress, Row, State, Times}, iterm_icon::install, state::{RunStatus, WaitingFor}};\nfn row(state: State, id: &str) -> Row {\n    Row { eval: false, n: 1, group: state.group(), state, repo: String::new(), common_dir: Default::default(), run: id.into(), branch: None, request: id.into(), status: RunStatus::Open, waiting_for: WaitingFor::Agent, steps: vec![], step: None, progress: Progress { done: 0, total: 0 }, times: Times { started: 1, last_event: 2, step_since: 1, step_owner_wait: 0, waiting_since: None, finished: None, stopped: None }, questions: vec![], away_answers: vec![], plan_review: None, running_check: None, mutant_leftover: None, handover: None, harness: None, session: Default::default(), folder: None, open: None, branch_url: None, run_part: None, placeholder: None, health: Default::default() }\n}\nfn main() {\n    let work = row(State::Working, \"T-work\");\n    let prev = tab_report(&[work.clone()], 0);\n    assert!(tab_escapes(None, &prev).ends_with(\"\\x1b]9;4;3\\x07\"));\n    for state in [State::Failed, State::Stalled] {\n        let next = tab_report(&[work.clone(), row(state, \"T-other\")], 0);\n        assert_eq!(next.state, \"error\");\n        assert_eq!(next.children[0].state, \"working\");\n        for prior in [None, Some(&prev)] {\n            assert!(tab_escapes(prior, &next).ends_with(\"\\x1b]9;4;0\\x07\"));\n        }\n    }\n    println!(\"Observed spinner OFF for working+failed/stalled on open and on transition\");\n    let folder = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());\n    let icons = folder.join(\"graphic_icons.json\");\n    let colors = folder.join(\"graphic_colors.json\");\n    std::fs::write(&icons, \"not json\").unwrap();\n    assert!(install(&folder).unwrap().iter().any(|note| note.contains(\"not a JSON object\")));\n    assert!(std::fs::read_to_string(&colors).unwrap().contains(\"#5769E7\"));\n    std::fs::write(&icons, \"{}\").unwrap();\n    assert!(install(&folder).unwrap().is_empty());\n    assert_eq!(std::fs::read_to_string(icons).unwrap(), \"{}\");\n    println!(\"Observed valid icon JSON unchanged after retry; color entry remains installed\");\n}\nRS\n\"$scratch/probe\" \"$scratch\"",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2749-jw6h8k/spec.md",
+              "crates/adlc-core/src/iterm_icon.rs",
+              "crates/adlc-core/src/harness_setup.rs",
+              "crates/adlc-next/tests/cli/claude_code_setup.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-correctness-2",
+          "reason": "The compiled probe called the same installer as macOS setup: invalid icons JSON was reported and left alone, the color was installed, then retry after replacing the bad JSON with {} left the icon mapping absent. The existing tests pass but cover only the first install with malformed JSON, not repair and retry. Code inspection also confirms that if writing colors fails after writing icons, the first rename remains committed and the shared guard blocks both entries on retry. A narrower fix can prevent partial writes when either JSON file is skipped and restore the first file if the second write returns an error, without treating pre-existing user entries as setup-owned.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "cores": [
+      {
+        "build": "0.1.0-alpha.6+commit.d19d7c7a813f774122618f7ef86d6a84a8b9f926",
+        "commitTime": 1798302280,
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 2,
+            "id": "correctness",
+            "raised": 2
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "followUps": 2,
+            "id": "security",
+            "raised": 2
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 2,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 15
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":1,"otherChecks":0}},"coreMs":3498,"phase":1,"refusals":{"existing-tests-hint":1},"startedAt":1798306259623,"step":"plan","testMs":0,"usage":[{"costUsd":0.93620763,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1175886,"cacheWrite":74065,"input":3285,"output":14142,"reasoning":4982}}],"wallMs":166147},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":1,"otherChecks":0}},"coreMs":2783,"ownerWaitMs":124007,"phase":1,"startedAt":1798306425770,"step":"questions","testMs":0,"usage":[{"costUsd":0.20794709,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":481549,"cacheWrite":18002,"input":8145,"output":5416,"reasoning":533}}],"wallMs":150961},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"coreMs":4073,"ownerWaitMs":50120,"phase":1,"startedAt":1798306576731,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.04980285999999999,"role":"main","tokens":{"cacheRead":195303,"cacheWrite":3641,"input":5016,"output":5493,"reasoning":113}}],"wallMs":50120},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"coreMs":3261,"phase":1,"startedAt":1798306626851,"step":"premortem","testMs":0,"usage":[{"costUsd":0.0020946800000000002,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":4,"ms":8730,"tokens":567},"tokens":{"cacheRead":225536,"input":1528,"output":585}},{"costUsd":0.02468765,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":9103,"tokens":528},"tokens":{"cacheRead":28948,"cacheWrite":16385,"input":9,"output":550}}],"wallMs":17711},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"coreMs":141120,"phase":3,"startedAt":1798306644562,"step":"test-first","testMs":0,"usage":[{"costUsd":0.10724078999999999,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":5169408,"input":112019,"output":53389}}],"wallMs":556423},
+      {"buildMs":47670,"conditions":{"start":{"loadPerCpu":0.8,"otherActive":1,"otherChecks":0}},"coreMs":95855,"phase":4,"refusals":{"unclassified":1},"rounds":[{"startedAt":1798307200985,"wallMs":355745},{"startedAt":1798307959977,"wallMs":11529},{"startedAt":1798308077626,"wallMs":21510}],"step":"build","testMs":15009,"usage":[{"costUsd":0.08775521999999998,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":45,"ms":355283,"tokens":34541},"tokens":{"cacheRead":9145344,"input":29950,"output":34541}}],"wallMs":388784},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":1,"otherChecks":1}},"coreMs":121814,"phase":4,"refusals":{"static-check-failed":1},"rounds":[{"startedAt":1798307556730,"wallMs":34361},{"startedAt":1798307971506,"wallMs":106120},{"startedAt":1798308099136,"wallMs":6318}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00142515,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":34307,"tokens":103},"tokens":{"cacheRead":225280,"input":783,"output":103}}],"wallMs":146799},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":1,"otherChecks":0}},"coreMs":21425,"phase":4,"refusals":{"judge-dispatch":2},"rounds":[{"startedAt":1798307591091,"wallMs":25025},{"startedAt":1798308105454,"wallMs":14571}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.0051865,"role":"main","tokens":{"cacheRead":716800,"input":2458,"output":988}},{"costUsd":0.0008496100000000001,"model":"vercel/vmc/daily-balance","role":"triage","speed":{"messages":2,"ms":2496,"tokens":268},"tokens":{"cacheRead":28672,"input":1753,"output":268}}],"wallMs":39596},
+      {"buildMs":26828,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":1,"otherChecks":0}},"coreMs":74865,"phase":5,"refusals":{"test-failed":1},"rounds":[{"startedAt":1798307616116,"wallMs":343861},{"startedAt":1798308120025,"wallMs":103774}],"step":"review","testMs":15531,"usage":[{"costUsd":0.02657937,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":16,"ms":75805,"tokens":14170},"tokens":{"cacheRead":698624,"input":35665,"output":14170}},{"costUsd":0.02376062,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":30,"ms":136926,"tokens":6985},"tokens":{"cacheRead":2260224,"input":21554,"output":7071}},{"costUsd":0.10717195,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":13,"ms":43407,"tokens":2378},"tokens":{"cacheRead":452374,"cacheWrite":57997,"input":42,"output":2403}},{"costUsd":0.0040371,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":11316,"tokens":2662},"tokens":{"cacheRead":49920,"input":4406,"output":2686}},{"costUsd":0.2386381,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":10,"ms":48086,"tokens":5373},"tokens":{"cacheRead":390476,"cacheWrite":58185,"input":24,"output":2885,"reasoning":2523}},{"costUsd":0.34177019999999997,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":10,"ms":46295,"tokens":1124},"tokens":{"cacheRead":254071,"input":66814,"output":1185}},{"costUsd":0.19303589999999998,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":12,"ms":71016,"tokens":4998},"tokens":{"cacheRead":389154,"cacheWrite":41433,"input":39,"output":5046}}],"wallMs":447635}
+    ]
+  }
+}

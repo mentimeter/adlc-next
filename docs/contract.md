@@ -11419,6 +11419,16 @@ files alone. Disabling is not `stop`: it does not stop an existing run.
 it asks whether to remove the binary: `y` or `yes` opts in, and the default is no. Without a terminal it keeps the
 binary. For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
 
+**iTerm2 tab icon.** On macOS, when the folder `~/Library/Application Support/iTerm2` exists, `setup` adds
+`{"mentimeter": ["adlc-next", "adlc"]}` to `graphic_icons.json`, `{"mentimeter": "#5769E7"}` to
+`graphic_colors.json`, and the 64×64 PNG `graphic_mentimeter.png` from the embedded asset. It adds the two entries
+only when neither file names `mentimeter`, keeps every other entry and its key order, and writes the image only when
+it is missing. It leaves a file alone, and says so, when the file is not a JSON object or is a symbolic link. It
+prints one line to say that the icon shows after iTerm2 restarts. Off macOS, `setup` changes no iTerm2 file.
+`disable` keeps the icon. `uninstall` removes the `mentimeter` entry only when its value equals the one `setup`
+writes, removes `graphic_mentimeter.png` only when its bytes equal the embedded PNG, and leaves every other file,
+entry and image alone.
+
 **OpenCode.** `setup opencode` installs the `adlc-next-report-issue`, `adlc-next-user-config` and
 `adlc-pr-artifact` skills in the OpenCode config folder and the `adlc-next` skill at
 `~/.agents/skills/adlc-next/SKILL.md`, then the plugin, so that OpenCode never loads a plugin whose skills are
@@ -13622,9 +13632,23 @@ on the visible selected runs, or on the current row when no run is selected.
 - Each redraw overwrites the previous frame in place and clears what is left. Only entering the view clears the whole
   screen, so old frames cannot pile up in the scrollback.
 - The live view sets the terminal tab title, which
-  [`tab_title`](../crates/adlc-core/src/dashboard/render.rs) computes. When a run waits, fails or stalls, the title
-  starts with the state symbol of the most urgent of these, in that order, and the number of runs in that state, for
-  example `🙋 2 · adlc`. Otherwise the title is `🧭 adlc`, or `adlc` in ASCII mode.
+  [`tab_title`](../crates/adlc-core/src/dashboard/render.rs) computes, with `OSC 0` so that both the tab and the
+  window receive it. When a run waits, fails or stalls, the title starts with the state symbol of the most urgent of
+  these, in that order, and the number of runs in that state, for example `🙋 2 · ADLC dashboard`. Otherwise the
+  title is `ADLC dashboard` in emoji and ASCII modes.
+- The live view sends the terminal tab status with `OSC 7501`, which
+  [`tab_report`](../crates/adlc-core/src/dashboard/render.rs) and
+  [`tab_escapes`](../crates/adlc-core/src/dashboard/render.rs) compute. The first group that has open runs wins:
+  waiting is `blocked:kind=question` with label `1 waits for you` or `<N> wait for you`; a new failure is `error`
+  with label `1 failed`, `1 stalled` or `1 failed, 1 stalled`; working and starting runs are `working` with label
+  `<N> working`; idle runs are `idle` with label `<N> idle`; no open runs is `clear`. A failed or stalled run is a
+  new failure when its failure time (`last_event`, or `last_event` plus `STALL_AFTER` when stalled) is later than
+  the last key press in the live view and later than the start of every row. Each open run has a child record with
+  its id, state and title. A child state is never more urgent than the root state, and the children come before
+  the root record with `app=adlc`.
+- The live view sends `OSC 9;4;3` while any run waits or works and `OSC 9;4;0` otherwise. It sends the tab status
+  and the spinner only when they change, sends both again after it returns from another program, and clears both on
+  quit.
 - The live view saves the prior tab title when it starts and asks the terminal to restore it when it ends. A terminal
   without a title stack keeps the last title until the shell sets one.
 - The live view starts with `🧭 ADLC`, bold on a capable terminal, then a blank line. In ASCII mode or under seven

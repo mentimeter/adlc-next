@@ -275,7 +275,11 @@ mod unix {
             let output = if self.alternate {
                 (|| {
                     let mut out = io::stdout().lock();
-                    write!(out, "\x1b[0m\x1b[?25h\x1b[?1049l\x1b[23;0t")?;
+                    write!(
+                        out,
+                        "\x1b[0m\x1b[?25h\x1b[?1049l{}\x1b[23;0t",
+                        render::tab_clear()
+                    )?;
                     out.flush()
                 })()
             } else {
@@ -450,6 +454,9 @@ mod unix {
         let mut spin_frame = 0;
         // The tab title last written, so an unchanged title is not sent again.
         let mut title: Option<String> = None;
+        // The tab status last written, and the time of the last key press.
+        let mut tab_status: Option<render::TabReport> = None;
+        let mut seen_at: u64 = 0;
         // OpenCode data loads on a worker so a slow server cannot delay keys or redraws.
         let mut known = std::collections::BTreeMap::new();
         let start_loading = |rows: &[super::super::Row]| {
@@ -621,11 +628,17 @@ mod unix {
                 let style = render::Style::from_env(true, ascii);
                 let screen = view.draw(cols, rows, style);
                 let tab = render::tab_title(&view.dashboard.runs, style);
+                let next_report = render::tab_report(&view.dashboard.runs, seen_at);
+                let report_bytes = render::tab_escapes(tab_status.as_ref(), &next_report);
                 let _terminal_lock = lock_guard(&terminal.guard);
                 let mut out = io::stdout().lock();
                 if title.as_ref() != Some(&tab) {
-                    write!(out, "\x1b]2;{tab}\x07")?;
+                    write!(out, "\x1b]0;{tab}\x07")?;
                     title = Some(tab);
+                }
+                if !report_bytes.is_empty() {
+                    write!(out, "{report_bytes}")?;
+                    tab_status = Some(next_report);
                 }
                 write!(out, "{}", frame(&screen, cols, rows))?;
                 out.flush()?;
@@ -641,6 +654,7 @@ mod unix {
             let old_all = view.all;
             for key in key.into_iter().chain(decoder.queued()) {
                 redraw = true;
+                seen_at = now();
                 match view.handle(key) {
                     Action::None => {}
                     Action::Quit => break 'main,
@@ -648,8 +662,9 @@ mod unix {
                         terminal.leave()?;
                         let message = open(&row);
                         terminal.enter()?;
-                        // Leaving put the old tab title back, so write the title again.
+                        // Leaving put the old tab title and status back, so write both again.
                         title = None;
+                        tab_status = None;
                         view.message = message;
                     }
                     Action::Stop(rows) => {
@@ -661,6 +676,7 @@ mod unix {
                         let message = resume(&row);
                         terminal.enter()?;
                         title = None;
+                        tab_status = None;
                         view.message = message;
                         last_refresh = Instant::now() - Duration::from_secs(2);
                     }

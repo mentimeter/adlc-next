@@ -62,6 +62,10 @@ impl Bed {
     fn claude(&self) -> PathBuf {
         self.home.join(".claude")
     }
+
+    fn iterm(&self) -> PathBuf {
+        self.home.join("Library/Application Support/iTerm2")
+    }
 }
 
 impl Bed {
@@ -813,4 +817,464 @@ fn a_recorded_claude_code_session_without_the_harness_marker_is_refused() {
     }
     let output = bed.run_in(&bed.repo, &["start", "Export rows"], &[]);
     assert_eq!(reply(&output)["ok"], true, "{output:?}");
+}
+
+fn iterm_json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn assert_icon_png(path: &Path) {
+    let png = fs::read(path).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "not a PNG");
+    assert!(png.len() >= 24, "short PNG header");
+    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 64);
+    assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 64);
+}
+
+fn assert_no_icon_entries(folder: &Path) {
+    assert!(!folder.join("graphic_mentimeter.png").exists());
+    for name in ["graphic_icons.json", "graphic_colors.json"] {
+        let path = folder.join(name);
+        if path.exists() {
+            assert_eq!(iterm_json(&path), serde_json::json!({}), "{name}");
+        }
+    }
+}
+
+#[test]
+fn iterm_icon_install() {
+    use adlc_core::iterm_icon::install;
+    // No file: install the two entries and a 64x64 PNG. A second install changes nothing.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-install-empty");
+        let folder = scratch.path.as_path();
+        let notes = install(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            iterm_json(&folder.join("graphic_icons.json")),
+            serde_json::json!({"mentimeter": ["adlc-next", "adlc"]})
+        );
+        assert_eq!(
+            iterm_json(&folder.join("graphic_colors.json")),
+            serde_json::json!({"mentimeter": "#5769E7"})
+        );
+        assert_icon_png(&folder.join("graphic_mentimeter.png"));
+        let icons = fs::read(folder.join("graphic_icons.json")).unwrap();
+        let colors = fs::read(folder.join("graphic_colors.json")).unwrap();
+        let png = fs::read(folder.join("graphic_mentimeter.png")).unwrap();
+        let notes = install(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(fs::read(folder.join("graphic_icons.json")).unwrap(), icons);
+        assert_eq!(
+            fs::read(folder.join("graphic_colors.json")).unwrap(),
+            colors
+        );
+        assert_eq!(
+            fs::read(folder.join("graphic_mentimeter.png")).unwrap(),
+            png
+        );
+    }
+    // Other entries stay, and the file keeps its key order.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-install-other");
+        let folder = scratch.path.as_path();
+        fs::write(
+            folder.join("graphic_icons.json"),
+            r#"{"other": ["claude"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("graphic_colors.json"),
+            r##"{"other": "#ffffff"}"##,
+        )
+        .unwrap();
+        let notes = install(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let icons_path = folder.join("graphic_icons.json");
+        let icons = fs::read_to_string(&icons_path).unwrap();
+        assert!(
+            icons.find("\"other\"").unwrap() < icons.find("\"mentimeter\"").unwrap(),
+            "{icons}"
+        );
+        assert_eq!(
+            iterm_json(&icons_path),
+            serde_json::json!({
+                "other": ["claude"],
+                "mentimeter": ["adlc-next", "adlc"],
+            })
+        );
+        let colors_path = folder.join("graphic_colors.json");
+        let colors = fs::read_to_string(&colors_path).unwrap();
+        assert!(
+            colors.find("\"other\"").unwrap() < colors.find("\"mentimeter\"").unwrap(),
+            "{colors}"
+        );
+        assert_eq!(
+            iterm_json(&colors_path),
+            serde_json::json!({
+                "other": "#ffffff",
+                "mentimeter": "#5769E7",
+            })
+        );
+        assert_icon_png(&folder.join("graphic_mentimeter.png"));
+    }
+    // A file that already names mentimeter is left alone, and no entry is added to the other
+    // file when either file names mentimeter.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-install-present-both");
+        let folder = scratch.path.as_path();
+        let icons = r#"{"mentimeter": ["custom"]}"#;
+        let colors = r##"{"mentimeter": "#000000"}"##;
+        fs::write(folder.join("graphic_icons.json"), icons).unwrap();
+        fs::write(folder.join("graphic_colors.json"), colors).unwrap();
+        let notes = install(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            fs::read_to_string(folder.join("graphic_icons.json")).unwrap(),
+            icons
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("graphic_colors.json")).unwrap(),
+            colors
+        );
+        assert_icon_png(&folder.join("graphic_mentimeter.png"));
+    }
+    for present in ["graphic_icons.json", "graphic_colors.json"] {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-install-present-one");
+        let folder = scratch.path.as_path();
+        let content = r##"{"mentimeter": "#123456"}"##;
+        fs::write(folder.join(present), content).unwrap();
+        let other = if present == "graphic_icons.json" {
+            "graphic_colors.json"
+        } else {
+            "graphic_icons.json"
+        };
+        let notes = install(folder).unwrap();
+        assert!(notes.is_empty(), "{present}: {notes:?}");
+        assert_eq!(
+            fs::read_to_string(folder.join(present)).unwrap(),
+            content,
+            "{present}"
+        );
+        assert!(!folder.join(other).exists(), "{present}: {other} was added");
+        assert_icon_png(&folder.join("graphic_mentimeter.png"));
+    }
+    // A file that is not a JSON object is left alone and named.
+    for bad in ["not json", "[\"not\", \"an\", \"object\"]"] {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-install-bad-json");
+        let folder = scratch.path.as_path();
+        fs::write(folder.join("graphic_icons.json"), bad).unwrap();
+        let notes = install(folder).unwrap();
+        let text = notes.join("\n");
+        assert!(text.contains("graphic_icons.json"), "{bad}: {text}");
+        assert!(text.contains("not a JSON object"), "{bad}: {text}");
+        assert_eq!(
+            fs::read_to_string(folder.join("graphic_icons.json")).unwrap(),
+            bad
+        );
+        assert_eq!(
+            iterm_json(&folder.join("graphic_colors.json")),
+            serde_json::json!({"mentimeter": "#5769E7"})
+        );
+        assert_icon_png(&folder.join("graphic_mentimeter.png"));
+    }
+    // A later install adds a missing entry after a skipped file is fixed.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-install-repair");
+        let folder = scratch.path.as_path();
+        fs::write(folder.join("graphic_icons.json"), "not json").unwrap();
+        let notes = install(folder).unwrap();
+        assert!(notes.join("\n").contains("graphic_icons.json"), "{notes:?}");
+        assert_eq!(
+            iterm_json(&folder.join("graphic_colors.json")),
+            serde_json::json!({"mentimeter": "#5769E7"})
+        );
+        fs::write(folder.join("graphic_icons.json"), "{}").unwrap();
+        let notes = install(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            iterm_json(&folder.join("graphic_icons.json")),
+            serde_json::json!({"mentimeter": ["adlc-next", "adlc"]})
+        );
+        assert_eq!(
+            iterm_json(&folder.join("graphic_colors.json")),
+            serde_json::json!({"mentimeter": "#5769E7"})
+        );
+        assert_icon_png(&folder.join("graphic_mentimeter.png"));
+    }
+    // A file that holds the installed entry is joined by the other entry when it is missing.
+    for (present, content, other, expected) in [
+        (
+            "graphic_icons.json",
+            r#"{"mentimeter": ["adlc-next", "adlc"]}"#,
+            "graphic_colors.json",
+            serde_json::json!({"mentimeter": "#5769E7"}),
+        ),
+        (
+            "graphic_colors.json",
+            r##"{"mentimeter": "#5769E7"}"##,
+            "graphic_icons.json",
+            serde_json::json!({"mentimeter": ["adlc-next", "adlc"]}),
+        ),
+    ] {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-install-partial");
+        let folder = scratch.path.as_path();
+        fs::write(folder.join(present), content).unwrap();
+        let notes = install(folder).unwrap();
+        assert!(notes.is_empty(), "{present}: {notes:?}");
+        assert_eq!(
+            fs::read_to_string(folder.join(present)).unwrap(),
+            content,
+            "{present}"
+        );
+        assert_eq!(
+            iterm_json(&folder.join(other)),
+            expected,
+            "{present}: {other}"
+        );
+    }
+    // An image that is not the embedded PNG is left alone.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-install-image");
+        let folder = scratch.path.as_path();
+        fs::write(folder.join("graphic_mentimeter.png"), b"another image").unwrap();
+        let notes = install(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            fs::read(folder.join("graphic_mentimeter.png")).unwrap(),
+            b"another image"
+        );
+        assert_eq!(
+            iterm_json(&folder.join("graphic_icons.json")),
+            serde_json::json!({"mentimeter": ["adlc-next", "adlc"]})
+        );
+    }
+    // A symbolic link is left alone and named, for a JSON file and for the image.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        for linked in ["graphic_icons.json", "graphic_mentimeter.png"] {
+            let scratch = adlc_conformance::target_scratch!("iterm-icon-install-symlink");
+            let folder = scratch.path.join("iTerm2");
+            fs::create_dir_all(&folder).unwrap();
+            let target = scratch.path.join("external");
+            let before: &[u8] = if linked.ends_with(".json") {
+                br#"{"mentimeter": ["custom"]}"#
+            } else {
+                b"another image"
+            };
+            fs::write(&target, before).unwrap();
+            symlink(&target, folder.join(linked)).unwrap();
+            let notes = install(&folder).unwrap();
+            let text = notes.join("\n");
+            assert!(text.contains(linked), "{linked}: {text}");
+            assert!(text.contains("symbolic link"), "{linked}: {text}");
+            assert!(
+                fs::symlink_metadata(folder.join(linked))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "{linked}"
+            );
+            assert_eq!(fs::read(&target).unwrap(), before, "{linked}");
+            if linked.ends_with(".json") {
+                assert_eq!(
+                    iterm_json(&folder.join("graphic_colors.json")),
+                    serde_json::json!({"mentimeter": "#5769E7"})
+                );
+                assert_icon_png(&folder.join("graphic_mentimeter.png"));
+            } else {
+                assert_eq!(
+                    iterm_json(&folder.join("graphic_icons.json")),
+                    serde_json::json!({"mentimeter": ["adlc-next", "adlc"]})
+                );
+                assert_eq!(
+                    iterm_json(&folder.join("graphic_colors.json")),
+                    serde_json::json!({"mentimeter": "#5769E7"})
+                );
+            }
+        }
+    }
+    // Setup installs the icon on macOS when the iTerm2 folder exists, and says so. Without
+    // the folder it creates nothing, and off macOS it leaves the folder alone.
+    {
+        let bed = Bed::new("iterm-icon-cli-install");
+        let iterm = bed.iterm();
+        fs::create_dir_all(&iterm).unwrap();
+        let output = bed.run(&["setup", "claude-code"], &[]);
+        let text = Bed::text(&output);
+        assert!(output.status.success(), "{output:?}");
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                iterm_json(&iterm.join("graphic_icons.json")),
+                serde_json::json!({"mentimeter": ["adlc-next", "adlc"]}),
+                "{text}"
+            );
+            assert_eq!(
+                iterm_json(&iterm.join("graphic_colors.json")),
+                serde_json::json!({"mentimeter": "#5769E7"}),
+                "{text}"
+            );
+            assert_icon_png(&iterm.join("graphic_mentimeter.png"));
+            let note = text
+                .lines()
+                .find(|line| line.contains("iTerm2") && line.contains("icon"))
+                .unwrap_or_else(|| panic!("no iTerm2 icon line: {text}"));
+            assert!(note.to_lowercase().contains("restart"), "{note}");
+        } else {
+            assert!(!iterm.join("graphic_icons.json").exists(), "{text}");
+            assert!(iterm.read_dir().unwrap().next().is_none(), "{text}");
+        }
+    }
+    {
+        let bed = Bed::new("iterm-icon-cli-missing");
+        let output = bed.run(&["setup", "claude-code"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(!bed.iterm().exists());
+    }
+}
+
+#[test]
+fn iterm_icon_uninstall() {
+    use adlc_core::iterm_icon::{install, remove};
+    // Remove what install added.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-uninstall-only");
+        let folder = scratch.path.as_path();
+        install(folder).unwrap();
+        let notes = remove(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_no_icon_entries(folder);
+    }
+    // Other entries stay, and the file keeps its key order.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-uninstall-other");
+        let folder = scratch.path.as_path();
+        fs::write(
+            folder.join("graphic_icons.json"),
+            r#"{"other": ["claude"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("graphic_colors.json"),
+            r##"{"other": "#ffffff"}"##,
+        )
+        .unwrap();
+        install(folder).unwrap();
+        let notes = remove(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let icons_path = folder.join("graphic_icons.json");
+        let icons = fs::read_to_string(&icons_path).unwrap();
+        assert!(icons.contains("\"other\""), "{icons}");
+        assert!(!icons.contains("mentimeter"), "{icons}");
+        assert_eq!(
+            iterm_json(&icons_path),
+            serde_json::json!({"other": ["claude"]})
+        );
+        let colors_path = folder.join("graphic_colors.json");
+        let colors = fs::read_to_string(&colors_path).unwrap();
+        assert!(colors.contains("\"other\""), "{colors}");
+        assert!(!colors.contains("mentimeter"), "{colors}");
+        assert_eq!(
+            iterm_json(&colors_path),
+            serde_json::json!({"other": "#ffffff"})
+        );
+        assert!(!folder.join("graphic_mentimeter.png").exists());
+    }
+    // An entry with another value is not removed.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-uninstall-custom");
+        let folder = scratch.path.as_path();
+        let icons = r#"{"mentimeter": ["custom"]}"#;
+        let colors = r##"{"mentimeter": "#000000"}"##;
+        fs::write(folder.join("graphic_icons.json"), icons).unwrap();
+        fs::write(folder.join("graphic_colors.json"), colors).unwrap();
+        let notes = remove(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            fs::read_to_string(folder.join("graphic_icons.json")).unwrap(),
+            icons
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("graphic_colors.json")).unwrap(),
+            colors
+        );
+        assert!(!folder.join("graphic_mentimeter.png").exists());
+    }
+    // An image with other bytes is not removed.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-uninstall-image");
+        let folder = scratch.path.as_path();
+        fs::write(folder.join("graphic_mentimeter.png"), b"another image").unwrap();
+        let notes = remove(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            fs::read(folder.join("graphic_mentimeter.png")).unwrap(),
+            b"another image"
+        );
+    }
+    // A file that is not a JSON object is left alone.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-uninstall-bad-json");
+        let folder = scratch.path.as_path();
+        fs::write(folder.join("graphic_icons.json"), "not json").unwrap();
+        remove(folder).unwrap();
+        assert_eq!(
+            fs::read_to_string(folder.join("graphic_icons.json")).unwrap(),
+            "not json"
+        );
+    }
+    // A symbolic link is left alone, for a JSON file and for the image.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        for linked in ["graphic_icons.json", "graphic_mentimeter.png"] {
+            let scratch = adlc_conformance::target_scratch!("iterm-icon-uninstall-symlink");
+            let folder = scratch.path.join("iTerm2");
+            fs::create_dir_all(&folder).unwrap();
+            let target = scratch.path.join("external");
+            let before: &[u8] = if linked.ends_with(".json") {
+                br#"{"mentimeter": ["adlc-next", "adlc"]}"#
+            } else {
+                b"another image"
+            };
+            fs::write(&target, before).unwrap();
+            symlink(&target, folder.join(linked)).unwrap();
+            remove(&folder).unwrap();
+            assert!(
+                fs::symlink_metadata(folder.join(linked))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "{linked}"
+            );
+            assert_eq!(fs::read(&target).unwrap(), before, "{linked}");
+        }
+    }
+    // On macOS uninstall removes the icon that setup added, while disable keeps it. Off
+    // macOS uninstall leaves the iTerm2 folder alone.
+    {
+        let bed = Bed::new("iterm-icon-cli-uninstall");
+        let iterm = bed.iterm();
+        fs::create_dir_all(&iterm).unwrap();
+        assert!(bed.run(&["setup", "claude-code"], &[]).status.success());
+        if cfg!(target_os = "macos") {
+            assert!(iterm.join("graphic_mentimeter.png").is_file());
+            let output = bed.run(&["disable"], &[]);
+            assert!(output.status.success(), "{output:?}");
+            assert!(iterm.join("graphic_mentimeter.png").is_file());
+            assert_eq!(
+                iterm_json(&iterm.join("graphic_icons.json")),
+                serde_json::json!({"mentimeter": ["adlc-next", "adlc"]})
+            );
+            let output = bed.run(&["uninstall"], &[]);
+            assert!(output.status.success(), "{output:?}");
+            assert_no_icon_entries(&iterm);
+        } else {
+            assert!(!iterm.join("graphic_icons.json").exists());
+            let output = bed.run(&["uninstall"], &[]);
+            assert!(output.status.success(), "{output:?}");
+            assert!(iterm.read_dir().unwrap().next().is_none());
+        }
+    }
 }
