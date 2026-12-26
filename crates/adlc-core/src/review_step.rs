@@ -678,6 +678,7 @@ mod tests {
             findings: vec![],
             error: error.map(Into::into),
             harness: false,
+            removal_confirmations: vec![],
         }
     }
 

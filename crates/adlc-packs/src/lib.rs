@@ -57,6 +57,7 @@ pub mod test_modules;
 pub mod test_overlap;
 mod test_proof;
 pub mod test_record;
+pub mod test_removal;
 pub mod test_results;
 mod test_runner;
 pub mod test_targets;

@@ -28,6 +28,7 @@ fn allows_only_real_run_artifact_names_and_regular_files() {
         "second-opinion-verdicts.json",
         "premortem.json",
         "premortem-cover.json",
+        "test-removals.json",
         "review-r1-accessibility.json",
         "review-r255-second-opinion.json",
         "review-r2-contract.json",

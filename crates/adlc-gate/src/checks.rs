@@ -172,6 +172,9 @@ pub(crate) struct Checked {
     /// Each test at a retroactive run's recorded head that a later commit changed, with its
     /// blob id at the recorded head. A notice; it never fails.
     pub changed_branch_tests: Vec<(String, String, String)>,
+    /// Each removed branch test that the record and the tests reviewer confirm, as `path` and
+    /// test name.
+    pub removed_branch_tests: Vec<(String, String)>,
     /// The reason of a `test-first` that passed without a failing test (contract §6,
     /// "`test-first` after `build`"). A notice; it never fails.
     pub no_test_proof: Option<String>,
@@ -702,6 +705,193 @@ fn historical_deep(
     Some(deep)
 }
 
+#[derive(Default)]
+struct BranchTestRemovals {
+    changed: Vec<(String, String, String)>,
+    removed: Vec<(String, String)>,
+    findings: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn branch_test_removals(
+    top: &Path,
+    head: &str,
+    folder: &str,
+    recorded: &str,
+    packs: &[adlc_packs::manifest::Pack],
+    test_data: &adlc_packs::test_data::TestData,
+    statements: &[Statement],
+    reader: &dyn git::GitRead,
+    run: &str,
+) -> Result<BranchTestRemovals, Error> {
+    let mut changed_branch_tests = Vec::new();
+    let mut removed_branch_tests = Vec::new();
+    let diff = adlc_signals::diff_between_renames(top, recorded, head).map_err(|_| {
+        error(
+            "Cannot read the committed test diff after the recorded head; fetch the commits and retry verify.",
+            git::HISTORY_NEXT,
+        )
+    })?;
+    for change in adlc_packs::existing_test_change::changes(&diff, packs, test_data) {
+        let blob = git::text(top, &["rev-parse", &format!("{recorded}:{}", change.path)])?;
+        changed_branch_tests.push((change.path.to_owned(), blob, recorded.to_owned()));
+    }
+    let removed = adlc_packs::test_removal::removed_tests(&diff, packs, test_data);
+    let record_path = format!(".adlc/changes/{folder}/test-removals.json");
+    let mut record_bytes = git::file(top, head, &record_path)?;
+    if record_bytes.is_none() {
+        let record_path = format!(".adlc/changes/{folder}/run-record.json");
+        record_bytes = git::file(top, head, &record_path)?.and_then(|bytes| {
+            let record: Value = serde_json::from_slice(&bytes).ok()?;
+            let value = record
+                .get("runFiles")?
+                .get(adlc_packs::test_removal::FILE)?
+                .clone();
+            match value {
+                Value::String(text) => Some(text.into_bytes()),
+                other => serde_json::to_vec(&other).ok(),
+            }
+        });
+    }
+    let mut record_problems = Vec::new();
+    let records = match record_bytes {
+        Some(bytes) => match adlc_packs::test_removal::parse_records(&bytes) {
+            Ok(records) => Some(records),
+            Err(message) => {
+                record_problems.push(message);
+                None
+            }
+        },
+        None => None,
+    };
+    let records = records.unwrap_or_else(|| adlc_packs::test_removal::Records {
+        schema: adlc_packs::test_removal::SCHEMA.into(),
+        removals: Vec::new(),
+    });
+    if !(records.removals.is_empty() && removed.is_empty()) {
+        let spec_path = format!(".adlc/changes/{folder}/spec.md");
+        let spec = git::file(top, head, &spec_path)?
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default();
+        let blob = |commit: &str, path: &str| -> Result<Option<String>, String> {
+            match git::text(
+                top,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("{commit}:{path}"),
+                ],
+            ) {
+                Ok(text) => Ok(Some(text.trim().to_owned())),
+                Err(_) => Ok(None),
+            }
+        };
+        let text = |commit: &str, path: &str| -> Result<Option<String>, String> {
+            git::file(top, commit, path)
+                .map(|bytes| bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+                .map_err(|e| e.message)
+        };
+        let resolve =
+            |commit: &str| -> Result<Option<String>, String> { Ok(git::resolve(top, commit).ok()) };
+        let commit_in_range = |commit: &str| -> Result<bool, String> {
+            let Some(resolved) = resolve(commit)? else {
+                return Ok(false);
+            };
+            if resolved == *recorded {
+                return Ok(false);
+            }
+            let after = git::is_ancestor(top, recorded, &resolved).unwrap_or(false);
+            let before = git::is_ancestor(top, &resolved, head).unwrap_or(false);
+            Ok(after && before)
+        };
+        let commit_touches = |commit: &str, path: &str| -> Result<bool, String> {
+            let Some(resolved) = resolve(commit)? else {
+                return Ok(false);
+            };
+            let range = format!("{recorded}..{head}");
+            let listed =
+                git::text(top, &["rev-list", &range, "--", path]).map_err(|e| e.message)?;
+            Ok(listed.lines().any(|line| line.trim() == resolved))
+        };
+        let facts = adlc_packs::test_removal::Facts {
+            blob: &blob,
+            text: &text,
+            commit_in_range: &commit_in_range,
+            commit_touches: &commit_touches,
+        };
+        record_problems.extend(adlc_packs::test_removal::validate(
+            &records, &removed, recorded, head, packs, &spec, &facts,
+        ));
+        let mut confirmations = Vec::new();
+        let mut confirmation_error = None;
+        for statement in statements {
+            let refs: Vec<_> = statement
+                .predicate
+                .evidence
+                .iter()
+                .filter(|entry| entry.name == adlc_packs::test_removal::CONFIRMATION_EVIDENCE)
+                .collect();
+            if refs.is_empty() {
+                continue;
+            }
+            if refs.len() != 1
+                || !matches!(
+                    statement.predicate.step.as_str(),
+                    "review" | "second-opinion"
+                )
+                || !statement
+                    .predicate
+                    .reviewers
+                    .iter()
+                    .any(|reviewer| reviewer.id == "tests")
+            {
+                confirmation_error = Some(
+                        "The test removal confirmation evidence names no review statement with the tests reviewer. Regenerate the chain.".into(),
+                    );
+                continue;
+            }
+            let Some(bytes) = evidence_blob(
+                reader,
+                top,
+                run,
+                statement,
+                adlc_packs::test_removal::CONFIRMATION_EVIDENCE,
+            ) else {
+                confirmation_error = Some(
+                        "The test removal confirmation evidence is missing or unreadable. Publish the original review evidence.".into(),
+                    );
+                continue;
+            };
+            match adlc_packs::test_removal::parse_confirmed(&bytes) {
+                Ok(record) => confirmations = record.removals,
+                Err(message) => confirmation_error = Some(message),
+            }
+        }
+        if let Some(message) = confirmation_error {
+            record_problems.push(message);
+        } else if let Err(message) =
+            adlc_packs::test_removal::validate_confirmations(&confirmations, &records.removals)
+        {
+            record_problems.push(format!(
+                    "{message} The gate refuses a branch test removal that the tests reviewer did not confirm."
+                ));
+        }
+        if record_problems.is_empty() {
+            for record in &records.removals {
+                removed_branch_tests.push((record.path.clone(), record.test.clone()));
+            }
+            changed_branch_tests
+                .retain(|(path, _, _)| !records.removals.iter().any(|record| record.path == *path));
+        }
+    }
+    Ok(BranchTestRemovals {
+        changed: changed_branch_tests,
+        removed: removed_branch_tests,
+        findings: record_problems,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check(
     view: &git::View,
@@ -862,6 +1052,33 @@ pub(crate) fn check(
         }]);
     }
     let existing = signals.contains(SignalId::Retroactive);
+    let mut retroactive_findings = Vec::new();
+    let summary = if existing {
+        crate::retroactive::check(view, id, ticket, &mut retroactive_findings, secret)?
+    } else {
+        None
+    };
+    let branch_removals = if let Some(summary) = &summary {
+        branch_test_removals(
+            top,
+            head,
+            folder,
+            &summary.head,
+            packs,
+            &policy.test_data,
+            &statements,
+            reader,
+            id,
+        )?
+    } else {
+        BranchTestRemovals::default()
+    };
+    // A retroactive run's recorded head pins the patch id of the statements before later
+    // changes to the branch. A confirmed branch test removal changes that patch id, and
+    // earlier statements still name the recorded head's patch id.
+    let recorded_patch_id = (existing && !branch_removals.removed.is_empty())
+        .then(|| ticket["retroactive"]["patchId"].as_str())
+        .flatten();
     if existing
         && statements
             .iter()
@@ -1711,7 +1928,9 @@ pub(crate) fn check(
                 | "second-opinion"
                 | "certificate"
                 | "minimal"
-        ) && (digest.patch_id.is_none() || digest.patch_id != expected.patch_id)
+        ) && (digest.patch_id.is_none()
+            || (digest.patch_id != expected.patch_id
+                && digest.patch_id.as_deref() != recorded_patch_id))
             && !mutation_covers(
                 reader,
                 top,
@@ -1909,30 +2128,10 @@ pub(crate) fn check(
         secret,
         &mut findings,
     );
-    let summary = if existing {
-        crate::retroactive::check(view, id, ticket, &mut findings, secret)?
-    } else {
-        None
-    };
-    let mut changed_branch_tests = Vec::new();
-    if let Some(summary) = &summary {
-        let test_data = &policy.test_data;
-        let is_test = |path: &str| adlc_packs::test_data::is_test_or_data(packs, test_data, path);
-        let diff = adlc_signals::diff_between_matching(top, &summary.head, head, is_test)
-            .map_err(|_| {
-                error(
-                    "Cannot read the committed test diff after the recorded head; fetch the commits and retry verify.",
-                    git::HISTORY_NEXT,
-                )
-            })?;
-        for change in adlc_packs::existing_test_change::changes(&diff, packs, test_data) {
-            let blob = git::text(
-                top,
-                &["rev-parse", &format!("{}:{}", summary.head, change.path)],
-            )?;
-            changed_branch_tests.push((change.path.to_owned(), blob, summary.head.clone()));
-        }
-    }
+    findings.extend(retroactive_findings);
+    let changed_branch_tests = branch_removals.changed.clone();
+    let removed_branch_tests = branch_removals.removed.clone();
+    findings.extend(branch_removals.findings);
     let mut config_only_no_test = false;
     if let Some((subject, proof_statement)) = proof_subject {
         let mut frozen_subject = subject;
@@ -2023,6 +2222,7 @@ pub(crate) fn check(
         config_only_no_test,
         changed_tests,
         changed_branch_tests,
+        removed_branch_tests,
         no_test_proof,
         changed_checks,
         flaky,

@@ -96,6 +96,172 @@ mod run_data_tests {
     }
 }
 
+#[cfg(test)]
+mod removal_confirmation_tests {
+    use super::*;
+    use adlc_models::ModelsConfig;
+    use adlc_review_fixtures::review_support::{RUN, Repo, finished, git};
+    use serde_json::json;
+
+    fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
+        Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            folder: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into(), "tests".into()],
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            changed_checks: vec![],
+            plan_warnings: vec![],
+            deferred_checks: vec![],
+            fix_size: None,
+            eval: false,
+            signals: vec!["behavior-change".into()],
+            config,
+            provider: None,
+            autofix: Default::default(),
+            covered: None,
+            production: None,
+        }
+    }
+
+    fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
+        repo.write(
+            &format!(".adlc/changes/{RUN}/review-r{round}-{id}.json"),
+            &finished(value).to_string(),
+        );
+    }
+
+    fn commit(repo: &Repo, path: &str, text: &str) {
+        repo.write(path, text);
+        git(&repo.top, &["add", "--", path]);
+        git(
+            &repo.top,
+            &["commit", "--no-gpg-sign", "-qm", &format!("Add {path}")],
+        );
+    }
+
+    fn waits_for(result: Result<Action>, id: &str) {
+        match result {
+            Ok(Action::WaitingForReviewers { message, .. }) => assert!(
+                message.contains(&format!("reviewer.{id} has not answered")),
+                "{message}"
+            ),
+            other => panic!("a partial set must wait for reviewers: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tests_reviewer_gets_h_relative_branch_test_diff_and_removal_records() {
+        let repo = Repo::default();
+        let test = "#[test]\nfn answer() {}\n#[test]\nfn stays() {}\n";
+        commit(&repo, "tests/behavior.rs", test);
+        let recorded = git(&repo.top, &["rev-parse", "HEAD"]);
+        let blob = git(
+            &repo.top,
+            &["rev-parse", &format!("{recorded}:tests/behavior.rs")],
+        );
+        repo.write(
+            &format!(".adlc/changes/{RUN}/ticket.json"),
+            &json!({"retroactive":{"head":recorded}}).to_string(),
+        );
+        commit(&repo, "tests/behavior.rs", "#[test]\nfn stays() {}\n");
+        let removing = git(&repo.top, &["rev-parse", "HEAD"]);
+        let records = json!({
+            "schema": "adlc.test-removals/1",
+            "removals": [{
+                "path": "tests/behavior.rs",
+                "test": "answer",
+                "blob": blob,
+                "commit": removing,
+                "base": {"result": "passed", "log": "test answer ... ok"},
+                "head": {"result": "absent", "log": "no test named answer"},
+                "reason": {"kind": "duplicate", "detail": "It duplicates stays."},
+                "replacement": {"path": "tests/behavior.rs", "test": "stays"}
+            }]
+        });
+        repo.write(
+            &format!(".adlc/changes/{RUN}/test-removals.json"),
+            &records.to_string(),
+        );
+        let config = ModelsConfig::builtin();
+        assert_eq!(advance(&context(&repo, &config)).unwrap(), Action::Continue);
+        let ctx = context(&repo, &config);
+        for id in ["correctness", "tests"] {
+            let packet =
+                std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+            let (instructions, data) = packet.split_once(crate::packet::DATA_HEADER).unwrap();
+            let data: serde_json::Value = serde_json::from_str(data).unwrap();
+            if id == "tests" {
+                assert_eq!(data["branchTestRemovals"], records["removals"], "{data}");
+                let changes = data["branchTestChanges"].as_array().unwrap();
+                assert_eq!(changes.len(), 1, "{data}");
+                assert_eq!(changes[0]["path"], "tests/behavior.rs");
+                assert_eq!(changes[0]["blobAtHead"], blob);
+                let diff = changes[0]["diff"].as_str().unwrap();
+                assert!(diff.contains("-fn answer()"), "{diff}");
+                assert!(
+                    instructions.contains("Only when `branchTestRemovals` is present"),
+                    "{instructions}"
+                );
+            } else {
+                assert!(data.get("branchTestRemovals").is_none(), "{data}");
+                assert!(data.get("branchTestChanges").is_none(), "{data}");
+                assert!(
+                    !instructions.contains("Only when `branchTestRemovals` is present"),
+                    "{instructions}"
+                );
+            }
+        }
+        answer(&repo, 1, "correctness", json!({"findings":[]}));
+        waits_for(advance(&ctx), "tests");
+        answer(&repo, 1, "tests", json!({"findings":[]}));
+        let error = advance(&ctx).unwrap_err();
+        assert!(error.contains("did not confirm"), "{error}");
+        answer(
+            &repo,
+            1,
+            "tests",
+            json!({
+                "findings": [],
+                "removalConfirmations": [{
+                    "path": "tests/behavior.rs",
+                    "test": "answer",
+                    "confirmed": false,
+                    "reason": "Coverage drops."
+                }]
+            }),
+        );
+        let error = advance(&ctx).unwrap_err();
+        assert!(error.contains("did not confirm"), "{error}");
+        answer(
+            &repo,
+            1,
+            "tests",
+            json!({
+                "findings": [],
+                "removalConfirmations": [{
+                    "path": "tests/behavior.rs",
+                    "test": "answer",
+                    "confirmed": true,
+                    "reason": "The other test checks the same answer."
+                }]
+            }),
+        );
+        assert_eq!(advance(&ctx).unwrap(), Action::Pass);
+        let state = state::load(&repo.dir).unwrap().unwrap();
+        assert!(
+            state
+                .results
+                .iter()
+                .any(|result| result.id == "tests" && result.removal_confirmations.len() == 1),
+            "{state:?}"
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Review,
@@ -1142,12 +1308,14 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         variant.add_flaky_tests(ctx.top, ctx.run);
         variant.add_unproven_tests(ctx.top, ctx.run);
         variant.add_build_only_tests(ctx.top, ctx.run);
+        variant.add_branch_test_removals(ctx.top)?;
         (variant.has_new_tests()
             || variant.has_changed_tests()
             || variant.has_flaky_tests()
             || variant.has_unproven_tests()
             || variant.has_build_only_tests()
-            || variant.has_mutation_explanations())
+            || variant.has_mutation_explanations()
+            || variant.has_branch_test_removals())
         .then_some(variant)
     } else {
         None
@@ -1558,6 +1726,20 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.round,
         &state.documents_from,
     )?;
+    let tests_packet = if waiting.iter().any(|id| id == "tests") {
+        let mut variant = packet.clone();
+        variant.add_branch_test_removals(ctx.top)?;
+        Some(variant)
+    } else {
+        None
+    };
+    let packet_for = |id: &str| {
+        if id == "tests" {
+            tests_packet.as_ref().unwrap_or(&packet)
+        } else {
+            &packet
+        }
+    };
     let builder = adlc_models::resolve(ctx.config, &adlc_models::Role::Builder);
     // Check every waiting answer before taking any, so the refusal names each problem.
     let mut problems = Vec::new();
@@ -1586,8 +1768,8 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             });
             continue;
         }
-        match read_answer(ctx, state.round, &packet, &id) {
-            Ok(findings) => answers.push((id, findings)),
+        match read_answer_full(ctx, state.round, packet_for(&id), &id) {
+            Ok(answer) => answers.push((id, answer)),
             Err(error) => problems.push(Problem {
                 missing: false,
                 // Each answer error names its problem first, then its own recovery action.
@@ -1637,7 +1819,8 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .then(|| state::load(ctx.run_dir))
         .transpose()?
         .map(|review| reviewer_families(ctx, review.as_ref()));
-    for (id, findings) in answers {
+    for (id, answer) in answers {
+        let findings = answer.findings;
         let model = harness_model(ctx.run_dir, state.round, &id)?;
         let (same_family, assumed_family) = match &reviewer_families {
             Some(families) => {
@@ -1676,12 +1859,15 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             findings,
             error: None,
             harness: true,
+            removal_confirmations: answer.confirmations,
         });
     }
     // Answers from an earlier round state may have changed since they were taken. Bind
     // every result to the final answer files before advancing the reviewed tree.
     for result in &mut state.results {
-        result.findings = read_answer(ctx, state.round, &packet, &result.id)?;
+        let answer = read_answer_full(ctx, state.round, packet_for(&result.id), &result.id)?;
+        result.findings = answer.findings;
+        result.removal_confirmations = answer.confirmations;
     }
     state.results.sort_by(|a, b| a.id.cmp(&b.id));
     state.to = after.clone();
@@ -1730,7 +1916,11 @@ fn read_answer_file(top: &Path, path: &str) -> std::io::Result<Vec<u8>> {
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
-fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Vec<Finding>> {
+struct Answer {
+    findings: Vec<Finding>,
+    confirmations: Vec<adlc_packs::test_removal::Confirmation>,
+}
+fn read_answer_full(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Answer> {
     let path = answer_path(ctx.folder, round, id);
     let cannot_read = || {
         format!(
@@ -1738,16 +1928,20 @@ fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Resul
         )
     };
     let bytes = read_answer_file(ctx.top, &path).map_err(|_| cannot_read())?;
-    check_answer(&path, packet, id, &bytes)
+    check_answer_full(&path, packet, id, &bytes)
 }
 /// The findings of the answer of reviewer `id` to `packet`, after every check of
-/// [`check_answer`].
+/// [`check_answer_full`].
 pub(crate) fn answer_findings(packet: &Packet, id: &str, bytes: &[u8]) -> Result<Vec<Finding>> {
-    check_answer(&format!("the answer of reviewer.{id}"), packet, id, bytes)
+    check_answer_full(&format!("the answer of reviewer.{id}"), packet, id, bytes)
+        .map(|answer| answer.findings)
 }
 /// The findings of a reviewer answer, after every check that `done` makes on it. `path` names
 /// the answer file in each refusal.
 fn check_answer(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<Vec<Finding>> {
+    check_answer_full(path, packet, id, bytes).map(|answer| answer.findings)
+}
+fn check_answer_full(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<Answer> {
     if bytes.len() > MAX_ANSWER_BYTES {
         return Err(format!(
             "reviewer.{id} answer exceeds 64 KiB. Dispatch reviewer.{id} again to shorten {path} to at most 64 KiB, commit it, then call done."
@@ -1789,9 +1983,15 @@ fn check_answer(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<V
     {
         return Err(copied());
     }
-    Ok(findings)
+    let confirmations = crate::findings::parse_confirmations(&value, packet, id)
+        .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    Ok(Answer {
+        findings,
+        confirmations,
+    })
 }
 fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
+    write_removal_confirmations(ctx, state)?;
     // Persist normalized, scrubbed answers only. Never archive arbitrary reply data
     // that could echo the packet's diff (including invalid replies).
     let fix_pass = state
@@ -2558,6 +2758,7 @@ fn start_fix_review(
             findings,
             error: None,
             harness: false,
+            removal_confirmations: vec![],
         });
         state.fix_passes = pass;
         state.fix_check = None;
@@ -2644,6 +2845,7 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         findings,
         error: None,
         harness: true,
+        removal_confirmations: vec![],
     });
     state.fix_passes = check.pass;
     state.fix_check = None;
@@ -3039,6 +3241,50 @@ fn add_evidence(state: &mut State, evidence: adlc_evidence::EvidenceRef) {
     if !state.evidence.contains(&evidence) {
         state.evidence.push(evidence);
     }
+}
+
+/// Write the tests reviewer's removal confirmations as one evidence record on the review
+/// statement. The latest tests answer of the step is the authority, including a round with
+/// no removals that clears an earlier confirmation.
+fn write_removal_confirmations(ctx: &StepContext, state: &mut State) -> Result<()> {
+    use adlc_packs::test_removal::{CONFIRMATION_EVIDENCE, CONFIRMATION_SCHEMA, Confirmed};
+    let result = state
+        .results
+        .iter()
+        .rev()
+        .find(|result| result.id == "tests")
+        .or_else(|| {
+            state
+                .history
+                .iter()
+                .rev()
+                .find(|result| result.id == "tests")
+        });
+    let confirmations = result
+        .map(|result| result.removal_confirmations.clone())
+        .unwrap_or_default();
+    state
+        .evidence
+        .retain(|entry| entry.name != CONFIRMATION_EVIDENCE);
+    if confirmations.is_empty() {
+        return Ok(());
+    }
+    let record = Confirmed {
+        schema: CONFIRMATION_SCHEMA.into(),
+        removals: confirmations,
+    };
+    let bytes = serde_json::to_vec(&record)
+        .map_err(|_| "Cannot encode the removal confirmation record. Retry done.".to_string())?;
+    let mut evidence = adlc_evidence::put_evidence(
+        ctx.top,
+        ctx.run,
+        adlc_evidence::EvidenceKind::TestOutput,
+        &bytes,
+    )
+    .map_err(|e| e.to_string())?;
+    evidence.name = CONFIRMATION_EVIDENCE.into();
+    add_evidence(state, evidence);
+    Ok(())
 }
 
 /// Keep the paths of the confirmed findings across rounds in one evidence record, so the

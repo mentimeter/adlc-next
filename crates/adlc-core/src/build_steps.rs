@@ -129,6 +129,13 @@ pub(crate) fn test_first_brief(joined: bool, at_start: bool) -> &'static str {
         (true, true) => JOINED_TEST_BRIEF_AT_START,
     }
 }
+macro_rules! existing_removal_rule {
+    () => {
+        " You may remove a test at the recorded head H only for a semantic duplicate of a test that stays, or an independently incorrect test against the approved spec; passing on the base, no assertion or no product call alone is not enough. Record it as docs/contract.md §6 says in .adlc/changes/{folder}/test-removals.json, and commit the removal, then the record. "
+    };
+}
+/// The short removal rule for the builder dispatch of a retroactive run.
+pub(crate) const EXISTING_REMOVAL_RULE: &str = existing_removal_rule!();
 macro_rules! existing_build_brief {
     () => {
         concat!(
@@ -221,6 +228,67 @@ pub(crate) fn existing_build_brief(request: bool, cover: bool, repairs: bool) ->
         (true, false, true) => EXISTING_REQUEST_REPAIRS_BUILD_BRIEF,
         (false, true, true) => EXISTING_COVER_REPAIRS_BUILD_BRIEF,
         (true, true, true) => EXISTING_REQUEST_COVER_REPAIRS_BUILD_BRIEF,
+    }
+}
+
+const EXISTING_DISPATCH_BUILD_BRIEF: &str =
+    concat!(existing_build_brief!(), existing_removal_rule!());
+const EXISTING_DISPATCH_REQUEST_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_request_build!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_COVER_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_cover!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_REQUEST_COVER_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_cover!(),
+    existing_request_build!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_repairs!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_REQUEST_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_request_build!(),
+    existing_repairs!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_COVER_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_cover!(),
+    existing_repairs!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_REQUEST_COVER_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_cover!(),
+    existing_request_build!(),
+    existing_repairs!(),
+    existing_removal_rule!()
+);
+
+/// The builder dispatch brief of a retroactive run: the build brief plus the short removal rule.
+pub(crate) fn existing_build_dispatch_brief(
+    request: bool,
+    cover: bool,
+    repairs: bool,
+) -> &'static str {
+    match (request, cover, repairs) {
+        (false, false, false) => EXISTING_DISPATCH_BUILD_BRIEF,
+        (true, false, false) => EXISTING_DISPATCH_REQUEST_BUILD_BRIEF,
+        (false, true, false) => EXISTING_DISPATCH_COVER_BUILD_BRIEF,
+        (true, true, false) => EXISTING_DISPATCH_REQUEST_COVER_BUILD_BRIEF,
+        (false, false, true) => EXISTING_DISPATCH_REPAIRS_BUILD_BRIEF,
+        (true, false, true) => EXISTING_DISPATCH_REQUEST_REPAIRS_BUILD_BRIEF,
+        (false, true, true) => EXISTING_DISPATCH_COVER_REPAIRS_BUILD_BRIEF,
+        (true, true, true) => EXISTING_DISPATCH_REQUEST_COVER_REPAIRS_BUILD_BRIEF,
     }
 }
 

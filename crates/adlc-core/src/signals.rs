@@ -10,6 +10,7 @@ use crate::{
     steps::{CheckCtx, Outcome, Step, StepTable},
 };
 use adlc_packs::existing_test_change::ExistingTestChange;
+use adlc_packs::test_removal::{self, Facts as RemovalFacts, Records, RemovedTest};
 use adlc_signals::{
     Diff, PracticeJudgment, RepoRules, RuleOutcome, Signal, SignalId, SignalSet, Source,
     practice::{self, Judged},
@@ -443,6 +444,154 @@ pub(crate) fn retroactive_test_changes(
     Ok((recorded, changes))
 }
 
+fn optional_git(top: &Path, args: &[&str]) -> Result<Option<String>, String> {
+    let out = crate::git::git_read_raw(top, args).map_err(|r| r.message)?;
+    if out.status.success() {
+        Ok(Some(
+            String::from_utf8_lossy(&out.stdout)
+                .trim_end_matches(['\r', '\n'])
+                .to_string(),
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+fn git_ancestor(top: &Path, older: &str, newer: &str) -> Result<bool, String> {
+    let out = crate::git::git_read_raw(top, &["merge-base", "--is-ancestor", older, newer])
+        .map_err(|r| r.message)?;
+    Ok(out.status.success())
+}
+
+/// The removal record of a run, from the run folder or the finished run record.
+pub(crate) fn removal_records(top: &Path, folder: &str) -> Result<Option<Records>, String> {
+    let dir = top.join(".adlc").join("changes").join(folder);
+    match adlc_evidence::run_data::read_run_file(&dir, test_removal::FILE) {
+        Some(bytes) => test_removal::parse_records(&bytes).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Validate the removal records of a retroactive run against the tests that `H..head`
+/// removed. Returns the recorded head, the records and the removed tests when the run is
+/// retroactive and `head` differs from the recorded head.
+pub(crate) fn retroactive_removals(
+    top: &Path,
+    st: &RunState,
+    head: &str,
+    tests: &TestFiles,
+) -> Result<Option<(String, Records, Vec<RemovedTest>)>, Refusal> {
+    let Some(recorded) = st
+        .retroactive
+        .as_ref()
+        .and_then(|work| work["head"].as_str())
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    if recorded == head {
+        return Ok(None);
+    }
+    let diff = adlc_signals::diff_between_renames(top, &recorded, head).map_err(diff_failure)?;
+    let removed = test_removal::removed_tests(&diff, tests.packs, &tests.data);
+    let records = removal_records(top, st.folder())
+        .map_err(|message| {
+            Refusal::new(
+                "test-removal-record",
+                message,
+                format!(
+                    "Write `.adlc/changes/{}/{}` with the fields of the schema, commit it, then call done.",
+                    st.folder(),
+                    test_removal::FILE
+                ),
+            )
+        })?
+        .unwrap_or_else(|| Records {
+            schema: test_removal::SCHEMA.into(),
+            removals: Vec::new(),
+        });
+    let spec = std::fs::read_to_string(
+        top.join(".adlc")
+            .join("changes")
+            .join(st.folder())
+            .join("spec.md"),
+    )
+    .unwrap_or_default();
+    let blob = |commit: &str, path: &str| {
+        optional_git(
+            top,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{commit}:{path}"),
+            ],
+        )
+    };
+    let text = |commit: &str, path: &str| {
+        optional_git(top, &["cat-file", "blob", &format!("{commit}:{path}")])
+    };
+    let resolve = |commit: &str| {
+        optional_git(
+            top,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{commit}^{{commit}}"),
+            ],
+        )
+    };
+    let commit_in_range = |commit: &str| {
+        let Some(resolved) = resolve(commit)? else {
+            return Ok(false);
+        };
+        if resolved == recorded {
+            return Ok(false);
+        }
+        git_ancestor(top, &recorded, &resolved)
+            .and_then(|after| git_ancestor(top, &resolved, head).map(|before| after && before))
+    };
+    let commit_touches = |commit: &str, path: &str| {
+        let Some(resolved) = resolve(commit)? else {
+            return Ok(false);
+        };
+        let range = format!("{recorded}..{head}");
+        let listed = optional_git(top, &["rev-list", &range, "--", path])?;
+        Ok(listed.is_some_and(|text| text.lines().any(|line| line.trim() == resolved)))
+    };
+    let facts = RemovalFacts {
+        blob: &blob,
+        text: &text,
+        commit_in_range: &commit_in_range,
+        commit_touches: &commit_touches,
+    };
+    let problems = test_removal::validate(
+        &records,
+        &removed,
+        &recorded,
+        head,
+        tests.packs,
+        &spec,
+        &facts,
+    );
+    if !problems.is_empty() {
+        return Err(Refusal::new(
+            "test-removal-record",
+            format!(
+                "The branch test removals do not meet the record rule:\n- {}",
+                problems.join("\n- ")
+            ),
+            format!(
+                "Fix `.adlc/changes/{}/{}` so each record meets the rule, commit it after the removal, then call done. To keep a test instead, restore it from its blob at the recorded head.",
+                st.folder(),
+                test_removal::FILE
+            ),
+        ));
+    }
+    Ok(Some((recorded, records, removed)))
+}
+
 fn existing_test_signal() -> Signal {
     Signal {
         id: SignalId::ExistingTestChange,
@@ -613,6 +762,7 @@ pub(crate) fn check_existing_tests(
     if existing_test_changes_in(&diffs, &tests).is_empty() {
         return Ok(());
     }
+    retroactive_removals(&repo.top, st, head, &tests)?;
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
     if !run.signals.merge([existing_test_signal()]).is_empty() {
         let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
@@ -5774,6 +5924,75 @@ mod existing_test_change_tests {
             let diff = appended_test(path, appended);
             assert!(existing_test_changes(&diff).unwrap().is_empty(), "{diff:?}");
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod removal_record_tests {
+    use super::planted_fixture as fixture;
+    use super::*;
+
+    #[test]
+    fn a_removed_branch_test_needs_a_valid_record() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+        let recorded = repo.commit(
+            "tests/behavior.rs",
+            "#[test]\nfn answer() {}\n#[test]\nfn stays() {}\n",
+        );
+        let blob = fixture::git(
+            &repo.0,
+            &["rev-parse", &format!("{recorded}:tests/behavior.rs")],
+        );
+        let removing = repo.commit("tests/behavior.rs", "#[test]\nfn stays() {}\n");
+        let mut st: RunState = serde_json::from_value(json!({
+            "run": "T-1",
+            "request": "Synthetic request",
+            "session": "s-1",
+            "open": 0,
+            "status": "open",
+            "flail": {},
+            "waiting_for": "agent",
+            "questions": [],
+            "answers": [],
+        }))
+        .unwrap();
+        st.retroactive = Some(json!({"head": recorded}));
+        let tests = TestFiles::packs_only();
+        let refusal = retroactive_removals(&repo.0, &st, &removing, &tests).unwrap_err();
+        assert_eq!(refusal.code, "test-removal-record", "{refusal:?}");
+        assert!(refusal.message.contains("without a record"), "{refusal:?}");
+        let path = repo
+            .0
+            .join(format!(".adlc/changes/{}/test-removals.json", st.folder()));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = json!({
+            "schema": "adlc.test-removals/1",
+            "removals": [{
+                "path": "tests/behavior.rs",
+                "test": "answer",
+                "blob": blob,
+                "commit": removing,
+                "base": {"result": "passed", "log": "test answer ... ok"},
+                "head": {"result": "absent", "log": "no test named answer"},
+                "reason": {"kind": "duplicate", "detail": "It duplicates stays."},
+                "replacement": {"path": "tests/behavior.rs", "test": "stays"}
+            }]
+        });
+        std::fs::write(&path, record.to_string()).unwrap();
+        let ok = retroactive_removals(&repo.0, &st, &removing, &tests)
+            .unwrap()
+            .expect("a retroactive run after the recorded head");
+        assert_eq!(ok.1.removals.len(), 1);
+        assert_eq!(ok.2.len(), 1);
+        let mut bad = record;
+        bad["removals"][0]["replacement"]["test"] = json!("gone");
+        std::fs::write(&path, bad.to_string()).unwrap();
+        let refusal = retroactive_removals(&repo.0, &st, &removing, &tests).unwrap_err();
+        assert!(
+            refusal.message.contains("does not stay at HEAD"),
+            "{refusal:?}"
+        );
     }
 }
 

@@ -57,6 +57,7 @@ pub fn listed(file: &str) -> bool {
         "second-opinion-fixes.json",
         "premortem.json",
         "premortem-cover.json",
+        "test-removals.json",
     ];
     if NAMES.contains(&file) {
         return true;

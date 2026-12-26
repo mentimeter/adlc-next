@@ -86,7 +86,8 @@ The rules for a trusted git program are in
   `Tests changed after test-first: …`, so a person reviews it with the change.
 - A test that the run added or edited at `test-first` and that only grew at mutation is not named.
 - For a retroactive run, the status comment also names each test at the recorded head that a later commit changed, with
-  its blob id at the recorded head.
+  its blob id at the recorded head. A recorded removal that the `tests` reviewer confirmed is listed as a removed
+  branch test. A removal without the record or the confirmation fails the gate.
 - `test-first` must still change a test. Without one, the gate reports `No changed test at test-first`.
 - Rust code filters the raw NUL-delimited paths against the tests of `test-first`. The set is not passed in argv.
 

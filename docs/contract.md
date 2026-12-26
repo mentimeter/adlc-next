@@ -2111,6 +2111,10 @@ existing tests (§6, "Retroactive mode").
 - A run on the `minimal` path has no `spec.md` and no `ticket.json`. The review packet then holds a fixed note in place
   of the spec, and an empty ticket. A run that has one of the two documents and lacks the other still refuses.
 
+In a retroactive run, a builder may remove a test that exists at the recorded head `H` after `H` only under the record
+rule of §6, "Retroactive mode". A removal without a valid record refuses `test-removal-record` before the next checked
+step.
+
 #### `outside-dependency`
 
 Request rules match whole words. They ignore case, and skip paths and text in backticks.
@@ -3414,7 +3418,42 @@ The tests that exist at the recorded head `H` follow the prefix rule of `existin
 `H..HEAD`. Deleting, renaming or gutting such a test, including a deleted assertion in a surviving file, or adding a
 focus or skip marker raises `existing-test-change` and adds the `tests` reviewer. An appended repair test and a new test
 file raise nothing. The pull request description lists each changed path with its blob id at `H`, so the test can be
-restored.
+restored. A test that keeps its name is an edit, not a removal. A test whose name is gone is a rename, not a removal,
+only when a new test in the same file or the git-renamed file has the same body after whitespace and test-name
+normalisation. A body change with the name is a removal plus an addition.
+
+The builder may remove a branch test that exists at `H` only when one of these holds, and the record names it:
+
+- it is a semantic duplicate of another test that stays at `HEAD`;
+- it is independently shown to be incorrect against the approved spec, quoting the approved words it breaks.
+
+"Passes on the base", "no assertion" or "no product call" alone does not justify a removal, because registration,
+fixture and snapshot behavior can be implicit.
+
+Each removal has a record in `.adlc/changes/<folder>/test-removals.json`, a listed run file (§9.2, "Run data"). The
+record has the schema `adlc.test-removals/1` and an array `removals`. Each entry has:
+
+| Field | Rule |
+|---|---|
+| `path`, `test` | A test file and a test name that exist at `H` and are gone at `HEAD`, unless a new test in the same file or a git-renamed file has the same normalised body |
+| `blob` | The blob id of `path` at `H` |
+| `commit` | A commit in `H..HEAD` that changes `path` |
+| `base`, `head` | Each `{result, log}` with nonblank text for the result of the removed test on the base and at `HEAD` |
+| `reason` | `{kind, detail}`, where `kind` is `duplicate` or `incorrect`, and `detail` names the ground; for `incorrect`, `spec` quotes the approved spec |
+| `replacement` | The test that stays, as `{path, test}`. Required for a `duplicate`, optional for an `incorrect` |
+
+The core checks every removal record against git and the removed tests before each checked step. A missing or invalid
+record refuses `test-removal-record`, and its next action names the file and how to fix it.
+
+The `tests` reviewer receives the `H`-relative diff of each changed test file in `branchTestChanges`, with its blob id
+at `H`, and each removal record in `branchTestRemovals` (§6, "`tests` reviewer: `branchTestChanges` and
+`branchTestRemovals`"). Its answer confirms each removal in `removalConfirmations`, with `path`, `test`, `confirmed`
+and a `reason` that coverage stays. A missing confirmation or `confirmed: false` refuses. The core records the
+confirmations in the review statement's `test-removal-confirmations` evidence.
+
+The pull request description lists each confirmed removal with its record. The gate checks each removal against the
+record and the `tests` reviewer's confirmation. A removal without a record, or one that the reviewer does not confirm,
+fails the gate.
 
 When the request asks for extra work, the agent adds and commits its tests during `base-proof`, after approval. These
 tests join the changed tests that the core proves against the base. `build` then makes them pass. The planner also
@@ -3520,6 +3559,9 @@ When Run C does not apply and a test path changed in `H..HEAD`, the core runs th
 nonzero exit whose whole log names each failed test records those tests as the head failures of the run, with their
 log, and the run goes on. The builder can change the code of the commits, or change a test of the commits only when
 that test is wrong, by the rules of `existing-test-change` (§5). Step `build` must make each head failure pass.
+A test that exists at `H` may be removed after `H` only with the record and `tests` reviewer confirmation of §6,
+"Retroactive mode". A test change after `H` that is not a removal keeps the notice of the pull request description
+and the gate status comment.
 
 A nonzero exit whose log does not name each failed test refuses `base-proof-repair-red-at-head`:
 
@@ -8442,6 +8484,21 @@ The reviewer compares each listed file's diff in the packet with its reason. It 
 reason, such as a removed or weakened assertion when the reason is a rename. The finding cites the test file and a
 new-side line of the change.
 
+#### `tests` reviewer: `branchTestChanges` and `branchTestRemovals`
+
+In a retroactive run, the `tests` reviewer's packet adds the `H`-relative test changes after the recorded head `H`:
+
+- `branchTestChanges` holds one entry for each test file that changed in `H..HEAD`, with `path`, its `blobAtHead`
+  and the diff against `H`. The diff is scrubbed like other packet text. Only the `tests` reviewer's packet carries.
+- `branchTestRemovals` holds each removal record of `test-removals.json` (§6, "Retroactive mode"). The core scrubs
+  the log and reason text. Only the `tests` reviewer's packet carries it.
+- The reviewer's instructions require it to judge each removal against `branchTestChanges` and the approved spec,
+  and to confirm coverage stays only for a semantic duplicate or an independently incorrect test. It must add one
+  `removalConfirmations` entry for each removal, with `path`, `test`, `confirmed` and a `reason`.
+- A missing confirmation, a repeated one, a confirmation for an unknown removal or `confirmed: false` refuses the
+  answer. The core writes the accepted confirmations to `test-removal-confirmations` evidence on the review statement.
+- Other reviewers' packets carry neither field.
+
 #### `tests` reviewer: `testMoveCandidates`
 
 Git does not prove a rename. So the core adds move candidates when an approved source is absent from the reviewed tree,
@@ -8537,13 +8594,16 @@ The `tests` reviewer's packet lists in `buildOnlyTests` the changed test files t
 
 #### `tests` reviewer: evidence and packet hashes
 
-When `testNeighbors`, `changedTests`, `flakyTests`, `mutationExplanations` or `buildOnlyTests` is present, the round
-records a second `review-packet` evidence entry for the `tests` reviewer's packet. That entry is marked
-`"reviewer": "tests"`. Other reviewers' packets and their recorded packet hash never carry `testNeighbors`,
-`changedTests`, `testMoveCandidates`, `mutationTests`, `mutationExplanations`, `flakyTests` or `buildOnlyTests`.
+When `testNeighbors`, `changedTests`, `flakyTests`, `mutationExplanations`, `buildOnlyTests`,
+`branchTestChanges` or `branchTestRemovals` is present, the round records a second `review-packet` evidence entry for
+the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their recorded
+packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`, `mutationTests`,
+`mutationExplanations`, `flakyTests`, `unprovenTests`, `buildOnlyTests`, `branchTestChanges` or
+`branchTestRemovals`.
 
 `unprovenTests` and `buildOnlyTests` follow the same two rules. The round records the second entry when it is present,
-and no other reviewer's packet carries it.
+and no other reviewer's packet carries it. A tests reviewer answer for a packet with `branchTestRemovals` also carries
+`removalConfirmations`; the response schema allows the field only for that answer.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -8591,7 +8651,8 @@ makes no model call for a review role. Each reviewer is a fresh-context `reviewe
 1. The step packet names every reviewer that has not answered in `dispatches` (§7.2, "Packet field: `dispatches`").
    The main agent dispatches them in parallel, each with its own packet.
 2. Each reviewer reads only its prepared packet and writes a strict findings answer. The answer ends with
-   `"complete": true` to state that the review finished.
+   `"complete": true` to state that the review finished. When the `tests` reviewer's packet holds
+   `branchTestRemovals`, the answer also holds one `removalConfirmations` entry for each removal.
 3. The main agent commits only the answer paths, then calls `done`.
 4. The core validates the answers before the verifier and the fixer run.
 
@@ -16743,6 +16804,7 @@ A reader that finds no file reads the copy in the record of the run folder, with
 |---|---|
 | `premortem-cover.json` | The `build` step of a feedback round checks the cover record there, as it checks a file |
 | `mutation.json` | The `mutation` step keeps the folded explanations. A new `mutation.json` adds to them, and its own explanation of a mutant comes first |
+| `test-removals.json` | The removal records that the core checks and the `tests` reviewer reads. The finish folds them into the run record |
 | `questions.json` | Plan checks, the shown-question check, the `owner-decision` signal, the lost-path check of a move onto a newer base, the question ids of the start context and of a retroactive run, the agent's own questions and the plain-words hint |
 
 The helpers are [`run_data::folds`, `folded_value` and `read_run_file`](../crates/adlc-base/src/run_data.rs).
@@ -25488,8 +25550,8 @@ holds this run's id and whose code matches, or the folder named by the run id), 
 digits and hyphens only. Two or more folders for the run leave out nothing. `<file>` is one of:
 
 - `ticket.json`, `spec.md`, `questions.json`, `run-record.json`, `mutation.json`, `review-verdicts.json`,
-  `second-opinion-verdicts.json`, `review-fixes.json`, `second-opinion-fixes.json`, `premortem.json` or
-  `premortem-cover.json`.
+  `second-opinion-verdicts.json`, `review-fixes.json`, `second-opinion-fixes.json`, `premortem.json`,
+  `premortem-cover.json` or `test-removals.json`.
 - `review-r<round>-<id>.json`, where:
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
     reach. Round numbers use canonical decimal, with no sign and no leading zero.
@@ -27850,7 +27912,8 @@ tests of test-first"). At `test-first`, a file whose inline test modules `F` cha
 - A chain from an older run can hold a second passing `test-first`, with or without the evidence entry that an older
   version wrote for it. It still passes, and the gate adds no line for that evidence.
 - For a retroactive run, the status comment also lists each test at the recorded head that a later commit changed, with
-  its blob id at the recorded head.
+  its blob id at the recorded head. A removal that the record and the `tests` reviewer confirm is listed as a removed
+  branch test instead of a restore notice. A removal without the record or the confirmation fails the gate.
 
 The pinning tests are `a_test_edit_after_test_first_passes_and_the_comment_names_it`,
 `a_restored_test_edit_still_shows_in_the_comment`, `a_restored_mode_change_shows_in_the_comment`,

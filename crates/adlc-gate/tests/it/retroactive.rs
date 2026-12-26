@@ -1100,3 +1100,140 @@ fn the_author_approval_of_retroactive_counts_only_when_the_host_confirms_the_aut
         }
     }
 }
+
+/// A branch test removed after the recorded head needs a record and the `tests` reviewer's
+/// confirmation. The gate refuses a removal without either, and lists a confirmed removal.
+#[test]
+fn removed_branch_test_needs_record_and_tests_confirmation() {
+    enum Mode {
+        NoRecord,
+        Unconfirmed,
+        Confirmed,
+    }
+    let rows = [
+        ("no record", Mode::NoRecord, Some("without a record")),
+        ("unconfirmed", Mode::Unconfirmed, Some("did not confirm")),
+        ("confirmed", Mode::Confirmed, None),
+    ];
+    for (name, mode, expected) in rows {
+        let mut f = Fixture::new();
+        f.recorded = f.repo.commit(
+            "tests/behavior.rs",
+            "#[test]\nfn answer() {}\n#[test]\nfn stays() {}\n",
+        );
+        f.ticket["retroactive"]["head"] = json!(f.recorded);
+        f.ticket["retroactive"]["owner"]["head"] = json!(f.recorded);
+        f.ticket["retroactive"]["patchId"] = json!(
+            subject(&f.repo.0, &f.recorded, Some(&f.base))
+                .unwrap()
+                .patch_id
+                .unwrap()
+        );
+        f.save();
+        let blob = git(
+            &f.repo.0,
+            &["rev-parse", &format!("{}:tests/behavior.rs", f.recorded)],
+        );
+        std::fs::write(
+            f.repo.0.join("tests/behavior.rs"),
+            "#[test]\nfn stays() {}\n",
+        )
+        .unwrap();
+        git(&f.repo.0, &["add", "--", "tests/behavior.rs"]);
+        git(
+            &f.repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Remove the duplicate",
+            ],
+        );
+        let removing = f.repo.head();
+        if !matches!(mode, Mode::NoRecord) {
+            let record = json!({
+                "schema": "adlc.test-removals/1",
+                "removals": [{
+                    "path": "tests/behavior.rs",
+                    "test": "answer",
+                    "blob": blob,
+                    "commit": removing,
+                    "base": {"result": "passed", "log": "test answer ... ok"},
+                    "head": {"result": "absent", "log": "no test named answer"},
+                    "reason": {
+                        "kind": "duplicate",
+                        "detail": "The test duplicates the test that stays."
+                    },
+                    "replacement": {"path": "tests/behavior.rs", "test": "stays"}
+                }]
+            });
+            f.head = f.repo.commit(
+                &format!(".adlc/changes/{ID}/test-removals.json"),
+                &record.to_string(),
+            );
+        } else {
+            f.head = removing;
+        }
+        let confirmation = (!matches!(mode, Mode::NoRecord)).then(|| {
+            let confirmed = matches!(mode, Mode::Confirmed);
+            let record = json!({
+                "schema": adlc_packs::test_removal::CONFIRMATION_SCHEMA,
+                "removals": [{
+                    "path": "tests/behavior.rs",
+                    "test": "answer",
+                    "confirmed": confirmed,
+                    "reason": "The other test checks the same answer."
+                }]
+            });
+            let mut evidence = put_evidence(
+                &f.repo.0,
+                ID,
+                EvidenceKind::TestOutput,
+                &serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+            evidence.name = adlc_packs::test_removal::CONFIRMATION_EVIDENCE.into();
+            evidence
+        });
+        f.chain(STEPS, |st| {
+            if st.predicate.step == "review"
+                && let Some(evidence) = &confirmation
+            {
+                st.predicate.reviewers.push(Reviewer {
+                    id: "tests".into(),
+                    model: "synthetic".into(),
+                    confirmed: 0,
+                    dismissed: 0,
+                    needs_person: 0,
+                    follow_ups: 0,
+                });
+                st.predicate.evidence.push(evidence.clone());
+            }
+        });
+        let report = f.report();
+        match expected {
+            None => {
+                assert_eq!(report.verdict, Verdict::Pass, "{name}: {}", report.text);
+                assert!(
+                    report.text.contains(
+                        "Removed branch test `answer` in `tests/behavior.rs` after the recorded head; recorded and confirmed by tests review."
+                    ),
+                    "{name}: {}",
+                    report.text
+                );
+                assert!(
+                    !report
+                        .text
+                        .contains("Tests changed after the recorded head"),
+                    "{name}: {}",
+                    report.text
+                );
+            }
+            Some(finding) => {
+                assert_ne!(report.verdict, Verdict::Pass, "{name}: {}", report.text);
+                assert!(report.text.contains(finding), "{name}: {}", report.text);
+            }
+        }
+    }
+}

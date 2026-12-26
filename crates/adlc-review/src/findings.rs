@@ -37,6 +37,8 @@ struct ReportedFinding {
 #[serde(deny_unknown_fields)]
 struct Reply {
     findings: Vec<ReportedFinding>,
+    #[serde(default, rename = "removalConfirmations")]
+    removal_confirmations: Option<Vec<adlc_packs::test_removal::Confirmation>>,
 }
 /// A harness reviewer's answer. A subagent that the harness stops at its step limit can end
 /// with a valid findings list, so the answer must also state that the review finished.
@@ -47,6 +49,9 @@ struct HarnessReply {
     findings: Vec<ReportedFinding>,
     #[serde(default)]
     complete: Option<bool>,
+    #[serde(default, rename = "removalConfirmations")]
+    #[allow(dead_code)]
+    removal_confirmations: Option<Vec<adlc_packs::test_removal::Confirmation>>,
 }
 /// The text a harness reviewer's answer must carry to state that its review finished.
 pub const COMPLETE_RULE: &str = "Set `complete` to true only after you have reviewed the whole packet. An answer without `\"complete\": true` is refused, also with no findings.";
@@ -217,8 +222,48 @@ pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec
         Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), risk: f.risk.as_deref().and_then(risk_kind), tag: f.tag.filter(|_| reviewer != UNTAGGED_REVIEWER && reviewer != crate::fix_review::ROLE), merged: vec![] })
     }).collect()
 }
+/// The removal confirmations of a reviewer answer. Only the `tests` reviewer confirms removals,
+/// and only when its packet lists them.
+pub fn parse_confirmations(
+    value: &Value,
+    packet: &Packet,
+    reviewer: &str,
+) -> Result<Vec<adlc_packs::test_removal::Confirmation>> {
+    let reply: Reply = serde_json::from_value(value.clone()).map_err(|_| {
+        "Invalid reviewer reply. Retry this reviewer with the strict findings schema.".to_string()
+    })?;
+    let mut confirmations = reply.removal_confirmations.unwrap_or_default();
+    if !packet.has_branch_test_removals() {
+        if !confirmations.is_empty() && reviewer == "tests" {
+            return Err(
+                "This packet has no `branchTestRemovals`, so `removalConfirmations` must be omitted. Rewrite the answer with only the findings.".into(),
+            );
+        }
+        return Ok(Vec::new());
+    }
+    if reviewer != "tests" {
+        if !confirmations.is_empty() {
+            return Err(
+                "Only the `tests` reviewer confirms a branch test removal. Omit `removalConfirmations`.".into(),
+            );
+        }
+        return Ok(Vec::new());
+    }
+    for entry in &mut confirmations {
+        entry.path = entry.path.trim().to_owned();
+        entry.test = entry.test.trim().to_owned();
+        entry.reason = crate::scrub::evidence_text(&scrub(&entry.reason));
+    }
+    adlc_packs::test_removal::validate_confirmations(&confirmations, packet.branch_test_removals())
+        .map_err(|error| {
+            format!(
+                "{error} Rewrite the answer with one `removalConfirmations` entry for each removal."
+            )
+        })?;
+    Ok(confirmations)
+}
 pub fn schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text","risk"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"],"description":SEVERITY_RULE},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"},"risk":{"type":["string","null"],"description":RISK_RULE},"tag":{"type":["string","null"],"enum":["sensitive","contract","hard-to-undo",null],"description":"Set only for the risk of the product change, never for a missing or weak test: sensitive for a security or privacy change, contract for a public contract change, or hard-to-undo for a change that is hard to reverse. Otherwise omit the tag or use null."}}}}}})
+    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text","risk"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"],"description":SEVERITY_RULE},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"},"risk":{"type":["string","null"],"description":RISK_RULE},"tag":{"type":["string","null"],"enum":["sensitive","contract","hard-to-undo",null],"description":"Set only for the risk of the product change, never for a missing or weak test: sensitive for a security or privacy change, contract for a public contract change, or hard-to-undo for a change that is hard to reverse. Otherwise omit the tag or use null."}}}},"removalConfirmations":{"type":"array","description":"The tests reviewer only, and only when `branchTestRemovals` is present: one confirmation per entry with path, test, confirmed and the reason coverage stays.","items":{"type":"object","additionalProperties":false,"required":["path","test","confirmed","reason"],"properties":{"path":{"type":"string"},"test":{"type":"string"},"confirmed":{"type":"boolean"},"reason":{"type":"string"}}}}}})
 }
 /// The schema of a harness reviewer's answer: the findings schema with a required
 /// `complete` that must be true.
