@@ -198,7 +198,7 @@ impl Engine {
         if finished
             && let Some(findings) = crate::review_findings::sentence(
                 &state_dir,
-                " Then list these review findings for the owner, by id and in their groups. The run did not fix them:",
+                " Then show these review findings to the owner, in their groups. The run did not fix them. Show each finding as a short card: a heading line with its id, severity and place, then three bullets: Problem, Why it matters and Fix. Use the quoted words as given, add nothing, and do not show the finding's full text. If the owner asks for the full text of one finding, call status and show that finding's text from reviewFindings:",
             )
         {
             instruction.push_str(&findings);

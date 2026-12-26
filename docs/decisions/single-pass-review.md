@@ -57,7 +57,7 @@ Review never stops a run to ask the owner about a finding. The human reviewer of
 - With a provider key, the provider still checks each dismissal. A dismissal that it does not uphold goes to the fixer.
 - Each finding that the run does not fix gets a stable id from ADLC's records: `R<n>` for `review`, `S<n>` for
   `second-opinion`. An id never changes and is never given again in the run.
-- The pull request description, `status` and the finished packet list these findings by id in three groups:
+- `status` lists these findings by id in three groups. The pull request description and the finished packet show the Not fixed and Follow-ups findings as short cards, and leave out the Disputed group:
 
 | Group | Holds |
 | --- | --- |
@@ -77,8 +77,8 @@ with the verifier's reason, to one human review of the whole pull request.
 ## Consequences of this decision
 
 - Accepted risk: without a provider key, no one checks a dismissal before the pull request review. A wrong
-  dismissal of a high finding can reach the pull request. The Disputed group names it there, with the verifier's
-  reason, so the reviewer can find it.
+  dismissal of a high finding can reach the pull request. The run records and `status` keep it with the verifier's
+  reason, so a maintainer can find it. People do not see it on the pull request.
 - A run no longer waits mid-review for the owner. The owner's time moves to the pull request review.
 - No verdict waits for a person during the run. The `needsPerson` count of a review statement counts only the
   design changes with an accepted witness, which the owner decides on the pull request after the run (contract §6,
@@ -92,8 +92,8 @@ with the verifier's reason, to one human review of the whole pull request.
 A person who reads the pull request may want a listed finding fixed. A feedback round is the way to change code
 after the certificate, so the round takes the run's findings as items.
 
-- `adlc-next feedback` lists each Not fixed, Disputed and Follow-up finding as an item of kind `finding`, in group
-  `run`. The item has the finding's id, severity, path, line and text.
+- `adlc-next feedback` lists each Not fixed and Follow-up finding as an item of kind `finding`, in group
+  `run`. The item has the finding's id, severity, path, line, text and short fields.
 - The source is ADLC's review records only, never the pull request description. An edited description cannot
   add, change or hide a finding.
 - The finding text stays untrusted reviewer text, with the same scrub and limits as other items. A `finding` item has

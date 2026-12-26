@@ -406,54 +406,84 @@ pub(crate) fn follow_up_entries(groups: &[(Group, Vec<(&'static str, Unfixed)>)]
     )
 }
 
-/// The disputed findings, highest severity first, then in id order.
-pub(crate) fn disputed_entries(groups: &[(Group, Vec<(&'static str, Unfixed)>)]) -> Entries {
-    by_severity(
-        groups
-            .iter()
-            .filter(|(group, _)| *group == Group::Disputed)
-            .flat_map(|(_, entries)| entries.iter().cloned())
-            .collect(),
-    )
+/// The start of the fold line under a finding's card.
+pub(super) const CARD_FOLD_OPEN: &str = "<details><summary>Full reviewer text</summary>";
+
+/// `text` as HTML text: only `&`, `<` and `>` are escaped, so it shows as written.
+fn html_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
-/// The entries of a list, each as a top line and a nested line:
+/// The entries of a list, each as a card: a top line, then one nested line for each short field
+/// and a folded line with the full text:
 ///
 /// ```markdown
 /// - **R7** (🟠 medium): [Chart.tsx:102](permalink)
-///     - Finding text. Reason: needs-owner: detail
+///     - **Problem:** One plain sentence.
+///     - **Why it matters:** One plain sentence.
+///     - **Fix:** One plain sentence.
+///     <details><summary>Full reviewer text</summary>Finding text.</details>
 /// ```
 ///
-/// `reason_name` names the reason, such as `Verifier reason`. `compact` drops the nested line
-/// of a low entry and uses the shortened texts. Ends with the notice of a compact list.
+/// A finding from before the short fields has a best-effort problem line only. `compact` drops
+/// the nested lines of a low entry, and the folded full text of the others, and uses the
+/// shortened text of a finding that has no short fields. Ends with the notice of a compact
+/// list.
 fn list(
     top: &Path,
     certified: Option<&str>,
     entries: &Entries,
     compact: Option<(&str, &BTreeMap<String, Shortened>)>,
-    reason_name: &str,
 ) -> String {
     let mut out = String::new();
     let mut omitted = false;
     let mut shortened = false;
     for (_, entry) in entries {
-        let severity = crate::review_findings::severity_label(entry.finding.severity);
+        let finding = &entry.finding;
+        let severity = crate::review_findings::severity_label(finding.severity);
         let at = located_list(&located(top, certified, entry));
         out.push_str(&format!("- **{}** ({severity}): {at}\n", entry.id));
-        if compact.is_some() && entry.finding.severity == Severity::Low {
+        if compact.is_some() && finding.severity == Severity::Low {
             omitted = true;
             continue;
         }
         let summary = compact.and_then(|(_, summaries)| summaries.get(&entry.id));
-        shortened |= summary.is_some();
-        let (text, reason) = summary.map_or(
-            (entry.finding.text.as_str(), entry.reason.as_deref()),
-            |summary| (summary.text.as_str(), summary.reason.as_deref()),
-        );
-        let reason = reason.map_or_else(String::new, |reason| {
-            format!(" {reason_name}: {}", plain(&full_line(reason)))
-        });
-        out.push_str(&format!("    - {}{reason}\n", plain(&full_line(text))));
+        let problem = match summary {
+            Some(summary) if finding.problem.is_none() => {
+                shortened = true;
+                summary.text.clone()
+            }
+            _ => crate::review_findings::card_problem(finding),
+        };
+        out.push_str(&format!(
+            "    - **Problem:** {}\n",
+            plain(&full_line(&problem))
+        ));
+        for (name, text) in [("Why it matters", &finding.impact), ("Fix", &finding.fix)] {
+            if let Some(text) = text {
+                out.push_str(&format!("    - **{name}:** {}\n", plain(&full_line(text))));
+            }
+        }
+        let reason = match summary {
+            Some(summary) => summary.reason.as_deref(),
+            None => entry.reason.as_deref(),
+        };
+        if let Some(reason) = reason {
+            out.push_str(&format!(
+                "    - **Reason:** {}\n",
+                plain(&full_line(reason))
+            ));
+        }
+        if compact.is_some() {
+            shortened = true;
+        } else {
+            out.push_str(&format!(
+                "    {CARD_FOLD_OPEN}{}</details>\n",
+                html_text(&full_line(&finding.text))
+            ));
+        }
     }
     out.push_str(&compact_notice(compact, omitted, shortened));
     out
@@ -525,13 +555,11 @@ fn summary_counts(entries: &Entries) -> Vec<String> {
 }
 
 /// The sections before the ADLC block, each as `## title` and its folded entries, with a blank
-/// line between sections. Empty when the run has no design change, no changed check and no
-/// disputed finding to show.
+/// line between sections. Empty when the run has no design change and no changed check. A
+/// disputed finding never shows: people do not see it.
 ///
 /// - "ADLC: needs your decision" holds the design changes and the Appendix checks that changed
 ///   after the plan approval (`checks`), with the owner's choices.
-/// - "ADLC: disputed" holds the disputed findings, only when the run report is not published
-///   (`report` is `None`). The published report lists them.
 ///
 /// `certified` is the certified commit that the links point at. The follow-ups and the other
 /// not-fixed findings go in the ADLC block (see [`follow_ups_part`]).
@@ -541,7 +569,6 @@ pub(crate) fn sections(
     checks: &[crate::build_steps::HeldCheck],
     certified: Option<&str>,
     compact: Option<(&str, &BTreeMap<String, Shortened>)>,
-    report: Option<&str>,
 ) -> String {
     let decisions: Entries = groups
         .iter()
@@ -612,16 +639,6 @@ pub(crate) fn sections(
             hints.join(" ")
         ));
         sections.push(section);
-    }
-    let disputed = disputed_entries(groups);
-    if report.is_none() && !disputed.is_empty() {
-        let prefix = if sections.is_empty() { "🧭 " } else { "" };
-        let heading = title(Group::Disputed);
-        sections.push(format!(
-            "## {prefix}{heading}\n\n<details><summary>{heading} ({})</summary>\n\n{}\n</details>\n",
-            summary_counts(&disputed).join(", "),
-            list(top, certified, &disputed, compact, "Verifier reason"),
-        ));
     }
     sections.join("\n")
 }
@@ -721,7 +738,7 @@ pub(crate) fn follow_ups_part(
     format!(
         "<details><summary>{title} ({})</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>\n\n{}\n</details>",
         kind_counts(&severities, true),
-        list(top, certified, &entries, compact, "Reason"),
+        list(top, certified, &entries, compact),
     )
 }
 
@@ -760,19 +777,8 @@ pub(crate) fn instruction(dir: &Path, checks: &[crate::build_steps::HeldCheck]) 
     } else {
         format!(" and {listed}")
     };
-    let disputed = crate::review_findings::grouped(dir)
-        .iter()
-        .any(|(group, _)| *group == Group::Disputed);
-    let disputed = if disputed {
-        format!(
-            " The run report lists the disputed findings. When ADLC cannot publish the report, it adds them in the section \"{}\".",
-            title(Group::Disputed)
-        )
-    } else {
-        String::new()
-    };
     Some(format!(
-        " ADLC adds the review findings that the run did not fix ({}){what} to the description, in {place}.{disputed} Do not write those sections or list the findings yourself. The length rules skip them.",
+        " ADLC adds the review findings that the run did not fix ({}){what} to the description, in {place}. Do not write those sections or list the findings yourself. The length rules skip them.",
         ids.join(", "),
     ))
 }
@@ -1070,32 +1076,24 @@ mod tests {
         let decision_part = format!(
             "## 🧭 ADLC: needs your decision\n\n<details><summary>ADLC: needs your decision (🔴 1 high)</summary>\n\n- **R8** (🔴 high) [src/a.rs:3]({base}/src/a.rs#L3): The export times out. Reason: design-change: The export runs in the request.\n  - Approved: The export keeps no stored state.\n  - Observed: A large export fails.\n  - Remedy: Queue the \\*export\\*.\n  - Consequence: A &lt;queue&gt; and a migration.\n\n</details>\n\n<small>To keep the change as built, mark the pull request ready. To fix it inside the approved plan, ask your agent to \"fix R8\". To change the approved plan, start a new run.</small>\n"
         );
-        // Without a published run report, the disputed findings keep a folded list.
-        let want = format!(
-            "{decision_part}\n## ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high): [Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2)\n    - A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n</details>\n"
-        );
+        // A disputed finding (R2) never shows, also when the groups hold it: only the design
+        // changes get a section.
+        let want = decision_part.clone();
         let groups = crate::review_findings::grouped(&dir);
-        assert_eq!(
-            sections(top, &groups, &[], Some(&certified), None, None),
-            want
-        );
+        assert!(groups.iter().any(|(group, _)| *group == Group::Disputed));
+        assert_eq!(sections(top, &groups, &[], Some(&certified), None), want);
         let report = "https://github.com/example/project/pull/7/artifacts/2";
-        // With it, the report lists them and only the design changes stay.
-        assert_eq!(
-            sections(top, &groups, &[], Some(&certified), None, Some(report)),
-            decision_part
-        );
         // The follow-ups and the not-fixed findings make one list in the ADLC block, highest
         // severity first, then in id order: folded until the run report is published, then
         // one line that links it.
         let part = format!(
             "<details><summary>ADLC follow-ups (defects: 🔴 1 high, 🟠 1 medium · suggestions: 🟡 4 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R7\".</small>\n\n\
-- **R7** (🔴 high): src/gone.rs:4 (not in the certified commit)\n    - Retry the call. Reason: needs-owner: The fix needs a retry setting that the plan does not cover.\n\
-- **R3** (🟠 medium): [b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since)\n    - Leak. Reason: The tests failed.\n\
-- **R1** (🟡 low): [a.rs:10]({base}/src/a.rs#L10)\n    - Name the \\*limit\\*.\n\
-- **R4** (🟡 low): src/gone.rs:1 (not in the certified commit)\n    - Gone.\n\
-- **R5** (🟡 low): ../etc/passwd:1 (not in the certified commit)\n    - Unsafe.\n\
-- **R6** (🟡 low): [a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since)\n    - No tree.\n\
+- **R7** (🔴 high): src/gone.rs:4 (not in the certified commit)\n    - **Problem:** Retry the call.\n    - **Reason:** needs-owner: The fix needs a retry setting that the plan does not cover.\n    <details><summary>Full reviewer text</summary>Retry the call.</details>\n\
+- **R3** (🟠 medium): [b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since)\n    - **Problem:** Leak.\n    - **Reason:** The tests failed.\n    <details><summary>Full reviewer text</summary>Leak.</details>\n\
+- **R1** (🟡 low): [a.rs:10]({base}/src/a.rs#L10)\n    - **Problem:** Name the \\*limit\\*.\n    <details><summary>Full reviewer text</summary>Name the *limit*.</details>\n\
+- **R4** (🟡 low): src/gone.rs:1 (not in the certified commit)\n    - **Problem:** Gone.\n    <details><summary>Full reviewer text</summary>Gone.</details>\n\
+- **R5** (🟡 low): ../etc/passwd:1 (not in the certified commit)\n    - **Problem:** Unsafe.\n    <details><summary>Full reviewer text</summary>Unsafe.</details>\n\
+- **R6** (🟡 low): [a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since)\n    - **Problem:** No tree.\n    <details><summary>Full reviewer text</summary>No tree.</details>\n\
 \n</details>"
         );
         for (url, expected) in [
@@ -1122,7 +1120,8 @@ mod tests {
                 expected
             );
         }
-        // A compact list keeps the top line of a low entry and drops its nested line.
+        // A compact list keeps the top line of a low entry and drops its nested lines. Other
+        // entries keep their short fields and lose the folded full text.
         let summaries = BTreeMap::new();
         let compact = follow_ups_part(
             top,
@@ -1138,13 +1137,14 @@ mod tests {
             "{compact}"
         );
         assert!(
-            compact.contains("    - Leak. Reason: The tests failed.\n"),
+            compact.contains("    - **Problem:** Leak.\n    - **Reason:** The tests failed.\n- "),
             "{compact}"
         );
         assert!(!compact.contains("Name the"), "{compact}");
+        assert!(!compact.contains("Full reviewer text"), "{compact}");
         assert!(
             compact.ends_with(
-                "\nLow finding text is omitted. See the run record for the full text.\n\n</details>"
+                "\nLow finding text is omitted. Other findings are shortened. See the run record for the full text.\n\n</details>"
             ),
             "{compact}"
         );
@@ -1152,12 +1152,17 @@ mod tests {
         // The sections pass the description check and add nothing to its word budgets.
         let text = "A reader asked for retries.\n\n- Retry three times.\n";
         let full = apply(text, &format!("{want}\n## ADLC\n\n{part}\n"));
+        assert!(!full.contains("ADLC: disputed"), "{full}");
+        assert!(!full.contains("Locked."), "{full}");
         assert!(full.starts_with(
             "A reader asked for retries.\n\n- Retry three times.\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: needs your decision\n"
         ));
         assert_eq!(full.matches("\n---\n").count(), 1, "{full}");
         assert!(!full.contains("ADLC: not fixed"), "{full}");
-        let all: Vec<String> = (1..=8).map(|n| format!("R{n}")).collect();
+        let all: Vec<String> = [1, 3, 4, 5, 6, 7, 8]
+            .iter()
+            .map(|n| format!("R{n}"))
+            .collect();
         let rules = super::super::body::Rules {
             finding_ids: all,
             ..Default::default()
@@ -1177,7 +1182,6 @@ mod tests {
                 follow_ups_part(top, &groups, Some(&certified), None, Some(report))
             ),
         );
-        assert!(!linked.contains("ADLC: disputed"), "{linked}");
         let rules = super::super::body::Rules {
             finding_ids: vec!["R8".into()],
             ..Default::default()
@@ -1190,10 +1194,12 @@ mod tests {
         );
         assert_eq!(apply(text, ""), text);
         // Without a certified commit, an entry is plain text.
-        let plain_text = sections(top, &groups, &[], None, None, None)
+        let plain_text = sections(top, &groups, &[], None, None)
             + &follow_ups_part(top, &groups, None, None, None);
         assert!(
-            plain_text.contains("- **R1** (🟡 low): src/a.rs:8\n    - Name the \\*limit\\*.\n"),
+            plain_text.contains(
+                "- **R1** (🟡 low): src/a.rs:8\n    - **Problem:** Name the \\*limit\\*.\n"
+            ),
             "{plain_text}"
         );
         assert!(!plain_text.contains("https://"), "{plain_text}");
@@ -1208,15 +1214,13 @@ mod tests {
         };
         let line = "- **Changed check:** Check 1 changed after the owner approved the plan. The approved check is \\`true\\`.\n";
         let check_hint = format!("<small>{CHECK_HINT}</small>");
-        let both = sections(
+        let owner = sections(
             top,
             &groups,
             std::slice::from_ref(&check),
             Some(&certified),
             None,
-            None,
         );
-        let (owner, rest) = both.split_once("\n## ADLC: disputed").unwrap();
         assert!(
             owner.starts_with("## 🧭 ADLC: needs your decision\n\n<details><summary>ADLC: needs your decision (🔴 1 high, 1 changed check)</summary>\n\n- **R8** "),
             "{owner}"
@@ -1231,7 +1235,6 @@ mod tests {
             owner.ends_with(&format!("start a new run. {CHECK_HINT}</small>\n")),
             "{owner}"
         );
-        assert_eq!(want.split_once("\n## ADLC: disputed").unwrap().1, rest);
         // A check that ADLC could not compare is labelled and counted as the compare
         // failure, keeps its reason, and is not a "Changed check".
         let failed = crate::build_steps::HeldCheck {
@@ -1243,7 +1246,6 @@ mod tests {
             &[],
             std::slice::from_ref(&failed),
             Some(&certified),
-            None,
             None,
         );
         assert!(
@@ -1258,27 +1260,13 @@ mod tests {
             !failed_only.contains("Changed check") && !failed_only.contains("changed check"),
             "{failed_only}"
         );
-        let mixed = sections(
-            top,
-            &[],
-            &[check.clone(), failed],
-            Some(&certified),
-            None,
-            None,
-        );
+        let mixed = sections(top, &[], &[check.clone(), failed], Some(&certified), None);
         assert!(
             mixed.contains("ADLC: needs your decision (1 changed check, 1 compare failure)"),
             "{mixed}"
         );
         // Without findings, the changed checks still get the section.
-        let only = sections(
-            top,
-            &[],
-            &[check.clone(), check],
-            Some(&certified),
-            None,
-            None,
-        );
+        let only = sections(top, &[], &[check.clone(), check], Some(&certified), None);
         assert_eq!(
             only,
             format!(
@@ -1311,13 +1299,13 @@ mod tests {
             "finding ".repeat(50)
         );
         let reason = format!("{}\t`why` <!-- hidden --> *end*.", "reason ".repeat(50));
-        let expected_text = format!(
-            "{} \\`last\\` &lt;/details&gt; \\[link\\](relative) &amp; end!",
-            "finding ".repeat(50).trim_end()
-        );
         let expected_reason = format!(
             "{} \\`why\\` &lt;!-- hidden --&gt; \\*end\\*.",
             "reason ".repeat(50).trim_end()
+        );
+        let expected_fold = format!(
+            "<details><summary>Full reviewer text</summary>{} `last` &lt;/details&gt; [link](relative) &amp; end!</details>",
+            "finding ".repeat(50).trim_end()
         );
         let ids: Vec<String> = (1..=6).map(|n| format!("R{n}")).collect();
         let severities = ["critical", "high", "medium", "low"];
@@ -1327,7 +1315,7 @@ mod tests {
             .map(|(i, id)| {
                 (
                     id.as_str(),
-                    if i == 5 { "not-fixed" } else { "disputed" },
+                    if i % 2 == 0 { "not-fixed" } else { "follow-up" },
                     severities[i % severities.len()],
                     text.as_str(),
                     Some(reason.as_str()),
@@ -1339,29 +1327,33 @@ mod tests {
         let groups = crate::review_findings::grouped(&dir);
         let footer = format!(
             "{}\n## ADLC\n\n{}\n",
-            sections(Path::new("."), &groups, &[], None, None, None),
+            sections(Path::new("."), &groups, &[], None, None),
             follow_ups_part(Path::new("."), &groups, None, None, None)
         );
-        assert!(footer.contains("<summary>ADLC: disputed (🔴 2 critical, 🔴 1 high, 🟠 1 medium, 🟡 1 low)</summary>"), "{footer}");
         assert!(
-            footer.contains("<summary>ADLC follow-ups (defects: 🔴 1 high)</summary>"),
+            footer.contains("<summary>ADLC follow-ups (defects: 🔴 2 critical, 🔴 2 high, 🟠 1 medium · suggestions: 🟡 1 low)</summary>"),
             "{footer}"
         );
-        assert_eq!(footer.matches(&expected_text).count(), 6);
+        // The card shows a short problem line, and the full text stays whole in the fold.
+        assert_eq!(footer.matches(&expected_fold).count(), 6, "{footer}");
+        let problems: Vec<&str> = footer
+            .lines()
+            .filter_map(|line| line.strip_prefix("    - **Problem:** "))
+            .collect();
+        assert_eq!(problems.len(), 6, "{footer}");
+        for problem in problems {
+            assert!(problem.starts_with("finding finding"), "{problem}");
+            assert!(problem.chars().count() < 160, "{problem}");
+            assert!(!problem.contains("</details>"), "{problem}");
+        }
         assert_eq!(
             footer
-                .matches(&format!("Verifier reason: {expected_reason}"))
+                .matches(&format!("    - **Reason:** {expected_reason}\n"))
                 .count(),
-            5
-        );
-        assert_eq!(
-            footer
-                .matches(&format!(" Reason: {expected_reason}"))
-                .count(),
-            1
+            6
         );
         assert_eq!(footer.matches("\n- **R").count(), 6);
-        assert_eq!(footer.matches("</details>").count(), 2);
+        assert_eq!(footer.matches("</details>").count(), 7);
         let body = apply("A short introduction.\n", &footer);
         assert_eq!(apply(&body, &footer), body);
         let rules = super::super::body::Rules {

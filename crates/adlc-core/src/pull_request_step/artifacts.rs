@@ -1559,7 +1559,7 @@ mod tests {
             (
                 "disputed finding",
                 Box::new(|r: &mut Report| r.findings = Some(json!({"disputed": [{"id": "R3"}]}))),
-                [false, true, true, true],
+                [false, false, false, true],
             ),
             (
                 "surviving mutant",
