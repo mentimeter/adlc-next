@@ -13,6 +13,7 @@ pub mod fix;
 pub mod fix_review;
 pub mod large_files;
 pub mod packet;
+pub mod pass_on_base;
 pub mod pre_review;
 pub mod revert;
 pub mod reviewers;

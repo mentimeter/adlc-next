@@ -39,6 +39,8 @@ struct Reply {
     findings: Vec<ReportedFinding>,
     #[serde(default, rename = "removalConfirmations")]
     removal_confirmations: Option<Vec<adlc_packs::test_removal::Confirmation>>,
+    #[serde(default, rename = "passOnBaseClasses")]
+    pass_on_base_classes: Option<Vec<crate::pass_on_base::ClassEntry>>,
 }
 /// A harness reviewer's answer. A subagent that the harness stops at its step limit can end
 /// with a valid findings list, so the answer must also state that the review finished.
@@ -52,6 +54,9 @@ struct HarnessReply {
     #[serde(default, rename = "removalConfirmations")]
     #[allow(dead_code)]
     removal_confirmations: Option<Vec<adlc_packs::test_removal::Confirmation>>,
+    #[serde(default, rename = "passOnBaseClasses")]
+    #[allow(dead_code)]
+    pass_on_base_classes: Option<Vec<crate::pass_on_base::ClassEntry>>,
 }
 /// The text a harness reviewer's answer must carry to state that its review finished.
 pub const COMPLETE_RULE: &str = "Set `complete` to true only after you have reviewed the whole packet. An answer without `\"complete\": true` is refused, also with no findings.";
@@ -262,8 +267,91 @@ pub fn parse_confirmations(
         })?;
     Ok(confirmations)
 }
+/// The `passOnBaseClasses` of a `tests` reviewer answer, when its packet lists
+/// `passOnBaseFiles`. Other reviewers and packets must omit the field. An absent field or a
+/// file with no entry means the reviewer gave no class for that file.
+pub fn parse_pass_classes(
+    value: &Value,
+    packet: &Packet,
+    reviewer: &str,
+) -> Result<Vec<crate::pass_on_base::ClassEntry>> {
+    let reply: Reply = serde_json::from_value(value.clone()).map_err(|_| {
+        "Invalid reviewer reply. Retry this reviewer with the strict findings schema.".to_string()
+    })?;
+    let mut entries = reply.pass_on_base_classes.unwrap_or_default();
+    crate::pass_on_base::validate_classes(&mut entries, packet.pass_on_base_files(), reviewer)?;
+    Ok(entries)
+}
 pub fn schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text","risk"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"],"description":SEVERITY_RULE},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"},"risk":{"type":["string","null"],"description":RISK_RULE},"tag":{"type":["string","null"],"enum":["sensitive","contract","hard-to-undo",null],"description":"Set only for the risk of the product change, never for a missing or weak test: sensitive for a security or privacy change, contract for a public contract change, or hard-to-undo for a change that is hard to reverse. Otherwise omit the tag or use null."}}}},"removalConfirmations":{"type":"array","description":"The tests reviewer only, and only when `branchTestRemovals` is present: one confirmation per entry with path, test, confirmed and the reason coverage stays.","items":{"type":"object","additionalProperties":false,"required":["path","test","confirmed","reason"],"properties":{"path":{"type":"string"},"test":{"type":"string"},"confirmed":{"type":"boolean"},"reason":{"type":"string"}}}}}})
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["findings"],
+        "properties": {
+            "findings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["severity", "path", "line", "text", "risk"],
+                    "properties": {
+                        "severity": {
+                            "type": "string",
+                            "enum": ["low", "medium", "high", "critical"],
+                            "description": SEVERITY_RULE
+                        },
+                        "path": {"type": "string"},
+                        "line": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": DELETION_RULE
+                        },
+                        "text": {"type": "string"},
+                        "risk": {
+                            "type": ["string", "null"],
+                            "description": RISK_RULE
+                        },
+                        "tag": {
+                            "type": ["string", "null"],
+                            "enum": ["sensitive", "contract", "hard-to-undo", null],
+                            "description": "Set only for the risk of the product change, never for a missing or weak test: sensitive for a security or privacy change, contract for a public contract change, or hard-to-undo for a change that is hard to reverse. Otherwise omit the tag or use null."
+                        }
+                    }
+                }
+            },
+            "removalConfirmations": {
+                "type": "array",
+                "description": "The tests reviewer only, and only when `branchTestRemovals` is present: one confirmation per entry with path, test, confirmed and the reason coverage stays.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["path", "test", "confirmed", "reason"],
+                    "properties": {
+                        "path": {"type": "string"},
+                        "test": {"type": "string"},
+                        "confirmed": {"type": "boolean"},
+                        "reason": {"type": "string"}
+                    }
+                }
+            },
+            "passOnBaseClasses": {
+                "type": "array",
+                "description": "The tests reviewer only, and only when `passOnBaseFiles` is present: an optional class for each changed test file whose branch tests pass on the run base.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["path", "class"],
+                    "properties": {
+                        "path": {"type": "string"},
+                        "class": {
+                            "type": "string",
+                            "enum": ["preserves-behaviour", "behaviour-already-on-base", "weak", "duplicate", "incorrect", "other"]
+                        }
+                    }
+                }
+            }
+        }
+    })
 }
 /// The schema of a harness reviewer's answer: the findings schema with a required
 /// `complete` that must be true.

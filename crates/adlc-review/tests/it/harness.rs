@@ -1613,6 +1613,81 @@ fn tests_reviewer_packet_names_a_flaky_pass_at_build() {
             assert!(!instructions.contains("buildOnlyTests"), "{instructions}");
         }
     }
+    // The tests reviewer sees the changed test files that pass on the run base and records its
+    // class for each one that it can classify. Other reviewers see neither the list nor the
+    // instruction.
+    let mut repo = Repo::default();
+    commit(&repo, "tests/base.rs", "base test\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "tests/pass.rs", "passing branch test\n");
+    commit(&repo, "src/a.rs", "built\n");
+    let proof = json!({
+        "schema": "adlc.base-proof/1",
+        "kind": "test-report",
+        "baseResults": [
+            {"path": "tests/pass.rs", "result": "passes", "label": "passes on base, not proof"},
+            {"path": "tests/proves.rs", "result": "unknown", "runBFailure": "test-failure"}
+        ]
+    });
+    let mut entry = put_evidence(
+        &repo.top,
+        RUN,
+        EvidenceKind::TestOutput,
+        proof.to_string().as_bytes(),
+    )
+    .unwrap();
+    entry.name = "base-proof".into();
+    pass_statement_with(&repo, "base-proof", vec![entry]);
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let rule = "Each file in `passOnBaseFiles` is a changed test file whose branch tests pass on the run base";
+    for id in ["correctness", "tests"] {
+        let packet =
+            std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+        let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        if id == "tests" {
+            assert_eq!(data["passOnBaseFiles"], json!(["tests/pass.rs"]), "{data}");
+            assert!(instructions.contains(rule), "{instructions}");
+        } else {
+            assert!(data.get("passOnBaseFiles").is_none(), "{data}");
+            assert!(!instructions.contains(rule), "{instructions}");
+        }
+    }
+    answer(&repo, 1, "correctness", json!({"findings":[]}));
+    answer(
+        &repo,
+        1,
+        "tests",
+        json!({"findings":[], "passOnBaseClasses":[{"path":"tests/other.rs","class":"weak"}]}),
+    );
+    let error = step::advance(&context(&repo, &config)).unwrap_err();
+    assert!(error.contains("not in `passOnBaseFiles`"), "{error}");
+    answer(
+        &repo,
+        1,
+        "tests",
+        json!({"findings":[], "passOnBaseClasses":[{"path":"tests/pass.rs","class":"weak"}]}),
+    );
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Pass
+    );
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    let tests = state
+        .results
+        .iter()
+        .find(|result| result.id == "tests")
+        .unwrap();
+    assert_eq!(
+        tests.pass_on_base_classes,
+        vec![adlc_review::pass_on_base::ClassEntry {
+            path: "tests/pass.rs".into(),
+            class: adlc_review::pass_on_base::PassClass::Weak,
+        }]
+    );
 }
 
 #[test]

@@ -272,6 +272,14 @@ pub struct Packet {
         skip_serializing_if = "Vec::is_empty"
     )]
     build_only_tests: Vec<String>,
+    /// Changed test files whose branch tests pass on the run base (contract §6,
+    /// "`tests` reviewer: `passOnBaseFiles`").
+    #[serde(
+        default,
+        rename = "passOnBaseFiles",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pass_on_base_files: Vec<String>,
     #[serde(
         default,
         rename = "visualChanges",
@@ -637,6 +645,7 @@ impl Packet {
             flaky_tests: self.has_flaky_tests(),
             unproven_tests: self.has_unproven_tests(),
             build_only_tests: self.has_build_only_tests(),
+            pass_on_base_files: self.has_pass_on_base_files(),
             outside_states: self.has_outside_states(),
             visual_changes: !self.visual_changes.is_empty(),
             branch_test_removals: self.has_branch_test_removals(),
@@ -851,6 +860,63 @@ impl Packet {
 
     pub(crate) fn has_build_only_tests(&self) -> bool {
         !self.build_only_tests.is_empty()
+    }
+
+    pub(crate) fn has_pass_on_base_files(&self) -> bool {
+        !self.pass_on_base_files.is_empty()
+    }
+
+    pub(crate) fn pass_on_base_files(&self) -> &[String] {
+        &self.pass_on_base_files
+    }
+
+    /// List the changed test files that the last passing statement with `base-proof` evidence
+    /// labels `passes on base, not proof`. The list is optional context: a chain or evidence
+    /// entry that cannot be read leaves it out.
+    pub(crate) fn add_pass_on_base_files(&mut self, top: &Path, run: &str) {
+        let Ok(chain) = adlc_evidence::read_chain(top, run) else {
+            return;
+        };
+        let mut last = None;
+        for (_, bytes) in chain {
+            let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) else {
+                return;
+            };
+            if statement.predicate.result != adlc_evidence::StepResult::Pass {
+                continue;
+            }
+            let Some(entry) = statement
+                .predicate
+                .evidence
+                .iter()
+                .find(|entry| entry.name == "base-proof")
+            else {
+                continue;
+            };
+            let Some(bytes) = adlc_evidence::read_evidence(top, run, entry).ok().flatten() else {
+                return;
+            };
+            let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
+                return;
+            };
+            if record["schema"] != "adlc.base-proof/1" {
+                continue;
+            }
+            let Some(results) = record["baseResults"].as_array() else {
+                last = Some(Vec::new());
+                continue;
+            };
+            last = Some(
+                results
+                    .iter()
+                    .filter(|entry| entry["label"] == "passes on base, not proof")
+                    .filter_map(|entry| entry["path"].as_str())
+                    .filter(|path| scrub(path) == *path)
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+        self.pass_on_base_files = last.unwrap_or_default();
     }
 
     /// List the changed test files that failed on the base only by build or load, from the
@@ -1284,6 +1350,7 @@ impl Packet {
             flaky_tests: vec![],
             unproven_tests: vec![],
             build_only_tests: vec![],
+            pass_on_base_files: vec![],
             branch_test_changes: vec![],
             branch_test_removals: vec![],
             visual_changes: visual_changes(top, run),
@@ -1326,6 +1393,7 @@ impl Packet {
             fields.remove("flakyTests");
             fields.remove("unprovenTests");
             fields.remove("buildOnlyTests");
+            fields.remove("passOnBaseFiles");
             fields.remove("branchTestChanges");
             fields.remove("branchTestRemovals");
         }

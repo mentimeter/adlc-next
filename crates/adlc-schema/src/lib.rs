@@ -1109,6 +1109,8 @@ pub const SPECS: &[Spec] = &[
             opt("retroactive", Ty::Obj),
             // The saved review states, by step id: `review` or `second-opinion`.
             opt("reviewStates", Ty::Obj),
+            // The per-file base-proof evidence saved as `base-proof.json`, when the run has one.
+            opt("baseProof", Ty::Obj),
             // The `stats` section that the run record holds from an earlier finish. With it,
             // the case checks a later finish: only `feedbackRounds` follows the log.
             opt("record", Ty::Obj),

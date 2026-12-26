@@ -8592,18 +8592,33 @@ The `tests` reviewer's packet lists in `buildOnlyTests` the changed test files t
   symbol or type without a check, and cites the changed path and a new-side line.
 - The list never changes the proof result or refuses the run.
 
+#### `tests` reviewer: `passOnBaseFiles`
+
+The `tests` reviewer's packet lists in `passOnBaseFiles` the changed test files that the last passing statement with
+`base-proof` evidence labels `passes on base, not proof`. The list is in `baseResults` order.
+
+- The field is absent when no statement records such a file, or when the core cannot read the chain or the evidence.
+- The core scrubs each path and leaves out a path that the scrubber would change.
+- The reviewer classifies each listed file in `passOnBaseClasses`, with `path` and `class`. The class is one of
+  `preserves-behaviour`, `behaviour-already-on-base`, `weak`, `duplicate`, `incorrect` or `other`.
+- The answer may give no class for a file. A missing entry means that the reviewer gave no class for that file.
+  `passOnBaseClasses` is optional, and absent when the reviewer classifies no file.
+- An entry for a path outside `passOnBaseFiles`, a repeated path, an unknown class, or the field from another reviewer
+  refuses the answer. The core never assigns a class.
+- The list and the classes never change the proof result or refuse the run.
+
 #### `tests` reviewer: evidence and packet hashes
 
-When `testNeighbors`, `changedTests`, `flakyTests`, `mutationExplanations`, `buildOnlyTests`,
+When `testNeighbors`, `changedTests`, `flakyTests`, `mutationExplanations`, `buildOnlyTests`, `passOnBaseFiles`,
 `branchTestChanges` or `branchTestRemovals` is present, the round records a second `review-packet` evidence entry for
 the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their recorded
 packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`, `mutationTests`,
-`mutationExplanations`, `flakyTests`, `unprovenTests`, `buildOnlyTests`, `branchTestChanges` or
+`mutationExplanations`, `flakyTests`, `unprovenTests`, `buildOnlyTests`, `passOnBaseFiles`, `branchTestChanges` or
 `branchTestRemovals`.
 
-`unprovenTests` and `buildOnlyTests` follow the same two rules. The round records the second entry when it is present,
-and no other reviewer's packet carries it. A tests reviewer answer for a packet with `branchTestRemovals` also carries
-`removalConfirmations`; the response schema allows the field only for that answer.
+`unprovenTests`, `buildOnlyTests` and `passOnBaseFiles` follow the same two rules. The round records the second entry
+when it is present, and no other reviewer's packet carries it. A tests reviewer answer for a packet with
+`branchTestRemovals` also carries `removalConfirmations`; the response schema allows the field only for that answer.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -12567,9 +12582,11 @@ it. A part that no section holds has `runs: 0`.
 | `coreChanges` | `runs`: the runs whose `cores` lists more than one build. `changes`: the builds that took over. `steps`: the changes by step. `afterRefusal`: the changes after a refusal, by code. `afterStop`: the changes after a stop |
 | `findings` | One row for each step and reviewer id, in the order of the step table and then by id. `runs`: the runs with the reviewer. `raised`, `confirmed`, `dismissed`, `notFixed`, `disputed` and `followUps`: the sums |
 | `classicPath` | The `mutants`, `classic` and `reasons` sums over the newest `stats` section of each run that holds a `classic` count object. Absent when no section holds one |
+| `baseTests` | `runs`: the runs with `baseTests`. `results`, `repairs` and `classes`: the sums of each count, with 0 for a missing count. Absent when no section holds `baseTests` |
 
 - The text form gives one line under the table for each part with runs, and a table of `findings` with the columns
   `review_step`, `reviewer`, `runs`, `raised`, `confirmed`, `dismissed`, `not_fixed`, `disputed` and `follow_ups`.
+  When `baseTests` is present, its text line comes after the retroactive runs line and before the changed files line.
   When `classicPath` is present, its text line comes after the feedback rounds line and before the core changes line.
 - Adding `buildMs`, `testMs` or `repeats` to a record changes no row or total text. They leave the token and cost
   fields and their text as they are.
@@ -16853,6 +16870,7 @@ line.
 | `step`, `round` and `after` of a `cores` entry | The build ran the run from its start, the change was not in a feedback round, or the step had no refusal or stop before the change |
 | `slowSettings` | No setting that can add time is on for the run |
 | `retroactive` | The run is not a retroactive run |
+| `baseTests` | The run is not retroactive, or its last passing `base-proof` evidence has no changed test file |
 | `scope` | No file changed, or the core cannot read the run base or the ticket |
 | `unplanned` and `unplannedPaths` of `scope` | Every changed file is planned |
 | `findings` | The run has no saved state of `review` or `second-opinion` |
@@ -16945,6 +16963,24 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
 - `retroactive` marks a retroactive run (§7.2, "Retroactive mode"). It
   holds `commits`, the ticket's `retroactive.commitCount`, `intent`, the intent source, and `owner`, the owner kind.
   A field that run state does not hold yet is left out.
+- `baseTests` measures why the changed tests of a retroactive run pass on the run base (contract §6, "`base-proof`:
+  outcomes"). It holds counts only, never paths. It reads the `baseResults` of the last passing `base-proof`
+  evidence, the refused pass-on-base tries in the log, the saved `tests` reviewer state and, when present, the removal
+  record. It has:
+  - `results` with five counts. `failsByTestFailure` counts files that Run B failed with a reported test failure, or
+    that failed Run A without a Run B failure kind. `failsByBuildOrLoad` counts files that Run B failed by build or
+    load. `passes` counts files that Run A passed with no Run B failure. `notRun` counts files with no attributed
+    result and no Run B failure. `unknown` counts files with an unexplained Run B failure. The five counts sum to the
+    number of changed test files in `baseResults`.
+  - `repairs` with three counts: `strengthened`, `added` and `removed`. When the log holds a refused pass-on-base try,
+    each changed test file that the proving try fails on the base counts as `strengthened` when the refusal named its
+    path, else `added`. `removed` counts removed branch tests from `test-removals.json` when that record is present.
+    It is 0 when no such record exists.
+  - `classes`, only when the `tests` reviewer gave at least one class for a file in `passOnBaseFiles`. It counts files
+    by `preservesBehaviour`, `behaviourAlreadyOnBase`, `weak`, `duplicate`, `incorrect` and `other`. A later reviewer
+    answer replaces an earlier class for the same path. A file with no reviewer class adds to no count. The core never
+    assigns a class.
+  - The counts are a checkpoint after 30 retroactive runs. No decision reads them, and they switch nothing on.
 - `scope` compares the changed files with the planned scope at the first finish. `changed` counts the files that
   changed from the run base to `HEAD`. A file is unplanned when it is outside the ticket's `scope` and outside the run's
   own folder, by the rule of the run report (§6, "`pull-request`: artifacts"). `unplanned` counts them, and
@@ -16980,8 +17016,8 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
     `feedback-round` line. Messages of the first section and of earlier rounds do not count.
   - Spend lines have no time. So a core call counts for a round's step by its step, role and model: the round takes
     the tokens and cost beyond those that the record already holds for the same step, role and model.
-- The [run stats vectors](../conformance/vectors/run-state/run-stats.jsonl) pin `retroactive`, `findings` and
-  `feedbackRounds`, with a round's usage. A vector with `record` checks a later finish.
+- The [run stats vectors](../conformance/vectors/run-state/run-stats.jsonl) pin `retroactive`, `baseTests`,
+  `findings` and `feedbackRounds`, with a round's usage. A vector with `record` checks a later finish.
   `feedback_round_reopens_a_certified_run_and_passes_gate` in
   [run_passes_gate.rs](../crates/adlc-next/tests/passes_gate/run_passes_gate.rs) pins a round's entry and the kept first section.
 

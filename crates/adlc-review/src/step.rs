@@ -1308,12 +1308,14 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         variant.add_flaky_tests(ctx.top, ctx.run);
         variant.add_unproven_tests(ctx.top, ctx.run);
         variant.add_build_only_tests(ctx.top, ctx.run);
+        variant.add_pass_on_base_files(ctx.top, ctx.run);
         variant.add_branch_test_removals(ctx.top)?;
         (variant.has_new_tests()
             || variant.has_changed_tests()
             || variant.has_flaky_tests()
             || variant.has_unproven_tests()
             || variant.has_build_only_tests()
+            || variant.has_pass_on_base_files()
             || variant.has_mutation_explanations()
             || variant.has_branch_test_removals())
         .then_some(variant)
@@ -1728,6 +1730,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
     )?;
     let tests_packet = if waiting.iter().any(|id| id == "tests") {
         let mut variant = packet.clone();
+        variant.add_pass_on_base_files(ctx.top, ctx.run);
         variant.add_branch_test_removals(ctx.top)?;
         Some(variant)
     } else {
@@ -1860,6 +1863,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             error: None,
             harness: true,
             removal_confirmations: answer.confirmations,
+            pass_on_base_classes: answer.pass_on_base_classes,
         });
     }
     // Answers from an earlier round state may have changed since they were taken. Bind
@@ -1868,6 +1872,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         let answer = read_answer_full(ctx, state.round, packet_for(&result.id), &result.id)?;
         result.findings = answer.findings;
         result.removal_confirmations = answer.confirmations;
+        result.pass_on_base_classes = answer.pass_on_base_classes;
     }
     state.results.sort_by(|a, b| a.id.cmp(&b.id));
     state.to = after.clone();
@@ -1919,6 +1924,7 @@ fn read_answer_file(top: &Path, path: &str) -> std::io::Result<Vec<u8>> {
 struct Answer {
     findings: Vec<Finding>,
     confirmations: Vec<adlc_packs::test_removal::Confirmation>,
+    pass_on_base_classes: Vec<crate::pass_on_base::ClassEntry>,
 }
 fn read_answer_full(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Answer> {
     let path = answer_path(ctx.folder, round, id);
@@ -1985,9 +1991,12 @@ fn check_answer_full(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Res
     }
     let confirmations = crate::findings::parse_confirmations(&value, packet, id)
         .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    let pass_on_base_classes = crate::findings::parse_pass_classes(&value, packet, id)
+        .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
     Ok(Answer {
         findings,
         confirmations,
+        pass_on_base_classes,
     })
 }
 fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -2759,6 +2768,7 @@ fn start_fix_review(
             error: None,
             harness: false,
             removal_confirmations: vec![],
+            pass_on_base_classes: vec![],
         });
         state.fix_passes = pass;
         state.fix_check = None;
@@ -2846,6 +2856,7 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         error: None,
         harness: true,
         removal_confirmations: vec![],
+        pass_on_base_classes: vec![],
     });
     state.fix_passes = check.pass;
     state.fix_check = None;

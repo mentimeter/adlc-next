@@ -48,6 +48,9 @@ fn run_stats_vectors_pass() {
         for (step, review) in case.value["reviewStates"].as_object().into_iter().flatten() {
             fs::write(dir.join(format!("{step}.json")), review.to_string()).unwrap();
         }
+        if let Some(proof) = case.value.get("baseProof") {
+            fs::write(dir.join("base-proof.json"), proof.to_string()).unwrap();
+        }
         let mut st = state();
         st.retroactive = case.value.get("retroactive").cloned();
         let log = case.value["log"].as_array().unwrap();

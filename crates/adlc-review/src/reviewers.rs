@@ -39,6 +39,7 @@ pub(crate) struct TestsData {
     pub flaky_tests: bool,
     pub unproven_tests: bool,
     pub build_only_tests: bool,
+    pub pass_on_base_files: bool,
     /// The run raised `outside-dependency`, or the spec has `## Outside states`.
     pub outside_states: bool,
     /// `visualChanges`, which every reviewer's packet carries.
@@ -56,6 +57,7 @@ impl TestsData {
         flaky_tests: true,
         unproven_tests: true,
         build_only_tests: true,
+        pass_on_base_files: true,
         outside_states: true,
         visual_changes: true,
         branch_test_removals: true,
@@ -89,6 +91,9 @@ pub(crate) fn instructions_for(spec: &ReviewerSpec, data: TestsData, lint_ignore
             })
             .filter(|line| {
                 data.build_only_tests || !line.starts_with("- Each file in `buildOnlyTests` ")
+            })
+            .filter(|line| {
+                data.pass_on_base_files || !line.starts_with("- Each file in `passOnBaseFiles` ")
             })
             .filter(|line| data.outside_states || !line.starts_with("- Read `## Outside states` "))
             .filter(|line| {
