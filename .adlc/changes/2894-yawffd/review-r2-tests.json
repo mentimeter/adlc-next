@@ -1,0 +1,12 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/src/engine/adapter.rs",
+      "line": 1485,
+      "risk": "missing-test",
+      "text": "The new `other_wake` branch in `leader_notice` and the matching contract rule in `docs/contract.md` (lines 21670-21671) state that a pending wake of another kind stays armed and is returned with its identity instead of being replaced by a `leader-notice` resend wake, but no vector line in `conformance/vectors/planning/leader-wait.jsonl` or test in `crates/adlc-next/tests/owner/remote_run.rs` exercises `leader-notice` while a non-`leader-notice` wake is armed on the session."
+    }
+  ]
+}
