@@ -549,9 +549,14 @@ fn adlc_block(
         return String::new();
     }
     let prefix = if first { "🧭 " } else { "" };
+    let note = crate::owner_message::OwnerNote::new("ADLC recorded this run.")
+        .line("The run's checks and follow-ups are below.")
+        .line("Nothing is needed from you.")
+        .finish("pull_request.adlc_block");
     format!(
-        "## {prefix}{}\n\n{}\n",
+        "## {prefix}{}\n\n{}\n\n{}\n",
         super::follow_ups::ADLC_TITLE,
+        note.chat(),
         lines.join("\n\n")
     )
 }
@@ -883,6 +888,7 @@ mod tests {
         });
         let none = serde_json::json!({"steps": []});
         let note = HEAVY_LOAD_LINE;
+        let header = "**ADLC recorded this run.**\n- The run's checks and follow-ups are below.\n- Nothing is needed from you.";
         for (name, stats, heavy, expected) in [
             (
                 "signals added after approval, not in the description",
@@ -916,6 +922,11 @@ mod tests {
         ] {
             let block = adlc_block(stats, "", true, &[], heavy, None, None);
             let body = block.split_once("\n\n").map_or("", |(_, rest)| rest);
+            let expected = if expected.is_empty() {
+                String::new()
+            } else {
+                format!("{header}\n\n{expected}")
+            };
             assert_eq!(body, expected, "{name}");
         }
         // The run line is a list item with the size meter. The follow-ups item comes before it.
@@ -934,8 +945,8 @@ mod tests {
             assert_eq!(
                 block,
                 match expected {
-                    Some(line) => format!("## 🧭 ADLC\n\n- 🟡 follow-ups\n\n{line}\n"),
-                    None => "## 🧭 ADLC\n\n- 🟡 follow-ups\n".to_owned(),
+                    Some(line) => format!("## 🧭 ADLC\n\n{header}\n\n- 🟡 follow-ups\n\n{line}\n"),
+                    None => format!("## 🧭 ADLC\n\n{header}\n\n- 🟡 follow-ups\n"),
                 }
             );
         }
@@ -951,7 +962,9 @@ mod tests {
         );
         assert_eq!(
             flagged,
-            "## 🧭 ADLC\n\n- ⚠️ Check `build` failed and was flagged\n\n- 🟡 follow-ups\n"
+            format!(
+                "## 🧭 ADLC\n\n{header}\n\n- ⚠️ Check `build` failed and was flagged\n\n- 🟡 follow-ups\n"
+            )
         );
     }
 

@@ -30,6 +30,22 @@ pub const INTERNAL: &[(&str, &str)] = &[
     ("plan-approval", "plan approval"),
     ("run base", "the commit that the run started from"),
     ("second-opinion", "another review"),
+    ("gate", "the check"),
+    ("warn mode", "the check that only warns"),
+    ("known base failure", "a test that already fails"),
+    ("rounds.percause", "the retry limit"),
+    ("rounds.perrun", "the run limit"),
+    ("rounds.maxcostusd", "the cost limit"),
+    ("test.onfailure", "the failure setting"),
+    ("test.ownerafterseconds", "the owner wait limit"),
+    ("test.scopes", "the test command setting"),
+    ("levels.limits", "the size limit"),
+    ("pullrequest.", "the pull request setting"),
+    ("removal-check", "the removal check"),
+    ("advisory-check", "the dependency check"),
+    ("pull-request", "the pull request"),
+    ("visual-check", "the visual check"),
+    ("mutation", "the mutation checks"),
 ];
 
 /// The planner brief's line. It names the words only; a hint gives the phrase.
@@ -89,6 +105,114 @@ fn holds(hay: &str, word: &str) -> bool {
         from = end;
     }
     false
+}
+
+fn is_path_token(token: &str) -> bool {
+    let token = token.trim_matches(|ch: char| {
+        matches!(
+            ch,
+            '(' | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | ','
+                | ';'
+                | ':'
+                | '"'
+                | '\''
+                | '.'
+                | '!'
+                | '?'
+                | '*'
+                | '_'
+                | '`'
+                | '<'
+                | '>'
+                | '#'
+        )
+    });
+    if token.is_empty() || token.starts_with("http://") || token.starts_with("https://") {
+        return false;
+    }
+    let looks_like_path = token.contains('/')
+        && !token.starts_with("//")
+        && !token.contains("://")
+        && token.chars().any(|ch| ch.is_alphanumeric());
+    let extensions = [
+        ".rs", ".md", ".json", ".jsonl", ".toml", ".ts", ".tsx", ".js", ".mjs", ".jsx", ".py",
+        ".go", ".yml", ".yaml", ".lock", ".txt", ".sh", ".css", ".html",
+    ];
+    let looks_like_file = !token.contains('/')
+        || token.rsplit('/').next().is_some_and(|name| {
+            let lower = name.to_ascii_lowercase();
+            extensions.iter().any(|ext| lower.ends_with(ext))
+        });
+    looks_like_path && looks_like_file
+}
+
+fn bare_paths_in(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for token in text.split_whitespace() {
+        let trimmed = token.trim_matches(|ch: char| {
+            matches!(
+                ch,
+                '(' | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | ','
+                    | ';'
+                    | '"'
+                    | '\''
+                    | '*'
+                    | '`'
+                    | '<'
+                    | '>'
+                    | '#'
+            )
+        });
+        if is_path_token(trimmed) && !found.iter().any(|known| known == trimmed) {
+            found.push(trimmed.to_owned());
+        }
+    }
+    found
+}
+
+/// Bare file paths in `text`, outside code spans and fences.
+pub fn bare_paths(text: &str) -> Vec<String> {
+    bare_paths_in(&prose(text))
+}
+
+fn violations_of(text: &str) -> Vec<String> {
+    let hay = text.to_lowercase();
+    let mut found: Vec<String> = INTERNAL
+        .iter()
+        .filter(|(word, _)| holds(&hay, word))
+        .map(|(word, phrase)| {
+            if phrase.starts_with("nothing:") {
+                format!("internal word `{word}`")
+            } else {
+                format!("internal word `{word}` (say {phrase})")
+            }
+        })
+        .collect();
+    for path in bare_paths_in(text) {
+        found.push(format!("bare path `{path}`"));
+    }
+    found
+}
+
+/// Each internal word and bare path that `text` uses outside code, as a reason for the reader.
+pub fn violations(text: &str) -> Vec<String> {
+    violations_of(&prose(text))
+}
+
+/// Each internal word and bare path in `text`, including inside code spans. The owner-note
+/// check uses this after it removes the one allowed command from the action line.
+pub fn violations_raw(text: &str) -> Vec<String> {
+    violations_of(text)
 }
 
 /// Each internal word that `texts` use outside code, with its plain phrase, in list order.
@@ -177,6 +301,31 @@ mod tests {
         for (text, expected) in cases {
             let found: Vec<&str> = hints([*text]).iter().map(|(word, _)| *word).collect();
             assert_eq!(&found, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn violations_name_internal_words_and_bare_paths_outside_code() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "The run hit rounds.perCause and run base in src/a.rs.",
+                &["rounds.percause", "run base", "src/a.rs"],
+            ),
+            ("The certificate and gate failed.", &["certificate", "gate"]),
+            ("Use `rounds.perCause` in `src/a.rs`.", &[]),
+            ("A plain sentence.", &[]),
+        ];
+        for (text, expected) in cases {
+            let found = violations(text);
+            for word in *expected {
+                assert!(
+                    found.iter().any(|reason| reason.contains(word)),
+                    "{word} in {found:?} from {text}"
+                );
+            }
+            if expected.is_empty() {
+                assert!(found.is_empty(), "{found:?} from {text}");
+            }
         }
     }
 

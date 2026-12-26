@@ -889,6 +889,46 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/owner-note.jsonl",
+        id_prefix: "owner-note.",
+        fields: &[
+            // The core builder of the owner note.
+            req("builder", Ty::NonEmptyStr),
+            // The headline line of the note.
+            req("headline", Ty::Str),
+            // The lines below the headline.
+            req("lines", Ty::StrList),
+            // The zero-or-one action of the note.
+            opt("action", Ty::Obj),
+            // The details, which are folded below the chat part.
+            opt("details", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if let Some(action) = v.get("action").filter(|action| !action.is_null()) {
+                check_fields(
+                    action,
+                    &[
+                        req("kind", Ty::OneOf(&["reply", "command"])),
+                        req("value", Ty::NonEmptyStr),
+                        req("sentence", Ty::NonEmptyStr),
+                    ],
+                    "action",
+                )?;
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    // Whether the note fits the owner-note rules.
+                    req("valid", Ty::Bool),
+                    // The rule reasons that an invalid note must name.
+                    opt("reasons", Ty::StrList),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "run-state/stop-decision.jsonl",
         id_prefix: "stop-decision.",
         fields: &[

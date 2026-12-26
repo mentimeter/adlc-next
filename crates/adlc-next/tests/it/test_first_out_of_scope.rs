@@ -194,7 +194,18 @@ fn regenerated_file_counts_across_clean_before_checks() {
     );
     let text = packet["questions"][0]["text"].as_str().unwrap();
     assert!(text.contains(&handover("generated.txt")), "{packet}");
-    assert!(text.contains(" stopped: "), "{packet}");
+    assert!(
+        text.starts_with("**ADLC needs your decision: files outside the change.**"),
+        "{packet}"
+    );
+    assert!(
+        !text
+            .split("<details>")
+            .next()
+            .unwrap()
+            .contains("Reply with one choice"),
+        "{packet}"
+    );
     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
 
@@ -302,7 +313,18 @@ fn mutation_command_regenerates_file_after_check() {
     );
     let text = packet["questions"][0]["text"].as_str().unwrap();
     assert!(text.contains(&handover("generated.txt")), "{packet}");
-    assert!(text.contains(" stopped: "), "{packet}");
+    assert!(
+        text.starts_with("**ADLC needs your decision: files outside the change.**"),
+        "{packet}"
+    );
+    assert!(
+        !text
+            .split("<details>")
+            .next()
+            .unwrap()
+            .contains("Reply with one choice"),
+        "{packet}"
+    );
 }
 
 #[test]
@@ -333,7 +355,18 @@ fn mutation_out_of_scope_first_and_repeat_handover() {
     );
     let text = packet["questions"][0]["text"].as_str().unwrap();
     assert!(text.contains(&handover("generated.txt")), "{packet}");
-    assert!(text.contains(" stopped: "), "{packet}");
+    assert!(
+        text.starts_with("**ADLC needs your decision: files outside the change.**"),
+        "{packet}"
+    );
+    assert!(
+        !text
+            .split("<details>")
+            .next()
+            .unwrap()
+            .contains("Reply with one choice"),
+        "{packet}"
+    );
     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
 
@@ -382,7 +415,10 @@ fn repeat_hands_over_with_stop_guidance() {
     );
     let text = packet["questions"][0]["text"].as_str().unwrap();
     assert!(text.contains(&handover("Cargo.lock")), "{packet}");
-    assert!(text.contains(" stopped: "), "{packet}");
+    assert!(
+        text.starts_with("**ADLC needs your decision: files outside the change.**"),
+        "{packet}"
+    );
     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
 
