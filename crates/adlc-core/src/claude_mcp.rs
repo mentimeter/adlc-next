@@ -366,7 +366,7 @@ fn action_of(request: &Value) -> String {
 }
 
 fn seconds(started: Instant) -> u64 {
-    started.elapsed().as_secs()
+    adlc_base::clock::since(started).as_secs()
 }
 
 /// The reply to a call whose core request still runs after its reply window.
@@ -438,7 +438,7 @@ impl Calls {
                     return Ok(entry.reply.expect("checked"));
                 }
                 Some(entry) if entry.id == id => {
-                    let now = Instant::now();
+                    let now = adlc_base::clock::now();
                     if now >= deadline {
                         return Err(running_reply(&entry.action, entry.started));
                     }
@@ -465,7 +465,7 @@ impl Calls {
         call: &Arc<Call>,
         window: Duration,
     ) -> (Value, bool, Option<String>) {
-        let deadline = Instant::now() + window;
+        let deadline = adlc_base::clock::now() + window;
         let root = root_session(&request);
         let action = action_of(&request);
         let same = request.clone();
@@ -515,7 +515,7 @@ impl Calls {
                 id,
                 action,
                 request: same,
-                started: Instant::now(),
+                started: adlc_base::clock::now(),
                 reply: None,
             },
         );

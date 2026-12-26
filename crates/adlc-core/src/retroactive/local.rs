@@ -98,24 +98,26 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     {
         let subject = read(&repo.top, &["show", "-s", "--format=%s", newest])?;
         let cleaned = super::intent::strip_prefix(&subject);
+        let kind = super::intent::conventional_type(&subject);
         let rule = crate::settings::Settings::load()
             .map(|settings| settings.branch_name_rule)
             .unwrap_or_default();
-        facts.branch_name = crate::settings::branch_name_suggestion(&rule, &repo.top, cleaned)
-            .or_else(|| crate::worktree::worktree_name(cleaned))
-            .filter(|name| {
-                facts.default_branch.as_deref() != Some(name.as_str())
-                    && read(
-                        &repo.top,
-                        &[
-                            "rev-parse",
-                            "--verify",
-                            "--quiet",
-                            &format!("refs/heads/{name}"),
-                        ],
-                    )
-                    .is_err()
-            });
+        facts.branch_name =
+            crate::settings::branch_name_suggestion(&rule, &repo.top, cleaned, kind.as_deref())
+                .or_else(|| crate::worktree::worktree_name(cleaned))
+                .filter(|name| {
+                    facts.default_branch.as_deref() != Some(name.as_str())
+                        && read(
+                            &repo.top,
+                            &[
+                                "rev-parse",
+                                "--verify",
+                                "--quiet",
+                                &format!("refs/heads/{name}"),
+                            ],
+                        )
+                        .is_err()
+                });
     }
     let digest = adlc_evidence::subject(
         &repo.top,

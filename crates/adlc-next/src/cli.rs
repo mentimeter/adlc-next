@@ -404,9 +404,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             ));
         }
         // The run list only reads: no eval setup, no engine and no run lock.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |time| time.as_millis() as u64);
+        let now = adlc_base::clock::now_ms();
         let reply = match adlc_core::runs::list(&cwd, now) {
             Ok(runs) => serde_json::to_value(&runs).unwrap_or_else(|error| {
                 adlc_core::refusal::Refusal::new(
@@ -806,9 +804,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 ));
             }
             let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists. Use adlc-next dashboard [--once] [--json] [--all] [--ascii]."))?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |time| time.as_millis() as u64);
+            let now = adlc_base::clock::now_ms();
             let list = adlc_core::dashboard::repos::configured_path();
             match adlc_core::dashboard::collect(
                 &cwd,
@@ -2085,9 +2081,7 @@ fn learn_window() -> adlc_core::learn::Window {
     adlc_core::learn::Window {
         days: adlc_core::learn::DEFAULT_DAYS,
         runs: adlc_core::learn::DEFAULT_RUNS,
-        now: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |time| time.as_secs()),
+        now: adlc_base::clock::now_ms() / 1000,
     }
 }
 

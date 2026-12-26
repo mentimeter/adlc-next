@@ -492,7 +492,7 @@ fn write_repair(path: &Path, original: Option<&str>, text: &str) -> Result<(), R
         return Ok(());
     }
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = std::time::SystemTime::now()
+    let nonce = adlc_base::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
@@ -602,7 +602,7 @@ struct Simulation(PathBuf);
 impl Simulation {
     fn new(top: &Path) -> Result<Self, Refusal> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let nonce = std::time::SystemTime::now()
+        let nonce = adlc_base::clock::system_now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();

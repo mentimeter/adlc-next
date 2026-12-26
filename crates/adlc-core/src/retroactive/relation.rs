@@ -6,12 +6,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    io::Read,
-    process::Stdio,
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::{io::Read, process::Stdio, sync::mpsc, time::Duration};
 
 const REQUEST_LIMIT: usize = 8 * 1024;
 const PATH_BYTES: usize = 32 * 1024;
@@ -180,9 +175,10 @@ fn changed_paths(repo: &Repo, base: &str, head: &str) -> Result<Option<Vec<Strin
         let _ = child.wait();
         return Err(read_failure());
     }
-    let deadline = adlc_evidence::git_deadline().map_or(Instant::now() + GIT_LIMIT, |outer| {
-        outer.min(Instant::now() + GIT_LIMIT)
-    });
+    let deadline = adlc_evidence::git_deadline()
+        .map_or(adlc_base::clock::now() + GIT_LIMIT, |outer| {
+            outer.min(adlc_base::clock::now() + GIT_LIMIT)
+        });
     let mut output = None;
     let mut status = None;
     loop {
@@ -216,7 +212,8 @@ fn changed_paths(repo: &Repo, base: &str, head: &str) -> Result<Option<Vec<Strin
         if output.is_some() && status.is_some() {
             break;
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Refusal::new(
@@ -225,7 +222,9 @@ fn changed_paths(repo: &Repo, base: &str, head: &str) -> Result<Option<Vec<Strin
                 "Check the repository with git status, then call start again.",
             ));
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(adlc_base::clock::poll_slice(
+            Duration::from_millis(5).min(remaining),
+        ));
     }
     if !status.expect("finished").success() {
         return Err(read_failure());

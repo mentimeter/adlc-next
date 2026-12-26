@@ -589,7 +589,7 @@ fn only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_t
         ("exit 101", "exit 0", "survived", false),
         ("exit 0", "exit 0", "survived", false),
         (
-            "echo hit >> subset-slow-started; exec sleep 5",
+            "echo hit >> subset-slow-started; while [ ! -e subset-slow-release ]; do sleep 0.02; done",
             "exit 0",
             "survived",
             false,
@@ -696,7 +696,11 @@ fn a_test_that_fails_alone_without_the_mutant_never_kills_by_the_covering_tests(
 fn a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending() {
     let scratch = scratch("coverage-runner-cut");
     let top = &scratch.path;
-    script(top, "check", "touch started-$1; exec sleep 5");
+    script(
+        top,
+        "check",
+        "touch started-$1; while [ ! -e release-$1 ]; do sleep 0.02; done",
+    );
     let mut mutants = mutants(top);
     mutants.truncate(1);
     let clock = adlc_base::clock::Manual::new();

@@ -30,7 +30,7 @@ pub(crate) fn scope<T>(f: impl FnOnce() -> T) -> T {
     crate::host_load::forget();
     let _restore = Restore(ACTIVE.with(|active| {
         active.replace(Some(Timing {
-            started: Instant::now(),
+            started: adlc_base::clock::now(),
             phases: BTreeMap::new(),
             step: None,
         }))
@@ -51,7 +51,7 @@ pub(crate) fn step(step: Option<&str>) {
 pub(crate) const MACHINE_WAIT: &str = "machine-wait";
 
 pub(crate) fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
+    let start = adlc_base::clock::now();
     let result = f();
     ACTIVE.with(|active| {
         if let Some(timing) = active.borrow_mut().as_mut() {
@@ -64,7 +64,9 @@ pub(crate) fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
 }
 
 fn millis(start: Instant) -> u64 {
-    start.elapsed().as_millis().min(u64::MAX as u128) as u64
+    adlc_base::clock::since(start)
+        .as_millis()
+        .min(u64::MAX as u128) as u64
 }
 
 pub(crate) fn log_fields(request: &Value, reply: &Value) -> Map<String, Value> {

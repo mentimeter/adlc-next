@@ -124,7 +124,7 @@ impl Engine {
         {
             return;
         }
-        let deadline = Instant::now() + TITLE_BUDGET;
+        let deadline = adlc_base::clock::now() + TITLE_BUDGET;
         // The ticket is read at most once, for the title and the task name.
         let ticket = OnceCell::new();
         let read_ticket = || -> io::Result<Option<String>> {
@@ -256,7 +256,7 @@ impl CertificateMemo {
         }
         let head =
             local_commit_ref(&repo.top, &format!("refs/heads/{branch}"), deadline).ok()??;
-        if Instant::now() >= deadline {
+        if adlc_base::clock::now() >= deadline {
             return None;
         }
         let key = Snapshot {
@@ -285,7 +285,7 @@ impl CertificateMemo {
         parent_checks: usize,
     ) -> io::Result<Option<Vec<u8>>> {
         let timeout = || io::Error::from(io::ErrorKind::TimedOut);
-        if Instant::now() >= deadline {
+        if adlc_base::clock::now() >= deadline {
             return Err(timeout());
         }
         // Regular files can stall on storage despite a nonblocking open.
@@ -298,9 +298,17 @@ impl CertificateMemo {
                 .and_then(|_guard| read_regular_record(&path, parent_checks));
             let _ = send.send(result);
         })?;
-        receive
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| timeout())?
+        loop {
+            let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+            if remaining.is_zero() {
+                return Err(timeout());
+            }
+            match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(timeout()),
+            }
+        }
     }
 }
 

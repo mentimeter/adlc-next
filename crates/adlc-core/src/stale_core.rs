@@ -570,7 +570,7 @@ fn fetch_dates(top: &Path) -> Dates {
     let Ok(explicit) = crate::github_token::explicit_gh() else {
         return none;
     };
-    let deadline = std::time::Instant::now() + CHECK_LIMIT;
+    let deadline = adlc_base::clock::now() + CHECK_LIMIT;
     let get =
         |path: &str| crate::named_issue::gh_api(top, explicit.as_deref(), path, deadline).ok();
     let repository = crate::build_info::REPOSITORY;

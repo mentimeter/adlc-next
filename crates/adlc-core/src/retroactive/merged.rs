@@ -1,7 +1,6 @@
 //! A branch is merged when merging its committed work adds nothing to the default tip.
 use super::local;
 use crate::git::Repo;
-use std::time::Instant;
 
 pub(crate) struct Merged {
     pub branch: String,
@@ -40,7 +39,7 @@ pub(crate) fn merged(repo: &Repo, head: &str) -> Option<Merged> {
     }
 
     let tip = adlc_evidence::with_git_deadline(
-        Some(Instant::now() + crate::worktree::FETCH_LIMIT),
+        Some(adlc_base::clock::now() + crate::worktree::FETCH_LIMIT),
         || adlc_evidence::fetch_branch_tip(top, &branch),
     )
     .unwrap_or_else(|| local_tip.clone());

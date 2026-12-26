@@ -1,0 +1,82 @@
+{
+  "decisions": [
+    {
+      "answer": "Everything the issue lists",
+      "by": "owner",
+      "id": "D1",
+      "question": "The issue lists more work than one light change can hold, and part of it is already on main. Which part should this change ship?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Test-build limit setting",
+      "by": "owner",
+      "id": "D2",
+      "question": "Some tests start the core as a separate process, so a manual clock in the test cannot reach it. Example: the stuck-git start test waits the real 15-second Git start limit. How should those tests get a short limit?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Lint check in CI",
+      "by": "owner",
+      "id": "D3",
+      "question": "The issue accepts a source check or a review list for the clock reads that stay direct. Which should this change ship?",
+      "specSection": "Done when"
+    }
+  ],
+  "id": "T-01MASSBK7P4D4ZZG6VQJ3FZ9VJ",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2826",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "test: run the remaining time-limit tests on the shared clock",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2826"
+    },
+    "text": "Run adlc-next on GitHub issue #2826 (test: run time-limit tests on a swappable clock and start each budget at its command) in mentimeter/adlc-next.\n\nFollow the adlc-next skill: call the adlc_next tool with this session id, action start, and the request set to the start request for issue #2826. The issue was labelled accepted, so you may start from the issue text in the repository you work in. Note that part of this issue is already on main (#2837 moved packs, lint, mutator and base to a shared clock); the issue still lists the core, signals and CLI clock reads and the fixed waits that tests cannot yet change. Do not ask the owner questions on my behalf: if a run waits for the owner (for example plan approval), stop and report that clearly so the lead chat can relay it to the owner.\n\nDo not merge the pull request yourself. When the pull request is ready, report the pull request URL and the state of its checks.\n\nThis is one of a batch of adlc-next runs in parallel. Work only in this run's worktree."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates",
+    "clippy.toml",
+    "Cargo.toml",
+    "Cargo.lock",
+    ".github/workflows/ci.yml",
+    "docs/testing.md",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "outside-dependency",
+      "reason": "The request names an outside dependency or one of its states."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".github/workflows/ci.yml is a trust-root path"
+    }
+  ],
+  "size": "deep",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "review",
+    "second-opinion"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "No behavior-change signal"
+  },
+  "title": "Run the remaining time-limit tests on the shared clock"
+}

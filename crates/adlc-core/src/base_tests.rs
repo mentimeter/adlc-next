@@ -513,7 +513,7 @@ fn doctor_with_limit(
     )?;
     out.flush()?;
     let _ = std::fs::remove_file(&log);
-    let started = std::time::Instant::now();
+    let started = adlc_base::clock::now();
     let mut last = None;
     for (index, one) in commands.iter().enumerate() {
         // Each later command writes its own log, which goes at the end of the shared one.
@@ -525,7 +525,7 @@ fn doctor_with_limit(
         let limits = Limits {
             kind: Kind::Test,
             id: "base-tests".into(),
-            timeout: limit.saturating_sub(started.elapsed()),
+            timeout: limit.saturating_sub(adlc_base::clock::since(started)),
             tail_bytes: 64 * 1024,
             log: Some(own_log.clone()),
 
@@ -631,7 +631,7 @@ fn doctor_with_limit(
         command,
         outcome,
         exit,
-        seconds: started.elapsed().as_secs(),
+        seconds: adlc_base::clock::since(started).as_secs(),
         failed,
         packages,
         needs_node,

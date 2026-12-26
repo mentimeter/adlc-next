@@ -129,8 +129,12 @@ fn raw_sample(runs: &Path, run: &str) -> Option<Sample> {
     if cfg!(feature = "quiet-host") {
         return injected();
     }
-    let (other_checks, other_active) =
-        counts(runs, run, SystemTime::now(), adlc_packs::steps::STEP_BUDGET);
+    let (other_checks, other_active) = counts(
+        runs,
+        run,
+        adlc_base::clock::system_now(),
+        adlc_packs::steps::STEP_BUDGET,
+    );
     Some(Sample {
         other_checks,
         other_active,

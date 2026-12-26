@@ -71,10 +71,7 @@ pub fn parse(params: &Value) -> Result<Value, Refusal> {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    adlc_base::clock::now_ms() / 1000
 }
 
 fn plan(repo: &Repo, parsed: &Value) -> Result<crate::grant::Planned, Refusal> {

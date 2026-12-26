@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The variable that names the curl program.
 pub const CURL_ENV: &str = "ADLC_CURL";
@@ -117,12 +117,16 @@ pub fn check_curl(program: impl AsRef<OsStr>) -> Result<(u32, u32, u32), String>
         let result = stdout.take(VERSION_LIMIT as u64).read_to_end(&mut bytes);
         let _ = tx.send(result.map(|_| bytes));
     });
-    let started = Instant::now();
+    let started = adlc_base::clock::now();
+    let deadline = started + Duration::from_secs(5);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < Duration::from_secs(5) => {
-                std::thread::sleep(Duration::from_millis(10))
+            Ok(None) if adlc_base::clock::since(started) < Duration::from_secs(5) => {
+                let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                std::thread::sleep(adlc_base::clock::poll_slice(
+                    Duration::from_millis(10).min(remaining),
+                ));
             }
             result => {
                 let _ = child.kill();
@@ -138,10 +142,21 @@ pub fn check_curl(program: impl AsRef<OsStr>) -> Result<(u32, u32, u32), String>
     if !status.success() {
         return Err(failure("curl --version failed."));
     }
-    let bytes = rx
-        .recv_timeout(Duration::from_secs(5).saturating_sub(started.elapsed()))
-        .map_err(|_| failure("Cannot read curl --version within the 5 s limit."))?
-        .map_err(|_| failure("Cannot read curl --version."))?;
+    let bytes = loop {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
+            return Err(failure("Cannot read curl --version within the 5 s limit."));
+        }
+        match rx.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+            Ok(result) => {
+                break result.map_err(|_| failure("Cannot read curl --version."))?;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(failure("Cannot read curl --version."));
+            }
+        }
+    };
     let version = parse_curl_version(&String::from_utf8_lossy(&bytes))
         .ok_or_else(|| failure("Cannot parse curl --version."))?;
     if version < MIN_CURL_VERSION {
@@ -156,6 +171,7 @@ pub fn check_curl(program: impl AsRef<OsStr>) -> Result<(u32, u32, u32), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn curl_version_line_parses() {

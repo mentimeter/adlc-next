@@ -293,7 +293,7 @@ impl EvalMode {
             let path = std::env::temp_dir().join(format!(
                 "adlc-eval-signers-{}-{}-{}",
                 std::process::id(),
-                std::time::SystemTime::now()
+                adlc_base::clock::system_now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos(),

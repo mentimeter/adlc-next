@@ -155,10 +155,8 @@ fn file_digest(path: &std::path::Path) -> Option<String> {
         let digest = std::fs::read(path)
             .ok()
             .map(|bytes| adlc_evidence::sha256(&bytes))?;
-        let settled = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let settled = i64::try_from(adlc_base::clock::now_ms() / 1000)
             .ok()
-            .and_then(|now| i64::try_from(now.as_secs()).ok())
             .zip(identity)
             .is_some_and(|(now, identity)| identity.5 < now - 1);
         if let Some(identity) = identity.filter(|_| settled) {

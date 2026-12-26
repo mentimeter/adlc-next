@@ -5,10 +5,7 @@ use crate::{
     vectors::{self, Case},
 };
 use serde_json::{Value, json};
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{path::Path, time::Duration};
 fn input_of(case: &Case, drop: &[&str]) -> Value {
     let mut object = case.value.as_object().cloned().unwrap_or_default();
     for key in ["section", "issue", "note"].iter().chain(drop) {
@@ -82,7 +79,7 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
             }
         }
     }
-    let start = Instant::now();
+    let start = adlc_base::clock::now();
     std::thread::scope(|scope| {
         // Each worker owns one fixture copy. The two whole-file cases run together.
         let workers = cases
@@ -141,7 +138,7 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
             worker.join().unwrap();
         }
     });
-    eprintln!("{op} vectors elapsed: {:?}", start.elapsed());
+    eprintln!("{op} vectors elapsed: {:?}", adlc_base::clock::since(start));
 }
 pub fn needs_node(name: &str) -> bool {
     needs_program(

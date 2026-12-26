@@ -7,10 +7,7 @@
 //! and replies. So no check keeps running and no mutated file stays in the tree.
 use crate::{done_running, refusal::Refusal, state};
 use serde_json::{Value, json};
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{path::Path, time::Duration};
 
 /// How long a cancel waits for the run lock after it ended the `done` process. The adapter
 /// gives a reply 10 s.
@@ -69,9 +66,10 @@ fn end_for(dir: &Path, session: Option<&str>) -> Result<Cancelled, Refusal> {
         ));
     }
     kill(pid);
-    let waited = Instant::now();
+    let waited = adlc_base::clock::now();
+    let deadline = waited + LOCK_WAIT;
     while done_running::lock_busy(dir) {
-        if waited.elapsed() >= LOCK_WAIT {
+        if adlc_base::clock::since(waited) >= LOCK_WAIT {
             return Err(Refusal::new(
                 "cancel-timeout",
                 format!(
@@ -81,13 +79,21 @@ fn end_for(dir: &Path, session: Option<&str>) -> Result<Cancelled, Refusal> {
                 "Call status to see whether the done call still runs, then send cancel again.",
             ));
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        std::thread::sleep(adlc_base::clock::poll_slice(
+            Duration::from_millis(20).min(remaining),
+        ));
     }
     let lock = state::lock(dir)?;
     // A record names its core, and a group whose core still lives stays. The parent of the
     // ended process reaps it soon after the lock is free.
-    while adlc_packs::command::process_lives(pid, start) && waited.elapsed() < LOCK_WAIT {
-        std::thread::sleep(Duration::from_millis(20));
+    while adlc_packs::command::process_lives(pid, start)
+        && adlc_base::clock::since(waited) < LOCK_WAIT
+    {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        std::thread::sleep(adlc_base::clock::poll_slice(
+            Duration::from_millis(20).min(remaining),
+        ));
     }
     // The watchdogs end the groups when the process ends. A group that is left ends here.
     let groups = adlc_packs::command::end_recorded_groups(dir);
@@ -165,6 +171,7 @@ fn kill(pid: u32) {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::time::Instant;
 
     const HOLDER_ENV: &str = "ADLC_NEXT_TEST_CANCEL_HOLDER";
 

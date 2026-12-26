@@ -32,6 +32,10 @@ fn key_fields(key: &str) -> Option<String> {
 struct Scratch(PathBuf);
 
 impl Scratch {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a unique temporary folder name reads the system clock"
+    )]
     fn new() -> Result<Self, Error> {
         // scratch: allow: production code; a private folder for ssh-keygen's input files.
         let temp = std::env::temp_dir();

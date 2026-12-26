@@ -1340,10 +1340,7 @@ fn listed_at(top: &Path, commit: &str, public: &str) -> Result<(bool, bool), Str
 }
 
 fn now_seconds() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    adlc_base::clock::now_ms() / 1000
 }
 
 /// Refuses item ids that no reopen decision can hold: none, more than 20, a repeated

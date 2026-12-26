@@ -9,9 +9,9 @@ const ENDING_CORE: &str = "ADLC_TEST_GIT_ENDING_CORE";
 
 /// A stand-in for git. `$0` is the subcommand that the runner sees. It writes its own process id
 /// to `$1/git` and the id of a helper that it starts, as `git-remote-https` would be, to
-/// `$1/helper`. Both sleep 30 s.
+/// `$1/helper`. Both wait for the release file `$1/release`.
 #[cfg(unix)]
-const STAND_IN: &str = "sleep 30 & echo $! > \"$1/helper.tmp\"; mv \"$1/helper.tmp\" \"$1/helper\"; echo $$ > \"$1/git.tmp\"; mv \"$1/git.tmp\" \"$1/git\"; exec sleep 30";
+const STAND_IN: &str = "( while [ ! -e \"$1/release\" ]; do /bin/sleep 0.02; done ) & echo $! > \"$1/helper.tmp\"; mv \"$1/helper.tmp\" \"$1/helper\"; echo $$ > \"$1/git.tmp\"; mv \"$1/git.tmp\" \"$1/git\"; while [ ! -e \"$1/release\" ]; do /bin/sleep 0.02; done";
 
 #[cfg(unix)]
 fn stand_in(subcommand: &str, dir: &std::path::Path) -> Command {
@@ -107,13 +107,13 @@ fn a_git_that_the_core_stops_waiting_for_leaves_no_process() {
                 let mut command = stand_in(subcommand, &dir);
                 let started = Instant::now();
                 // Time for the stand-in to write its files on a loaded host.
-                let deadline = started + Duration::from_secs(3);
+                let deadline = started + Duration::from_millis(500);
                 let error = crate::with_git_deadline(Some(deadline), || {
                     crate::git_output(&mut command, &[])
                 })
                 .unwrap_err();
                 assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{name}");
-                // The stand-in sleeps 30 s. The bound leaves room for a loaded host.
+                // The stand-in waits for a release that this row never writes.
                 assert!(
                     started.elapsed() < Duration::from_secs(20),
                     "{name}: {:?}",
@@ -174,19 +174,38 @@ fn git_cutoff_is_sticky_across_frames_and_resets_with_scope() {
 #[cfg(unix)]
 #[test]
 fn git_writer_timeout_after_unsuccessful_child_is_an_error() {
+    let dir = adlc_conformance::fixture::Scratch::temp("git-writer-timeout");
+    let ready = dir.join("ready");
+    let release = dir.join("release");
+    let done = dir.join("done");
     let mut command = Command::new("sh");
-    // The background process retains stdin but closes the output pipes. It exits
-    // on its own, so this test leaves no long-lived process behind.
-    command.args(["-c", "exec 3<&0; sleep 2 >/dev/null 2>&1 & exit 7"]);
+    // The background process retains stdin but closes the output pipes. It writes
+    // `ready`, waits for `release`, then exits and closes stdin, leaving nothing behind.
+    command
+        .args([
+            "-c",
+            "exec 3<&0; ( : > \"$1/ready\"; while [ ! -e \"$1/release\" ]; do /bin/sleep 0.02; done; exec 0<&- 3<&-; : > \"$1/done\" ) >/dev/null 2>&1 & exit 7",
+            "sh",
+        ])
+        .arg(&dir);
     let input = vec![b'x'; 4 * 1024 * 1024];
     let (result, cut_off) =
         crate::with_git_deadline(Some(Instant::now() + Duration::from_millis(250)), || {
             let result = crate::git_output(&mut command, &input);
             (result, crate::git_deadline_expired())
         });
-    std::thread::sleep(Duration::from_millis(2200));
     assert!(cut_off, "a timed-out stdin writer must mark the scope");
     assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    let limit = Instant::now() + Duration::from_millis(900);
+    while !ready.exists() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(ready.exists(), "the background process did not start");
+    std::fs::write(&release, "go").unwrap();
+    while !done.exists() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(done.exists(), "the background process did not end");
 }
 
 #[test]

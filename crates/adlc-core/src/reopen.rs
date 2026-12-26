@@ -1571,7 +1571,7 @@ fn update_merges<'a>(
 pub(crate) fn default_tip(top: &Path) -> Option<String> {
     let branch = crate::worktree::default_branch(top)?;
     adlc_evidence::with_git_deadline(
-        Some(std::time::Instant::now() + crate::worktree::FETCH_LIMIT),
+        Some(adlc_base::clock::now() + crate::worktree::FETCH_LIMIT),
         || adlc_evidence::fetch_branch_tip(top, &branch),
     )
     .or_else(|| local_default_tip(top, &branch))

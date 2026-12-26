@@ -94,10 +94,21 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How long doctor waits for the GitHub read of the current repository.
 const GITHUB_READ_LIMIT: Duration = Duration::from_secs(10);
+
+fn github_read_limit() -> Duration {
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
+    {
+        crate::test_limits::duration("github-read", GITHUB_READ_LIMIT)
+    }
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
+    {
+        GITHUB_READ_LIMIT
+    }
+}
 #[cfg(test)]
 #[path = "../tests/support/doctor_pack_tools.rs"]
 mod pack_tool_tests;
@@ -113,6 +124,17 @@ fn pack_tools(
 
 /// How long doctor waits for one `--version` probe. The probes run at the same time.
 const VERSION_LIMIT: Duration = Duration::from_secs(5);
+
+fn version_limit() -> Duration {
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
+    {
+        crate::test_limits::duration("version", VERSION_LIMIT)
+    }
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
+    {
+        VERSION_LIMIT
+    }
+}
 /// The oldest git that ADLC supports: `git patch-id --verbatim` needs git 2.39.
 pub const GIT_MINIMUM: (u32, u32) = (2, 39);
 /// What `<program> --version` gave.
@@ -180,11 +202,17 @@ fn first_line_within(mut command: std::process::Command, limit: Duration) -> Opt
         let _ = stdout.take(4096).read_to_end(&mut bytes);
         let _ = send.send(bytes);
     });
-    let start = Instant::now();
+    let start = adlc_base::clock::now();
+    let deadline = start + limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if adlc_base::clock::since(start) < limit => {
+                let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                std::thread::sleep(adlc_base::clock::poll_slice(
+                    Duration::from_millis(10).min(remaining),
+                ));
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -192,9 +220,17 @@ fn first_line_within(mut command: std::process::Command, limit: Duration) -> Opt
             }
         }
     };
-    let bytes = receive
-        .recv_timeout(limit.saturating_sub(start.elapsed()))
-        .ok()?;
+    let bytes = loop {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+            Ok(bytes) => break bytes,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    };
     let text = String::from_utf8_lossy(&bytes);
     let line = text.lines().next()?.trim();
     (status.success() && !line.is_empty()).then(|| line.to_owned())
@@ -222,7 +258,7 @@ fn version_probe(found: Option<PathBuf>, top: Option<&Path>, args: &[String]) ->
     if let Some(folder) = path.parent() {
         command.current_dir(folder);
     }
-    match first_line_within(command, VERSION_LIMIT) {
+    match first_line_within(command, version_limit()) {
         Some(line) => Probe::Version(line),
         None => Probe::Failed,
     }
@@ -1292,10 +1328,24 @@ fn github_access(top: Option<&Path>) -> GitHubAccess {
     std::thread::spawn(move || {
         let _ = send.send(client.api_call("GET", &path, None));
     });
-    match receive.recv_timeout(GITHUB_READ_LIMIT) {
-        Ok(Ok(answer)) if push_denied(&answer) => GitHubAccess::ReadsWithoutPush(repository),
-        Ok(Ok(_)) => GitHubAccess::Reads(repository),
-        Ok(Err(error)) => {
+    let deadline = adlc_base::clock::now() + github_read_limit();
+    let answer = loop {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
+            return GitHubAccess::Timeout { repository };
+        }
+        match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+            Ok(answer) => break answer,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return GitHubAccess::Timeout { repository };
+            }
+        }
+    };
+    match answer {
+        Ok(answer) if push_denied(&answer) => GitHubAccess::ReadsWithoutPush(repository),
+        Ok(_) => GitHubAccess::Reads(repository),
+        Err(error) => {
             let status = error
                 .message
                 .split_once("HTTP ")
@@ -1309,7 +1359,6 @@ fn github_access(top: Option<&Path>) -> GitHubAccess {
                 },
             }
         }
-        Err(_) => GitHubAccess::Timeout { repository },
     }
 }
 
@@ -1398,7 +1447,7 @@ fn token_outside_repository() -> GitHubAccess {
     match status_within(
         Path::new("gh"),
         &["auth", "token", "--hostname", &host],
-        crate::github_token::TIMEOUT,
+        crate::github_token::timeout(),
     ) {
         Status::Exited(true) => GitHubAccess::TokenOnly(WHY),
         Status::Exited(false) => GitHubAccess::NoToken {
@@ -1418,7 +1467,8 @@ enum Status {
 }
 
 fn status_within(program: &Path, args: &[&str], limit: Duration) -> Status {
-    let start = Instant::now();
+    let start = adlc_base::clock::now();
+    let deadline = start + limit;
     let Ok(mut child) = std::process::Command::new(program)
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
@@ -1432,8 +1482,11 @@ fn status_within(program: &Path, args: &[&str], limit: Duration) -> Status {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Status::Exited(status.success()),
-            Ok(None) if start.elapsed() < limit => {
-                std::thread::sleep(Duration::from_millis(20));
+            Ok(None) if adlc_base::clock::since(start) < limit => {
+                let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                std::thread::sleep(adlc_base::clock::poll_slice(
+                    Duration::from_millis(20).min(remaining),
+                ));
             }
             _ => {
                 let _ = child.kill();
@@ -1856,6 +1909,10 @@ fn install_skill_file(target: &Path, content: &str) -> io::Result<PluginState> {
     })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unique temporary file name reads the system clock"
+)]
 pub(crate) fn temp_name(target: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -2606,7 +2663,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
         }
         match mutation_coverage_lines(&repo.top, Path::is_file, |pack| {
-            adlc_packs::mutation::coverage_tools(&repo.top, pack, VERSION_LIMIT)
+            adlc_packs::mutation::coverage_tools(&repo.top, pack, version_limit())
         }) {
             Ok(lines) => {
                 for line in lines {
@@ -2788,7 +2845,7 @@ fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) 
         let git = scope.spawn(move || {
             git.and_then(|mut git| {
                 git.arg("--version");
-                first_line_within(git, VERSION_LIMIT)
+                first_line_within(git, version_limit())
             })
         });
         let tools: Vec<_> = programs

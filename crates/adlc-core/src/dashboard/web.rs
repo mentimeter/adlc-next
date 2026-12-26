@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 const INDEX: &str = include_str!("web/index.html");
@@ -75,9 +75,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |t| t.as_millis().min(u64::MAX as u128) as u64)
+    adlc_base::clock::now_ms()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -723,7 +721,7 @@ fn stats_reply(shared: &Shared, query: &BTreeMap<String, String>) -> Value {
     let wanted = query.get("repo").filter(|repo| !repo.is_empty());
     let key = format!("{days}|{me}|{}", wanted.map(String::as_str).unwrap_or(""));
     if let Some((at, value)) = lock(&shared.stats_cache).get(&key)
-        && at.elapsed().as_secs() < 60
+        && adlc_base::clock::since(*at).as_secs() < 60
     {
         return value.clone();
     }
@@ -753,7 +751,7 @@ fn stats_reply(shared: &Shared, query: &BTreeMap<String, String>) -> Value {
         repos.push((name, top));
     }
     let value = super::stats::compute(&repos, days, me, &emails, now());
-    lock(&shared.stats_cache).insert(key, (std::time::Instant::now(), value.clone()));
+    lock(&shared.stats_cache).insert(key, (adlc_base::clock::now(), value.clone()));
     value
 }
 
