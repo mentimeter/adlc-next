@@ -66,6 +66,18 @@ The live dashboard's terminal tab should show whether runs wait for you, failed 
 
 - Test: `crates/adlc-next/tests/dashboard/dashboard_render.rs`
 - Test: `crates/adlc-next/tests/cli/claude_code_setup.rs`
+- Unchanged: they read rows, `STALL_AFTER`, `last_event` or the live frame, and the plan changes none of these.
+  - `crates/adlc-core/src/dashboard/tests.rs`
+  - `crates/adlc-next/tests/dashboard/dashboard.rs`
+  - `crates/adlc-next/tests/dashboard/dashboard_live.rs`
+- Unchanged: they use `render` names of other crates or modules that the plan does not touch.
+  - `crates/adlc-core/src/pull_request_step/test_proof/tests.rs`
+  - `crates/adlc-gate/tests/it/gate_practices.rs`
+  - `crates/adlc-packs/tests/it/reconcile_vectors.rs`
+- Unchanged: `crates/adlc-next/tests/lifecycle/worktree.rs`: it reads only the `Harness` type, which stays.
+- Unchanged: their test `HOME` has no iTerm2 folder, so setup and uninstall output stays the same.
+  - `crates/adlc-next/tests/cli/claude_code_lifecycle.rs`
+  - `crates/adlc-next/tests/cli/opencode_lifecycle.rs`
 - The report rows cover each group, singular and plural labels, `1 failed, 1 stalled`, and both rules that end a new failure. The escape rows cover child order, no write when unchanged, and the spinner. The icon rows cover no file, other entries, `mentimeter` present, not JSON, a symbolic link, and uninstall.
 
 ### Checks
