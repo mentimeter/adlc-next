@@ -77,7 +77,7 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// The most bytes of an artifact answer, which echoes the artifact's content.
 const MAX_ARTIFACT_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Whether `name` is an artifact name that the core may put in a request path: 1 to 64 ASCII
+/// Whether `name` is an artifact name that ADLC may put in a request path: 1 to 64 ASCII
 /// letters, digits, `-` and single spaces, starting with a letter and ending with a letter or a
 /// digit, such as `Visual code tour`. GitHub accepts more, and reads a name of digits only as an
 /// artifact number.

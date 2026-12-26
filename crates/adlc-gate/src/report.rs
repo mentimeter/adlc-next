@@ -61,7 +61,9 @@ impl Retroactive {
         } else if preserved_behaviour_no_test {
             text.push_str("No new test was required for this approved behaviour-preserving change; base-proof ran the base tests.\n");
         } else {
-            text.push_str("Tests were not written first. The core proved them against the base (base-proof).\n");
+            text.push_str(
+                "Tests were not written first. ADLC proved them against the base (base-proof).\n",
+            );
         }
         text
     }

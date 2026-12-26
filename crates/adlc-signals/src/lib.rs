@@ -305,18 +305,18 @@ pub struct RepoRules {
     /// The `files.paths` and `files.registries` globs of the practices of the external packs,
     /// one list for each read of the packs. A path that every list matches is a verification
     /// file: it raises no `behavior-change`, mutation skips it and wide-change does not count
-    /// it as production code. A config never holds this list. The core reads it from the packs
+    /// it as production code. A config never holds this list. ADLC reads it from the packs
     /// of the run base, so a branch can narrow the proof files of its base but never widen them.
     pub verification: Vec<Vec<String>>,
     /// The `signals.levels.floors` entries: a path that one of them matches gets at least its
-    /// level (contract §5, "Level floors"). A floor only raises a level. The core and the gate
+    /// level (contract §5, "Level floors"). A floor only raises a level. ADLC and the gate
     /// read them only from the config of the run base.
     pub floors: Vec<LevelFloor>,
     /// The `signals.levels.limits` values (contract §5, "Level limits"). A union keeps the
-    /// limits of its first config only: the core and the gate read them from the run base.
+    /// limits of its first config only: ADLC and the gate read them from the run base.
     pub limits: LevelLimits,
     /// The `signals.levels.ceilings` entries (contract §5, "Level ceilings"). A union keeps the
-    /// ceilings of its first config only: the core and the gate read them from the run base.
+    /// ceilings of its first config only: ADLC and the gate read them from the run base.
     pub ceilings: Vec<LevelFloor>,
     /// The `signals.levels.cap` of the organisation policy: the loosest limits that any
     /// repository may use, and whether ceilings apply (contract §12, "Organisation cap"). A
@@ -353,7 +353,7 @@ pub struct LevelCap {
 }
 impl LevelCap {
     /// The cap that allows no loosening: every limit at its built-in value, and no ceiling.
-    /// The core uses it when it cannot read the organisation policy, so it fails closed.
+    /// ADLC uses it when it cannot read the organisation policy, so it fails closed.
     pub fn closed() -> Self {
         Self {
             limits: LevelLimits {
@@ -824,7 +824,7 @@ impl RepoRules {
         })
         .map(|(key, _, _, limit)| format!("levels.limits.wide-change.{key}: {limit}"))
     }
-    /// The rules without the `signals.levels` floors. The core and the gate read the floors only
+    /// The rules without the `signals.levels` floors. ADLC and the gate read the floors only
     /// from the run base's `.adlc/config.json`, so a branch or an organisation policy adds none.
     pub fn without_level_floors(mut self) -> Self {
         self.floors.clear();

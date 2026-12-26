@@ -240,7 +240,7 @@ pub fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
     }
 }
 
-/// The pull request template files that the core reads, in the order it tries them.
+/// The pull request template files that ADLC reads, in the order it tries them.
 pub const PULL_REQUEST_TEMPLATES: &[&str] = &[
     ".github/pull_request_template.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
@@ -249,7 +249,7 @@ pub const PULL_REQUEST_TEMPLATES: &[&str] = &[
 ];
 /// The folder of several pull request templates.
 pub const PULL_REQUEST_TEMPLATE_FOLDER: &str = ".github/PULL_REQUEST_TEMPLATE";
-/// The most bytes of a pull request template that the core reads.
+/// The most bytes of a pull request template that ADLC reads.
 pub const MAX_TEMPLATE_BYTES: u64 = 64 * 1024;
 
 /// The pull request template of one base commit (contract §6, "`pull-request`: the guide

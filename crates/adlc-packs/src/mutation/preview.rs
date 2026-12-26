@@ -227,10 +227,7 @@ pub(crate) fn off(
     let chosen = match choose_command(ctx, packs, before) {
         Ok(chosen) => Some(chosen),
         Err(e) => {
-            partial = Some(format!(
-                "The core could not choose the command: {}",
-                e.message
-            ));
+            partial = Some(format!("ADLC could not choose the command: {}", e.message));
             None
         }
     };
@@ -259,7 +256,7 @@ pub(crate) fn off(
                 }
                 Err(e) => {
                     partial.get_or_insert(format!(
-                        "The core could not generate the mutants: {}",
+                        "ADLC could not generate the mutants: {}",
                         e.message
                     ));
                     None
@@ -268,7 +265,7 @@ pub(crate) fn off(
         }
         Err(e) => {
             partial.get_or_insert(format!(
-                "The core could not read the changed files: {}",
+                "ADLC could not read the changed files: {}",
                 e.message
             ));
             None

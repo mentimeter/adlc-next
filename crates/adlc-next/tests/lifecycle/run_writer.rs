@@ -1,4 +1,4 @@
-//! Each save records the core build in `state.json`, and an older core refuses
+//! Each save records the adlc-next build in `state.json`, and an older core refuses
 //! a run that a newer core saved (contract 13, "The run's writer").
 
 use crate::support;

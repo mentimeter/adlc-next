@@ -370,7 +370,7 @@ fn listed_settings(description: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// The settings that the core lists for one run, each with its values, from the schema that the
+/// The settings that ADLC lists for one run, each with its values, from the schema that the
 /// Claude Code server shows.
 fn core_run_settings() -> Vec<(String, Vec<String>)> {
     let tool = adlc_core::claude_mcp::tool();
@@ -400,7 +400,7 @@ fn opencode_overrides_list_every_run_setting() {
     let shown = replies[0]["properties"]["overrides"]["description"]
         .as_str()
         .unwrap();
-    // The OpenCode list holds exactly the core's keys, each with exactly its values.
+    // The OpenCode list holds exactly ADLC's keys, each with exactly its values.
     assert_eq!(listed_settings(shown), settings, "{shown}");
 }
 
@@ -789,7 +789,7 @@ fn opencode_confirms_a_stop_on_the_question_form_or_the_page() {
 /// A core-issued stop confirmation in an install where another plugin's question guard refuses
 /// questions that name retroactive mode. The reason holds the guarded words. Each row: whether
 /// the guard is installed, what the owner does, the run's status after, and whether the native
-/// question ran. A refused question is reported with `promptRefused`: the core relays it to the
+/// question ran. A refused question is reported with `promptRefused`: ADLC relays it to the
 /// owner without the guard's code, keeps the confirmation pending and shows no page by itself.
 #[test]
 fn opencode_confirmation_survives_a_question_guard_refusal() {
@@ -1175,7 +1175,7 @@ fn broken_core(mode: &str) {
     let notice = notices[0]["text"].as_str().unwrap();
     assert_recovery_message(&json!({"message": notice}));
     if mode == "silent" {
-        // The missed limit keeps the core; 60 s of silence then stops it (#510).
+        // The missed limit keeps ADLC; 60 s of silence then stops it (#510).
         assert_eq!(r[1]["decision"], "deny", "{mode}: {r:?}");
         let first = r[1]["message"].as_str().unwrap();
         assert!(first.contains("still running"), "{mode}: {r:?}");
@@ -1198,7 +1198,7 @@ fn broken_core(mode: &str) {
         assert!(notice.contains("exited with code 101"), "{mode}: {notice}");
     }
     if mode == "refuse-start" {
-        // The core's own text reaches the reader, not only the cause (contract §7.3).
+        // ADLC's own text reaches the reader, not only the cause (contract §7.3).
         assert!(
             notice.starts_with(
                 "adlc-next refused to serve: Synthetic launch refusal. Start OpenCode from a clean shell."
@@ -1219,7 +1219,7 @@ const EXITED: &str = "adlc-next exited";
 const BAD_REPLY: &str = "sent a reply that is not JSON or breaks the protocol";
 const REFUSED: &str = "adlc-next refused to serve:";
 
-/// Each way the core fails has its own message. `None` is a missed limit while the core still runs.
+/// Each way ADLC fails has its own message. `None` is a missed limit while ADLC still runs.
 fn assert_failure_cause(message: &str, cause: Option<&str>) {
     for known in [TIMEOUT, EXITED, REFUSED, BAD_REPLY] {
         assert_eq!(
@@ -1477,7 +1477,7 @@ fn opencode_missing_binary_notices_once_but_adlc_still_requires_the_core() {
 
 #[test]
 fn opencode_eval_mode_outage_denies_reads_and_calls_without_a_run() {
-    // Without the core the plugin cannot check the eval boundary, so nothing passes.
+    // Without ADLC the plugin cannot check the eval boundary, so nothing passes.
     let repo = scratch_repo("shim-eval-outage");
     let Some(r) = drive(
         "eval-outage",
@@ -1600,7 +1600,7 @@ fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
 
 #[test]
 fn opencode_slow_check_is_refused_without_stopping_the_core() {
-    // The core answers the first check at once, so the second check runs its own 10 s limit. Its reply comes
+    // ADLC answers the first check at once, so the second check runs its own 10 s limit. Its reply comes
     // 2.5 s late, after the scaled 10 s limit (1 s) and before the 60 s stall (6 s).
     let Some(r) = fake_scaled_in(
         "valid",
@@ -1627,7 +1627,7 @@ fn opencode_slow_check_is_refused_without_stopping_the_core() {
     assert_recovery_message(&r[1]);
     assert_eq!(
         r[2]["decision"], "allow",
-        "the late reply must not stop the core: {r:?}"
+        "the late reply must not stop ADLC: {r:?}"
     );
     assert_eq!(r[3], 1, "{r:?}");
     let core = r[4].as_array().unwrap();
@@ -1642,7 +1642,7 @@ fn opencode_slow_check_is_refused_without_stopping_the_core() {
 #[test]
 fn opencode_core_that_never_answers_stops_as_a_timeout_within_two_minutes() {
     // A new core that sends no line: the first request waits 60 s for the first answer and then misses its
-    // limit. The core gets 60 s more and then stops with the timeout cause, not as an exit. The second
+    // limit. ADLC gets 60 s more and then stops with the timeout cause, not as an exit. The second
     // request waits behind the late one, so the stop fails it.
     let Some(r) = fake_scaled_in(
         "silent",
@@ -1673,7 +1673,7 @@ fn opencode_core_that_never_answers_stops_as_a_timeout_within_two_minutes() {
         (60000..70000).contains(&missed),
         "the first request must miss its limit when the 60 s first-answer wait ends: {r:?}"
     );
-    // The core has stopped, so it is down: the call passes.
+    // ADLC has stopped, so it is down: the call passes.
     assert_eq!(r[3]["decision"], "allow", "{r:?}");
     let stopped = r[4].as_u64().unwrap() - r[0].as_u64().unwrap();
     assert!(
@@ -1694,8 +1694,8 @@ fn opencode_core_that_never_answers_stops_as_a_timeout_within_two_minutes() {
 #[test]
 fn opencode_late_check_without_a_run_is_denied() {
     // A late core is still running, so the outage rule does not apply. With no run entry the
-    // call is still denied, and it says why; the late reply keeps the core.
-    // The core answers the first check at once, so the second check runs its own 10 s limit.
+    // call is still denied, and it says why; the late reply keeps ADLC.
+    // ADLC answers the first check at once, so the second check runs its own 10 s limit.
     let Some(r) = fake_scaled_with(
         "valid",
         0.1,
@@ -1798,7 +1798,7 @@ fn assert_late_start(r: &[Value], second_request: Value) {
         2,
         "the adapter must not retry on its own: {r:?}"
     );
-    assert_eq!(r[5], 1, "a late start must not stop the core: {r:?}");
+    assert_eq!(r[5], 1, "a late start must not stop ADLC: {r:?}");
 }
 
 #[test]
@@ -1867,7 +1867,7 @@ fn opencode_stalled_session_lookup_denies_a_tool_call_without_the_core() {
         return;
     };
     assert_lookup_timeout(&r[0]);
-    assert_eq!(r[1], json!([]), "nothing reaches the core: {r:?}");
+    assert_eq!(r[1], json!([]), "nothing reaches ADLC: {r:?}");
 }
 
 #[test]
@@ -2048,7 +2048,7 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
 }
 
 /// A git on PATH that sleeps once, on the first call after repository discovery.
-/// It lives outside every checkout, so the core's trusted lookup keeps it.
+/// It lives outside every checkout, so ADLC's trusted lookup keeps it.
 #[cfg(unix)]
 fn slow_preflight_git(
     label: &str,
@@ -2110,7 +2110,7 @@ fn opencode_start_with_a_slow_git_preflight_gets_its_budget_before_the_first_tim
     assert_eq!(replies[0]["result"]["ok"], true, "{replies:?}");
     let timers = replies[1].as_array().unwrap();
     assert!(timers.contains(&json!(20_000)), "{timers:?}");
-    // The core makes no model call at start, so it sends no judge window.
+    // ADLC makes no model call at start, so it sends no judge window.
     assert!(!timers.contains(&json!(155_000)), "{timers:?}");
 }
 

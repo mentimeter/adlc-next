@@ -55,7 +55,7 @@ fn round_ids(dir: &Path) -> Vec<String> {
 }
 
 /// Records each `finding` item of the run's last feedback round as fixed, as [`round_ids`]
-/// tells. The core calls it when it writes a certificate, so a fixed finding leaves the groups
+/// tells. ADLC calls it when it writes a certificate, so a fixed finding leaves the groups
 /// at the round's certificate. The review records keep the finding, so its id is never given
 /// again.
 pub(crate) fn mark_fixed(dir: &Path) -> std::io::Result<()> {
@@ -194,7 +194,7 @@ pub(crate) fn groups_from_record(entries: &[Value]) -> Option<Value> {
 
 /// The groups as `{notFixed, disputed, followUps}`, each a list of
 /// `{id, step, severity, reviewer, path, line, text}`, with `reason` on a disputed entry and
-/// on a not-fixed entry whose fix the core reverted, and `decision` on a design change.
+/// on a not-fixed entry whose fix ADLC reverted, and `decision` on a design change.
 /// An empty group is absent. `None` when the run has no such finding.
 pub(crate) fn groups(dir: &Path) -> Option<Value> {
     let groups = grouped(dir);
@@ -328,7 +328,7 @@ pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
                             sources.push(source);
                         }
                     }
-                    // A not-fixed finding's reason is the core's: its fix failed a check.
+                    // A not-fixed finding's reason is ADLC's: its fix failed a check.
                     let label = if group == Group::Disputed {
                         "verifier reason"
                     } else {

@@ -49,9 +49,9 @@ impl Endpoint {
         let root = root.canonicalize()?;
         let metadata = fs::metadata(&root)?;
         // SAFETY: geteuid has no arguments and returns this process's effective user id.
-        let uid = unsafe { libc::geteuid() };
+        let user_number = unsafe { libc::geteuid() };
         if !metadata.is_dir()
-            || (metadata.uid() != uid && metadata.uid() != 0)
+            || (metadata.uid() != user_number && metadata.uid() != 0)
             || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0)
         {
             return Err(io::Error::new(
@@ -363,14 +363,15 @@ pub(super) fn reap(root: &Path, id: &str, pid: u32, start: u64, run_dir: &Path) 
     let path = path_at(root, id);
     let parent = path.parent().expect("socket parent");
     // SAFETY: geteuid has no arguments and returns the current effective user id.
-    let uid = unsafe { libc::geteuid() };
+    let user_number = unsafe { libc::geteuid() };
     if !address_fits(&path) {
         return;
     }
     let Ok(parent_meta) = fs::symlink_metadata(parent) else {
         return;
     };
-    if !parent_meta.is_dir() || parent_meta.uid() != uid || parent_meta.mode() & 0o077 != 0 {
+    if !parent_meta.is_dir() || parent_meta.uid() != user_number || parent_meta.mode() & 0o077 != 0
+    {
         return;
     }
     let identity = match socket_identity(&path) {
@@ -383,7 +384,7 @@ pub(super) fn reap(root: &Path, id: &str, pid: u32, start: u64, run_dir: &Path) 
         return;
     };
     if !origin_meta.is_file()
-        || origin_meta.uid() != uid
+        || origin_meta.uid() != user_number
         || origin_meta.nlink() != 1
         || origin_meta.mode() & 0o077 != 0
     {

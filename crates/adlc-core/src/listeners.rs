@@ -1,5 +1,5 @@
 //! TCP listeners that a run may leave behind (contract §6, "The run end: local servers").
-//! The core reports a listener whose process works inside the run's worktree, such as a dev
+//! ADLC reports a listener whose process works inside the run's worktree, such as a dev
 //! server that the agent started. It never names the calling adlc-next process, which can hold
 //! a TCP listener of its own. It never stops one.
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ pub struct Listener {
 }
 
 /// The listeners whose working directory is `root` or a folder below it, once per process and
-/// port, in port order. It leaves out the process `caller`, which is the core itself.
+/// port, in port order. It leaves out the process `caller`, which is ADLC itself.
 pub fn inside(root: &Path, caller: u32, listeners: Vec<Listener>) -> Vec<Listener> {
     let mut found: Vec<Listener> = listeners
         .into_iter()
@@ -31,7 +31,7 @@ pub fn inside(root: &Path, caller: u32, listeners: Vec<Listener>) -> Vec<Listene
 }
 
 /// The listeners that work inside the worktree at `top`, other than this process. Empty on a
-/// system that the core cannot read, or outside Linux and macOS.
+/// system that ADLC cannot read, or outside Linux and macOS.
 pub fn in_worktree(top: &Path) -> Vec<Listener> {
     let root = std::fs::canonicalize(top).unwrap_or_else(|_| top.to_path_buf());
     inside(&root, std::process::id(), all())
@@ -53,12 +53,12 @@ pub fn sentence(top: &Path) -> Option<String> {
         n => format!(" and {n} more"),
     };
     Some(format!(
-        " Then tell the owner that these processes started in the run's worktree still listen: {}{more}. The core did not stop them; the owner decides.",
+        " Then tell the owner that these processes started in the run's worktree still listen: {}{more}. ADLC did not stop them; the owner decides.",
         named.join(", ")
     ))
 }
 
-/// Every TCP listener that the core can read.
+/// Every TCP listener that ADLC can read.
 pub fn all() -> Vec<Listener> {
     #[cfg(target_os = "linux")]
     {

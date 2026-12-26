@@ -275,7 +275,7 @@ impl Grant {
             .map(|(to, from)| to.saturating_sub(from));
         if length.is_none_or(|length| length > TERMINAL_MAX_SECONDS) {
             return Err(format!(
-                "The terminal grant ends at {}, more than 30 days after {from}. Sign a new grant of at most 30 days on the core's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal.",
+                "The terminal grant ends at {}, more than 30 days after {from}. Sign a new grant of at most 30 days on ADLC's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal.",
                 self.expires
             ));
         }

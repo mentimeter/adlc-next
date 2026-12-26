@@ -57,8 +57,8 @@ pub struct Question {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub scope_only: bool,
-    /// The agent reports asking this planner question outside the core. Only the owner's
-    /// answer to the core counts.
+    /// The agent reports asking this planner question outside ADLC. Only the owner's
+    /// answer to ADLC counts.
     #[serde(
         default,
         rename = "askedByAgent",
@@ -95,13 +95,13 @@ pub struct Question {
     )]
     pub blocker_builder: Option<String>,
     /// Why a question after planning needs the owner (contract §7.2, "Rules for
-    /// `done`: the automatic retry"). Every handover that the core opens names one. A question saved before
+    /// `done`: the automatic retry"). Every handover that ADLC opens names one. A question saved before
     /// the field existed has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub need: Option<Need>,
 }
 
-/// Why a handover needs the owner: the agent and the core cannot go on alone.
+/// Why a handover needs the owner: the agent and ADLC cannot go on alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Need {
@@ -160,9 +160,9 @@ pub enum AnswerBy {
     Agent,
     /// A decision that the start context lists with the owner's answer: agreed before the run,
     /// as the agent wrote it (contract §7.2, "The start context"). Never a person's answer to
-    /// the core.
+    /// ADLC.
     Context,
-    /// The core took the planner's recommendation, and the plan approval shows it for the
+    /// ADLC took the planner's recommendation, and the plan approval shows it for the
     /// owner to accept or change (contract §7.2, "Recommended answers").
     Recommended,
     /// An opted-in leader chat answered a wait of this child run (contract §12, "Leader
@@ -213,7 +213,7 @@ pub struct LeaderDecision {
     pub at: u64,
 }
 
-/// A typed reply that the core refused for an open question (contract 7.2, "The run record").
+/// A typed reply that ADLC refused for an open question (contract 7.2, "The run record").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RefusedReply {
     pub question: String,
@@ -286,7 +286,7 @@ pub struct BuildFixScope {
 }
 
 /// The route values of a refused call that the owner may accept as the run's new pin. Only
-/// the core writes it, from the values that it saw.
+/// ADLC writes it, from the values that it saw.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingRepin {
     /// The held values of the refused call.
@@ -334,7 +334,7 @@ pub struct RouteRepin {
     /// The owner's words as the agent relayed them, cleaned. Only for `chat`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
-    /// The chat that clicked the core's page. Only for `page`.
+    /// The chat that clicked ADLC's page. Only for `page`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// The time of the re-pin, in Unix milliseconds.
@@ -383,14 +383,14 @@ pub struct RefusalFacts {
     /// The refusal's trace cause, such as `test-failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
-    /// When the core refused, in milliseconds since the Unix epoch.
+    /// When ADLC refused, in milliseconds since the Unix epoch.
     #[serde(default)]
     pub at: u64,
-    /// The checkout when the core refused. Turn ends never change it.
+    /// The checkout when ADLC refused. Turn ends never change it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
-    /// A digest of the local files that git ignores when the core refused, without dependency
-    /// and cache folders. `None` when the core could not read them.
+    /// A digest of the local files that git ignores when ADLC refused, without dependency
+    /// and cache folders. `None` when ADLC could not read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignored: Option<String>,
     /// What only the owner can do about the refusal.
@@ -410,7 +410,7 @@ pub struct RefusalFacts {
     pub command_ms: Option<u64>,
 }
 
-/// The core's provenance for a named issue. Issue text lives only in issue.md.
+/// ADLC's provenance for a named issue. Issue text lives only in issue.md.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamedIssue {
     #[serde(rename = "ref")]
@@ -418,11 +418,11 @@ pub struct NamedIssue {
     pub url: Option<String>,
     #[serde(default)]
     pub read: bool,
-    /// A Linear issue. The core never reads one: the planner reads it with the Linear MCP tools.
+    /// A Linear issue. ADLC never reads one: the planner reads it with the Linear MCP tools.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub linear: bool,
-    /// The issue body is from someone outside the repository. Links in it to a host that the
-    /// core does not know wait for the owner (contract 7.2, linked material).
+    /// The issue body is from someone outside the repository. Links in it to a host that
+    /// ADLC does not know wait for the owner (contract 7.2, linked material).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside: bool,
     /// The links in the issue's comments from inside the repository, kept only when the body is
@@ -442,7 +442,7 @@ impl NamedIssue {
     }
 }
 
-/// The core's local close result for the recorded branch and subject.
+/// ADLC's local close result for the recorded branch and subject.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "result", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum CloseResult {
@@ -457,7 +457,7 @@ pub(crate) struct TurnWake {
     pub generation: u64,
     pub deadline: u64,
     pub delay: u64,
-    /// Why the core set the wake, when the wake itself counts as a turn end: `spacing` after a
+    /// Why ADLC set the wake, when the wake itself counts as a turn end: `spacing` after a
     /// quick repeat of a reminder, `decision` at the end of the hold for an owner decision
     /// (contract §8, "Turn ended and nudges").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -635,7 +635,7 @@ pub struct RunState {
     /// Saved with the step's state, never independently of its outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) close: Option<CloseResult>,
-    /// The closing step passed while `handover-build` stays open, so the core wrote no
+    /// The closing step passed while `handover-build` stays open, so ADLC wrote no
     /// certificate yet. `pull-request` writes it after the owner answers (contract §6,
     /// "Build failure: fix or continue").
     #[serde(
@@ -654,7 +654,7 @@ pub struct RunState {
     /// Counted tries, by step id.
     pub flail: BTreeMap<String, u32>,
     /// Time in milliseconds that failed `build` checks have taken since the last pass, move
-    /// or owner retry. The core asks the owner when it passes `test.ownerAfterSeconds`
+    /// or owner retry. ADLC asks the owner when it passes `test.ownerAfterSeconds`
     /// (contract §6, "Build failure: the owner after the time limit").
     #[serde(
         default,
@@ -665,11 +665,11 @@ pub struct RunState {
     /// Setup refusals, by step id. These are not tries.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub setup_refusals: BTreeMap<String, u32>,
-    /// The steps after planning whose first try handover the core retried itself, with no
+    /// The steps after planning whose first try handover ADLC retried itself, with no
     /// owner question (contract §7.2, "Rules for `done`: the automatic retry").
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub auto_retried: BTreeSet<String>,
-    /// The automatic rounds that the core gave the agent after planning, by `<step>:<cause>`
+    /// The automatic rounds that ADLC gave the agent after planning, by `<step>:<cause>`
     /// (contract §7.2, "Rules for `done`: the automatic retry"). A run saved before this field
     /// counts one round for each step in `auto_retried`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -791,12 +791,12 @@ pub struct RunState {
     /// The owner's resumptions of the stopped run, in order. Runs that never resumed have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resumes: Vec<Resume>,
-    /// The run record that the core last committed. Older runs and runs without a
+    /// The run record that ADLC last committed. Older runs and runs without a
     /// written record have none (contract 7.2, "The run record").
     #[serde(default, rename = "runRecord", skip_serializing_if = "Option::is_none")]
     pub run_record: Option<crate::run_record::Written>,
     /// The review findings that the run does not fix, as the run record lists them in
-    /// `followUps`. The core refreshes them before it writes the record (contract 7.2).
+    /// `followUps`. ADLC refreshes them before it writes the record (contract 7.2).
     #[serde(default, rename = "followUps", skip_serializing_if = "Vec::is_empty")]
     pub follow_ups: Vec<Value>,
     /// Related-test results from passing checks, indexed by step position for retry deduplication.
@@ -839,7 +839,7 @@ pub struct RunState {
     )]
     pub plan_warnings: Vec<String>,
     /// The run's measurements up to its finish, as the run record keeps them in `stats`.
-    /// The core takes them once, when the run first finishes (contract 7.2, "Run stats").
+    /// ADLC takes them once, when the run first finishes (contract 7.2, "Run stats").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<Value>,
     /// The level of a `light` run after its review checks, as the run record keeps it in
@@ -954,7 +954,7 @@ pub struct RunState {
     /// Last successfully published local ref tips. Older runs retry any refs.
     #[serde(default)]
     pub published_refs: Vec<(String, String)>,
-    /// The run branch head that the core last pushed after `done`, or found on origin.
+    /// The run branch head that ADLC last pushed after `done`, or found on origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_pushed: Option<String>,
     /// Where origin holds the run's refs. `start` sets it once (contract §9.3).
@@ -1047,7 +1047,7 @@ impl MutationChoice {
         }
     }
 
-    /// The mode. A value that the core cannot read runs mutation.
+    /// The mode. A value that ADLC cannot read runs mutation.
     pub(crate) fn mode(&self) -> adlc_packs::config::MutationMode {
         adlc_packs::config::MutationMode::parse(&self.mode)
             .unwrap_or(adlc_packs::config::MutationMode::On)
@@ -1856,7 +1856,7 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
 }
 
 /// Saves a test fixture state, as [`save_atomic`] does, but without the owner-wait check of
-/// a debug build. Use it only for a synthetic owner moment that the core itself never asks,
+/// a debug build. Use it only for a synthetic owner moment that ADLC itself never asks,
 /// such as an unknown question for an eval policy. Test builds only.
 #[cfg(feature = "fixture-tables")]
 pub fn save_fixture(dir: &Path, state: &RunState) -> io::Result<()> {
@@ -2219,7 +2219,7 @@ pub(crate) fn checked_ancestors(
     Ok(result)
 }
 
-/// What the core knows about the session that started a session.
+/// What ADLC knows about the session that started a session.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ancestry {
     /// The harness reported that no session started this one.

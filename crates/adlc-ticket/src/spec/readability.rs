@@ -146,7 +146,7 @@ fn finish_item(problems: &mut Vec<Problem>, section: Section, item: Item<'_>) {
     }
 }
 
-/// Length limits of the approved text. The planner brief aims at the target; the core
+/// Length limits of the approved text. The planner brief aims at the target; ADLC
 /// refuses only above the target plus a margin of about 30%, so a plan that is a few words
 /// over its target costs no extra round.
 pub const INTENT_WORDS: (usize, usize) = (100, 130);

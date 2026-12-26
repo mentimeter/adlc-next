@@ -77,7 +77,7 @@ pub(crate) fn check(
     report: &adlc_evidence::SignatureReport,
     policy: &BasePolicy,
     is_test: &dyn Fn(&str) -> bool,
-    secret: &Secret,
+    redactor: &Secret,
     findings: &mut Vec<String>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
@@ -292,13 +292,13 @@ pub(crate) fn check(
             findings.push(format!(
                 "Feedback round {number} recorded the second opinion as round-scoped, but the gate derives {} for its change from `{}` to `{}`; reopen the run so that the second opinion runs.",
                 full.map_or_else(|| size.clone(), |reason| format!("pull-request scope ({reason})")),
-                report::quoted(&secret.scrub(&baseline), 12),
-                report::quoted(&secret.scrub(head), 12),
+                report::quoted(&redactor.scrub(&baseline), 12),
+                report::quoted(&redactor.scrub(head), 12),
             ));
         }
         let ids: Vec<String> = signals
             .iter()
-            .map(|signal| report::name(&secret.scrub(signal.id.as_str())))
+            .map(|signal| report::name(&redactor.scrub(signal.id.as_str())))
             .collect();
         let carried_text = if carried.is_empty() {
             "none".to_owned()
@@ -310,8 +310,8 @@ pub(crate) fn check(
         } else {
             format!(
                 "Feedback round {number}: scope `{size}` from `{}` to `{}`; signals: {}; carried: {carried_text}; second opinion: {}.",
-                report::quoted(&secret.scrub(&baseline), 12),
-                report::quoted(&secret.scrub(head), 12),
+                report::quoted(&redactor.scrub(&baseline), 12),
+                report::quoted(&redactor.scrub(head), 12),
                 if ids.is_empty() {
                     "none".to_owned()
                 } else {
@@ -366,7 +366,7 @@ pub(crate) fn check(
             }
         }
     }
-    // A `round-scoped` mark outside a feedback round is not a capability the core may claim.
+    // A `round-scoped` mark outside a feedback round is not a capability ADLC may claim.
     let has_round = statements
         .iter()
         .any(|statement| statement.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP);

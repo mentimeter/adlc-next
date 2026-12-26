@@ -53,7 +53,7 @@ chmod 755 "$root/bin/adlc-next"`,
 if [ -n "\${FAKE_CP_WAIT:-}" ]; then : > "$LOG/cp-started"; sleep 30; fi`,
 };
 
-// The core that the fake cargo builds. @COMMIT@ becomes the commit that the build got, @VERSION@ its version and
+// The adlc-next binary that the fake cargo builds. @COMMIT@ becomes the commit that the build got, @VERSION@ its version and
 // @TIME@ its build time, such as ", 2026-11-22 20:33 UTC", or nothing. The script reads the version line in UTC.
 const core = `#!/bin/sh
 case $1 in

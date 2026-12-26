@@ -1,6 +1,6 @@
 //! Required-CI evidence for the exact run base commit (contract §6, "Required CI on the run base").
 //!
-//! At `start`, the core may read GitHub check runs and commit statuses for the exact run base
+//! At `start`, ADLC may read GitHub check runs and commit statuses for the exact run base
 //! commit, when a GitHub origin and read token are available. The snapshot goes to `base-ci.json`
 //! in the run folder. When remote CI is unavailable or offline, `start` still succeeds and records
 //! the unavailability when a GitHub origin is configured.

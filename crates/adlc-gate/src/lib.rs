@@ -36,7 +36,7 @@ pub struct Input<'a> {
     pub head: &'a str,
     pub pr: u64,
     pub mode: Option<Mode>,
-    pub secret: &'a Secret,
+    pub redactor: &'a Secret,
 }
 pub fn verify(
     input: Input<'_>,
@@ -89,7 +89,7 @@ fn verify_scoped(
 ) -> Report {
     let refusal = |e: adlc_evidence::Error| Report {
         verdict: Verdict::Refused,
-        text: input.secret.scrub(&e.to_string()),
+        text: input.redactor.scrub(&e.to_string()),
         retroactive: None,
     };
     let view = match git::View::new(git.repo(), input.base, input.head) {
@@ -181,7 +181,7 @@ fn verify_scoped(
             &policy,
             host,
             &diff,
-            input.secret,
+            input.redactor,
             git,
             &clock,
         )?;
@@ -196,7 +196,7 @@ fn verify_scoped(
             &id,
             git,
             comments,
-            input.secret,
+            input.redactor,
             &mut checked.findings,
         );
         Ok(checked)
@@ -337,7 +337,7 @@ fn verify_scoped(
                 .map_or_else(String::new, |reason| {
                     format!(
                         ". Reason: {}",
-                        report::quoted(&input.secret.scrub(reason), 200)
+                        report::quoted(&input.redactor.scrub(reason), 200)
                     )
                 });
             text.push_str(&format!(
@@ -345,7 +345,7 @@ fn verify_scoped(
                 report::name(&decision.approver),
                 report::name(&decision.gate),
                 report::name(&decision.question),
-                report::quoted(&input.secret.scrub(&decision.answer), 80)
+                report::quoted(&input.redactor.scrub(&decision.answer), 80)
             ));
         }
         if record
@@ -359,7 +359,7 @@ fn verify_scoped(
                 |pull| {
                     format!(
                         "The pull request author {}",
-                        report::name(&input.secret.scrub(&pull.author.login))
+                        report::name(&input.redactor.scrub(&pull.author.login))
                     )
                 },
             );
@@ -403,14 +403,14 @@ fn verify_scoped(
         text.push_str(&format!(
             "Step {} did not run; {by} waived it. Reason: {}\n",
             report::name(&waiver.step),
-            report::quoted(&input.secret.scrub(&waiver.reason), 200)
+            report::quoted(&input.redactor.scrub(&waiver.reason), 200)
         ));
     }
     if let Some(reason) = &visual_not_run {
         text.push_str(&format!(
             "Step {} did not run, and no one waived it. Reason: {}\n",
             report::name("visual-check"),
-            report::quoted(&input.secret.scrub(reason), 200)
+            report::quoted(&input.redactor.scrub(reason), 200)
         ));
     }
     if checks_not_frozen {
@@ -421,7 +421,7 @@ fn verify_scoped(
             "Tests changed after test-first: {}. Review them with the change.\n",
             changed_tests
                 .iter()
-                .map(|path| report::name(&input.secret.scrub(path)))
+                .map(|path| report::name(&input.redactor.scrub(path)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -429,22 +429,22 @@ fn verify_scoped(
     for (path, blob, head) in &changed_branch_tests {
         text.push_str(&format!(
             "Tests changed after the recorded head: {}. Restore it from blob {} at {}.\n",
-            report::name(&input.secret.scrub(path)),
-            report::name(&input.secret.scrub(blob)),
-            report::name(&input.secret.scrub(head)),
+            report::name(&input.redactor.scrub(path)),
+            report::name(&input.redactor.scrub(blob)),
+            report::name(&input.redactor.scrub(head)),
         ));
     }
     for (path, test) in &removed_branch_tests {
         text.push_str(&format!(
             "Removed branch test {} in {} after the recorded head; recorded and confirmed by tests review.\n",
-            report::name(&input.secret.scrub(test)),
-            report::name(&input.secret.scrub(path)),
+            report::name(&input.redactor.scrub(test)),
+            report::name(&input.redactor.scrub(path)),
         ));
     }
     if let Some(reason) = &no_test_proof {
         text.push_str(&format!(
             "test-first passed without a failing test: {}\n",
-            report::quoted(&input.secret.scrub(reason), 200)
+            report::quoted(&input.redactor.scrub(reason), 200)
         ));
     }
     if changed_checks {
@@ -466,14 +466,14 @@ fn verify_scoped(
         text.push_str(&summary.text(config_only_no_test, preserved_behaviour_no_test));
     }
     text.push_str("Statement removal protection (9.5): not-checked.\n");
-    text = input.secret.scrub(&text);
+    text = input.redactor.scrub(&text);
     // A refused or failed eval chain still replaces any earlier status comment.
     if verdict != Verdict::Eval
         && let Err(e) = comment::upsert(comments, input.pr, &text)
     {
         text.push_str(
             &input
-                .secret
+                .redactor
                 .scrub(&format!("Cannot update status comment: {e}")),
         );
     }

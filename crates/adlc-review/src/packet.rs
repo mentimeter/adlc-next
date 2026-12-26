@@ -52,7 +52,7 @@ struct FlakyTest {
     tail: String,
 }
 /// Frozen test files that a passing `build` or `static-checks` did not prove to run
-/// (contract §11.1): the test command passed, and the core had no per-file results.
+/// (contract §11.1): the test command passed, and ADLC had no per-file results.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct UnprovenTest {
     step: String,
@@ -352,7 +352,7 @@ pub struct Packet {
     /// The commit the team rules came from, when it is not `from`.
     #[serde(default, rename = "rulesFrom", skip_serializing_if = "Option::is_none")]
     pub rules_from: Option<String>,
-    /// Rule controls from the base `REVIEW.md` files, as the core applies them.
+    /// Rule controls from the base `REVIEW.md` files, as ADLC applies them.
     #[serde(
         default,
         rename = "ruleControls",
@@ -667,7 +667,7 @@ impl Packet {
 
     /// Whether the `tests` reviewer reads `## Outside states`: the run raised
     /// `outside-dependency`, or the spec has the section (contract §6, "`tests` reviewer:
-    /// `## Outside states`"). The core, not the reviewer, decides that the change reaches an
+    /// `## Outside states`"). ADLC, not the reviewer, decides that the change reaches an
     /// outside dependency.
     pub(crate) fn has_outside_states(&self) -> bool {
         let raised = serde_json::from_str::<Value>(&self.ticket).is_ok_and(|ticket| {
@@ -1008,7 +1008,7 @@ impl Packet {
     }
 
     /// List the explained survivors of the last passing mutation whose line is in this
-    /// packet's diff, so a finding can cite each entry. The core scrubs each text field
+    /// packet's diff, so a finding can cite each entry. ADLC scrubs each text field
     /// and leaves out an entry whose path the scrubber would change.
     pub(crate) fn add_mutation_explanations(&mut self, top: &Path, run: &str) {
         self.mutation_explanations = mutation_explanations(top, run)

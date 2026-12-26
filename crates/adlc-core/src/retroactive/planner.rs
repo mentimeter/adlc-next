@@ -40,7 +40,7 @@ questions.json:[{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}
     crate::planning::core_only!()
 );
 
-/// Outer None means a normal run. Inner None suppresses dispatch during the core read or question.
+/// Outer None means a normal run. Inner None suppresses dispatch during ADLC read or question.
 pub fn dispatch(ctx: &CheckCtx) -> Option<Option<Dispatch>> {
     let state: Value =
         serde_json::from_slice(&std::fs::read(ctx.state_dir.join("state.json")).ok()?).ok()?;

@@ -1,4 +1,4 @@
-//! A review fix that still fails its checks after the last try: the core reverts it, and the
+//! A review fix that still fails its checks after the last try: ADLC reverts it, and the
 //! run goes on with no owner question (contract §6, "Review: a fix that fails its checks").
 use crate::git::Repo;
 use crate::state::{self, RunState};
@@ -17,7 +17,7 @@ const PROOF: &[&str] = &[
 
 /// The outcome of the last try at `step`.
 pub(crate) struct Reverted {
-    /// The review step whose fix the core reverted, or tried to revert.
+    /// The review step whose fix ADLC reverted, or tried to revert.
     pub(crate) review: &'static str,
     pub(crate) check: Check,
     pub(crate) revert: Revert,

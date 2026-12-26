@@ -32,7 +32,7 @@ pub enum Outcome {
     Passed,
     /// The test command exited with another code.
     Failed,
-    /// The core stopped the command at its time limit, or a signal ended it.
+    /// ADLC stopped the command at its time limit, or a signal ended it.
     Stopped,
 }
 
@@ -66,7 +66,7 @@ pub struct BaseRun {
     pub exit: Option<i32>,
     /// How long the command ran, in whole seconds.
     pub seconds: u64,
-    /// The failed Cargo test targets. `None` when a failed run named none that the core
+    /// The failed Cargo test targets. `None` when a failed run named none that ADLC
     /// can read.
     pub failed: Option<Vec<String>>,
     /// The package of each failed target that the output named with `-p`, as
@@ -79,7 +79,7 @@ pub struct BaseRun {
     /// `test.command`. Such a run tested only that scope.
     pub paths: Option<Vec<String>>,
     /// The failed tests by name, as the failed-test lines of the log name them. Empty for a
-    /// passed run. `None` when the core read no name, or the record is older than this field.
+    /// passed run. `None` when ADLC read no name, or the record is older than this field.
     pub tests: Option<Vec<String>>,
 }
 
@@ -174,7 +174,7 @@ impl BaseRun {
             ),
             _ => return None,
         };
-        // Older records have no `tests`: the core cannot say which tests failed.
+        // Older records have no `tests`: ADLC cannot say which tests failed.
         let tests = match &value["tests"] {
             Value::Null => None,
             Value::Array(items) if items.len() <= TESTS_LIMIT => Some(
@@ -374,7 +374,7 @@ fn result_line(run: &BaseRun, log: &Path, progress: &CargoProgress) -> String {
                 .needs_node
                 .map_or_else(String::new, |major| format!(" {}", node_cause(major)));
             format!(
-                "base-tests: failed {at} with exit code {}, and the output named no failed test target that the core can read.{cause} Check: read the log {log}",
+                "base-tests: failed {at} with exit code {}, and the output named no failed test target that ADLC can read.{cause} Check: read the log {log}",
                 run.exit.unwrap_or_default()
             )
         }
@@ -761,7 +761,7 @@ impl BaseEvidence {
 /// The base test run of the run in `run_dir`: the run folder's copy (verified against the
 /// current run base commit when one is recorded), else the shared record when it ran on the
 /// run base's commit, such as one recorded after `start`. Otherwise the kind and sentence
-/// that say why the core has none.
+/// that say why ADLC has none.
 fn evidence_run(run_dir: &Path) -> Result<BaseRun, (BaseDiagnosisKind, String)> {
     if let Some(run) = for_run(run_dir) {
         return Ok(run);
@@ -781,14 +781,14 @@ fn evidence_run(run_dir: &Path) -> Result<BaseRun, (BaseDiagnosisKind, String)> 
             Err((
                 BaseDiagnosisKind::StaleOrDifferentBase,
                 format!(
-                    "The recorded base test run ran on {}, not on this run's base{base}, so the core cannot say whether these tests failed before the change. A base test run on the base branch records one for the next run.",
+                    "The recorded base test run ran on {}, not on this run's base{base}, so ADLC cannot say whether these tests failed before the change. A base test run on the base branch records one for the next run.",
                     run.short_commit()
                 ),
             ))
         }
         (None, _) => Err((
             BaseDiagnosisKind::MissingOrUnavailable,
-            "No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. A base test run before the next run starts records one.".to_string(),
+            "No base test run is recorded for this run's base, so ADLC cannot say whether these tests failed before the change. A base test run before the next run starts records one.".to_string(),
         )),
     }
 }
@@ -807,7 +807,7 @@ fn local_handover_evidence(run_dir: &Path, targets: &[String], tests: &[String])
     // A run of one scope cannot say that a test did not fail: it may not have run it.
     let only_scope = run.paths.as_ref().map(|paths| {
         format!(
-            "It ran only `{}`, the test command for a change to {}, so the core cannot say whether",
+            "It ran only `{}`, the test command for a change to {}, so ADLC cannot say whether",
             run.command,
             backticked(paths)
         )
@@ -818,7 +818,7 @@ fn local_handover_evidence(run_dir: &Path, targets: &[String], tests: &[String])
             return BaseEvidence::of(
                 BaseDiagnosisKind::MissingOrUnavailable,
                 format!(
-                    "{ran} stopped before it ended, so the core cannot say whether these tests failed there."
+                    "{ran} stopped before it ended, so ADLC cannot say whether these tests failed there."
                 ),
             );
         }
@@ -892,7 +892,7 @@ fn local_handover_evidence(run_dir: &Path, targets: &[String], tests: &[String])
             (false, true) => BaseEvidence::of(
                 BaseDiagnosisKind::MissingOrUnavailable,
                 format!(
-                    "{ran} failed in tests of the same names, {}, but not in the test targets {}, so the core cannot say whether the same tests failed there.",
+                    "{ran} failed in tests of the same names, {}, but not in the test targets {}, so ADLC cannot say whether the same tests failed there.",
                     backticked(&before),
                     backticked(&other_targets)
                 ),
@@ -916,7 +916,7 @@ fn local_handover_evidence(run_dir: &Path, targets: &[String], tests: &[String])
         return BaseEvidence::of(
             BaseDiagnosisKind::MissingOrUnavailable,
             format!(
-                "{ran} failed but named no failed test target, so the core cannot say whether these tests failed there."
+                "{ran} failed but named no failed test target, so ADLC cannot say whether these tests failed there."
             ),
         );
     };
@@ -925,7 +925,7 @@ fn local_handover_evidence(run_dir: &Path, targets: &[String], tests: &[String])
         return BaseEvidence::of(
             BaseDiagnosisKind::MissingOrUnavailable,
             format!(
-                "{ran} failed, but its record names only failed integration test targets, so the core cannot say whether these tests failed there."
+                "{ran} failed, but its record names only failed integration test targets, so ADLC cannot say whether these tests failed there."
             ),
         );
     }
@@ -949,7 +949,7 @@ fn local_handover_evidence(run_dir: &Path, targets: &[String], tests: &[String])
             ),
         );
     }
-    let unnamed = "Its record does not name the failed tests, so the core cannot say whether the same tests failed there.";
+    let unnamed = "Its record does not name the failed tests, so ADLC cannot say whether the same tests failed there.";
     match (before.is_empty(), new.is_empty()) {
         (false, true) => BaseEvidence::of(
             BaseDiagnosisKind::TargetOnly,
@@ -1043,7 +1043,7 @@ fn ci_handover_evidence(run_dir: &Path, tests: &[String]) -> Option<(BaseDiagnos
             Some((
                 BaseDiagnosisKind::MissingOrUnavailable,
                 format!(
-                    "Remote CI evidence for this run's base (`{}`) was unavailable{why}, so the core cannot read CI results for this base.",
+                    "Remote CI evidence for this run's base (`{}`) was unavailable{why}, so ADLC cannot read CI results for this base.",
                     ci.short_commit()
                 ),
             ))
@@ -1051,7 +1051,7 @@ fn ci_handover_evidence(run_dir: &Path, tests: &[String]) -> Option<(BaseDiagnos
     }
 }
 
-/// The sentence for the required CI result on the run base (`base-ci.json`), when the core
+/// The sentence for the required CI result on the run base (`base-ci.json`), when ADLC
 /// has one (contract §6, "Required CI on the run base").
 pub(crate) fn ci_result_text(run_dir: &Path, tests: &[String]) -> Option<String> {
     ci_handover_evidence(run_dir, tests).map(|(_, text)| text)
@@ -1193,7 +1193,7 @@ mod tests {
                 Some(record(Outcome::Failed, Some(&["report"]))),
                 &["report"],
                 &["a::b"],
-                "The recorded base test run ran on 111111111111, not on this run's base (333333333333), so the core cannot say",
+                "The recorded base test run ran on 111111111111, not on this run's base (333333333333), so ADLC cannot say",
                 false,
             ),
             // A record that doctor wrote after start, on the run base's commit, still counts.
@@ -1243,7 +1243,7 @@ mod tests {
                 )),
                 &["lock"],
                 &["a::b"],
-                "failed in tests of the same names, `a::b`, but not in the test targets `lock`, so the core cannot say",
+                "failed in tests of the same names, `a::b`, but not in the test targets `lock`, so ADLC cannot say",
                 false,
             ),
             (
@@ -1278,7 +1278,7 @@ mod tests {
                 Some(record(Outcome::Failed, Some(&["report", "other"]))),
                 &["report"],
                 &["a::b"],
-                "failed in the same test targets: `report`. Its record does not name the failed tests, so the core cannot say whether the same tests failed there.",
+                "failed in the same test targets: `report`. Its record does not name the failed tests, so ADLC cannot say whether the same tests failed there.",
                 false,
             ),
             (
@@ -1305,7 +1305,7 @@ mod tests {
                 Some(record(Outcome::Failed, None)),
                 &["report"],
                 &[],
-                "named no failed test target, so the core cannot say",
+                "named no failed test target, so ADLC cannot say",
                 false,
             ),
             (
@@ -1314,7 +1314,7 @@ mod tests {
                 Some(record(Outcome::Stopped, None)),
                 &["report"],
                 &["a::b"],
-                "stopped before it ended, so the core cannot say",
+                "stopped before it ended, so ADLC cannot say",
                 false,
             ),
         ];
@@ -1673,7 +1673,7 @@ mod tests {
         );
         assert_eq!(
             CargoProgress::default().text(),
-            "The output named no Cargo test target that started, so the core cannot say how far the tests got."
+            "The output named no Cargo test target that started, so ADLC cannot say how far the tests got."
         );
     }
 
@@ -1722,13 +1722,13 @@ mod tests {
         let text = handover_evidence(&run_dir, &["outside".into()], &[]).text;
         assert!(
             text.contains("did not name `outside` as failed.")
-                && text.contains("so the core cannot say whether they failed there."),
+                && text.contains("so ADLC cannot say whether they failed there."),
             "{text}"
         );
         assert!(!text.contains("did not fail"), "{text}");
         let text = handover_evidence(&run_dir, &[], &[]).text;
         assert!(
-            text.contains("so the core cannot say whether these tests failed there."),
+            text.contains("so ADLC cannot say whether these tests failed there."),
             "{text}"
         );
         assert!(!text.contains("did not fail"), "{text}");

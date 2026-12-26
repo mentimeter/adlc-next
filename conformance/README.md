@@ -30,7 +30,7 @@ exception. On Windows, a `tool-before` vector with a nonempty
 
 ### Vectors that run in process
 
-Some vectors run through a library or the core, not through a binary area. This crate checks only their schemas.
+Some vectors run through a library or ADLC, not through a binary area. This crate checks only their schemas.
 
 | Vectors | Command |
 |---|---|
@@ -75,8 +75,8 @@ Some vectors run through a library or the core, not through a binary area. This 
 | TypeScript pack scenarios | `cargo test -p adlc-packs` |
 
 - Dispatch vectors need no model call.
-- The core's adapter and mutator integration tests use Cargo's built binary. They run with `ADLC_NEXT_BIN` unset.
-- The core's mutator tests run every mutator vector, including the hollow and strong fixture tests.
+- ADLC's adapter and mutator integration tests use Cargo's built binary. They run with `ADLC_NEXT_BIN` unset.
+- ADLC's mutator tests run every mutator vector, including the hollow and strong fixture tests.
 
 ### Tools the tests need
 
@@ -202,7 +202,7 @@ These fields change how a runner builds the input. The schema lists every field.
 
 With `baseConfigUnreadable`, rule evaluation refuses `base-config-unreadable` before defaults or judgments
 ([contract 12](../docs/contract.md#12-settings-and-policy)). The vector `signals.config.base-unreadable` pins the code
-and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover the core's read and type checks.
+and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover ADLC's read and type checks.
 
 ### `tool-before`
 
@@ -216,8 +216,8 @@ and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover the 
 | `fixture` | Optional scratch folder: `dirs` and `files` (lists of names) and `symlinks` (`{ "path", "target" }`). |
 
 The [claude-code-cwd vectors](vectors/adapter/claude-code-cwd.jsonl) use the `tool-before` area. Each holds a Claude
-Code `PreToolUse` hook input under `hook` in place of `request`. The core maps it as the `pre-tool-use` hook does, then
-decides the call. A `hook` whose `cwd` the core refuses gets a `deny` decision.
+Code `PreToolUse` hook input under `hook` in place of `request`. ADLC maps it as the `pre-tool-use` hook does, then
+decides the call. A `hook` whose `cwd` ADLC refuses gets a `deny` decision.
 
 Fixture rules:
 
@@ -250,7 +250,7 @@ These fields are specific to the vectors:
 
 The rules are in [contract 6](../docs/contract.md#6-steps). These fields are specific to the vectors:
 
-- `host` holds the raw GitHub lists that the core read, and `recordedHead` is the head in `pull-request.json`.
+- `host` holds the raw GitHub lists that ADLC read, and `recordedHead` is the head in `pull-request.json`.
 - `expect.ids` lists the item ids in reply order. `expect.error` is the host refusal message instead.
 - `expect.items` maps an item id to fields that the item must have. `textChars` is the length of `text` in
   characters.

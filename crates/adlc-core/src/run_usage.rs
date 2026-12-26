@@ -215,7 +215,7 @@ const MAX_INBOX_ENTRIES: usize = 1000;
 /// A saved report that refuses this way refuses the same way on every try, so it ends.
 const FINAL: [&str; 3] = ["bad-usage", "usage-too-late", "usage-file-full"];
 
-/// A report that waits in the inbox, with the facts the core resolved when it arrived.
+/// A report that waits in the inbox, with the facts ADLC resolved when it arrived.
 struct Saved {
     id: String,
     session: String,

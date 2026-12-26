@@ -337,7 +337,7 @@ fn search_with(
     Some(files)
 }
 
-/// Whether a command of `plan` runs the test file `test`, as far as the core can tell:
+/// Whether a command of `plan` runs the test file `test`, as far as ADLC can tell:
 /// - a command lists it in its `tests`;
 /// - a word of a command is its path, or the path of a folder that holds it;
 /// - a plain `cargo test` command runs every test of the package that owns it.

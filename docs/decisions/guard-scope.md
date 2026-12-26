@@ -15,8 +15,8 @@ boundaries are the records that the owner signs: the `by: away` and `by: express
 ## Decision
 
 - A session that no open run governs gets none of the file and settings refusals: the personal settings file, the
-  setting names, Claude Code's config, the adapter files and the core update. The launch-environment check, the
-  session-start records and the eval boundary stay, because they protect the core's own records. The signing and
+  setting names, Claude Code's config, the adapter files and the adlc-next update. The launch-environment check, the
+  session-start records and the eval boundary stay, because they protect ADLC's own records. The signing and
   agent-verb checks keep their own rules.
 - A session that a run governs keeps the named-write refusals of those files. A write whose target the guard cannot
   place is left to the open step.
@@ -25,7 +25,7 @@ boundaries are the records that the owner signs: the `by: away` and `by: express
   `refs/adlc/` stay denied.
 - The session that started a run is also the person's chat. Work there that touches neither the worktree nor the run's
   records passes in every step: `gh issue create`, `comment` and `edit`, and plain writes in the system temp folder
-  outside any checkout and the core's own `adlc-` files. Writes in the worktree, its `.adlc/` files and pushes to
+  outside any checkout and ADLC's own `adlc-` files. Writes in the worktree, its `.adlc/` files and pushes to
   `refs/adlc/` keep the open step's rules.
 
 ## Consequences
@@ -34,5 +34,5 @@ boundaries are the records that the owner signs: the `by: away` and `by: express
   installed core or its adapter files. The approval request still marks each away or express decision, and doctor
   reports a broken install.
 - Inside a run, an agent can write the personal settings file through a variable. A later change can show such a
-  change at approval instead of refusing it: the core can hash the settings and harness config at start.
+  change at approval instead of refusing it: ADLC can hash the settings and harness config at start.
 - A push in the middle of a run starts the workflows that run on a push to the branch.

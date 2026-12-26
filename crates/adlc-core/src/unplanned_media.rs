@@ -1,7 +1,7 @@
 //! Image and recording files that a run adds without the plan naming them (contract §6,
-//! "`build`", "The core checks").
+//! "`build`", "ADLC checks").
 //!
-//! A run saves no evidence files, such as screenshots or screen recordings. The core's own run
+//! A run saves no evidence files, such as screenshots or screen recordings. ADLC's own run
 //! records are the only records of a run. A plan names a product image, such as an icon, under
 //! `### Changes` or in the ticket's `scope`. A test file of a language pack, such as a visual
 //! snapshot, counts as named too. `build` refuses any other changed image or recording file in

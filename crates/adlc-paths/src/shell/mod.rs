@@ -53,7 +53,7 @@ pub(crate) use worktree_add::{checked_workdir, separate_place, worktree_add};
 pub enum ShellTargets {
     /// The command writes exactly these paths.
     Known(Vec<Target>),
-    /// The core cannot tell what the command writes.
+    /// ADLC cannot tell what the command writes.
     Unknown { why: String },
 }
 
@@ -598,7 +598,7 @@ fn dashboard_markers(text: &str) -> bool {
     program && dashboard
 }
 
-// `adlc-next update` replaces the core. Only the owner updates it: on the core's confirmation page or in
+// `adlc-next update` replaces ADLC. Only the owner updates it: on ADLC's confirmation page or in
 // their terminal. Text that names the program and `update` is reserved where the arguments cannot be read.
 /// Inline code that names the `adlc-next` program and the word `mcp`, or the hidden verb `__forward`
 /// that passes an MCP call to a kept build.
@@ -711,7 +711,7 @@ const HOOK_EVENTS: [&str; 3] = ["session-start", "pre-tool-use", "post-tool-use"
 /// Whether literal arguments name a reserved `adlc-next` verb or a hook event anywhere. Used when
 /// the program name is not literal: the name can expand to several words, so the verb has no fixed
 /// place. `approve` has its own check. `stop` and `dashboard` are common words for other programs,
-/// such as `"$DOCKER" compose stop`, and the core stops a run only from a terminal.
+/// such as `"$DOCKER" compose stop`, and ADLC stops a run only from a terminal.
 fn names_reserved_verb(args: &[Word]) -> bool {
     let has = |wanted: &[&str]| {
         args.iter()
@@ -738,7 +738,7 @@ fn names_reserved_verb(args: &[Word]) -> bool {
 
 /// Whether a program other than `adlc-next` is called as the adapter's hook is: a code runner
 /// given a hook event, as `node hook.mjs post-tool-use` is, or a program whose first verb is
-/// `hook` with an event, as a renamed copy of the core is. A copy that names its event in its own
+/// `hook` with an event, as a renamed copy of ADLC is. A copy that names its event in its own
 /// file is not seen (contract §8, "Owner questions under Claude Code").
 fn hook_event_call(name: &str, args: &[Word]) -> bool {
     if code_runner(name).is_some() {
@@ -762,7 +762,7 @@ fn hook_event_call(name: &str, args: &[Word]) -> bool {
                 .is_ok_and(|text| HOOK_EVENTS.contains(&text) || text == "stop"))
 }
 
-/// Arguments that name the core's Rust package, its repository or its npm package. A package manager
+/// Arguments that name ADLC's Rust package, its repository or its npm package. A package manager
 /// that installs one of them can replace the installed core.
 fn names_core_package(args: &[Word]) -> bool {
     args.iter().any(|word| {
@@ -4724,7 +4724,7 @@ fn links(words: &[Word], cwd: Option<String>) -> Result<Vec<Link>, String> {
         } else if !options_end && text.starts_with('-') && text != "-" {
             if program == "link" || program == "mklink" {
                 return Err(
-                    "a link option the core cannot read; name the two paths without options".into(),
+                    "a link option ADLC cannot read; name the two paths without options".into(),
                 );
             }
             match text {

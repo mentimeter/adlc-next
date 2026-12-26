@@ -254,7 +254,7 @@ test("a reloaded plugin keeps an older copy's done read-only", async t => {
   }
 });
 
-test("/adlc-next-update asks the core with op command, through the plugin code that is current", async t => {
+test("/adlc-next-update asks ADLC with op command, through the plugin code that is current", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-reload-command-"));
   const closed = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, argv, opts) => {

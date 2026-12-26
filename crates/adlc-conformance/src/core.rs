@@ -116,7 +116,7 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "CLAUDECODE",
         "CLAUDE_CODE_REMOTE",
         "CLAUDE_CODE_SESSION_ID",
-        // Inside OpenChamber, the core leaves the worktree of a hand-off to OpenChamber.
+        // Inside OpenChamber, ADLC leaves the worktree of a hand-off to OpenChamber.
         "OPENCHAMBER_RUNTIME",
         // A developer may share one Cargo target folder outside the checkout. Fixture repositories
         // then build in it, reuse each other's builds, and doctor warns about it.
@@ -228,9 +228,9 @@ fn isolated_defaults(command: &mut Command) {
     command.env("ADLC_NEXT_SETTINGS", "");
     command.env("ADLC_NEXT_REPOS", "");
     // Fixture repositories name synthetic origins on github.com. Without this, each push,
-    // probe and `ls-remote` of the core goes to the real host. On a slow network one such call
-    // can take the core's whole network limit of 30 s, and the test's reply budget with it.
-    // The proxy is git config for that host only, so a loopback server and the core's route
+    // probe and `ls-remote` of ADLC goes to the real host. On a slow network one such call
+    // can take ADLC's whole network limit of 30 s, and the test's reply budget with it.
+    // The proxy is git config for that host only, so a loopback server and ADLC's route
     // pin, which reads the proxy variables, are not changed. A test that sets
     // `GIT_CONFIG_COUNT` itself replaces this entry.
     command
@@ -577,7 +577,7 @@ impl Drop for Serve {
 ///
 /// - A signal packet takes the next queued answer, a `{"verdicts": [...]}` object. The reply keeps
 ///   only the verdicts for the packet's signals. An empty queue, or a `None` entry, sends no
-///   reply, so the core spends the try and adds the signals.
+///   reply, so ADLC spends the try and adds the signals.
 /// - A measurement judgment packet (a practice's per-target judgment) takes the next queued reply
 ///   of `push_target_reply`, as text. An empty queue, or a `None` entry, sends no reply.
 /// - A relation packet gets `{"relation": <relation>}`, `unclear` unless set.
@@ -590,7 +590,7 @@ pub struct HarnessJudge {
     decision_replies: std::collections::VecDeque<Option<String>>,
     /// The relation reply for a retroactive run.
     pub relation: Option<String>,
-    /// The text of each packet that the core dispatched, in order.
+    /// The text of each packet that ADLC dispatched, in order.
     pub packets: Vec<String>,
     /// Each `judge-dispatch` refusal, in order.
     pub refusals: Vec<Value>,
@@ -615,7 +615,7 @@ impl HarnessJudge {
         self.decision_replies.push_back(reply);
     }
 
-    /// The number of decision packets that the core dispatched.
+    /// The number of decision packets that ADLC dispatched.
     pub fn decision_packets(&self) -> usize {
         self.packets
             .iter()
@@ -628,7 +628,7 @@ impl HarnessJudge {
         self.answers.push_back(answer);
     }
 
-    /// The number of signal packets that the core dispatched.
+    /// The number of signal packets that ADLC dispatched.
     pub fn signal_packets(&self) -> usize {
         self.packets
             .iter()
@@ -640,7 +640,7 @@ impl HarnessJudge {
             .count()
     }
 
-    /// The number of measurement judgment packets that the core dispatched.
+    /// The number of measurement judgment packets that ADLC dispatched.
     pub fn target_packets(&self) -> usize {
         self.packets
             .iter()
@@ -695,7 +695,7 @@ impl HarnessJudge {
                 request["judgeReplies"][&id] = Value::String(answer);
             }
         }
-        panic!("the core kept refusing judge-dispatch: {request}");
+        panic!("ADLC kept refusing judge-dispatch: {request}");
     }
 }
 
@@ -871,7 +871,7 @@ fn run_serve_vectors_matching(bin: &Path, scratch_base: &Path, id: Option<&str>)
                         send["judgeReplies"][id] = Value::String(answer.to_owned());
                         reply = serve.ask(&send.to_string(), REPLY)?;
                     }
-                    Err(format!("the core kept refusing judge-dispatch: {reply}"))
+                    Err(format!("ADLC kept refusing judge-dispatch: {reply}"))
                 })
                 .and_then(|first| {
                     let Some(ms) = step["expect"]["replyTimeoutMs"].as_u64() else {

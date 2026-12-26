@@ -98,7 +98,7 @@ impl RepositoryCheck {
 pub struct SelectedScope {
     pub command: String,
     pub paths: Vec<String>,
-    /// Whether this scope was derived by the core rather than configured in `test.scopes`.
+    /// Whether this scope was derived by ADLC rather than configured in `test.scopes`.
     pub derived: bool,
 }
 
@@ -118,7 +118,7 @@ pub struct SelectedTest {
     /// inert or when `broadTests` is `"ci"`. Build with `broadTests: "ci"` uses them only when
     /// every uncovered file is inert. Empty otherwise.
     pub partial: Vec<SelectedScope>,
-    /// Whether the first selected entry was derived by the core rather than configured.
+    /// Whether the first selected entry was derived by ADLC rather than configured.
     pub derived: bool,
 }
 

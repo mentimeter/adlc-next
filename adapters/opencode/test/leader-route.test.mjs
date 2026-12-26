@@ -6,7 +6,7 @@ import { fakeContext } from "./fake-context.mjs";
 import { loadPlugin } from "./load-plugin.mjs";
 
 test("a lead chat answers a child question through the plugin", { timeout: 30000 }, async () => {
-  assert.ok(process.env.ADLC_NEXT_BIN, "ADLC_NEXT_BIN must name the core binary");
+  assert.ok(process.env.ADLC_NEXT_BIN, "ADLC_NEXT_BIN must name the adlc-next binary");
   const run = process.env.ADLC_RUN;
   assert.ok(run, "ADLC_RUN must name the waiting run");
   const fake = fakeContext(process.cwd(), { availableTools: ["question", "openchamber_render"] });
@@ -19,9 +19,9 @@ test("a lead chat answers a child question through the plugin", { timeout: 30000
   const cleanup = await (await loadPlugin()).setup(fake.ctx);
   try {
     // The child's tool call carries OpenChamber operator-child metadata. The plugin reports
-    // the leader link to the core before the tool runs.
+    // the leader link to ADLC before the tool runs.
     await fake.drive({ session: "holder", tool: "read", args: {} });
-    // The child's turn end posts the core's leader notice to the lead chat.
+    // The child's turn end posts ADLC's leader notice to the lead chat.
     const prompts = await fake.drive({
       kind: "turn", session: "holder", eventID: "event-child", seq: 1, created: 1700000000000,
     });
@@ -46,10 +46,10 @@ test("a lead chat answers a child question through the plugin", { timeout: 30000
     });
     assert.equal(form.decision, "allow", JSON.stringify(form));
     assert.match(form.result.content[0]?.text ?? "", /recorded the owner's answers/);
-    // The plugin reported the wake delivery to the core.
+    // The plugin reported the wake delivery to ADLC.
     const log = (await readFile(join(process.cwd(), ".git", "adlc-next", "runs", run, "log.jsonl"), "utf8")).trim().split("\n");
     const delivered = log.find(line => line.includes("\"leader-notice\"") && line.includes("\"delivered\":true"));
-    assert.ok(delivered, "the core log holds no leader-notice delivery report");
+    assert.ok(delivered, "ADLC log holds no leader-notice delivery report");
   } finally {
     fake.stop();
     await cleanup?.();

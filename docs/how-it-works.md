@@ -9,7 +9,7 @@ For the exact rules, see [the contract](contract.md).
 An AI agent is fast and capable, but you cannot trust what it says about its own work.
 So `adlc-next` never asks the agent whether the work is good.
 A separate program, the **core**, gives the agent one step at a time.
-When the agent says a step is done, the core checks the result itself.
+When the agent says a step is done, ADLC checks the result itself.
 Each checked step leaves a signed record in git. CI verifies those records before the pull request merges.
 
 ## The parts
@@ -43,12 +43,12 @@ flowchart TB
 |---|---|
 | **Owner** | The person who asks for the change. The owner answers questions, approves plans and merges. |
 | **Harness** | The agent app: [OpenCode](https://opencode.ai), or Claude Code through its hooks. It runs the AI sessions. |
-| **Adapter** | A small plugin inside the harness. It forwards every event to the core and does what the core answers. It holds no logic. |
+| **Adapter** | A small plugin inside the harness. It forwards every event to ADLC and does what ADLC answers. It holds no logic. |
 | **Core** | One Rust binary. It owns the workflow, the rules and every check. |
-| **Packs** | Data files that teach the core one language or one set of review rules. |
+| **Packs** | Data files that teach ADLC one language or one set of review rules. |
 | **Gate** | The same binary, run in CI. It verifies the signed records of a pull request. |
 
-### Why the logic lives in the core
+### Why the logic lives in ADLC
 
 Many agent workflows are a long prompt that tells the agent what to do.
 That has two problems:
@@ -56,7 +56,7 @@ That has two problems:
 - The prompt costs tokens on every run.
 - The agent follows it a little differently each time.
 
-The core is ordinary code. It behaves the same way every time, and tests pin its behavior.
+ADLC is ordinary code. It behaves the same way every time, and tests pin its behavior.
 The agent only receives short instructions for the step in front of it.
 
 A single static binary is also easy to ship: one file per platform, and no runtime to install.
@@ -82,18 +82,18 @@ Reviewers can read why the change exists and what "done" means.
 | Below the line | Appendix: changes, implementation choices, test plan, checks | Engineers. Approval does not cover it. |
 
 Each "Done when" line has a matching check: a command that proves it.
-The core refuses a plan that has a "Done when" line without a check.
+ADLC refuses a plan that has a "Done when" line without a check.
 
 ## Signals and steps
 
-A **step** is one unit of work that the core gives to the agent. The core checks each step before the next one.
+A **step** is one unit of work that ADLC gives to the agent. ADLC checks each step before the next one.
 
 A **signal** is a fact about the change that adds steps. A change gets the steps that its signals and run level need,
 not a fixed workflow for every change.
 
-- The core finds signals in the request, in the plan, in the diff after each build and in confirmed review findings.
+- ADLC finds signals in the request, in the plan, in the diff after each build and in confirmed review findings.
 - Rules come first: file paths, file types and the diff. A small AI judgment decides what rules cannot.
-- When the core is unsure, it adds the signal. Signals only add work. A run never drops a signal.
+- When ADLC is unsure, it adds the signal. Signals only add work. A run never drops a signal.
 
 Some examples:
 
@@ -117,7 +117,7 @@ but asks no new approval. Only a change to the approved plan asks again. The run
 "Added after approval". See [the contract](contract.md#signals-after-approval).
 
 A change with no signal takes the `minimal` path: the main agent makes the change itself and commits it.
-A dependency bump and a test fix take the same path, as a typo does. The core still checks the diff, and new signals
+A dependency bump and a test fix take the same path, as a typo does. ADLC still checks the diff, and new signals
 can add steps.
 
 These changes raise no `behavior-change`, so they also take the `minimal` path:
@@ -140,12 +140,12 @@ need a person's plan approval.
 
 A run's level only grows. A confirmed review finding on production code, tagged sensitive or hard to undo, raises the
 `sensitive-code` signal and makes the level `deep` when the verifier also confirms the tag. A tag that the verifier does
-not confirm, a tag from the `tests` reviewer and a contract tag do not raise the level. The core adds the steps that
+not confirm, a tag from the `tests` reviewer and a contract tag do not raise the level. ADLC adds the steps that
 have not run yet, such as a second opinion. An untagged, dismissed or unverified finding does not raise the level this
 way.
 
 The main chat reports the old and new levels, the added checks, whether the approval carries over and why the level
-changed. If the higher level adds `test-first` after build, the core uses the existing
+changed. If the higher level adds `test-first` after build, ADLC uses the existing
 [rule for `test-first` after `build`](contract.md#test-first-after-build), which checks tests against the starting tree
 when the build changed production code. The signed review statement records the confirmed tags as evidence; the gate
 reads them without a model call. See [review findings that raise the level](contract.md#review-findings-that-raise-the-level).
@@ -156,10 +156,10 @@ up. The [contract](contract.md#wide-change) gives the full counting rules.
 
 ### The main steps
 
-| Step | What the agent does | What the core checks |
+| Step | What the agent does | What ADLC checks |
 |---|---|---|
 | `plan` | Writes the ticket and the spec. | Required fields exist. Each "Done when" line has a check. |
-| `questions` | Relays the core's questions to the owner. At the default question level, when `plan-approval` comes later, the core takes each recommended answer, and the owner sees the choices with the plan. | Each option says what it does for users. Each question has one recommended answer. Each answer changes the spec, confirms a section that already states it, or is marked as no change. |
+| `questions` | Relays ADLC's questions to the owner. At the default question level, when `plan-approval` comes later, ADLC takes each recommended answer, and the owner sees the choices with the plan. | Each option says what it does for users. Each question has one recommended answer. Each answer changes the spec, confirms a section that already states it, or is marked as no change. |
 | `plan-approval` | Shows the plan and its recommended answers once in the chat and asks an approval question that explains itself. The approval accepts the recommended answers. | The owner's signature covers the exact plan text. No build step runs before it. |
 | `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. No failing test is needed after a `build` that changed no production code, or when the owner approved "No new test" for a change that keeps behavior, such as a refactor. |
 | `base-proof` | Calls the check; writes the planned repair tests when the commits have none. | The base passes and the changed tests fail on it; repair tests pass at HEAD. For supported config-only work, the owner may approve a reason for no new test. |
@@ -172,8 +172,8 @@ up. The [contract](contract.md#wide-change) gives the full counting rules.
 | `second-opinion` | Nothing. | A model from a different family reviews the change. |
 | `pull-request` | Writes the description by the repository's pull request template, and opens the pull request. | An open pull request exists at the certified commit, and its description keeps the template's headings and links the spec at a commit. |
 
-Before the first review step, the core pushes the branch and opens the pull request as a draft, so CI and reviewers
-see the change while review runs. A failure there never stops the run. Before `pull-request`, the core closes the run
+Before the first review step, ADLC pushes the branch and opens the pull request as a draft, so CI and reviewers
+see the change while review runs. A failure there never stops the run. Before `pull-request`, ADLC closes the run
 itself: it signs the final record and pushes the branch. Then `pull-request` writes the description on that draft and
 marks it ready, unless the owner's `pullRequest.draft` keeps it a draft. A repository can turn the early draft off
 with `pullRequest.earlyDraft`. Then `pull-request` opens the pull request ready. See
@@ -186,13 +186,13 @@ owner keeps the change by marking the pull request ready. See
 
 Titles and commit subjects follow the repository's rules first, then the owner's: `pullRequest.titlePattern` and
 `pullRequest.titleRule` for the title, and `commit.subjectPattern` and the personal `commit.subjectRule` for commits.
-The core refuses a commit that breaks the repository's pattern before it leaves the machine.
+ADLC refuses a commit that breaks the repository's pattern before it leaves the machine.
 
-The `pullRequest.artifacts` level says how often the core publishes pages on the pull request's Artifacts tab: `off`,
+The `pullRequest.artifacts` level says how often ADLC publishes pages on the pull request's Artifacts tab: `off`,
 `complex`, `most` or `every`. Below `every`, a page appears only when it shows the reviewer something new. The run
 report appears only when something is unusual, such as a file that the plan did not name or a step that did not pass.
 The architecture tour appears only when the triage subagent says that the reviewer needs it. A subagent writes it while the
-reviewers run. The core links each published page
+reviewers run. ADLC links each published page
 from one line near the top of the description. See [artifacts](contract.md#pull-request-artifacts).
 
 After `pull-request`, `adlc-next feedback` lists the CI failures, review comments and bot findings on the pull
@@ -220,15 +220,15 @@ one reviewer reads only the resolution, mutation checks only the new lines, and 
 reviewer confirms a finding. A merge that also changes files without a conflict is not carried: redo it with only the
 resolution. See [conflict resolutions after the certificate](contract.md#conflict-resolutions-after-the-certificate).
 
-From a chat, the owner can also ask the agent for the core's confirmation page for a reopen. The page shows the pull
+From a chat, the owner can also ask the agent for ADLC's confirmation page for a reopen. The page shows the pull
 request head, the round and the picked items, and the owner's click opens the round. See
 [feedback rounds from chat](contract.md#feedback-rounds-from-chat).
 
-When the run lives on another machine, the person signs a remote decision in their own clone: on the core's page in a
+When the run lives on another machine, the person signs a remote decision in their own clone: on ADLC's page in a
 chat there, or with `adlc-next reopen --remote`. It names the certified commit, the round and the item ids. The run's
 core acts on it once. `adlc-next reopen` in a terminal is the last route.
 
-Every owner decision works this way: the owner's words in the chat, or the core's page, come first, and the terminal
+Every owner decision works this way: the owner's words in the chat, or ADLC's page, come first, and the terminal
 comes last. See [owner decisions](contract.md#owner-decisions).
 
 The contract lists all signals and steps, with their exact rules: [signals](contract.md#5-signals),
@@ -236,7 +236,7 @@ The contract lists all signals and steps, with their exact rules: [signals](cont
 
 ## Who does what
 
-The core splits the AI work into roles. It sends each role to a model of a set strength: `cheap`, `mid` or `frontier`.
+ADLC splits the AI work into roles. It sends each role to a model of a set strength: `cheap`, `mid` or `frontier`.
 
 **Roles that read or change the repository** run inside the harness, as subagents:
 
@@ -245,13 +245,13 @@ The core splits the AI work into roles. It sends each role to a model of a set s
 - A **verifier** checks each review finding against the code, so that invented findings do not reach the fixer. A
   true finding whose fix would change an approved commitment is a design change. It skips the fixer, and the pull
   request stays a draft until the owner decides it.
-- A **fixer** fixes the confirmed findings once. The core's checks prove the fix. A fix that still fails them is
+- A **fixer** fixes the confirmed findings once. ADLC's checks prove the fix. A fix that still fails them is
   reverted, and its findings go to the pull request as not fixed.
-- The **main agent** talks to the owner and to the core. It writes code only on the `minimal` path. When pull request
+- The **main agent** talks to the owner and to ADLC. It writes code only on the `minimal` path. When pull request
   artifacts are on, it also writes the architecture tour at `pull-request`: how the change alters the structure of the
-  code. The core checks that answer against the diff and draws the page.
+  code. ADLC checks that answer against the diff and draws the page.
 
-**Triage roles** get a packet of text from the core and return a verdict:
+**Triage roles** get a packet of text from ADLC and return a verdict:
 
 - **Reviewers** look for problems in the diff. Each one has one focus, such as security, tests or correctness.
 - **Second opinion** is one more review, by a model from another family.
@@ -260,22 +260,22 @@ The core splits the AI work into roles. It sends each role to a model of a set s
 Reviewers, the second opinion, and the triage subagent always run as harness subagents with a fresh context. A harness without
 subagents cannot run the second opinion.
 
-When more than one model family is configured, the core moves a reviewer to a family other than the builder's.
+When more than one model family is configured, ADLC moves a reviewer to a family other than the builder's.
 A reviewer that you pin to one model stays, and the run notes that it shares the builder's family.
 
 ## Guardrails during a run
 
-The adapter sends every file write and shell command to the core first. The core allows or denies it.
+The adapter sends every file write and shell command to ADLC first. ADLC allows or denies it.
 
 - **Each step can write only certain paths in the worktree.** For example, the planner can write only its run
   folder. Review steps can write any file. Writes outside the worktree are allowed.
 - **The `.git` folder stays closed.** No step writes in a `.git` folder, in this repository or in another one.
-- **Run settings stay as approved.** After `test-first`, the run keeps its ticket as sealed, and the core reads the
+- **Run settings stay as approved.** After `test-first`, the run keeps its ticket as sealed, and ADLC reads the
   test command from `.adlc/config.json` at the run base.
-- **Every step can run ordinary programs.** The agent can run scripts and tools, and use GitHub through `gh`. The
-  core checks the scope again when the step is done.
+- **Every step can run ordinary programs.** The agent can run scripts and tools, and use GitHub through `gh`.
+  ADLC checks the scope again when the step is done.
 - **A failed step after planning does not ask the owner to retry or stop.** When the tries at a step run out for
-  the first time, the core gives the agent new tries itself. The second time, the core ends the run with a report:
+  the first time, ADLC gives the agent new tries itself. The second time, ADLC ends the run with a report:
   the failure, the steps that did not run, and what to do next. A cause that the agent cannot fix, such as a time
   limit or a red base, waits for the owner at once. A change to the approved design also asks the owner.
 - **Signing stays with the owner.** The agent cannot approve a plan, sign a decision or write a certificate ref.
@@ -283,41 +283,41 @@ The adapter sends every file write and shell command to the core first. The core
 - **Trust roots need approval.** CI files, agent instructions and the repository settings are trust roots.
   A change to one raises a signal. A run that no person approved yet then asks for one approval. After an approval,
   the signal adds its checks, such as a second opinion.
-- **Without the core, tools still work.** If the adapter cannot reach the binary, every tool call passes with a
+- **Without ADLC, tools still work.** If the adapter cannot reach the binary, every tool call passes with a
   warning, because nothing can check it. Eval runs deny every call instead.
 
 These path rules stop mistakes and the common one-command escapes. They are a guardrail, not a sandbox.
 Confining a determined agent needs an operating-system sandbox, which `adlc-next` does not provide yet.
 
-## Checks the core runs
+## Checks ADLC runs
 
-The core runs every check itself and reads the exit code. The agent cannot report a result.
+ADLC runs every check itself and reads the exit code. The agent cannot report a result.
 
 - **Tests.** The repository's test command, from `.adlc/config.json`, or the scoped commands that cover the change.
   With `test.selection` `"auto"` (the default) or `"related"`, `build` runs only the
   [related tests](contract.md#related-test-selection): the changed test files, the changed Rust packages and the
   packages that depend on them, the tests that a Vitest or Jest runner relates to the changed TypeScript files, or,
-  with `"related"`, a plan of test commands that an agent selects. With `"auto"`, the core never asks an agent: it
-  runs the configured tests when the related tests cannot save time. These runs are the core's own. Rules about what
+  with `"related"`, a plan of test commands that an agent selects. With `"auto"`, ADLC never asks an agent: it
+  runs the configured tests when the related tests cannot save time. These runs are ADLC's own. Rules about what
   the agent runs locally do not apply to them.
-  At `build`, the core also asks a `vitest run` or `jest` command for results that name each test file. A test of `test-first`
+  At `build`, ADLC also asks a `vitest run` or `jest` command for results that name each test file. A test of `test-first`
   that did not run then refuses. See [the contract](contract.md#runner-results-at-build).
 - **Static checks.** Type checks and lint from the language pack, plus the built-in `adlc-lint` security rules.
-- **Mutation testing.** When mutation is on, the core makes small changes to the changed lines, such as flipping a
+- **Mutation testing.** When mutation is on, ADLC makes small changes to the changed lines, such as flipping a
   comparison. A good test fails for each one. A surviving change means a test is too weak. Mutation is off by default;
   the [off mode](contract.md#mutation-off) still runs its preliminary checks. A light run with no required test skips
   mutation after those checks, even when mutation is on.
   The mutator uses [tree-sitter](https://tree-sitter.github.io) grammars, compiled to WebAssembly.
   They run sandboxed and give the same result on every platform.
-  For Rust and TypeScript, the core writes all the changes once into a private copy of the source, each behind a
+  For Rust and TypeScript, ADLC writes all the changes once into a private copy of the source, each behind a
   switch. Then a change costs one test run of the tests that reach it, not a rebuild. See
   [the contract](contract.md#mutation-switched-build). For Ruby, each change runs your whole test command.
 - **Review.** AI reviewers, each with one focus. A verifier filters their findings, and a fixer fixes the
-  confirmed ones once. The core sizes the fix diff: a minimal fix skips the fix review, and a larger fix or one with
+  confirmed ones once. ADLC sizes the fix diff: a minimal fix skips the fix review, and a larger fix or one with
   a carried risk gets one reviewer of only its diff against the findings. The review is `cheap` for a `light`
   fix with no carried risk and no `full` reason, else `mid`. When the fix review cannot run, the statement
   keeps the `fix-review` caveat. Build, the static checks and mutation check the fix again. When a fix
-  still fails these checks after the last try, the core restores the reviewed tree and the run goes on. See
+  still fails these checks after the last try, ADLC restores the reviewed tree and the run goes on. See
   [the contract](contract.md#review-a-fix-that-fails-its-checks).
 
 ## Evidence: statements and the certificate
@@ -336,7 +336,7 @@ result. Statements use the [in-toto](https://in-toto.io) format.
 - No copy of the diff is stored. A statement names the commits it covers.
 
 A signature shows who ran the step. It does not prove that the step ran correctly.
-That is why the core runs the checks, and why the gate checks the chain.
+That is why ADLC runs the checks, and why the gate checks the chain.
 
 ### Signing by identity
 
@@ -369,7 +369,7 @@ An organisation policy or `gate.mode` in the base branch's `.adlc/config.json` t
 
 ## Packs
 
-A **pack** is a folder of data. It holds no program code. It names the commands that the core runs.
+A **pack** is a folder of data. It holds no program code. It names the commands that ADLC runs.
 
 - A **language pack** maps file patterns to grammars and names the test, type-check and lint commands.
   It also holds the mutation rules for the language. Packs exist for [Rust](../packs/rust) and
@@ -381,13 +381,13 @@ A **pack** is a folder of data. It holds no program code. It names the commands 
   owner.
 - The [storybook practice](contract.md#the-storybook-practice) is an example of an external pack. It checks that each
   changed component has a story, and runs the repository's story build and story tests at `static-checks`.
-- An **external rule pack** is a rule pack in a folder of the repository. The core reads it from the run's base
+- An **external rule pack** is a rule pack in a folder of the repository. ADLC reads it from the run's base
   commit, checks it as a whole and names its digest in the certificate. It only adds rules and prose. See
   [the contract](contract.md#external-rule-packs).
 - A **practice** is a part of an external rule pack that names the changes which need extra proof, by path, by changed
-  line, by another signal or by the triage subagent's answer. The core raises one signal for it, `repository/<pack>/<practice>`, and
+  line, by another signal or by the triage subagent's answer. ADLC raises one signal for it, `repository/<pack>/<practice>`, and
   shows its cause in `why`. See [the contract](contract.md#practice-signals).
-  A practice with a `measure` section also adds the step `measure`. The core runs the repository's measurement command
+  A practice with a `measure` section also adds the step `measure`. ADLC runs the repository's measurement command
   on the run base and on the change, compares the counts with the pack's thresholds and signs the result. A failed or
   unfinished measurement asks the owner. See [the contract](contract.md#the-measure-step).
   A target entry with `judge` lets a cheap model leave out changed files that clearly need no measurement. Doubt keeps

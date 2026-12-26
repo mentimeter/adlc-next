@@ -316,7 +316,7 @@ fn a_recorded_answer_asks_for_no_ticket_write_at_a_reopened_approval() {
     )
     .unwrap();
     let before = std::fs::read(&path).unwrap();
-    // A reopened plan approval, such as after a lapsed policy decision, comes after the core locked the ticket.
+    // A reopened plan approval, such as after a lapsed policy decision, comes after ADLC locked the ticket.
     let progress = adlc_ticket::plan::check_step(
         top,
         (run, run),

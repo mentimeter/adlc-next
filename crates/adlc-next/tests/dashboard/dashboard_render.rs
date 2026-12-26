@@ -988,7 +988,7 @@ fn colour_only_on_terminal_and_no_color() {
     }
     let path = support::scratch_repo("render-pipe");
     // A session-start record of an outer session. A core that sees that session id without the
-    // harness marker refuses, so the record shows that no session id reaches the core.
+    // harness marker refuses, so the record shows that no session id reaches ADLC.
     let records = adlc_core::launch_env::records_dir(&path.join(".git"));
     std::fs::create_dir_all(&records).unwrap();
     let name: String = OUTER_SESSION.bytes().map(|b| format!("{b:02x}")).collect();
@@ -1061,7 +1061,7 @@ fn colour_only_on_terminal_and_no_color() {
         }
         probe.unwrap();
         for value in [None, Some("1"), Some("")] {
-            // `script` gives the core its whole environment, so it starts with an empty one.
+            // `script` gives ADLC its whole environment, so it starts with an empty one.
             let mut command = adlc_conformance::core::clean_command("script");
             if cfg!(target_os = "macos") {
                 command.args(["-q", "/dev/null", support::BIN, "dashboard", "--once"]);

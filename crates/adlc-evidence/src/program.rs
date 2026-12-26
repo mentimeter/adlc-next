@@ -691,7 +691,7 @@ pub(crate) struct Publisher {
     hooks: std::collections::BTreeSet<String>,
     remote_urls: Option<Vec<(String, String)>>,
     /// The answers of `git remote get-url`, for each argument list. A publisher is a config
-    /// snapshot for one read phase ([`crate::memo::publisher`]), and the core writes no
+    /// snapshot for one read phase ([`crate::memo::publisher`]), and ADLC writes no
     /// remote config, so the URLs stay true while the publisher lives.
     urls: std::cell::RefCell<std::collections::HashMap<Vec<String>, String>>,
     /// The hook keys of each local destination that [`Self::pack`] scanned. Like `urls`,

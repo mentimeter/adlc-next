@@ -22,8 +22,8 @@ are as in the [mutation strategy study](mutation-strategy.md#context).
 | `skip-falsy-fallback` | Make no mutant when the right side of `??` is `""`, `''`, an empty template string, `null`, `undefined` or `false`. |
 | `lowest-tier` | Move the rule from tier 2 to tier 9, below every other rule. |
 
-The issue also proposed to skip a left side "of a function type". A pack query sees syntax only, not types, so the
-core cannot apply that condition. It is not measured.
+The issue also proposed to skip a left side "of a function type". A pack query sees syntax only, not types, so
+ADLC cannot apply that condition. It is not measured.
 
 `skip-falsy-fallback` can be a pack query with a text predicate on the right side, for example
 `right: (_) @fallback (#not-match? @fallback "^(\"\"|''|``|null|undefined|false)$")`. This query was not run.

@@ -1,7 +1,7 @@
 //! The findings of a measurement command (contract §11.2, "Measurement results and verdict").
 //!
 //! A result file may carry findings: a path, a line, a rule and a message for each. They are data
-//! from a repository's command. They never change a verdict. The core scrubs them, keeps a capped
+//! from a repository's command. They never change a verdict. ADLC scrubs them, keeps a capped
 //! list for each practice in the run folder, and shows them to the builder after a refusal at
 //! `static-checks`, to the owner in the question of a failed measurement, to the reviewers in
 //! their packet and in the measurement report.

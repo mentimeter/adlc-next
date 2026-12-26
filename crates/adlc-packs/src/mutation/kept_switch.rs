@@ -2,7 +2,7 @@
 //! of kept related commands (contract, "Mutation: switched build", "A selected command
 //! without a related form").
 //!
-//! The core joins the parts of the selected command that test the package of a mutated file
+//! ADLC joins the parts of the selected command that test the package of a mutated file
 //! into one full command. That command runs at least every test that the parts run, so a
 //! survivor of the full command also survives the selected command, and a kill is a failed
 //! test of that package. Every rule comes from the pack's data: the runner of its related
@@ -60,7 +60,7 @@ pub(crate) fn kept_full(
         .as_ref()
         .and_then(|key| related::nearest_package(top, file, key))
         .map(|(_, name)| name)
-        .ok_or("the core cannot read the package name of the file")?;
+        .ok_or("ADLC cannot read the package name of the file")?;
     let options = rule
         .options
         .as_ref()

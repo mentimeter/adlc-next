@@ -91,13 +91,13 @@ impl Immediate {
 enum Counted {
     /// The tries are not used up: the refusal is saved for the agent.
     Saved,
-    /// The tries ran out for the first time at a step after planning: the core gave the agent
+    /// The tries ran out for the first time at a step after planning: ADLC gave the agent
     /// new tries itself.
     AutoRetried,
     /// The tries ran out: the owner decides on the handover question with this id and text.
     Handover(String, String),
     /// The tries ran out again at a step after planning, after the automatic retry, and no
-    /// policy retries the step: the core ends the run and asks no one.
+    /// policy retries the step: ADLC ends the run and asks no one.
     Unresolved,
 }
 
@@ -139,7 +139,7 @@ pub(crate) const RELAY_APPROVAL: &str = "If the owner approves in chat in any wo
 /// What the agent does when the owner approves in chat under an adapter without its own relayed
 /// approval, such as Claude Code, and the run base does not allow a relayed chat approval
 /// (contract §8, "Plan approval in the chat under Claude Code").
-pub(crate) const NO_APPROVE_ACTION: &str = "The run base does not allow a relayed chat approval here: it sets humanGates.chatApproval to off, or it requires humanGates.remoteApproval or humanGates.ownerCountersign. So the agent cannot relay an approval, and it never approves a plan itself. The owner approves in the approval prompt when the packet's nativeQuestion offers it, on the core's remote-decision page in an OpenCode chat on their own clone, with the approveElsewhere command from that clone, or, where the base requires no remote approval, with adlc-next approve in their terminal. Then call next.";
+pub(crate) const NO_APPROVE_ACTION: &str = "The run base does not allow a relayed chat approval here: it sets humanGates.chatApproval to off, or it requires humanGates.remoteApproval or humanGates.ownerCountersign. So the agent cannot relay an approval, and it never approves a plan itself. The owner approves in the approval prompt when the packet's nativeQuestion offers it, on ADLC's remote-decision page in an OpenCode chat on their own clone, with the approveElsewhere command from that clone, or, where the base requires no remote approval, with adlc-next approve in their terminal. Then call next.";
 
 /// Whether the run's harness has no relayed `approve` action of its own: an adapter that reports
 /// `nativeQuestion` (Claude Code) relays approvals only where the run base allows chat approval.
@@ -173,16 +173,16 @@ pub(crate) fn approval_text(repo: &Repo, st: &RunState, instruction: &str) -> St
 
 /// Leads the next step's instruction when `next` closed `plan-approval` for the owner's
 /// signed approval.
-pub(crate) const SIGNED_APPROVAL_CLOSED: &str = "The owner's plan approval is signed, so the core closed `plan-approval`. Tell the owner that the plan is approved, then follow this step.";
+pub(crate) const SIGNED_APPROVAL_CLOSED: &str = "The owner's plan approval is signed, so ADLC closed `plan-approval`. Tell the owner that the plan is approved, then follow this step.";
 /// The turn-end nudge at `plan-approval` once the owner's approval is signed.
-pub(crate) const SIGNED_APPROVAL_NUDGE: &str = "The owner's plan approval is signed. Do not show the approval request or ask the owner again. Call adlc_next with action next: the core closes `plan-approval` and returns the next step.";
+pub(crate) const SIGNED_APPROVAL_NUDGE: &str = "The owner's plan approval is signed. Do not show the approval request or ask the owner again. Call adlc_next with action next: ADLC closes `plan-approval` and returns the next step.";
 
 /// The planner-question instruction's first sentence when no form or page applies.
 const QUESTION_SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 /// What the agent does when a planner dispatch ends without handing back a report.
-const PLANNER_WITHOUT_REPORT: &str = " If the planner ends without a report, call done anyway: the core checks the plan files, not the report. If done says a plan file is missing, dispatch the planner again with this brief.";
+const PLANNER_WITHOUT_REPORT: &str = " If the planner ends without a report, call done anyway: ADLC checks the plan files, not the report. If done says a plan file is missing, dispatch the planner again with this brief.";
 
 pub struct Engine {
     cwd: PathBuf,
@@ -542,7 +542,7 @@ impl Engine {
                             let mut refusal = result.err().unwrap_or_else(start_git_timeout);
                             let repaired = refusal
                                 .message
-                                .starts_with("The core repaired and committed .gitignore")
+                                .starts_with("ADLC repaired and committed .gitignore")
                                 || refusal.message.starts_with(
                                     "A previous .gitignore repair is not yet cleared.",
                                 );
@@ -808,7 +808,7 @@ impl Engine {
                     session,
                 ))
                 .flat_map(|file| {
-                    // Compare the real folder too, as the core resolves tool paths.
+                    // Compare the real folder too, as ADLC resolves tool paths.
                     let real = file
                         .parent()
                         .and_then(|dir| dir.canonicalize().ok())
@@ -902,7 +902,7 @@ impl Engine {
             let binding_warning = runs.skip_stale_bindings();
             stale_warning = stale_warning.or(binding_warning);
         }
-        // A harness that names no scratchpad gets the core's folder for the session, but
+        // A harness that names no scratchpad gets ADLC's folder for the session, but
         // only when a run governs the session (contract section 8, "Agent notes").
         let core_pad = if scratchpad.is_none() && !runs.governing_runs().is_empty() {
             crate::core_scratch::folder(session, &[&repo.top, &repo.common_dir])
@@ -1437,7 +1437,7 @@ impl Engine {
                 now_millis(),
             );
             // At `build`, a time limit can go on recorded when later safe steps exist
-            // (contract §6, "Build failure: the core goes on").
+            // (contract §6, "Build failure: ADLC goes on").
             let can_continue_build = step == "build"
                 && crate::test_report::can_continue_build(repo, st, self.table.signal_driven());
             if step == "build"
@@ -1520,7 +1520,7 @@ impl Engine {
                 && Self::free_plan_refusal(st, step, &message)
                 || adlc_packs::trace::noted(crate::affected_tests::HINT_CAUSE)
                     && Self::free_hint_refusal(st, step, &message));
-        // The last try of a review fix that still fails its checks: the core reverts the fix
+        // The last try of a review fix that still fails its checks: ADLC reverts the fix
         // instead of a handover (contract §6, "Review: a fix that fails its checks").
         let last_try = !free
             && !next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT)
@@ -1591,8 +1591,8 @@ impl Engine {
             && limit.is_some()
             && !st.eval
             && !crate::human_gates::retries_handover(repo, st, &format!("{HANDOVER_PREFIX}{step}"));
-        // At `build` with remaining safe steps, the core goes on with the failure recorded
-        // instead of an end or a question (contract §6, "Build failure: the core goes on").
+        // At `build` with remaining safe steps, ADLC goes on with the failure recorded
+        // instead of an end or a question (contract §6, "Build failure: ADLC goes on").
         let continues = reaches_end && can_continue_build;
         // Under `test.onFailure: "flag"`, any failed check whose tries or rounds are spent
         // is flagged and the run goes on to the next step.
@@ -1624,7 +1624,7 @@ impl Engine {
         );
         let next = match counted {
             // From the second counted try at `plan`, the planner's edits have not fixed the
-            // refusal. It may come from the core, so the planner can report a blocker (contract
+            // refusal. It may come from ADLC, so the planner can report a blocker (contract
             // §7.2, "Refusals").
             Counted::Saved
                 if step == "plan" && !free && st.flail.get(step).copied().unwrap_or(0) >= 2 =>
@@ -1654,7 +1654,7 @@ impl Engine {
                 }
                 let note = if step == "mutation" && self.table.signal_driven() && from_check {
                     format!(
-                        "The core gave you {FLAIL_LIMIT} more tries at step `mutation`. If they also fail, it checks whether the run can continue without a mutation pass."
+                        "ADLC gave you {FLAIL_LIMIT} more tries at step `mutation`. If they also fail, it checks whether the run can continue without a mutation pass."
                     )
                 } else {
                     Self::auto_retry_note(step)
@@ -2121,10 +2121,10 @@ impl Engine {
         }
     }
 
-    /// The core carries the failed check `step` through the remaining safe steps, with no
-    /// owner question (contract §6, "Build failure: the core goes on"). The step stays `fail`
+    /// ADLC carries the failed check `step` through the remaining safe steps, with no
+    /// owner question (contract §6, "Build failure: ADLC goes on"). The step stays `fail`
     /// and the gate stays red. Returns the agent's next action, with the one message for the
-    /// owner, or `None` when the core cannot record the failure, such as on a checkout that is
+    /// owner, or `None` when ADLC cannot record the failure, such as on a checkout that is
     /// not clean: then the run keeps its earlier path.
     #[allow(clippy::too_many_arguments)]
     fn go_on_at_step(
@@ -2204,7 +2204,7 @@ impl Engine {
         self.go_on_at_step(st, repo, "build", limit, why, flagged, None, None)
     }
 
-    /// The agent's next action when the core flags a failed check and continues.
+    /// The agent's next action when ADLC flags a failed check and continues.
     #[allow(clippy::too_many_arguments)]
     fn flagged_refusal(
         &self,
@@ -2236,7 +2236,7 @@ impl Engine {
         Some(Refusal::new(code, message, next))
     }
 
-    /// The owner sentence for a failed check the core flags, with its failed tests.
+    /// The owner sentence for a failed check ADLC flags, with its failed tests.
     fn flag_why(step: &str, cause: Option<&str>, facts: &state::RefusalFacts) -> String {
         let clause = handover::cause_clause(cause).unwrap_or("the check failed");
         let mut why = format!("Step `{step}` failed a check: {clause}.");
@@ -2269,15 +2269,15 @@ impl Engine {
             crate::build_steps::HAND_BACK.into()
         } else {
             format!(
-                "The core ended the run. Show the owner the text below, word for word. It asks no question, so wait for no reply, and do no more work on this run.\n\n{report}"
+                "ADLC ended the run. Show the owner the text below, word for word. It asks no question, so wait for no reply, and do no more work on this run.\n\n{report}"
             )
         }
     }
 
-    /// What the agent reads after the core retried the step itself.
+    /// What the agent reads after ADLC retried the step itself.
     fn auto_retry_note(step: &str) -> String {
         format!(
-            "The core gave you {FLAIL_LIMIT} more tries at step `{step}`. It did not ask the owner. If these tries also fail, the core gives you another round while its round limits allow, and then ends the run."
+            "ADLC gave you {FLAIL_LIMIT} more tries at step `{step}`. It did not ask the owner. If these tries also fail, ADLC gives you another round while its round limits allow, and then ends the run."
         )
     }
 
@@ -2301,7 +2301,7 @@ impl Engine {
         }
     }
 
-    /// Records the automatic retry as an action of the core in the run log.
+    /// Records the automatic retry as an action of ADLC in the run log.
     fn log_auto_retry(
         run_dir: &Path,
         step: &str,
@@ -2316,9 +2316,9 @@ impl Engine {
     }
 
     /// A try handover at the open step that a run saved before handovers named a need. While
-    /// the stop decision gives a round, the core closes the question and gives the agent new
-    /// tries, as at a new try handover. Otherwise the question stays open with its need. The
-    /// core writes no answer for it. A log that cannot be written leaves the question open.
+    /// the stop decision gives a round, ADLC closes the question and gives the agent new
+    /// tries, as at a new try handover. Otherwise the question stays open with its need.
+    /// ADLC writes no answer for it. A log that cannot be written leaves the question open.
     pub(crate) fn settle_saved_handover(&self, st: &mut RunState, repo: &Repo, run_dir: &Path) {
         let Some(step) = self.open_step(st, repo).map(|step| step.id.to_string()) else {
             return;
@@ -2383,7 +2383,7 @@ impl Engine {
         }
     }
 
-    /// The refusal after the core reverted a review fix, or the owner question when it could
+    /// The refusal after ADLC reverted a review fix, or the owner question when it could
     /// not. A revert clears the step's tries, so the agent commits the restore and calls done.
     fn reverted(
         st: &mut RunState,
@@ -2411,7 +2411,7 @@ impl Engine {
                 Refusal::new(
                     code,
                     format!(
-                        "{message}\nThe fix of step `{review}` still failed {} after {FLAIL_LIMIT} tries, so the core restored the reviewed tree in {}.{findings}",
+                        "{message}\nThe fix of step `{review}` still failed {} after {FLAIL_LIMIT} tries, so ADLC restored the reviewed tree in {}.{findings}",
                         check.name(),
                         paths.join(", ")
                     ),
@@ -2424,7 +2424,7 @@ impl Engine {
             Revert::Blocked { reason, action } => {
                 let text = handover::owner_text(
                     &format!(
-                        "The fix of step `{review}` still failed {} after {FLAIL_LIMIT} tries, and the core cannot revert it. {reason}",
+                        "The fix of step `{review}` still failed {} after {FLAIL_LIMIT} tries, and ADLC cannot revert it. {reason}",
                         check.name()
                     ),
                     &message,
@@ -2457,46 +2457,46 @@ impl Engine {
         };
         match step {
             "test-first" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
-                "The core stopped the test command of step `test-first` at its time limit. A stopped command proves no failing test. The agent cannot change the command or its time limit.",
+                "ADLC stopped the test command of step `test-first` at its time limit. A stopped command proves no failing test. The agent cannot change the command or its time limit.",
                 "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
-                "the agent calls done again, and the core runs the test command again.",
+                "the agent calls done again, and ADLC runs the test command again.",
             )),
             "review" | "second-opinion" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => {
                 Some(immediate(
-                    "The core stopped a test command of the review rerun at its time limit, or did not start it again on the same tree. The agent has nothing to fix.",
+                    "ADLC stopped a test command of the review rerun at its time limit, or did not start it again on the same tree. The agent has nothing to fix.",
                     "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
-                    "the agent calls done again, and the core runs the review rerun again. Choose it only when a fix reaches this run, such as a fixed machine.",
+                    "the agent calls done again, and ADLC runs the review rerun again. Choose it only when a fix reaches this run, such as a fixed machine.",
                 ))
             }
             "build" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
                 "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
-                "the agent calls done again, and the core runs the build checks again.",
+                "the agent calls done again, and ADLC runs the build checks again.",
             )),
             "build" if noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) => Some(immediate(
                 "The test command of step `build` failed only in tests that already failed at test-first, before the change. The agent did not write or change them, so it has nothing to fix.",
                 "- Fix the tests on the base branch in a separate pull request.\n- If this machine or its setup is the cause, fix it.\n- When the fix is on the default branch, ask the agent to move the run onto the newer base. The run goes back to plan approval.",
-                "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
+                "the agent calls done again, and ADLC runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "build" if noted(adlc_packs::steps::UNCHANGED_FAILURE_CAUSE) => Some(immediate(
                 "Step `build` failed in the same tests outside the change again on the unchanged tree. Another try cannot give new evidence.",
                 "- Fix the failure in this run if the change causes it.\n- Fix the base branch or the machine if the failure is outside the change.",
-                "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
+                "the agent calls done again, and ADLC runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "build" if noted(adlc_packs::steps::OWNER_AFTER_CAUSE) => Some(immediate(
                 "The failed build checks at step `build` have taken more time than `test.ownerAfterSeconds` allows before the owner decides how to go on.",
                 "- Decide whether to fix the failure in this run, retry, or stop.\n- If the failure is outside the change, fix the base branch or the machine in a separate pull request.",
-                "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
+                "the agent calls done again, and ADLC runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "static-checks" if noted(adlc_packs::steps::STATIC_BASE_CAUSE) => Some(immediate(
                 "Step `static-checks` failed only in static checks that already fail the same way on the run base, before the change. The change did not cause them, so the agent has nothing to fix.",
                 "- Fix the static checks on the base branch in a separate pull request.\n- If this machine or its setup is the cause, fix it.",
-                "the agent calls done again, and the core runs the static checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
+                "the agent calls done again, and ADLC runs the static checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "base-proof" if noted("base-proof-base-red") => Some(immediate(
-                "At step `base-proof`, the tests of the base commit fail without the change. Thus the core cannot find which failures the change causes. The agent cannot fix the base.",
-                "- If this branch fixes these tests, no green base exists. Then the core accepts a branch test that fails on the base and is not one of them. Reply `retry` so the agent commits one, or reply `stop`, then check the branch without a retroactive run.\n- If not:\n  1. Fix the tests on the base branch.\n  2. Rebase this branch onto it.\n  3. Start a new run.",
-                "the agent calls done again, and the core runs the base tests again. Choose it only when a fix reaches this run, such as a fixed machine or a new failing test.",
+                "At step `base-proof`, the tests of the base commit fail without the change. Thus ADLC cannot find which failures the change causes. The agent cannot fix the base.",
+                "- If this branch fixes these tests, no green base exists. Then ADLC accepts a branch test that fails on the base and is not one of them. Reply `retry` so the agent commits one, or reply `stop`, then check the branch without a retroactive run.\n- If not:\n  1. Fix the tests on the base branch.\n  2. Rebase this branch onto it.\n  3. Start a new run.",
+                "the agent calls done again, and ADLC runs the base tests again. Choose it only when a fix reaches this run, such as a fixed machine or a new failing test.",
             )),
             "mutation" if noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some(Immediate {
                 continue_text: Some(
@@ -2505,7 +2505,7 @@ impl Engine {
                 ..immediate(
                     "Mutation paused so you can decide whether the time left is acceptable. The limit keeps a slow mutation run from running for hours without you. The run is saved, and no mutated file is left in the tree.",
                     "Decide if the time that mutation still needs is acceptable.",
-                    "the agent calls done again, and the core continues the saved mutation run. The next pause comes when the run takes one more limit beyond the estimate, also after a new binary or a changed tree.",
+                    "the agent calls done again, and ADLC continues the saved mutation run. The next pause comes when the run takes one more limit beyond the estimate, also after a new binary or a changed tree.",
                 )
             }),
             _ => None,
@@ -2513,7 +2513,7 @@ impl Engine {
     }
 
     /// A `done` on the same checkout as the saved counted refusal of `step`, when that
-    /// refusal's cause depends only on the checkout. The core runs no check: the same
+    /// refusal's cause depends only on the checkout. ADLC runs no check: the same
     /// commands would give the same result. It opens the handover at once and adds no try
     /// (contract §7.2, "Rules for `done`: an unchanged repeat"). Mutation keeps its progress
     /// between calls, so a repeat there is not the same work. A review fix keeps its tries,
@@ -2549,7 +2549,7 @@ impl Engine {
             return None;
         }
         // A test command can read local files that git ignores. A change to them, or a digest
-        // that the core could not read, runs the checks again.
+        // that ADLC could not read, runs the checks again.
         let ignored = handover::ignored_digest(&repo.top, &run_dir);
         if facts.ignored.is_none() || facts.ignored != ignored {
             return None;
@@ -2694,7 +2694,7 @@ impl Engine {
     }
 
     /// A counted refusal that repeats the failure of the owner's last `retry`: the same cause and
-    /// failed tests on the same checkout and run base. More tries cannot help, so the core opens
+    /// failed tests on the same checkout and run base. More tries cannot help, so ADLC opens
     /// the handover at once and adds no try (contract §7.2, "Rules for `done`: a repeat after a
     /// retry"). The checks did run: an answer never skips them.
     fn repeat_after_retry(
@@ -2719,7 +2719,7 @@ impl Engine {
         adlc_packs::trace::cause("repeat-after-retry");
         let clause = handover::cause_clause(facts.cause.as_deref()).unwrap_or("the checks failed");
         let intro = format!(
-            "Nothing changed since the last retry at step `{step}`. The core ran the checks again on the same tree and base, and they failed the same way: {clause}.\n\n{}",
+            "Nothing changed since the last retry at step `{step}`. ADLC ran the checks again on the same tree and base, and they failed the same way: {clause}.\n\n{}",
             crate::repeat_failure::context(repo, &run_dir, st, step)
         );
         let text = handover::question(
@@ -2818,7 +2818,7 @@ impl Engine {
     }
 
     /// With `free`, the refusal is saved and starts new nudges, but adds no try. With `auto`,
-    /// the first time that the tries at the step run out, the core gives the agent new tries
+    /// the first time that the tries at the step run out, ADLC gives the agent new tries
     /// itself and opens no handover. With `ends`, tries that run out after that open no
     /// handover either: the caller ends the run.
     #[allow(clippy::too_many_arguments)]
@@ -2926,7 +2926,7 @@ impl Engine {
         Counted::Handover(id, text)
     }
 
-    /// `done build` with the builder's report that a test outside the change fails. The core
+    /// `done build` with the builder's report that a test outside the change fails. ADLC
     /// runs no check and spends no try: it asks the owner at once (contract §6, "A test outside
     /// the change fails"). The question only asks.
     fn test_report(&self, st: &mut RunState, repo: &Repo, report: &str) -> Result<Value, Refusal> {
@@ -3283,7 +3283,7 @@ impl Engine {
 
     /// [`Self::answer`]. With `leader`, an opted-in leader chat answers in the owner's place
     /// (contract §12, "Leader answers"): the answer is recorded as `leader`, never the owner's.
-    /// Only the core sets `leader`, after it checked the leader's authorization.
+    /// Only ADLC sets `leader`, after it checked the leader's authorization.
     pub(crate) fn answer_as(
         &self,
         st: &mut RunState,
@@ -4047,7 +4047,7 @@ impl Engine {
         // At plan approval, the probe's change file is rewritten on retry and used only
         // when its contents match the recorded answer.
         self.packet(st, repo)?;
-        // The ticket names who answered. The core's later sync writes `owner` only where
+        // The ticket names who answered. ADLC's later sync writes `owner` only where
         // no decision exists yet, so a leader's planner answer is written here.
         if (matches!(by, AnswerBy::Proxy | AnswerBy::Agent)
             || by == AnswerBy::Leader && crate::answer_choice::is_planner_question(id)
@@ -4073,7 +4073,7 @@ impl Engine {
     }
 
     /// The owner answered a failed measurement with `revise implementation` or `revise plan`.
-    /// The run goes back to `build`, or to `plan-approval` with a change that the core records
+    /// The run goes back to `build`, or to `plan-approval` with a change that ADLC records
     /// for the planner (contract §11.2, "The `measure` step").
     fn revise_after_measure(
         &self,
@@ -4105,7 +4105,7 @@ impl Engine {
 
     /// The owner answered a build handover for proof files that do not match the approved
     /// records, or for a feedback round that needs a plan revision, with `revise plan`. The run
-    /// goes back to `plan-approval`, and the core records the owner's change for the planner with
+    /// goes back to `plan-approval`, and ADLC records the owner's change for the planner with
     /// the problems as quoted data (contract §11.2, "Proof files and the inventory"; contract §6,
     /// "Plan revision in a feedback round").
     fn revise_after_reconcile(
@@ -4502,7 +4502,7 @@ pub(crate) fn phase_field(step: Option<&str>) -> Value {
 
 /// The `questions` instruction when no planner question is open and no answer
 /// waits for a link.
-const NO_OPEN_QUESTIONS: &str = "No planner question is open and no answer needs a link. Do not dispatch the planner. Call done: the core passes this step, or it returns a new question to relay.";
+const NO_OPEN_QUESTIONS: &str = "No planner question is open and no answer needs a link. Do not dispatch the planner. Call done: ADLC passes this step, or it returns a new question to relay.";
 
 /// The `questions` instruction after the eval policy answered the planner
 /// questions.
@@ -4671,12 +4671,12 @@ pub(crate) fn chat_notes(questions: &[Question]) -> String {
 }
 
 /// The page line for a planner question that the agent asked the owner before.
-const EARLIER_CHOICE: &str = "The agent says that it asked you this before. The core did not see that answer, so it records only the answer that you confirm here.";
+const EARLIER_CHOICE: &str = "The agent says that it asked you this before. ADLC did not see that answer, so it records only the answer that you confirm here.";
 
-/// The title of the core's page for planner questions.
+/// The title of ADLC's page for planner questions.
 pub const QUESTION_PAGE_TITLE: &str = "Planner questions";
 
-/// The core's own page for open planner questions, for an adapter that reports
+/// ADLC's own page for open planner questions, for an adapter that reports
 /// `approvalPage` (contract 7.2). One field per question, named by its id: a
 /// `Choice` for a question with options, an `Input` for a free-text one. The
 /// page never signs a plan or confirms an action. A page that the guard would
@@ -4793,10 +4793,10 @@ fn measure_prompt(st: &RunState, step: &str) -> Option<Value> {
     Some(json!({"tool": "question", "args": {"questions": entries}, "questionIds": ids}))
 }
 
-/// The title of the core's page for `measure-` questions.
+/// The title of ADLC's page for `measure-` questions.
 pub const MEASURE_PAGE_TITLE: &str = "Measurement";
 
-/// The core's own page for open `measure-` questions at `step`, for an adapter that reports
+/// ADLC's own page for open `measure-` questions at `step`, for an adapter that reports
 /// `approvalPage` (contract 7.2): a card per question with its whole text and a `Choice` named by
 /// the question id. A page that the guard would refuse is left out.
 fn measure_page(st: &RunState, repo: &Repo, step: &str) -> Option<Value> {
@@ -4893,9 +4893,9 @@ fn asks_for_approval(args: &Value) -> bool {
     })
 }
 
-/// The denial of a `question` call that asks for plan approval but is not the core's exact
-/// `approvalPrompt` call: a reworded question, other options, or a question that the core did
-/// not issue. The core's call has the approval question first, and the fields of the
+/// The denial of a `question` call that asks for plan approval but is not ADLC's exact
+/// `approvalPrompt` call: a reworded question, other options, or a question that ADLC did
+/// not issue. ADLC's call has the approval question first, and the fields of the
 /// recommended answers can follow it (contract §8, "The approval prompt guard"). Such a prompt
 /// would sign nothing after the click.
 fn approval_question_denial<'a>(
@@ -4911,7 +4911,7 @@ fn approval_question_denial<'a>(
     let run = runs.iter().find(|run| {
         open_step(run) == Some("plan-approval") && open_covered_plan(run, repo).is_some()
     })?;
-    // The question changes with the run, so the core compares the arguments with the hash
+    // The question changes with the run, so ADLC compares the arguments with the hash
     // that it stored when it issued the prompt.
     let dir = state::run_dir(&repo.common_dir, &run.run);
     if crate::forward::shows(&dir, args) == Some(true) {
@@ -4919,7 +4919,7 @@ fn approval_question_denial<'a>(
     }
     let prompt = approval_prompt(run, repo, Some("plan-approval"));
     let mut reason =
-        "This question is not the core's approval prompt, so the owner's answer could not sign the plan."
+        "This question is not ADLC's approval prompt, so the owner's answer could not sign the plan."
             .to_string();
     if runs.len() > 1 {
         reason = format!("Run {}: {reason}", run.run);
@@ -5590,7 +5590,7 @@ mod tests {
         let run = started["run"].as_str().unwrap().to_string();
         let dir = state::run_dir(&repo.common_dir, &run);
         let mut st = state::load(&repo.common_dir, &run).unwrap();
-        // A link question whose answer gives another source, which the core adds to the
+        // A link question whose answer gives another source, which ADLC adds to the
         // request file.
         let id = "link-0123abcd-012345";
         assert!(crate::links::is_question(id));
@@ -5862,7 +5862,7 @@ mod tests {
         (engine, run.to_string())
     }
 
-    /// Uses up the open step's tries once, so the core gives the automatic retry. The next
+    /// Uses up the open step's tries once, so ADLC gives the automatic retry. The next
     /// tries that run out open the handover (contract §7.2, "Rules for `done`: the automatic
     /// retry").
     /// Spends the automatic rounds of the open step's cause: each round gives new tries.
@@ -5906,7 +5906,7 @@ mod tests {
     fn push_fails(_: &CheckCtx) -> Outcome {
         Outcome::Refused(Refusal::new(
             "evidence",
-            "The core could not push the evidence refs.",
+            "ADLC could not push the evidence refs.",
             "Fix the remote, then call done.",
         ))
     }
@@ -5932,7 +5932,7 @@ mod tests {
     /// and the replies in order. `d` is a `done` that leaves the run with the agent, `H` a
     /// `done` that opens the handover, `U` a `done` that ends the run with no question, `B` a
     /// `done` with a blocker report that asks for a design decision and opens the handover, `t`
-    /// and `T` the same as `d` and `H` for a turn end, and `r` the owner's `retry`. The core gives
+    /// and `T` the same as `d` and `H` for a turn end, and `r` the owner's `retry`. ADLC gives
     /// the agent two automatic rounds for a cause after planning, with or without
     /// `plan-approval`. The tries that run out after those rounds end the run.
     #[test]
@@ -5945,7 +5945,7 @@ mod tests {
             &'static str,
             u32,
         );
-        // (name, step, plan-approval, check, replies, rounds that the core gave)
+        // (name, step, plan-approval, check, replies, rounds that ADLC gave)
         let rows: [Row; 11] = [
             ("tries-twice", "custom", true, fails, "ddddddddU", 2),
             ("no-approval", "custom", false, fails, "ddddddddU", 2),
@@ -6114,8 +6114,8 @@ mod tests {
     /// A blocker report that asks the owner to choose a change of the approved design.
     const DESIGN_DECISION: &str = "The approved plan and the request disagree on the file format. I tried both readings, and each one breaks a test.\n\n- Decide: keep CSV, or change the export to TSV.\n\nReply `retry` after you choose, or `stop`.";
 
-    /// The `done` reply `done` at `step` ended the run with no question: the core logged the
-    /// failure, the run is stopped by the core, and the owner reads a report with the failure
+    /// The `done` reply `done` at `step` ended the run with no question: ADLC logged the
+    /// failure, the run is stopped by ADLC, and the owner reads a report with the failure
     /// and no choices (contract §7.2, "Rules for `done`: an unresolved end").
     fn assert_unresolved_end(
         engine: &Engine,
@@ -6235,7 +6235,7 @@ mod tests {
     fn review_times_out(_: &CheckCtx) -> Outcome {
         adlc_packs::trace::cause(adlc_packs::steps::TIMED_OUT_CAUSE);
         Outcome::NotReady {
-            message: "The test command `./cargo test` ran for 1497 s on this tree in this run, and the core stopped it at the step time limit (1500 s). The core did not start it again on the same tree with the same command and budget."
+            message: "The test command `./cargo test` ran for 1497 s on this tree in this run, and ADLC stopped it at the step time limit (1500 s). ADLC did not start it again on the same tree with the same command and budget."
                 .into(),
             next: "Do not change code for this: no test failed.".into(),
         }
@@ -6244,7 +6244,7 @@ mod tests {
     fn test_first_times_out(_: &CheckCtx) -> Outcome {
         adlc_packs::trace::cause(adlc_packs::steps::TIMED_OUT_CAUSE);
         Outcome::NotReady {
-            message: "The test command `./cargo test` ran for 600 s, and the core stopped it at the step time limit.".into(),
+            message: "The test command `./cargo test` ran for 600 s, and ADLC stopped it at the step time limit.".into(),
             next: "Do not change the tests or the test command for this.".into(),
         }
     }
@@ -6418,7 +6418,7 @@ mod tests {
             ),
             (
                 "stop line with more text",
-                "Intro.\n\nReply with one choice:\n\n- `retry`: try again.\n- `stop`: end the run. The core does not stop a builder that is still running.".into(),
+                "Intro.\n\nReply with one choice:\n\n- `retry`: try again.\n- `stop`: end the run. ADLC does not stop a builder that is still running.".into(),
                 stop.clone(),
                 true,
             ),
@@ -6640,8 +6640,8 @@ mod tests {
         adlc_packs::trace::cause("test-failed");
         adlc_packs::trace::cause(adlc_packs::steps::UNCHANGED_FAILURE_CAUSE);
         Outcome::NotReady {
-            message: "Nothing changed since the last build check on this tree. The core ran only the named failed tests of `./cargo test` again (`./cargo test -- --exact lock::tests::free`), and they failed with exit code 101. The base verdict is `differs`: the run base gives another failure line or result for the failed tests.".into(),
-            next: "The core asked the owner to decide how to go on.".into(),
+            message: "Nothing changed since the last build check on this tree. ADLC ran only the named failed tests of `./cargo test` again (`./cargo test -- --exact lock::tests::free`), and they failed with exit code 101. The base verdict is `differs`: the run base gives another failure line or result for the failed tests.".into(),
+            next: "ADLC asked the owner to decide how to go on.".into(),
         }
     }
 
@@ -6726,7 +6726,7 @@ mod tests {
     fn test_first_times_out_flag(_: &CheckCtx) -> Outcome {
         adlc_packs::trace::cause(adlc_packs::steps::TIMED_OUT_CAUSE);
         Outcome::NotReady {
-            message: "The test command `./cargo test` ran for 600 s, and the core stopped it at the step time limit.".into(),
+            message: "The test command `./cargo test` ran for 600 s, and ADLC stopped it at the step time limit.".into(),
             next: "Do not change the tests or the test command for this.".into(),
         }
     }
@@ -6975,7 +6975,7 @@ mod tests {
                 assert_eq!(flagged[1]["first"], false, "{step}: {log}");
             }
         }
-        // The owner time limit under `flag` is the time after which the core flags the
+        // The owner time limit under `flag` is the time after which ADLC flags the
         // check and continues, with the statement still `fail`.
         let top = temp_repo("flag-check-owner-after");
         std::fs::create_dir_all(top.join(".adlc")).unwrap();

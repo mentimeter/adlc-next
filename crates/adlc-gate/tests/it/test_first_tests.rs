@@ -108,7 +108,7 @@ fn report(deleted_test: bool) -> Report {
             head: &head,
             pr: 7,
             mode: Some(Mode::Enforce),
-            secret: &Secret::new(String::new()),
+            redactor: &Secret::new(String::new()),
         },
         &SafeGit(repo.0.clone()),
         &Host("author@example.org"),

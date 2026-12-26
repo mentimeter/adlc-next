@@ -1,4 +1,4 @@
-//! `setup`, `disable` and `uninstall`: connect the core to agent harnesses, and record which.
+//! `setup`, `disable` and `uninstall`: connect ADLC to agent harnesses, and record which.
 //! `setup` also puts the install folder on `PATH` for new shells, see [`crate::shell_profile`].
 //!
 //! The record is the `harnesses` object of the personal settings file. Doctor, and so
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
-/// An agent harness that the core has an adapter for.
+/// An agent harness that ADLC has an adapter for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Harness {
     ClaudeCode,
@@ -46,7 +46,7 @@ impl Harness {
     }
 }
 
-/// Whether the core is connected to a harness.
+/// Whether ADLC is connected to a harness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     /// Set up: doctor and update keep its adapter current.

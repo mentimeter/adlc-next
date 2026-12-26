@@ -76,7 +76,7 @@ impl EnvFile for ClaudeEnvFile<'_> {
 }
 
 /// The session's scratchpad folder, from the hook input's `scratchpad_dir`. Claude Code
-/// writes that field itself, so the agent cannot choose the folder. The core checks it.
+/// writes that field itself, so the agent cannot choose the folder. ADLC checks it.
 pub fn scratchpad(input: &Value) -> Option<&str> {
     input["scratchpad_dir"]
         .as_str()
@@ -96,7 +96,7 @@ fn sessions(input: &Value) -> Option<(String, Option<String>)> {
 }
 
 /// Handles one hook. `handle` answers one core request, as `serve` would.
-/// The largest hook input the core judges, in bytes. Judging costs time per byte.
+/// The largest hook input ADLC judges, in bytes. Judging costs time per byte.
 pub const MAX_HOOK_INPUT: usize = 1024 * 1024;
 
 pub fn hook(
@@ -246,11 +246,11 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
     // The shell form of an agent verb is the agent's tool call, as `adlc_next` is in OpenCode.
     let (session, parent) = sessions(input).unwrap_or_default();
     let subagent = parent.is_some();
-    // Every call to the core's MCP server is judged here. A call that does not map to an
+    // Every call to ADLC's MCP server is judged here. A call that does not map to an
     // agent verb is denied, so it never reaches the reading of unmapped tools.
     if tool == mcp_tool_name() {
         let verb = mcp_call(tool_input, &session)?;
-        // The server starts in one folder for the whole session. The core records the
+        // The server starts in one folder for the whole session. ADLC records the
         // session's folder from this call, and the server acts there.
         let mut args = json!({"action": verb});
         if let Some(cwd) = cwd {
@@ -268,7 +268,7 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
         && let Some(command) = tool_input["command"].as_str()
     {
         if let Some(verb) = agent_verb(command, &session, subagent) {
-            // The verb runs in the shell's folder. The core checks that this folder is in
+            // The verb runs in the shell's folder. ADLC checks that this folder is in
             // the project's repository, where the guard looks for runs.
             let mut args = json!({"action": verb});
             if let Some(cwd) = cwd {
@@ -362,7 +362,7 @@ fn pre_tool_use(
         "harness": HARNESS,
         "tool": tool,
         "args": args,
-        // Whether a person answers this session's native prompt: the core offers the
+        // Whether a person answers this session's native prompt: ADLC offers the
         // prompt in a packet only then.
         "attended": attended(input),
         "mode": input["permission_mode"],
@@ -374,7 +374,7 @@ fn pre_tool_use(
     match (reply["ok"].as_bool(), reply["decision"].as_str()) {
         // Allow defers to Claude Code's own permission check; it never skips it.
         (Some(true), Some("allow")) => {
-            // The core records a question call that the guard let through, so the
+            // ADLC records a question call that the guard let through, so the
             // PostToolUse hook can tell that Claude Code showed that exact prompt.
             if input["tool_name"].as_str() == Some(POST_TOOL_MATCHER)
                 && let Some(text) = prompt_answers(
@@ -388,8 +388,8 @@ fn pre_tool_use(
                 )
                 .and_then(|text| text.person)
             {
-                // Claude Code shows a hook's system message to the person. The core writes
-                // it, so the person reads the core's plan beside the approval prompt. It
+                // Claude Code shows a hook's system message to the person. ADLC writes
+                // it, so the person reads ADLC's plan beside the approval prompt. It
                 // carries no permission decision, so Claude Code's own check still applies.
                 return HookOutput::print(json!({"systemMessage": text}));
             }
@@ -400,7 +400,7 @@ fn pre_tool_use(
             reply["next"].as_str().unwrap_or_default(),
         ),
         _ => HookOutput::deny(
-            refusal_text(&reply, "message").unwrap_or("The core gave no decision for this call."),
+            refusal_text(&reply, "message").unwrap_or("ADLC gave no decision for this call."),
             refusal_text(&reply, "next").unwrap_or("Run adlc-next doctor, then retry the call."),
         ),
     }
@@ -413,7 +413,7 @@ fn refusal_text<'a>(reply: &'a Value, field: &str) -> Option<&'a str> {
         .or_else(|| reply[field].as_str())
 }
 
-/// A completed `AskUserQuestion` call. The core binds the person's answers from the tool
+/// A completed `AskUserQuestion` call. ADLC binds the person's answers from the tool
 /// response to its open questions, or says why it recorded nothing. Other tools pass.
 fn post_tool_use(
     input: &Value,
@@ -423,7 +423,7 @@ fn post_tool_use(
     if input["tool_name"].as_str() != Some(POST_TOOL_MATCHER) {
         return HookOutput::silent();
     }
-    // Only the core's harness-neutral fields go on. The answers come from the tool
+    // Only ADLC's harness-neutral fields go on. The answers come from the tool
     // response, which Claude Code's permission prompt fills, never from the input.
     let completed = json!({
         "tool": POST_TOOL_MATCHER,
@@ -431,7 +431,7 @@ fn post_tool_use(
         "questions": input["tool_input"]["questions"],
         "shown": input["tool_response"]["questions"],
         "answers": input["tool_response"]["answers"],
-        // Whether a person can have answered: the core records nothing otherwise.
+        // Whether a person can have answered: ADLC records nothing otherwise.
         "attended": attended(input),
         "mode": input["permission_mode"],
     });
@@ -461,8 +461,8 @@ fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value)
     if input["agent_id"].as_str().is_some_and(|a| !a.is_empty()) {
         return HookOutput::silent();
     }
-    // The harness lets the core answer while a `done` call holds the run (contract §8).
-    // Without a person to answer the prompt, the core does not ask through it again.
+    // The harness lets ADLC answer while a `done` call holds the run (contract §8).
+    // Without a person to answer the prompt, ADLC does not ask through it again.
     let mut request = json!({
         "op": "turn-ended",
         "session": session,
@@ -470,7 +470,7 @@ fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value)
         "attended": attended(input),
     });
     if input["stop_hook_active"].as_bool() == Some(true) {
-        // The agent is already carrying an earlier block of this hook. The core caps repeats.
+        // The agent is already carrying an earlier block of this hook. ADLC caps repeats.
         request["stopHookActive"] = json!(true);
     }
     let reply = handle(&request);
@@ -553,7 +553,7 @@ pub const LEADER_ENV: &str = "ADLC_NEXT_LEADER_SESSION";
 
 /// Adds `leaderSession` to a top-level session's `tool-before` request, from the value of
 /// [`LEADER_ENV`]. A subagent belongs to its parent session, which reports the leader, and an
-/// empty value reports nothing. The core checks the id.
+/// empty value reports nothing. ADLC checks the id.
 pub fn leader_link(request: &mut Value, leader: Option<&str>) {
     let Some(leader) = leader.map(str::trim).filter(|leader| !leader.is_empty()) else {
         return;

@@ -21,7 +21,7 @@ pub const NO_SUBAGENTS: &str = "second-opinion not run: the harness reports no s
 /// The `missingCapabilities` value of a statement whose fix no reviewer read.
 pub const FIX_REVIEW: &str = "fix-review";
 /// The `missingCapabilities` value of a statement whose step had a fix that failed its
-/// checks, which the core reverted.
+/// checks, which ADLC reverted.
 pub const FIX_REVERTED: &str = "fix-reverted";
 
 #[cfg(test)]
@@ -353,7 +353,7 @@ pub struct Context<'a> {
     /// The run's `review.autofix` level, fixed at run start.
     pub autofix: crate::config::Autofix,
     /// Reads the plan that the owner approved as it stands: `Ok(None)` when there is none, and
-    /// an error when the core cannot read it. The core checks the `approved` quote of each
+    /// an error when ADLC cannot read it. ADLC checks the `approved` quote of each
     /// `design-change` witness against it. Without a reader, no witness counts.
     pub covered: Option<PlanReader<'a>>,
     /// Whether a path is production code (contract §5, "Review findings that raise the level").
@@ -397,7 +397,7 @@ pub enum Action {
     NotRun,
     Failed,
 }
-/// Review facts only. The core binds these to HEAD and signs the statement.
+/// Review facts only. ADLC binds these to HEAD and signs the statement.
 pub struct Terminal {
     pub result: adlc_evidence::StepResult,
     pub reviewers: Vec<adlc_evidence::Reviewer>,
@@ -413,10 +413,10 @@ pub struct Handoff {
     pub brief: String,
     pub file: PathBuf,
     /// The gateway model that the handoff names itself, such as the cheap reviewer model of a
-    /// review eval trial. `None` lets the core choose the role's model.
+    /// review eval trial. `None` lets ADLC choose the role's model.
     pub model: Option<String>,
     /// The effort that the handoff names itself, such as the effort of the fix review tier.
-    /// `None` lets the core choose the role's effort.
+    /// `None` lets ADLC choose the role's effort.
     pub effort: Option<String>,
 }
 pub fn dispatch(dir: &Path) -> Result<Option<Handoff>> {
@@ -488,18 +488,18 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         && let Some(failure) = rerun_failure(dir, kind)?
     {
         brief.push_str(&format!(
-            " The core's test rerun after the last fix failed: {failure}"
+            " ADLC's test rerun after the last fix failed: {failure}"
         ));
     }
     if state.phase == Phase::Verifying {
         brief.push_str(&format!(
-            " Write verifier output to `.adlc/changes/{{folder}}/{}`, not the core state folder.",
+            " Write verifier output to `.adlc/changes/{{folder}}/{}`, not ADLC's state folder.",
             kind.file("-verdicts.json")
         ));
     }
     if state.phase == Phase::Fixing {
         brief.push_str(&format!(
-            " Write a fixer reply to `.adlc/changes/{{folder}}/{}`, not the core state folder.",
+            " Write a fixer reply to `.adlc/changes/{{folder}}/{}`, not ADLC's state folder.",
             kind.file("-fixes.json")
         ));
     }
@@ -513,7 +513,7 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
 }
 /// The sentence that the fixer brief adds for the final loop of a fix review whose findings
 /// are only Low.
-const FINAL_FIX_RULE: &str = " This is the final fix of the fix review loop. For a Low finding, fix it only if you believe it is a real problem. Leave the others as they are; the core ends the loop after this fix.";
+const FINAL_FIX_RULE: &str = " This is the final fix of the fix review loop. For a Low finding, fix it only if you believe it is a real problem. Leave the others as they are; ADLC ends the loop after this fix.";
 
 /// Whether the step waits for the answers of an open review eval batch.
 pub fn eval_waits(dir: &Path, kind: Kind) -> Result<bool> {
@@ -672,7 +672,7 @@ fn frozen_for(state: &State, folder: &str) -> Vec<String> {
 fn model_file(round: u8, id: &str) -> String {
     format!("review-model-r{round}-{id}.json")
 }
-/// Record the mapped gateway model in the reviewer dispatch the core issued: a reviewer or
+/// Record the mapped gateway model in the reviewer dispatch ADLC issued: a reviewer or
 /// `second-opinion` whose answer is due, or the dismissal check.
 pub fn record_harness_model(dir: &Path, kind: Kind, id: &str, model: Option<&str>) -> Result<()> {
     let Some(state) = state::load_kind(dir, kind)? else {
@@ -752,7 +752,7 @@ pub fn move_passed_tree(
     state::save_kind(run_dir, &state, kind)?;
     Ok(true)
 }
-/// The ids of the findings that a certified feedback round fixed: the `ids` of the core's
+/// The ids of the findings that a certified feedback round fixed: the `ids` of ADLC's
 /// `fixed-findings.json` in the run folder (contract §6, "Review: findings the run does not
 /// fix"). Empty when the file is absent or unreadable.
 fn round_fixed(run_dir: &Path) -> Vec<String> {
@@ -834,7 +834,7 @@ fn clear_dispatch_issued(ctx: &StepContext, round: u8, role: &str) -> Result<()>
     }
 }
 /// Whether the step may take the file that `role` writes in this round. A record that is
-/// missing, unreadable or not the value that the core wrote never counts as present.
+/// missing, unreadable or not the value that ADLC wrote never counts as present.
 fn dispatch_issued(ctx: &StepContext, round: u8, role: &str) -> bool {
     !ctx.dispatch_proof || issued_record(ctx.run_dir, ctx.kind, round, role)
 }
@@ -1134,7 +1134,7 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.restate = false;
         return Ok(Action::Pass);
     }
-    // A tree that differs only in run data, such as the run record that the core committed
+    // A tree that differs only in run data, such as the run record that ADLC committed
     // at the first finish, is the reviewed change. A retried `done` must pass on it.
     if !adlc_evidence::run_data::trees_differ(ctx.top, ctx.run, &state.to, &tree)
         .map_err(|e| format!("{} {}", e.message, e.next))?
@@ -1557,7 +1557,7 @@ fn start_harness(
     if ids.is_empty() {
         return conclude(ctx, state);
     }
-    // Only provider rounds save failed results. The core no longer calls a provider, so
+    // Only provider rounds save failed results. ADLC no longer calls a provider, so
     // such a round cannot finish: the owner restarts the step.
     if state
         .results
@@ -1569,7 +1569,7 @@ fn start_harness(
             ctx,
             state,
             &format!(
-                "This {id} round started on the provider route, which the core no longer uses, and some reviewers did not answer. Ask the owner to restart {id} at round 1 on the current tree."
+                "This {id} round started on the provider route, which ADLC no longer uses, and some reviewers did not answer. Ask the owner to restart {id} at round 1 on the current tree."
             ),
         );
     }
@@ -1769,9 +1769,9 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         if !dispatch_issued(ctx, state.round, &format!("reviewer.{id}")) {
             problems.push(Problem {
                 missing: false,
-                reason: format!("the core saw no subagent call for reviewer.{id}, which writes {path}"),
+                reason: format!("ADLC saw no subagent call for reviewer.{id}, which writes {path}"),
                 error: format!(
-                    "{path} changed, but the core saw no subagent call for reviewer.{id}. Dispatch reviewer.{id} as given so that it writes {path}, commit it, then call done."
+                    "{path} changed, but ADLC saw no subagent call for reviewer.{id}. Dispatch reviewer.{id} as given so that it writes {path}, commit it, then call done."
                 ),
                 id,
             });
@@ -2108,7 +2108,7 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     }
     state::write(ctx.run_dir, &ctx.kind.file("-findings.json"), &findings)?;
     // The verifier is offered `design-change` when a witness can quote an approved plan or a
-    // feedback-round item. A plan that the core cannot read still offers it: the witness check
+    // feedback-round item. A plan that ADLC cannot read still offers it: the witness check
     // then refuses.
     state.design_changes = !state.round_items.is_empty()
         || ctx.covered.is_some_and(|read| !matches!(read(), Ok(None)));
@@ -2150,7 +2150,7 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
     }
     if !dispatch_issued(ctx, state.round, "verifier") {
         return Err(format!(
-            "{filename} changed, but the core saw no subagent call for the verifier. Dispatch the verifier as given so that it writes {filename}, commit it, then call done."
+            "{filename} changed, but ADLC saw no subagent call for the verifier. Dispatch the verifier as given so that it writes {filename}, commit it, then call done."
         ));
     }
     let bytes = std::fs::read(verdict_file(ctx)).map_err(|_| unreadable())?;
@@ -2622,7 +2622,7 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
     leave_for_owner(ctx.kind, state, &left);
     // Best effort: a diff that git cannot give leaves the follow-ups open.
     mark_fixed_follow_ups(ctx, state, &after);
-    // Until the core's checks prove the fix, the core can revert it to the reviewed tree.
+    // Until ADLC's checks prove the fix, ADLC can revert it to the reviewed tree.
     // A revert makes only the findings of the fix not fixed.
     let fixes_before = state.fixes.clone();
     state.pending_fix = state
@@ -2956,7 +2956,7 @@ fn leave_for_owner(kind: Kind, state: &mut State, left: &[crate::fix::Left]) {
         }
     }
 }
-/// The file that keeps the core's last failing review test rerun for the fixer.
+/// The file that keeps ADLC's last failing review test rerun for the fixer.
 fn rerun_file(kind: Kind) -> String {
     kind.file("-test-rerun.json")
 }
@@ -2983,7 +2983,7 @@ pub(crate) fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
 }
 fn reopen_round(state: &mut State, kind: Kind, tree: String) {
     // A resolution round has one reviewer, which reads only the resolution. A feedback
-    // round takes the reviewer set that the core chose from the round's change.
+    // round takes the reviewer set that ADLC chose from the round's change.
     let scope = state.round_scope.take();
     let reviewers = if state.resolution && kind == Kind::Review {
         vec![RESOLUTION_REVIEWER.to_owned()]
@@ -3020,7 +3020,7 @@ pub fn set_round_items(
     state::save_kind(run_dir, &state, kind)
 }
 
-/// Mark the next reopened round of a passed step with the work that the core chose from the
+/// Mark the next reopened round of a passed step with the work that ADLC chose from the
 /// feedback round's change (contract §6, "Round scope"). Returns whether the step has a saved
 /// state. `None` clears any earlier scope.
 pub fn set_round_scope(
@@ -3173,7 +3173,7 @@ fn review_eval(ctx: &StepContext, state: &mut State) -> Result<Action> {
     )
 }
 
-/// The tag that the core records for `finding`: its eligible tag when the tag can raise the
+/// The tag that ADLC records for `finding`: its eligible tag when the tag can raise the
 /// level on production code and the verifier confirmed both the finding and the tag.
 pub fn recorded_tag(
     finding: &Finding,
@@ -3495,12 +3495,12 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
     } else {
         vec![]
     };
-    // A harness-route answer is a file in the branch. The core cannot prove which model
+    // A harness-route answer is a file in the branch. ADLC cannot prove which model
     // wrote it, or that a reviewer wrote it.
     if all.iter().any(|r| r.harness) {
         missing_capabilities.push("reviewer-model-proof".into());
     }
-    // A fix after the last reviewer round has no reviewer behind it, only the core's checks.
+    // A fix after the last reviewer round has no reviewer behind it, only ADLC's checks.
     if state.unreviewed_fix {
         missing_capabilities.push(FIX_REVIEW.into());
     }
@@ -3567,7 +3567,7 @@ pub(crate) fn pin_tree(
         .map_err(|_| "Cannot read snapshot commit. Check git and retry done.".to_string())?;
     let commit = commit.trim().to_string();
     // Proposed: retain intermediate packet trees independently of the closing
-    // certificate's reviewed ref. Only the core pins the final reviewed HEAD;
+    // certificate's reviewed ref. Only ADLC pins the final reviewed HEAD;
     // publishing synthetic snapshot commits there would make that push diverge.
     // Publication of this local retention ref is not implicit.
     crate::snapshot::output(crate::snapshot::write_command(top)?.args([

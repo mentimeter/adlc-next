@@ -2255,7 +2255,7 @@ fn main() {
                     "{case}: {report}"
                 );
                 let note_part = if cfg!(windows) {
-                    "the core cannot read the package name of the file"
+                    "ADLC cannot read the package name of the file"
                 } else {
                     "does not start with the runner of the pack"
                 };

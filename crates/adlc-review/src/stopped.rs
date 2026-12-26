@@ -1,8 +1,8 @@
 //! The findings that reviewers returned before the run stopped (contract §7.1, "Stop a run").
 //!
 //! A stopped run never reaches the review round that would decide on them: the answers of a
-//! pre-review that `review` has not read, and the findings of an open round. At the stop, the
-//! core keeps each of them as a not-fixed finding with its own stable id, so the run record and
+//! pre-review that `review` has not read, and the findings of an open round. At the stop,
+//! ADLC keeps each of them as a not-fixed finding with its own stable id, so the run record and
 //! `status` list them.
 use crate::{
     Result,

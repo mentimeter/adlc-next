@@ -351,7 +351,7 @@ pub(crate) fn repair_for_start(
     }
     if !matches!(fields[2], b"unspecified" | b"unset") {
         return Err(refused(
-            ".gitignore has a Git filter, so the core cannot safely commit its repair. Remove the filter or repair and commit the file yourself, then retry.",
+            ".gitignore has a Git filter, so ADLC cannot safely commit its repair. Remove the filter or repair and commit the file yourself, then retry.",
         ));
     }
     let index = crate::retroactive::local::output(
@@ -469,7 +469,7 @@ pub(crate) fn repair_for_start(
         }
     }
     Ok(Some(format!(
-        "The core repaired and committed .gitignore so run documents can be committed (previously ignored by {}).",
+        "ADLC repaired and committed .gitignore so run documents can be committed (previously ignored by {}).",
         ignored.source
     )))
 }

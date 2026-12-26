@@ -1,11 +1,11 @@
-//! Frozen tests that `build` did not prove to run: the test command passed, and the core
-//! had no results that name the frozen test files (contract §11.1, "Frozen tests that the
-//! core did not prove"). Shared by the core, the review packet and the gate.
+//! Frozen tests that `build` did not prove to run: the test command passed, and ADLC
+//! had no results that name the frozen test files (contract §11.1, "Frozen tests that
+//! ADLC did not prove"). Shared by ADLC, the review packet and the gate.
 use serde::{Deserialize, Serialize};
 
 /// The schema of the `unproven-tests` evidence on a `build` or `static-checks` statement.
 pub const UNPROVEN_SCHEMA: &str = "adlc.unproven-tests/1";
-/// The evidence name of frozen tests that the core did not prove to run.
+/// The evidence name of frozen tests that ADLC did not prove to run.
 pub const UNPROVEN_EVIDENCE: &str = "unproven-tests";
 
 /// The frozen test files of one test run that only the exit code covers.

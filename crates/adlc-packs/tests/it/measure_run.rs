@@ -58,7 +58,7 @@ fn a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do() {
             "",
         ),
         (
-            // The command gets the core's whole environment, and no git repository variable.
+            // The command gets ADLC's whole environment, and no git repository variable.
             "the command inherits the environment",
             "[ -n \"$CARGO_MANIFEST_DIR\" ] && [ -z \"$GIT_DIR\" ] || exit 4\n$PASSING",
             measure(existing.clone(), 60, &["src/**"]),
@@ -294,7 +294,7 @@ fn added_target_gives_each_path_that_the_change_adds() {
 #[test]
 fn a_command_runs_the_pack_files_of_the_run_base_and_the_rest_from_the_side() {
     let existing = json!({"groupBy": ["k"], "thresholds": {"existing": {"maxDropPoints": 5}}});
-    // (name, command, pack folder the core knows, the pack is in the base, outcome, a part of the reasons)
+    // (name, command, pack folder ADLC knows, the pack is in the base, outcome, a part of the reasons)
     let rows = [
         (
             "an edited pack script does not change the measurement",
@@ -305,7 +305,7 @@ fn a_command_runs_the_pack_files_of_the_run_base_and_the_rest_from_the_side() {
             "",
         ),
         (
-            "the same edit counts when the core does not know the pack folder",
+            "the same edit counts when ADLC does not know the pack folder",
             "sh .adlc-packs/p/measure.sh",
             "",
             true,

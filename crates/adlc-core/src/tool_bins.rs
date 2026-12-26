@@ -4,7 +4,7 @@
 use crate::{git::Repo, state};
 use std::collections::BTreeSet;
 
-/// The core-owned file in the run folder that holds the notices already given.
+/// ADLC-owned file in the run folder that holds the notices already given.
 pub(crate) const FILE: &str = "tool-bins.json";
 
 /// The notice for the tools that the checks of this request found through `setup.bins`

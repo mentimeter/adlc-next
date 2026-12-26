@@ -29,7 +29,7 @@ impl Bed {
     }
 
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
-        // Git must be on PATH, so that the core finds the repository.
+        // Git must be on PATH, so that ADLC finds the repository.
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         let path = std::env::join_paths(
             std::iter::once(Path::new(support::BIN).parent().unwrap().to_path_buf())
@@ -69,7 +69,7 @@ impl Bed {
 }
 
 impl Bed {
-    /// A `PATH` with only the core on it, so detection sees no harness program. The folder
+    /// A `PATH` with only ADLC on it, so detection sees no harness program. The folder
     /// of the binary under test can hold a stand-in `opencode`.
     fn bare_path(&self) -> String {
         let bare = self.repo.join("bare-bin");

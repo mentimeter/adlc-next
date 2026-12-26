@@ -207,7 +207,7 @@ pub fn install(home: &Home) -> Install {
         }
     };
     let target = folder.join(script_path);
-    // Text only: the core writes `target`.
+    // Text only: ADLC writes `target`.
     let shown = crate::path_text::under(&folder, Path::new(script_path));
     match write_if_changed(&target, &shell) {
         Ok(true) => Install::Written(shown),

@@ -200,7 +200,7 @@ fn pid_alive(pid: i32) -> bool {
 /// when its name matches the exact pattern, it is a regular file (never a symlink), the
 /// owner is `uid` (the current user) and its pid is no longer alive.
 #[cfg(unix)]
-fn remove_stale_signers(dir: &Path, uid: u32) {
+fn remove_stale_signers(dir: &Path, user_number: u32) {
     use std::os::unix::fs::MetadataExt;
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -212,7 +212,7 @@ fn remove_stale_signers(dir: &Path, uid: u32) {
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
             continue;
         };
-        if meta.file_type().is_file() && meta.uid() == uid && !pid_alive(pid) {
+        if meta.file_type().is_file() && meta.uid() == user_number && !pid_alive(pid) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -231,7 +231,7 @@ pub struct Record {
     pub key: Option<PathBuf>,
     pub key_digest: Option<String>,
     pub public_key: Option<String>,
-    /// Route pins that a record of an older core can hold. The core never writes them and
+    /// Route pins that a record of an older core can hold. ADLC never writes them and
     /// ignores them.
     #[serde(default, skip_serializing)]
     pub gateway_digest: Option<String>,
@@ -543,7 +543,7 @@ pub fn check_process(mode: Option<&EvalMode>, repo: &Repo, st: &RunState) -> Res
     }
     if let Some(mode) = mode {
         mode.check(repo)?;
-        // A record of an older core can hold route pins, which the core ignores.
+        // A record of an older core can hold route pins, which ADLC ignores.
         let saved = Record {
             gateway_digest: None,
             privacy_digest: None,
@@ -660,7 +660,7 @@ impl EvalMode {
             &text,
             "eval-owner",
             &format!("The eval owner's answer to {}", q.id),
-            "the core then uses the questions policy's `otherwise`.",
+            "ADLC then uses the questions policy's `otherwise`.",
         )?;
         let crate::signals::harness_judge::Asked::Reply(reply) = asked else {
             return Ok(Err("reply-missing"));

@@ -622,7 +622,7 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                 return false;
             }
             // The name may expand to adlc-next, to several words, or to a copy of it. So a
-            // reserved verb or a hook event in any argument may reach the core (contract §8).
+            // reserved verb or a hook event in any argument may reach ADLC (contract §8).
             if state.shell && names_reserved_verb(args) {
                 state.unread_program = true;
                 return true;
@@ -1202,7 +1202,7 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                 stdin
             }
             "cargo" => {
-                // `cargo install` of the core replaces an installed adlc-next.
+                // `cargo install` of ADLC replaces an installed adlc-next.
                 if cargo_subcommand(args) == Some("install") && names_core_package(args) {
                     state.update = true;
                     return true;
@@ -1253,7 +1253,7 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                 words.extend_from_slice(run.get(end + 1..).unwrap_or_default());
                 program(&words, depth + 1, state, facts, piped, redirects)
             }
-            // A package manager can install the core's npm package in place of the core.
+            // A package manager can install ADLC's npm package in place of ADLC.
             "npm" | "pnpm" | "yarn" | "bun"
                 if args.iter().any(|word| {
                     matches!(
@@ -1434,15 +1434,15 @@ pub(crate) fn names_eval_variable(command: &str) -> bool {
     names_variable(command, "ADLC_NEXT_EVAL")
 }
 
-/// Whether a command names `ADLC_NEXT_GRANT`. Only the process that starts the core sets
+/// Whether a command names `ADLC_NEXT_GRANT`. Only the process that starts ADLC sets
 /// a launch grant (contract §12, "Run grants").
 pub(crate) fn names_grant_variable(command: &str) -> bool {
     names_variable(command, "ADLC_NEXT_GRANT")
 }
 
-/// Variables that name a file or a program that the core reads, runs or replaces: the
+/// Variables that name a file or a program that ADLC reads, runs or replaces: the
 /// list of repositories, the personal settings and the `gh` executable. Only the process
-/// that starts the core sets them (contract §8, "Launch paths").
+/// that starts ADLC sets them (contract §8, "Launch paths").
 pub(crate) const LAUNCH_PATH_VARIABLES: [&str; 3] =
     ["ADLC_NEXT_REPOS", "ADLC_NEXT_SETTINGS", "ADLC_NEXT_GH"];
 
@@ -1946,7 +1946,7 @@ pub(super) fn program_config(args: &[Word], state: &mut SigningRead) -> bool {
 /// Unset and remove forms cannot introduce a value, so they stay allowed. Reads stay
 /// allowed. Edit forms are refused, because the guard cannot read what the editor
 /// writes. `-c`, `--config-env` and `GIT_CONFIG_*` last for one git process only, and
-/// the core's trusted git never inherits them, so they are not persistent writes.
+/// ADLC's trusted git never inherits them, so they are not persistent writes.
 pub(super) fn git_program_config_write(args: &[Word]) -> bool {
     let mut i = 0;
     while i < args.len() && args[i].text.starts_with('-') {
@@ -2080,7 +2080,7 @@ pub(super) fn git_program_config_write(args: &[Word]) -> bool {
         || args.iter().any(|word| program_config_key(&word.text))
 }
 
-/// A git config key that names a program that git or the core's signer runs later.
+/// A git config key that names a program that git or ADLC's signer runs later.
 ///
 /// Git compares section and key names without case. The subsection keeps its case in
 /// git, but the guard compares it without case too, which refuses more.

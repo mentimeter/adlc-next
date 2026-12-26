@@ -2,11 +2,11 @@
 //! §6, "`mutation`: pre-review").
 //!
 //! `mutation` may change only tests, so a reviewer that reads no test can start before it
-//! ends. When the run enters `mutation`, the core writes a packet for each chosen reviewer
+//! ends. When the run enters `mutation`, ADLC writes a packet for each chosen reviewer
 //! other than `tests`, and a record of the change outside tests, in the run folder. Each
 //! reviewer writes its answer to a private drop folder outside the repository: no step
-//! writes in `.git`, and the working tree stays clean for `done`. At round 1 of `review`, the
-//! core takes each valid answer when the change outside tests is the same. Otherwise it
+//! writes in `.git`, and the working tree stays clean for `done`. At round 1 of `review`,
+//! ADLC takes each valid answer when the change outside tests is the same. Otherwise it
 //! drops them all, and every reviewer runs as usual.
 use crate::Result;
 use crate::packet::Packet;
@@ -146,7 +146,7 @@ pub fn non_test_digest(top: &Path, base: &str, tree: &str, folder: &str) -> Resu
     Ok(crate::packet::hash(lines.concat().as_bytes()))
 }
 
-/// The reviewer dispatches of the pre-review for the change as it is now. The core writes
+/// The reviewer dispatches of the pre-review for the change as it is now. ADLC writes
 /// the packets and the record once for each change outside tests; a later call for the same
 /// change writes nothing and names only the reviewers with no call and no answer yet. A
 /// changed change outside tests starts a new pre-review. Empty when no reviewer other than
@@ -271,7 +271,7 @@ pub fn record_call(run_dir: &Path, call: &str) -> Result<()> {
     }
 }
 
-/// Record the gateway model of a pre-review reviewer dispatch that the core issued.
+/// Record the gateway model of a pre-review reviewer dispatch that ADLC issued.
 pub fn record_model(run_dir: &Path, id: &str, model: Option<&str>) -> Result<()> {
     match load(run_dir) {
         Some(meta) if !meta.adopted && meta.reviewers.iter().any(|r| r == id) => {
@@ -290,14 +290,14 @@ pub(crate) fn model(run_dir: &Path, id: &str) -> Option<Option<String>> {
 pub(crate) struct Adopted {
     /// Each reviewer whose answer `valid` accepts, with the answer's bytes.
     pub answers: Vec<(String, Vec<u8>)>,
-    /// The manifest of the pre-review packet, when the core took any answer.
+    /// The manifest of the pre-review packet, when ADLC took any answer.
     pub manifest: Option<Value>,
 }
 
 /// Read the pre-review once, at round 1 of `review` on `tree`. A record for another base or
 /// another change outside tests is discarded. For each of `ids` except `tests`, the answer
-/// counts when the reviewer got a packet, the core saw its call (when `proof` is set), and
-/// `valid` accepts the answer. The core keeps a copy of each answer in the run folder.
+/// counts when the reviewer got a packet, ADLC saw its call (when `proof` is set), and
+/// `valid` accepts the answer. ADLC keeps a copy of each answer in the run folder.
 pub(crate) fn adopt(
     ctx: &Context,
     tree: &str,

@@ -147,7 +147,7 @@ fn combined_command(place: &SelectorPlace, combined: &str) -> String {
 
 /// Plans the batches for the Appendix `checks`. A group needs at least two checks with the
 /// same command, runner form, options, folder and environment, and a structured result
-/// format that the core can read.
+/// format that ADLC can read.
 pub(crate) fn plan(
     top: &std::path::Path,
     base: &str,

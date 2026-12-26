@@ -374,7 +374,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 return Err(adlc_core::refusal::Refusal::new(
                     "person-reopen-required",
                     "Only a person can reopen a run for a feedback round.",
-                    "Show the person the items from adlc-next feedback. When the person says in chat which items to address, relay their words with the approve action and reopen.question from adlc-next feedback, or ask for the core's page in an OpenCode chat (confirm kind reopen). Otherwise the person runs adlc-next reopen with the ids in a terminal.",
+                    "Show the person the items from adlc-next feedback. When the person says in chat which items to address, relay their words with the approve action and reopen.question from adlc-next feedback, or ask for ADLC's page in an OpenCode chat (confirm kind reopen). Otherwise the person runs adlc-next reopen with the ids in a terminal.",
                 ));
             }
             let table = adlc_core::cli_support::select_table(
@@ -698,7 +698,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         println!("{}", refusal.to_json());
         return Ok(2);
     }
-    // Under Claude Code, the agent's shell starts the core. A grant or eval value counts only
+    // Under Claude Code, the agent's shell starts ADLC. A grant or eval value counts only
     // when the session-start hook saw it in Claude Code's launch environment (contract §8).
     // The route variables must match the launch environment too.
     if claude.is_some() {
@@ -998,7 +998,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     return Err(adlc_core::refusal::Refusal::new(
                         "person-repin-required",
                         "adlc-next repin needs the owner at a terminal. The agent never re-pins.",
-                        String::from("Show the owner the route-changed refusal. The owner accepts the re-pin in chat, which you relay with the approve action, or on the core's page in an OpenCode chat (confirm kind repin). Otherwise the owner signs the repin --remote command from their own clone, runs adlc-next repin in their own terminal, or stops the run."),
+                        String::from("Show the owner the route-changed refusal. The owner accepts the re-pin in chat, which you relay with the approve action, or on ADLC's page in an OpenCode chat (confirm kind repin). Otherwise the owner signs the repin --remote command from their own clone, runs adlc-next repin in their own terminal, or stops the run."),
                     )
                     .for_owner());
                 }
@@ -1092,7 +1092,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     return Err(adlc_core::refusal::Refusal::new(
                         "person-resume-required",
                         "Only a person can resume a stopped run.",
-                        "Ask the owner to confirm kind resume on the core's page in an OpenCode chat, or to run adlc-next resume in a terminal, in the checkout of the run's branch.",
+                        "Ask the owner to confirm kind resume on ADLC's page in an OpenCode chat, or to run adlc-next resume in a terminal, in the checkout of the run's branch.",
                     ));
                 }
                 let folder = run_folder.as_deref().unwrap_or(&cwd);
@@ -1152,7 +1152,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     return Err(adlc_core::refusal::Refusal::new(
                         "person-move-required",
                         "Only a person can move an approved run onto a newer base.",
-                        "Ask the owner to confirm kind move on the core's page in an OpenCode chat, or to run adlc-next move in a terminal.",
+                        "Ask the owner to confirm kind move on ADLC's page in an OpenCode chat, or to run adlc-next move in a terminal.",
                     ));
                 }
                 let cwd = std::env::current_dir().map_err(|_| {
@@ -1220,7 +1220,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 adlc_core::refusal::Refusal::new(
                     "person-grant-required",
                     "adlc-next grant needs a person at a terminal.",
-                    "Ask the owner to grant the run on the core's page in an OpenCode chat (confirm kind grant with params scope and expires), or to run adlc-next grant in their terminal.",
+                    "Ask the owner to grant the run on ADLC's page in an OpenCode chat (confirm kind grant with params scope and expires), or to run adlc-next grant in their terminal.",
                 )
                 .to_json()
             } else {
@@ -1491,7 +1491,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     text => break text,
                 };
             };
-            // No text is `start` with no request: the core checks the branch's
+            // No text is `start` with no request: ADLC checks the branch's
             // unchecked commits, or refuses when there is none (contract §7.2).
             if !text.is_empty() {
                 request["request"] = json!(text.join(" "));
@@ -1895,7 +1895,7 @@ fn remote_decision(
         adlc_core::refusal::Refusal::new(
             "person-remote-required",
             "A --remote command needs a person at a terminal: only a person signs a remote decision.",
-            "Ask the owner to sign on the core's page in an OpenCode chat on their own clone (confirm kind remote-decision with the same values), or to run this command in their own terminal.",
+            "Ask the owner to sign on ADLC's page in an OpenCode chat on their own clone (confirm kind remote-decision with the same values), or to run this command in their own terminal.",
         )
         .to_json()
     } else {
@@ -2377,7 +2377,7 @@ fn engine_at(cwd: std::path::PathBuf) -> Result<Engine, Usage> {
     adlc_core::cli_support::engine_at(cwd).map_err(Usage)
 }
 
-/// Runs one Claude Code hook. A failure to start the core denies a guarded call.
+/// Runs one Claude Code hook. A failure to start ADLC denies a guarded call.
 fn hook_stdio(
     event: &str,
     eval: Result<Option<adlc_core::eval::EvalMode>, adlc_core::refusal::Refusal>,
@@ -2463,7 +2463,7 @@ fn hook_stdio(
         Err(_) if completed["phase"] == "allowed" => None,
         Ok(engine) => engine.native_answers(session, completed),
         Err(error) => Some(adlc_core::native_question::HookText::agent(format!(
-            "The core cannot read this prompt: {} {}",
+            "ADLC cannot read this prompt: {} {}",
             error.message, error.next
         ))),
     };
@@ -2805,7 +2805,7 @@ fn serve_stdio(
 /// The question id, the answer text and the owner's own words of a local `answer`:
 /// `answer <qid> [--reply WORDS] [<text…>]`. The text words are joined with spaces. The
 /// `--reply` value is one argument and stays byte for byte, as the adapter's `reply` does.
-/// Without text, the core uses the reply as the text (contract §7.2).
+/// Without text, ADLC uses the reply as the text (contract §7.2).
 fn answer_args(rest: &[String]) -> Result<(&str, Option<String>, Option<&str>), String> {
     let [question, text @ ..] = rest else {
         return Err("answer needs a question id and the answer text.".into());
@@ -2860,7 +2860,7 @@ mod tests {
         assert_eq!(question, "Q1");
         assert_eq!(text.as_deref(), Some("keep rows"));
         assert_eq!(reply, Some(words));
-        // Without text, only the reply travels; the core uses it as the text.
+        // Without text, only the reply travels; ADLC uses it as the text.
         let rest = args(&["Q1", "--reply", words]);
         assert_eq!(answer_args(&rest).unwrap(), ("Q1", None, Some(words)));
         // The plain form is unchanged, and the CLI never builds a reply from the text.

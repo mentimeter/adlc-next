@@ -74,7 +74,7 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
 }
 
 /// `tool-before` with a Claude Code `PreToolUse` input under `hook` in place of `request`.
-/// The core maps the input as the `pre-tool-use` hook does, then decides the call.
+/// ADLC maps the input as the `pre-tool-use` hook does, then decides the call.
 fn tool_before_or_hook_reply(input: &Value) -> Value {
     let Some(hook) = input.get("hook") else {
         return tool_before_reply(input);
@@ -89,7 +89,7 @@ fn tool_before_or_hook_reply(input: &Value) -> Value {
                 object.remove("hook");
                 object.insert("request".into(), json!({"tool": tool, "args": args}));
             }
-            // The hook's own scratchpad field, as `pre-tool-use` sends it to the core.
+            // The hook's own scratchpad field, as `pre-tool-use` sends it to ADLC.
             if let Some(folder) = crate::claude_code::scratchpad(hook)
                 && let Some(context) = input["context"].as_object_mut()
             {

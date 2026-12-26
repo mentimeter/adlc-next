@@ -20,7 +20,7 @@ pub const TAIL: &[&str] = &["pull-request"];
 
 /// The steps of [`ORDER`] that this version builds, and `visual-check`, which the opt-in
 /// pack records after `static-checks`. A waiver of a step outside this list is a waiver of
-/// a step that this version lacks (contract §12, `waiverNotBuilt`). The core's own step
+/// a step that this version lacks (contract §12, `waiverNotBuilt`). ADLC's own step
 /// table must never build a step outside it.
 pub const BUILT: &[&str] = &[
     "plan",
@@ -69,7 +69,7 @@ pub fn not_approved(
 /// The one step-to-phase table: each step with the fixed phase number and name that people
 /// see, whatever steps the run skips. Session titles, the dashboard, pull request stats and
 /// packets all read it. People learn these numbers, so never renumber a phase. P0 (triage)
-/// and P2 (routing) have no step, because the core does both itself.
+/// and P2 (routing) have no step, because ADLC does both itself.
 pub const PHASES: &[(&str, u8, &str)] = &[
     ("plan", 1, "Plan"),
     ("questions", 1, "Plan"),
@@ -575,7 +575,7 @@ fn one_module(
 }
 
 /// The facts of a diff that decide whether the counted diff confirms the provisional bounded
-/// limit (contract §5, "Run levels"). The core records these facts when a limit raises the level.
+/// limit (contract §5, "Run levels"). ADLC records these facts when a limit raises the level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LightFit {
     pub counts: crate::WideCounts,

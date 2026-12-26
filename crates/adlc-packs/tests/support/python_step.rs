@@ -283,7 +283,7 @@ fn build_proves_the_tests_of_test_first_from_the_junit_results_of_pytest() {
         return;
     }
     let code = "def refund(amount: int) -> int:\n    return amount\n";
-    // The configured command, through a prefix and with a path: the core asks pytest for
+    // The configured command, through a prefix and with a path: ADLC asks pytest for
     // JUnit results, and each parametrized case of the test of test-first passed.
     for command in ["python3 -m pytest", "python3 -m pytest packages/billing -q"] {
         let s = plain_scenario(&format!("pytest-build-{}", command.len()), command);
@@ -329,7 +329,7 @@ fn build_proves_the_tests_of_test_first_from_the_junit_results_of_pytest() {
 }
 
 /// A stand-in for `python3 -m pytest` that fails until the code exists and then passes. It
-/// writes no results file, because the core did not ask for one.
+/// writes no results file, because ADLC did not ask for one.
 const FAKE_PYTHON3_PLAIN: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then
   echo "Python 3.12.0"

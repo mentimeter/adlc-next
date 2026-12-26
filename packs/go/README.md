@@ -1,6 +1,6 @@
 # Go pack
 
-The Go pack lets the core check Go code and prove its tests. It owns `.go` files. [`pack.json`](pack.json) lists its
+The Go pack lets ADLC check Go code and prove its tests. It owns `.go` files. [`pack.json`](pack.json) lists its
 commands and file globs. The contract rules for every pack are in
 [contract 11.1](../../docs/contract.md#111-language-pack).
 
@@ -34,44 +34,44 @@ go version
   checks a whole package, not only the changed lines.
 - `go vet` runs from the repository root, so it runs only when the root holds a `go.mod` or a `go.work`. Otherwise the
   instruction of `static-checks` says that it does not run. See [Go code in a subfolder](#go-code-in-a-subfolder).
-- `go vet` does not run at `test-first`. Its output has no `file:row:col: error:` lines that the core can read.
-- The core starts commands without a shell.
+- `go vet` does not run at `test-first`. Its output has no `file:row:col: error:` lines that ADLC can read.
+- ADLC starts commands without a shell.
 
 ## Per-test results
 
 `build` proves the tests of `test-first` from the JSON that `go test -json` prints. You do not set anything up.
-The core adds `-json` to your test command, copies its standard output into a results file and reads it.
+ADLC adds `-json` to your test command, copies its standard output into a results file and reads it.
 
 - The pack reads only top-level tests. A subtest counts for its parent test.
 - A test file counts as proven when each test function that it declares passed. A skipped test is refused.
 - A `_test.go` file that declares no test function, such as a helper or a file with only `TestMain`, needs no
   results. The run records it as unproven.
-- The core finds the folder of a package from the modules that `go` uses: the `use` folders of a `go.work`, or else
+- ADLC finds the folder of a package from the modules that `go` uses: the `use` folders of a `go.work`, or else
   a `go.mod`, in the folder where `go` runs or a folder above it. Then it finds the test file from the
   `func TestName(`, `func ExampleName(` and `func FuzzName(` declarations in the `_test.go` files of that folder.
-- Without a module, such as in GOPATH mode, the core cannot name the test file of a test. The run then records the
+- Without a module, such as in GOPATH mode, ADLC cannot name the test file of a test. The run then records the
   tests of `test-first` as unproven.
 - `build` refuses a results file that is missing, older than the start of the run, not JSON, or from a package outside
   the modules.
-- The core refuses a test command that sets `-json`, `-c`, `-list` or `-exec` itself. [The contract](../../docs/contract.md#per-test-results-at-build)
+- ADLC refuses a test command that sets `-json`, `-c`, `-list` or `-exec` itself. [The contract](../../docs/contract.md#per-test-results-at-build)
   has the exact rule.
 
 ## Related tests
 
-With `test.selection` set to `related`, or to `auto` when the core picks related tests, the core narrows the test command
+With `test.selection` set to `related`, or to `auto` when ADLC picks related tests, ADLC narrows the test command
 `go test ./...` to the packages that the change can reach:
 
 - A changed source file selects its own package and each package in the module that imports it, directly or not.
 - A changed `_test.go` file selects only its own package.
-- When the change reaches every package, the core runs the command as you wrote it.
-- A change to `go.mod`, `go.sum`, `go.work` or a non-Go file needs a plan: the core asks for a test plan.
-- The core keeps these options: `-race`, `-short`, `-v`, `-count=1`, `-failfast`, `-cover` and `-shuffle=on`, and
+- When the change reaches every package, ADLC runs the command as you wrote it.
+- A change to `go.mod`, `go.sum`, `go.work` or a non-Go file needs a plan: ADLC asks for a test plan.
+- ADLC keeps these options: `-race`, `-short`, `-v`, `-count=1`, `-failfast`, `-cover` and `-shuffle=on`, and
   `-timeout=`, `-tags=`, `-coverprofile=`, `-covermode=`, `-p=` and `-parallel=` with any value. Write the value after
   `=`: `-timeout 5m`, as two words, needs a plan. A command with another option, or with named packages, needs a plan.
 - Related selection needs a `go.mod` at the root and the command `go test ./...`. A command with `-C` or a workspace
   command, such as `go test ./backend/...`, needs a plan.
 
-The core reads the `import` declarations of the Go files. It does not run `go list`. [The contract](../../docs/contract.md#import-related-changes)
+ADLC reads the `import` declarations of the Go files. It does not run `go list`. [The contract](../../docs/contract.md#import-related-changes)
 has the exact rule.
 
 ## What the pack does not do yet
@@ -84,12 +84,12 @@ has the exact rule.
   [repository checks](../../docs/configuration.md#repository-checks).
 - **Build tags are ignored.** The import scan reads every `.go` file, whatever its `//go:build` line says. It can
   select a package that the build would leave out. It never leaves a package out that it should select.
-- **`gofmt` also runs on `testdata` files.** `go` skips those folders. `gofmt` does not, because the core names each
+- **`gofmt` also runs on `testdata` files.** `go` skips those folders. `gofmt` does not, because ADLC names each
   file.
 - **No related selection in a workspace.** The import scan reads one module at the root. A folder with its own
   `go.mod` is a separate module, and the scan skips it.
-- **No task runners or wrappers.** The core cannot see the `go test` command inside `make test`, `task test`,
-  `just test` or a script. `gotestsum` needs `--` before its `go test` options, and the core does not add options
+- **No task runners or wrappers.** ADLC cannot see the `go test` command inside `make test`, `task test`,
+  `just test` or a script. `gotestsum` needs `--` before its `go test` options, and ADLC does not add options
   after `--`. With such a command, `build` checks the exit code and records the tests of `test-first` as unproven.
   Set a `go test` command for per-test proof.
 - **Tested on Linux.** CI runs the Go tests on Linux. The macOS and Windows suites run only on request.
@@ -114,7 +114,7 @@ Set your test command, and add a linter if you use one:
 
 ### Go code in a subfolder
 
-The core runs commands from the repository root, without a shell. When your module is in a subfolder, such as
+ADLC runs commands from the repository root, without a shell. When your module is in a subfolder, such as
 `backend/go.mod`, pick one of these:
 
 | Root files | Test command | `go vet` |
@@ -129,7 +129,7 @@ command in a `test.scopes` entry with `"paths": ["backend/**"]`. See [scoped tes
 ## Test files
 
 Test files match `testFiles` in [`pack.json`](pack.json): files named `*_test.go`, at any depth. So `test-first` can
-write them. The core does not mutate them.
+write them. ADLC does not mutate them.
 
 These calls count as a skip when a change adds them to an existing test file: `Skip(`, `Skipf(` and `SkipNow(` on
 `t`, `b` and `f`. The full list is `testFocusSkipMarkers` in [`pack.json`](pack.json).

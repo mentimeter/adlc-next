@@ -42,7 +42,7 @@ pub(crate) fn new_test_preparation_count() -> usize {
 fn error(message: impl Into<String>) -> PackError {
     PackError::new(
         message,
-        "Restore the built-in pack assets or reinstall the core, then repeat the request.",
+        "Restore the built-in pack assets or reinstall ADLC, then repeat the request.",
     )
 }
 
@@ -105,7 +105,7 @@ fn load(
 }
 
 /// The engine ids and the rule ids of every built-in pack, even an inactive or replaced
-/// one. The built-in lint data is embedded in the binary, so the core parses it once.
+/// one. The built-in lint data is embedded in the binary, so ADLC parses it once.
 pub(crate) fn builtin_ids() -> Result<&'static BTreeSet<String>, PackError> {
     static IDS: OnceLock<Result<BTreeSet<String>, String>> = OnceLock::new();
     IDS.get_or_init(|| {

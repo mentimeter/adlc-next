@@ -475,7 +475,7 @@ fn branch_mirror_publication_only_fast_forwards() {
     let second = git(&repo.0, &["rev-parse", &cert]);
     assert_eq!(git(&remote, &["rev-parse", &mirror]), second);
 
-    // Someone rewinds the local chain: the core refuses before it pushes.
+    // Someone rewinds the local chain: ADLC refuses before it pushes.
     git(&repo.0, &["update-ref", &cert, &first]);
     let error = publish_to(&repo.0, TICKET, Namespace::Branches).unwrap_err();
     assert!(
@@ -923,7 +923,7 @@ fn the_run_branch_push_skips_without_origin_and_refuses_the_default_branch_or_a_
     );
 
     let (repo, remote, head) = run_branch_repo();
-    // HEAD is not the head that the core checked.
+    // HEAD is not the head that ADLC checked.
     let base = git(&repo.0, &["rev-parse", "HEAD~1"]);
     assert!(push_run_branch(&repo.0, "run/push", &base).is_err());
     // The default branch is never pushed.
@@ -977,7 +977,7 @@ fn a_run_branch_push_that_origin_refuses_moves_nothing() {
 
 /// Origin's `run/push` after a person's change on the host, at the run's pushed head `head`,
 /// with `main` one commit ahead. `kind` names the change. The local objects of the new tip are
-/// pruned, so the core fetches them.
+/// pruned, so ADLC fetches them.
 fn update_origin(repo: &Repo, kind: &str) -> String {
     let on = |args: &[&str]| git(&repo.0, args);
     on(&["checkout", "--quiet", "main"]);

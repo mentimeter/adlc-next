@@ -1,7 +1,7 @@
 //! The agent's model family proposal for `init` (contract §11.1, "Agent proposals").
 //!
 //! The agent reports the models that it can reach and the families that the owner wants.
-//! The core checks them and proposes `models.families`. It never proposes an exact model id.
+//! ADLC checks them and proposes `models.families`. It never proposes an exact model id.
 
 use adlc_models::{ModelId, ModelsConfig, Strength};
 use serde_json::{Value, json};

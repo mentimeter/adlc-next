@@ -1,6 +1,6 @@
 //! Existing tests that a plan may affect (contract section 4, "Changed tests").
 //!
-//! At `plan` and `questions`, the core takes the code names in the spec's inline code
+//! At `plan` and `questions`, ADLC takes the code names in the spec's inline code
 //! spans: symbols, flags and file names. It searches the committed test files for each
 //! name as literal text. Each test file that holds a name is a hint, not proof: the
 //! planner lists it under `## Changed tests` with a reason, or says under `### Test plan`

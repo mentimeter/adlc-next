@@ -7,7 +7,7 @@
 //!   in the address it opens, and the page swaps that code for the token. Every API call then
 //!   sends the token in an `Authorization` header. The token keeps other accounts on this
 //!   computer out; the `Host` and `Origin` checks keep web pages out.
-//! - The page only draws what the snapshot says. The core decides which actions apply.
+//! - The page only draws what the snapshot says. ADLC decides which actions apply.
 use super::{Row, State, actions, export, opencode, web_chat};
 use serde_json::{Value, json};
 use std::{

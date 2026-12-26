@@ -24,7 +24,7 @@ pub const NUDGE_SPACING_MS: u64 = 60_000;
 /// takes still reaches the handover.
 pub const DECISION_HOLD_MS: u64 = 10 * 60_000;
 /// The sentence that every reminder after the first adds.
-pub const OWN_QUESTION: &str = "A question that you ask the owner in your own words does not pause the run. Only the core's questions and confirmations wait for the owner.";
+pub const OWN_QUESTION: &str = "A question that you ask the owner in your own words does not pause the run. Only ADLC's questions and confirmations wait for the owner.";
 /// The sentence that a repeated reminder with no change adds beside `OWN_QUESTION`.
 pub const NO_CHANGE: &str =
     "Nothing changed since the last reminder, so write no message to the owner about it.";
@@ -223,10 +223,10 @@ pub fn parse_harness(value: Option<&Value>) -> Result<Option<adlc_models::Harnes
 
 /// The whole spent-nudges question when the holder's own record for the step
 /// has expired (#569). Every line is short. `retry` and `stop` mean what they
-/// mean in the usual text. The core never stops a child.
+/// mean in the usual text. ADLC never stops a child.
 fn expired_spent_nudges_text(step: &str, role: &str) -> String {
     let details = format!(
-        "The agent ended its turn at step `{step}` after {NUDGE_LIMIT} reminders without calling done.\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\nReply with one choice:\n\n- `retry`: give the agent {NUDGE_LIMIT} more reminders. The next packet can offer to dispatch that {role} again.\n- `stop`: end the run. The core does not stop a {role} that is still running."
+        "The agent ended its turn at step `{step}` after {NUDGE_LIMIT} reminders without calling done.\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\nReply with one choice:\n\n- `retry`: give the agent {NUDGE_LIMIT} more reminders. The next packet can offer to dispatch that {role} again.\n- `stop`: end the run. ADLC does not stop a {role} that is still running."
     );
     crate::owner_message::OwnerNote::new("ADLC needs your decision about a silent agent.")
         .line("The agent stopped after three reminders without finishing.")
@@ -264,7 +264,7 @@ fn refused_spent_nudges_text(
 ) -> String {
     let facts = refusal.facts.clone().unwrap_or_default();
     let mut intro = format!(
-        "The agent called done at step `{step}` and the core refused it. Then the agent ended its turn {NUDGE_LIMIT} times without another try."
+        "The agent called done at step `{step}` and ADLC refused it. Then the agent ended its turn {NUDGE_LIMIT} times without another try."
     );
     if refusal.facts.is_some() {
         intro.push(' ');
@@ -281,13 +281,13 @@ fn refused_spent_nudges_text(
     )
 }
 
-/// The spent-nudges question when the agent's last `done` at the step was refused before the
-/// core counted a try, such as for uncommitted changes. The run log keeps that refusal and
+/// The spent-nudges question when the agent's last `done` at the step was refused before
+/// ADLC counted a try, such as for uncommitted changes. The run log keeps that refusal and
 /// its time.
 fn early_refused_spent_nudges_text(step: &str, message: &str, at: u64, now: u64) -> String {
     handover::owner_text(
         &format!(
-            "The agent called done at step `{step}`, and the core refused it before counting a try. That refusal is from {}. After {NUDGE_LIMIT} reminders, the step is still blocked.",
+            "The agent called done at step `{step}`, and ADLC refused it before counting a try. That refusal is from {}. After {NUDGE_LIMIT} reminders, the step is still blocked.",
             handover::ago_text(at, now)
         ),
         message,
@@ -1958,7 +1958,7 @@ impl Engine {
         if st.status != RunStatus::Open {
             return Ok(titled(st, silent, None));
         }
-        // The step's nudge is for the main agent. A builder that the core told to return gets
+        // The step's nudge is for the main agent. A builder that ADLC told to return gets
         // none; the main agent takes the run back with `next`.
         if self.builder_handed_back(st, repo, dir, session) {
             return Ok(silent);
@@ -1996,7 +1996,7 @@ impl Engine {
         if let Some(since) = decision.filter(|_| !decision_due) {
             let mut reply = titled_open(st, silent);
             let hold = DECISION_HOLD_MS - now.saturating_sub(since) + 1_000;
-            // An earlier wake that the core set, such as a dispatch expiry, stays armed.
+            // An earlier wake that ADLC set, such as a dispatch expiry, stays armed.
             let armed = commit
                 .prior_wake
                 .as_ref()
@@ -2028,7 +2028,7 @@ impl Engine {
         // A refusal that blocked the agent, or a core call that missed its reply limit, spends
         // no reminder.
         let blocked = handover::blocked_since_last_nudge(&log, session);
-        // A wake that the core set for the end of the spacing or of a decision hold is the turn
+        // A wake that ADLC set for the end of the spacing or of a decision hold is the turn
         // end that it held back. Other wakes keep their own rules.
         let wake_turn_end = scheduled
             && matches!(
@@ -3108,7 +3108,7 @@ mod done_running_tests {
         }
     }
 
-    /// A mutation check applied a mutant: the turn end names the file as the core's mutant and
+    /// A mutation check applied a mutant: the turn end names the file as ADLC's mutant and
     /// asks for no commit of it. Without a mutant, the text has no such note.
     #[test]
     fn a_turn_end_during_a_mutant_says_the_core_restores_it() {
@@ -3141,7 +3141,7 @@ mod done_running_tests {
         let nudge = reply["nudge"].as_str().expect("a wait nudge");
         assert!(
             nudge.contains(
-                "The uncommitted change in `src/stats.rs` is the core's own mutant, and the running done call restores it. Do not commit, stash, revert or push it"
+                "The uncommitted change in `src/stats.rs` is ADLC's own mutant, and the running done call restores it. Do not commit, stash, revert or push it"
             ),
             "{nudge}"
         );
@@ -4149,7 +4149,7 @@ mod done_running_tests {
             assert_eq!(reply["ok"], true, "{reply}");
             let check = &reply["runningCheck"];
             assert_eq!(check["step"], "build", "{reply}");
-            // No earlier passing check of `build` is recorded, so the core gives no estimate.
+            // No earlier passing check of `build` is recorded, so ADLC gives no estimate.
             assert!(check.get("estimate").is_none(), "{reply}");
             // A cancel never ends the process that asks: only another core process can.
             let cancel = ask(&engine, json!({"op":"cancel","session":"s-1"}));

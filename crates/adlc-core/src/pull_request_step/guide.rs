@@ -60,13 +60,13 @@ impl Facts {
                 match adlc_packs::team_rules::pull_request_template(top, &base) {
                     Ok(template) => facts.template = template,
                     Err(error) => facts.notices.push(format!(
-                        "The core could not read the pull request template: {error}"
+                        "ADLC could not read the pull request template: {error}"
                     )),
                 }
                 facts.base = Some(base);
             }
             Err(error) => facts.notices.push(format!(
-                "The core could not read the run base, so it read no template: {}",
+                "ADLC could not read the run base, so it read no template: {}",
                 error.message
             )),
         }
@@ -118,7 +118,7 @@ impl Facts {
                 match evidence_at(top, certified, &spec) {
                     Some(evidence) => facts.evidence = evidence,
                     None => facts.notices.push(format!(
-                        "The core could not read `{spec}` at the certified commit, so it checks no evidence outcome."
+                        "ADLC could not read `{spec}` at the certified commit, so it checks no evidence outcome."
                     )),
                 }
                 facts.spec = Some(spec);
@@ -216,14 +216,14 @@ pub(crate) fn title_pattern(config: Option<&Value>) -> Result<Option<String>, Re
     Ok(pattern)
 }
 
-/// A plain line for each `missingCapabilities` value that the core knows.
+/// A plain line for each `missingCapabilities` value that ADLC knows.
 fn capability_line(value: &str, mutation_incomplete: bool, mention_mutation: bool) -> String {
     let text = match value {
         "reviewer-other-family" => {
             "A reviewer used the builder's model family, or its model is unknown."
         }
         "reviewer-family-proof" => {
-            "Reviewer independence rests on a virtual model alias that the core cannot see behind."
+            "Reviewer independence rests on a virtual model alias that ADLC cannot see behind."
         }
         "second-opinion-third-family" => {
             "The second opinion used a reviewer's model family, so it is not independent of the reviewers."
@@ -232,7 +232,7 @@ fn capability_line(value: &str, mutation_incomplete: bool, mention_mutation: boo
             "Second-opinion independence rests on a virtual model alias."
         }
         "reviewer-model-proof" => {
-            "A reviewer answer came through the harness route. The core cannot prove which model wrote it."
+            "A reviewer answer came through the harness route. ADLC cannot prove which model wrote it."
         }
         "fix-review" if !mention_mutation => {
             "A fixer changed code after the last reviewer round. No reviewer read the fix."
@@ -260,7 +260,7 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
     let ids = crate::review_findings::ids(dir);
     if !ids.is_empty() {
         lines.push(format!(
-            "Review did not fix these findings: {}. The core lists them in the description, in its own sections. Do not list them yourself.",
+            "Review did not fix these findings: {}. ADLC lists them in the description, in its own sections. Do not list them yourself.",
             ids.join(", ")
         ));
     }
@@ -284,9 +284,9 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
     lines
 }
 
-/// The caveat of a plan approval that the agent relayed and the core could not check against
+/// The caveat of a plan approval that the agent relayed and ADLC could not check against
 /// the owner's own messages (contract §7.1, "The owner check of a relayed answer").
-pub(crate) const NOT_VERIFIED: &str = "The agent relayed the owner's plan approval, and the core could not check it against the owner's own messages.";
+pub(crate) const NOT_VERIFIED: &str = "The agent relayed the owner's plan approval, and ADLC could not check it against the owner's own messages.";
 
 /// Keep a recorded reason on one line and outside Markdown markup.
 fn plain_reason(reason: &str) -> String {
@@ -336,7 +336,7 @@ pub(crate) fn check_caveats(
             .any(|entry| entry.name == adlc_evidence::UNPROVEN_EVIDENCE)
         {
             lines.push(format!(
-                "Step `{step}` passed on the exit code of the test command. The core did not prove that the tests of test-first ran."
+                "Step `{step}` passed on the exit code of the test command. ADLC did not prove that the tests of test-first ran."
             ));
         }
         // A mutation step with mutation off gets its one line below, with the preview's counts.
@@ -472,7 +472,7 @@ pub(crate) fn write(
         (Some((path, text)), _) => {
             let fence = fence_for(text);
             out.push_str(&format!(
-                "The core read `{path}`{base}. Keep its headings, in its order. Its comments say what each section holds.\n\n{fence}markdown\n{}\n{fence}\n",
+                "ADLC read `{path}`{base}. Keep its headings, in its order. Its comments say what each section holds.\n\n{fence}markdown\n{}\n{fence}\n",
                 text.trim_end()
             ));
         }
@@ -570,11 +570,11 @@ fn join_footer(sections: &str, block: &str) -> String {
     }
 }
 
-/// The title of the core's list of leader answers in the pull request description.
+/// The title of ADLC's list of leader answers in the pull request description.
 pub(crate) const LEADER_DECIDED: &str =
     "**Decided without you** by a leader chat, not by the owner:";
 
-/// The core's list of the run's leader answers, from the run state in `dir`. `None` when a
+/// ADLC's list of the run's leader answers, from the run state in `dir`. `None` when a
 /// leader chat decided nothing.
 fn leader_decisions_line(dir: &Path) -> Option<String> {
     let st: crate::state::RunState =
@@ -661,7 +661,7 @@ fn confirmed_removals(dir: &Path) -> Vec<adlc_packs::test_removal::Confirmation>
         .unwrap_or_default()
 }
 
-/// Add the core's footer without changing the author's text or exceeding the host's limit.
+/// Add ADLC's footer without changing the author's text or exceeding the host's limit.
 /// `checks` are the Appendix checks that the owner decides on (contract §4, "Appendix checks at
 /// build"). `report` is the URL of the published run report for `certified`: with it, the ADLC
 /// block links the report in place of the folded follow-ups. `refused` names the artifacts that
@@ -746,7 +746,7 @@ pub(crate) fn body_with_footer(
             }
         }
     }
-    // Each leader answer, in the core's own block, so no author text can drop it (contract
+    // Each leader answer, in ADLC's own block, so no author text can drop it (contract
     // §12, "Leader answers"). The line stays when the footer compacts.
     if let Some(line) = leader_decisions_line(dir) {
         incomplete.push(line);
@@ -835,10 +835,10 @@ pub(crate) fn body_with_footer(
     let refusal = |code, body: &str| {
         let footer_bytes = follow_ups::footer_bytes(body);
         let detail = if footer_bytes > MAX_DESCRIPTION_BYTES {
-            format!("The core's footer alone is {footer_bytes} bytes.")
+            format!("ADLC's footer alone is {footer_bytes} bytes.")
         } else {
             format!(
-                "With the core's footer, the description is {} bytes.",
+                "With ADLC's footer, the description is {} bytes.",
                 body.len()
             )
         };
@@ -903,8 +903,8 @@ pub(crate) fn save_description(
 ) -> Result<String, Refusal> {
     let facts = Facts::read(top, dir, run);
     let path = crate::path_text::run_path(&dir.join(BODY_FILE));
-    // An agent that starts from the open description may copy the core's footer block. The
-    // core drops it and writes its own.
+    // An agent that starts from the open description may copy ADLC's footer block.
+    // ADLC drops it and writes its own.
     let text = &super::follow_ups::strip(text);
     let checks = crate::build_steps::held_checks_in(top, dir, run);
     let report = facts
@@ -938,7 +938,7 @@ pub(crate) fn save_description(
                 "The description breaks these rules: {}",
                 body::list(&report.refusals)
             ),
-            "Fix each problem, then call done with `text` set to the whole description again. The core saves nothing until the check passes.",
+            "Fix each problem, then call done with `text` set to the whole description again. ADLC saves nothing until the check passes.",
         ));
     }
     std::fs::write(dir.join(BODY_FILE), &full).map_err(|e| {
@@ -957,15 +957,14 @@ pub(crate) fn save_description(
         )
     };
     if !crate::review_findings::grouped(dir).is_empty() {
-        notices.push_str(
-            " The core added the sections for the review findings that the run did not fix.",
-        );
+        notices
+            .push_str(" ADLC added the sections for the review findings that the run did not fix.");
     }
     if facts.mutation_incomplete
         || super::run_report::current_size(dir).is_some()
         || crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run)).is_some()
     {
-        notices.push_str(" The core added the ADLC block.");
+        notices.push_str(" ADLC added the ADLC block.");
     }
     let branch = saved_state(dir)["branch"]
         .as_str()
@@ -983,7 +982,7 @@ pub(crate) fn save_description(
         ),
     };
     Ok(format!(
-        "The description passes the check. The core saved it to `{}`.{notices} {next}",
+        "The description passes the check. ADLC saved it to `{}`.{notices} {next}",
         path.display()
     ))
 }
@@ -1534,7 +1533,7 @@ mod tests {
                 Err(refusal) => problems.push(format!("{name}: unexpected refusal {refusal:?}")),
                 Ok(_) => {
                     let body = std::fs::read_to_string(&path).unwrap();
-                    // The core's footer never says anything about mutation, and neither do
+                    // ADLC's footer never says anything about mutation, and neither do
                     // the caveats that the author reads.
                     let footer = body
                         .find(super::super::follow_ups::FOOTER_START)
@@ -1636,7 +1635,7 @@ mod tests {
         );
         // A screenshot request without a recorded base: no tool takes it.
         std::fs::write(dir.join("request.txt"), "Attach a screenshot.").unwrap();
-        // A relayed approval that the core could not check against the owner's messages.
+        // A relayed approval that ADLC could not check against the owner's messages.
         std::fs::write(
             dir.join("current-approval.json"),
             r#"{"schema":"adlc.approval-current/1","id":"approval-0","status":"approved","source":"agent-relayed","told":true,"ownerCheck":"not-verified"}"#,
@@ -1648,7 +1647,7 @@ mod tests {
             "checked no package",
             "Decided without the owner, by the human gate policy, an away answer or a leader chat: D1: CSV, by the policy.",
             "declares no screenshot tool, so the run took none. A reviewer attaches it.",
-            "Review did not fix these findings: R1. The core lists them in the description, in its own sections. Do not list them yourself.",
+            "Review did not fix these findings: R1. ADLC lists them in the description, in its own sections. Do not list them yourself.",
         ] {
             assert!(
                 caveats.iter().any(|line| line.contains(wanted)),
@@ -1718,7 +1717,7 @@ mod tests {
             "Review did not fix these findings: R1.",
             "````markdown\n## Why\n\n```md\nfenced\n```\n````\n",
             "\n> Lead with the user\n",
-            "the core comments `[take shots]` on the pull request",
+            "ADLC comments `[take shots]` on the pull request",
             "- Evidence: The approved spec checks these outcomes in the pull request",
             "1. \"Cold and warm build times\".",
         ] {

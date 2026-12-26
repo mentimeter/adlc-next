@@ -943,7 +943,7 @@ pub const SPECS: &[Spec] = &[
             check_fields(
                 &v["expect"],
                 &[
-                    // The verdict that the core reads, or `null` for no answer.
+                    // The verdict that ADLC reads, or `null` for no answer.
                     req("verdict", Ty::NonEmptyStrOrNull),
                     // Optional owner-message parts of a blocker verdict, cut to 200 chars.
                     opt("headline", Ty::NonEmptyStr),
@@ -984,7 +984,7 @@ pub const SPECS: &[Spec] = &[
             check_fields(
                 &v["expect"],
                 &[
-                    // Whether the core accepts the report and asks the owner.
+                    // Whether ADLC accepts the report and asks the owner.
                     req("accepted", Ty::Bool),
                     opt("messageIncludes", Ty::StrList),
                     opt("nextIncludes", Ty::StrList),
@@ -1031,7 +1031,7 @@ pub const SPECS: &[Spec] = &[
         file: "run-state/owner-note.jsonl",
         id_prefix: "owner-note.",
         fields: &[
-            // The core builder of the owner note.
+            // ADLC's builder of the owner note.
             req("builder", Ty::NonEmptyStr),
             // The headline line of the note.
             req("headline", Ty::Str),
@@ -1082,7 +1082,7 @@ pub const SPECS: &[Spec] = &[
                     "spent-reminders",
                 ]),
             ),
-            // What the owner is needed for, or `null` when the agent or the core can go on.
+            // What the owner is needed for, or `null` when the agent or ADLC can go on.
             // One of `owner-fix`, `setup`, `decision` and `blocker`.
             req("need", Ty::NonEmptyStrOrNull),
             // The rounds already given for the cause and in the run.
@@ -1100,7 +1100,7 @@ pub const SPECS: &[Spec] = &[
             opt("maxCostUsd", Ty::Count),
             // The run's cost so far: `{value, complete}`. Absent: no cost record.
             opt("cost", Ty::Obj),
-            // Whether the end message says that the core did not check the dollar limit.
+            // Whether the end message says that ADLC did not check the dollar limit.
             opt("costUnchecked", Ty::Bool),
         ],
         check: |_| Ok(()),
@@ -1187,9 +1187,9 @@ pub const SPECS: &[Spec] = &[
         file: "run-state/approval-record.jsonl",
         id_prefix: "approval-record.",
         fields: &[
-            // The approval's source, as the core passes it.
+            // The approval's source, as ADLC passes it.
             req("source", Ty::NonEmptyStr),
-            // `not-verified`: the core could not check relayed words against the owner's
+            // `not-verified`: ADLC could not check relayed words against the owner's
             // own messages.
             opt("ownerCheck", Ty::OneOf(&["not-verified"])),
             // `record`: `current-approval.json` without its `id`. `unknown`: not a source.
@@ -1246,7 +1246,7 @@ pub const SPECS: &[Spec] = &[
             // The `stats` section that the run record holds from an earlier finish. With it,
             // the case checks a later finish: only `feedbackRounds` follows the log.
             opt("record", Ty::Obj),
-            // The core build that takes the section, as run state's `writer` names it. With
+            // The adlc-next build that takes the section, as run state's `writer` names it. With
             // it, the section has `cores`.
             opt("core", Ty::Obj),
             // The `stats` section, or `{}` when the log holds no step of P1 to P5.
@@ -1615,7 +1615,7 @@ pub const SPECS: &[Spec] = &[
                         req("p90Ms", Ty::CountOrNull),
                         // Finished runs without a known time.
                         req("unknown", Ty::Count),
-                        // The core time of the `start` lines that opened a first step.
+                        // Core time of the `start` lines that opened a first step.
                         req("startCoreMs", Ty::Count),
                         req("startCoreComplete", Ty::Bool),
                     ],
@@ -1814,7 +1814,7 @@ pub const SPECS: &[Spec] = &[
             opt("rebases", Ty::List),
             // The owner's resumptions of the stopped run, in order (§7.1, "Resume a stopped run").
             opt("resumes", Ty::List),
-            // The run state's `runRecord`: the record that the core last wrote.
+            // The run state's `runRecord`: the record that ADLC last wrote.
             opt("runRecord", Ty::Obj),
             // The review findings that the run does not fix, as run state keeps them for the record.
             opt("followUps", Ty::List),
@@ -4289,7 +4289,7 @@ pub const SPECS: &[Spec] = &[
             opt("counts", Ty::Obj),
             opt("retired", Ty::Count),
             opt("notHeld", Ty::Count),
-            // A one-learning document that the core builds, one change to it, and the answer
+            // A one-learning document that ADLC builds, one change to it, and the answer
             // of the schema check. `set` is a JSON pointer and a value; `remove` is a JSON
             // pointer; `duplicate` repeats the learning.
             opt("learning", Ty::Obj),
@@ -5408,7 +5408,7 @@ pub const SPECS: &[Spec] = &[
             opt("records", Ty::List),
             // The changed files as `A <path>`, `M <path>` or `D <path>`.
             opt("changed", Ty::StrList),
-            // The inventories of the run base and the head, as `[id, path, digit]`. The core
+            // The inventories of the run base and the head, as `[id, path, digit]`. ADLC
             // turns the digit into `sha256:` and 64 of that digit.
             opt("inventory", Ty::Obj),
             // The text of an inventory file, for a case that reads it.
@@ -6160,7 +6160,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req("exchange", Ty::List),
             opt("providerFixture", Ty::Bool),
-            // The core runs under OpenChamber, which opens a fresh session without the owner.
+            // ADLC runs under OpenChamber, which opens a fresh session without the owner.
             opt("openChamber", Ty::Bool),
         ],
         check: check_serve,
@@ -7336,7 +7336,7 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
 
 /// A `tool-before` vector whose call is a Claude Code `PreToolUse` hook input.
 fn check_claude_code_cwd(v: &Value) -> Result<(), String> {
-    // `cwd` may hold any value: the vectors pin how the core treats each kind.
+    // `cwd` may hold any value: the vectors pin how ADLC treats each kind.
     let mut hook = v["hook"].clone();
     if let Some(object) = hook.as_object_mut() {
         object.remove("cwd");

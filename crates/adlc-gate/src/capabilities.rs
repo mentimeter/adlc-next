@@ -14,7 +14,7 @@ pub(crate) fn check(
     top: &Path,
     run: &str,
     statements: &[Statement],
-    secret: &Secret,
+    redactor: &Secret,
     mutation_incomplete: bool,
     mutation_off: bool,
 ) -> Vec<String> {
@@ -31,7 +31,7 @@ pub(crate) fn check(
                 "review" | "second-opinion"
             )
         })
-        .map(|statement| review(statement, secret))
+        .map(|statement| review(statement, redactor))
         .collect();
     if !reviews.is_empty() {
         lines.push("Reviews:".into());
@@ -50,7 +50,7 @@ pub(crate) fn check(
             let line = if mutation_did_not_pass && value == "fix-review" {
                 "A fixer changed code after the last reviewer round. No reviewer read the fix. The build and static checks ran on it.".into()
             } else {
-                capability(value, statement, secret)
+                capability(value, statement, redactor)
             };
             if !lines.contains(&line) {
                 lines.push(line);
@@ -68,23 +68,23 @@ pub(crate) fn check(
             adlc_evidence::MUTATION_OFF_REASON
         ));
     } else {
-        lines.extend(no_mutants(reader, top, run, statements, secret));
+        lines.extend(no_mutants(reader, top, run, statements, redactor));
     }
     lines.extend(
         ["build", "static-checks", "mutation"]
             .into_iter()
-            .filter_map(|step| on_base(reader, top, run, statements, step, secret)),
+            .filter_map(|step| on_base(reader, top, run, statements, step, redactor)),
     );
     lines.extend(
         adlc_evidence::CONTINUED_FAILURE_STEPS
             .iter()
-            .filter_map(|step| continued_failure(reader, top, run, statements, step, secret)),
+            .filter_map(|step| continued_failure(reader, top, run, statements, step, redactor)),
     );
     lines
 }
 
 /// The line of a latest check statement that failed and continued, by the owner's `continue`
-/// or by the core flagging it (contract §10, "Continued build failures"). The statement still
+/// or by ADLC flagging it (contract §10, "Continued build failures"). The statement still
 /// fails the gate and the line names the failed tests.
 fn continued_failure(
     reader: &dyn git::GitRead,
@@ -92,7 +92,7 @@ fn continued_failure(
     run: &str,
     statements: &[Statement],
     step: &str,
-    secret: &Secret,
+    redactor: &Secret,
 ) -> Option<String> {
     let statement = statements
         .iter()
@@ -115,7 +115,7 @@ fn continued_failure(
         .tests
         .iter()
         .take(NAMED_BASE_TESTS)
-        .map(|name| report::name(&secret.scrub(name)))
+        .map(|name| report::name(&redactor.scrub(name)))
         .collect();
     let more = record.tests.len().saturating_sub(NAMED_BASE_TESTS);
     let detail = if names.is_empty() {
@@ -212,7 +212,7 @@ fn on_base(
     run: &str,
     statements: &[Statement],
     step: &str,
-    secret: &Secret,
+    redactor: &Secret,
 ) -> Option<String> {
     let statement = statements
         .iter()
@@ -233,7 +233,7 @@ fn on_base(
     let mut names: Vec<String> = tests
         .iter()
         .take(NAMED_BASE_TESTS)
-        .map(|(_, name)| report::name(&secret.scrub(name)))
+        .map(|(_, name)| report::name(&redactor.scrub(name)))
         .collect();
     if count > NAMED_BASE_TESTS {
         names.push(format!("and {} more", count - NAMED_BASE_TESTS));
@@ -245,7 +245,7 @@ fn on_base(
         "The step passes with this record."
     };
     Some(format!(
-        "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`: {}. The core ran the same command or its failed tests there; the `{}` evidence lists each test. {result}",
+        "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`: {}. ADLC ran the same command or its failed tests there; the `{}` evidence lists each test. {result}",
         if count == 1 { "test" } else { "tests" },
         if count == 1 { "fails" } else { "fail" },
         names.join(", "),
@@ -258,7 +258,7 @@ const NAMED_BASE_TESTS: usize = 10;
 
 /// One line for a review statement: its step and each reviewer with its model and counts.
 /// Reviewer ids and models are untrusted text.
-fn review(statement: &Statement, secret: &Secret) -> String {
+fn review(statement: &Statement, redactor: &Secret) -> String {
     let step = &statement.predicate.step;
     // The autofix level that the step used, from its evidence name. A statement written
     // before the level existed has none. The level is untrusted text.
@@ -268,7 +268,7 @@ fn review(statement: &Statement, secret: &Secret) -> String {
         .iter()
         .find_map(|entry| entry.name.strip_prefix(adlc_evidence::AUTOFIX_EVIDENCE))
     {
-        Some(level) => format!("{step} (autofix {})", report::name(&secret.scrub(level))),
+        Some(level) => format!("{step} (autofix {})", report::name(&redactor.scrub(level))),
         None => step.clone(),
     };
     let reviewers = &statement.predicate.reviewers;
@@ -277,12 +277,12 @@ fn review(statement: &Statement, secret: &Secret) -> String {
     }
     let described: Vec<String> = reviewers
         .iter()
-        .map(|reviewer| reviewer_text(reviewer, secret))
+        .map(|reviewer| reviewer_text(reviewer, redactor))
         .collect();
     format!("At {step}: {}.", described.join(", "))
 }
 
-fn reviewer_text(reviewer: &Reviewer, secret: &Secret) -> String {
+fn reviewer_text(reviewer: &Reviewer, redactor: &Secret) -> String {
     let follow_ups = match reviewer.follow_ups {
         0 => String::new(),
         1 => ", 1 follow-up".into(),
@@ -295,8 +295,8 @@ fn reviewer_text(reviewer: &Reviewer, secret: &Secret) -> String {
     };
     format!(
         "{} on {} ({} confirmed, {} dismissed, {} {needs} a person{follow_ups})",
-        report::name(&secret.scrub(&reviewer.id)),
-        report::name(&secret.scrub(&reviewer.model)),
+        report::name(&redactor.scrub(&reviewer.id)),
+        report::name(&redactor.scrub(&reviewer.model)),
         reviewer.confirmed,
         reviewer.dismissed,
         reviewer.needs_person,
@@ -305,14 +305,14 @@ fn reviewer_text(reviewer: &Reviewer, secret: &Secret) -> String {
 
 /// The plain line for one `missingCapabilities` value. A value that this gate does not
 /// know shows by its name, so a newer core's value is not lost.
-fn capability(value: &str, statement: &Statement, secret: &Secret) -> String {
+fn capability(value: &str, statement: &Statement, redactor: &Secret) -> String {
     match value {
         "reviewer-other-family" => {
             "A reviewer used the builder's model family, or its model is unknown.".into()
         }
-        "reviewer-family-proof" => "Reviewer independence rests on a virtual model alias that the core cannot see behind.".into(),
+        "reviewer-family-proof" => "Reviewer independence rests on a virtual model alias that ADLC cannot see behind.".into(),
         "second-opinion-third-family" => {
-            let families = families(statement, secret);
+            let families = families(statement, redactor);
             let named = if families.is_empty() {
                 String::new()
             } else {
@@ -325,25 +325,25 @@ fn capability(value: &str, statement: &Statement, secret: &Secret) -> String {
         "second-opinion-family-proof" => {
             "Second-opinion independence rests on a virtual model alias.".into()
         }
-        "reviewer-model-proof" => "A reviewer answer came through the harness route. The core cannot prove which model wrote it.".into(),
+        "reviewer-model-proof" => "A reviewer answer came through the harness route. ADLC cannot prove which model wrote it.".into(),
         "fix-review" => "A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it.".into(),
-        "fix-reverted" => "A review fix failed its checks after the last try, and the core reverted it. The pull request lists its findings as not fixed.".into(),
+        "fix-reverted" => "A review fix failed its checks after the last try, and ADLC reverted it. The pull request lists its findings as not fixed.".into(),
         "round-scoped" => "The second opinion did not run on this feedback round: the round's change was not deep and carried no risk. An earlier second opinion read the pull request.".into(),
         other => format!(
             "Missing capability {}: this gate does not know it. A newer core may have recorded it.",
-            report::name(&secret.scrub(other))
+            report::name(&redactor.scrub(other))
         ),
     }
 }
 
 /// The model families of a statement's reviewers, quoted, without repeats. A family is
 /// the text of the model id before its first `/`.
-fn families(statement: &Statement, secret: &Secret) -> Vec<String> {
+fn families(statement: &Statement, redactor: &Secret) -> Vec<String> {
     let mut families = Vec::new();
     for reviewer in &statement.predicate.reviewers {
         let model = reviewer.model.as_str();
         let family = model.split_once('/').map_or(model, |(family, _)| family);
-        let quoted = report::name(&secret.scrub(family));
+        let quoted = report::name(&redactor.scrub(family));
         if !family.is_empty() && !families.contains(&quoted) {
             families.push(quoted);
         }
@@ -359,7 +359,7 @@ fn no_mutants(
     top: &Path,
     run: &str,
     statements: &[Statement],
-    secret: &Secret,
+    redactor: &Secret,
 ) -> Option<String> {
     let mutation = statements
         .iter()
@@ -373,7 +373,7 @@ fn no_mutants(
         totals["nothingToMutate"]
             .as_str()
             .map(|notice| {
-                secret
+                redactor
                     .scrub(notice)
                     .chars()
                     .filter(|c| !c.is_control() && !['\u{2028}', '\u{2029}'].contains(c))

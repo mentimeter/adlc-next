@@ -1,5 +1,5 @@
 //! Run conditions: how busy the machine was when a step opened (contract §7.2, "Run
-//! conditions"). The core records them in `<run dir>/host.jsonl` for later timing analysis.
+//! conditions"). ADLC records them in `<run dir>/host.jsonl` for later timing analysis.
 //!
 //! This is data only. No decision reads it, and it can never make a request fail: each
 //! sample runs under `catch_unwind`, drops values that are not finite, and ignores write

@@ -128,7 +128,7 @@ fn commit(repo: &fixture::Repo, run: &str) {
     fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
 }
 
-/// Call done until the core stops asking to commit its run fields.
+/// Call done until ADLC stops asking to commit its run fields.
 fn done(serve: &mut Serve, repo: &fixture::Repo, run: &str) -> Value {
     let mut reply = ask(serve, "done", json!({}));
     if reply["refusal"]["code"] == "uncommitted-changes" {

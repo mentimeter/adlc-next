@@ -1,5 +1,5 @@
-//! Reviewer answers and verifier verdicts are files in the branch. These tests pin what the
-//! core does about that (contract §6, "Review: proof of reviewer answers and verdicts"), and
+//! Reviewer answers and verifier verdicts are files in the branch. These tests pin what
+//! ADLC does about that (contract §6, "Review: proof of reviewer answers and verdicts"), and
 //! the reviewer choice of a reopened round ("Review: choosing reviewers").
 use crate::support;
 use adlc_models::{ModelReply, ModelRequest, ModelsConfig, Provider, ProviderError, Usage};
@@ -100,7 +100,7 @@ fn a_harness_route_statement_lacks_model_proof_and_a_provider_statement_does_not
     repo.write("src/a.rs", "first change\n");
     let ctx = context(&repo, &config, None);
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    // Empty answers pass the step. The statement says that the core could not prove them.
+    // Empty answers pass the step. The statement says that ADLC could not prove them.
     answer(&repo, 1, "correctness", json!({"findings":[]}));
     support::waits_for(step::advance(&ctx), "tests");
     answer(&repo, 1, "tests", json!({"findings":[]}));
@@ -148,8 +148,8 @@ fn an_answer_or_a_verdict_without_a_subagent_call_is_refused_where_the_harness_r
     answer(&repo, 1, "tests", json!({"findings":[]}));
     let error = advance_with_proof(&ctx).unwrap_err();
     assert!(
-        error.contains("the core saw no subagent call for reviewer.correctness")
-            && error.contains("the core saw no subagent call for reviewer.tests")
+        error.contains("ADLC saw no subagent call for reviewer.correctness")
+            && error.contains("ADLC saw no subagent call for reviewer.tests")
             && error.ends_with("Dispatch only reviewer.correctness, reviewer.tests as given, commit their answers, then call done."),
         "{error}"
     );
@@ -161,12 +161,12 @@ fn an_answer_or_a_verdict_without_a_subagent_call_is_refused_where_the_harness_r
     step::record_dispatch_issued(&repo.dir, Kind::Review, "reviewer.tests").unwrap();
     let error = advance_with_proof(&ctx).unwrap_err();
     assert!(
-        error.contains("the core saw no subagent call for reviewer.correctness")
+        error.contains("ADLC saw no subagent call for reviewer.correctness")
             && !error.contains("reviewer.tests")
             && error.ends_with("commit it, then call done."),
         "{error}"
     );
-    // A record that the core did not write this way never counts as present.
+    // A record that ADLC did not write this way never counts as present.
     let record = repo.dir.join("review-issued-r1-reviewer.correctness.json");
     for bytes in ["", "false", "not json", "{}"] {
         std::fs::write(&record, bytes).unwrap();
@@ -186,7 +186,7 @@ fn an_answer_or_a_verdict_without_a_subagent_call_is_refused_where_the_harness_r
     support::confirm(&repo, "confirmed");
     let error = advance_with_proof(&ctx).unwrap_err();
     assert!(
-        error.contains("the core saw no subagent call for the verifier"),
+        error.contains("ADLC saw no subagent call for the verifier"),
         "{error}"
     );
     step::record_dispatch_issued(&repo.dir, Kind::Review, "verifier").unwrap();
@@ -644,7 +644,7 @@ fn reviewer_calls_that_name_no_packet_count_once_each_in_reviewer_order() {
             Some(id) => {
                 let error = advance_with_proof(&ctx).unwrap_err();
                 assert!(
-                    error.contains(&format!("the core saw no subagent call for reviewer.{id}")),
+                    error.contains(&format!("ADLC saw no subagent call for reviewer.{id}")),
                     "{calls}: {error}"
                 );
             }

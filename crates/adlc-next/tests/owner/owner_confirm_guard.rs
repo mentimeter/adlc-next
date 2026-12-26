@@ -17,7 +17,7 @@ fn acting_cli_variables_are_denied_in_a_broad_step() {
         "{}",
         String::from_utf8_lossy(&commit.stderr)
     );
-    // Keep the shared Git directory outside the worktree. Otherwise the core
+    // Keep the shared Git directory outside the worktree. Otherwise ADLC
     // freezes it, and the separate scope rule denies every unknown shell target.
     let linked = repo.join("linked");
     let worktree = adlc_conformance::test_env::git()

@@ -1,10 +1,10 @@
 //! A done-when check that fails because its program is in a package folder, not at the
-//! repository root (contract §4, "Check lines"). The core runs every check from the
+//! repository root (contract §4, "Check lines"). ADLC runs every check from the
 //! repository root, so the check must select the package itself.
 use crate::mutation::workspace::{self, Manager, Member};
 use std::path::Path;
 
-/// The start of the line that names the package. The core finds the line in a saved refusal
+/// The start of the line that names the package. ADLC finds the line in a saved refusal
 /// by this text (contract §7.2, "Refusals").
 pub const LINE_START: &str = "Each check runs from the repository root";
 
@@ -57,8 +57,8 @@ pub fn missing_tool(output: &str) -> Option<String> {
 }
 
 /// The line that a failed check adds when `tool` is missing at the repository root but a
-/// workspace package holds it. `None` when the core cannot say so for certain: the root holds
-/// the program too, no package holds it, or the core cannot read the workspace.
+/// workspace package holds it. `None` when ADLC cannot say so for certain: the root holds
+/// the program too, no package holds it, or ADLC cannot read the workspace.
 pub fn hint(top: &Path, command: &str, tool: &str) -> Option<String> {
     let (manager, holders) = workspace::tool_holders(top, tool)?;
     if holders.is_empty() {

@@ -1,8 +1,8 @@
 //! The route variables (contract §8, "Route variables"): the environment variables that choose
-//! where the core sends model packets, keys and GitHub calls, and which programs send them.
+//! where ADLC sends model packets, keys and GitHub calls, and which programs send them.
 //!
-//! A process that starts the core with other values can send every packet and key to its own
-//! program, or move review to the harness route. So the core pins what it saw:
+//! A process that starts ADLC with other values can send every packet and key to its own
+//! program, or move review to the harness route. So ADLC pins what it saw:
 //! - under Claude Code, the session-start record holds what the launch environment had;
 //! - each run holds what its start had, and later calls must match it.
 
@@ -11,14 +11,14 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-/// How the core holds a route variable.
+/// How ADLC holds a route variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pin {
     /// The SHA-256 of the value.
     Digest,
     /// Only whether the variable is set. The variable holds a secret.
     Presence,
-    /// Not a variable: the SHA-256 of the program that the core runs, as [`program_digest`]
+    /// Not a variable: the SHA-256 of the program that ADLC runs, as [`program_digest`]
     /// holds it. It is always held, also when no program is found.
     Program,
     /// A proxy URL: the SHA-256 of its scheme, host and port, as [`proxy_held`] holds it. The
@@ -27,7 +27,7 @@ pub enum Pin {
 }
 
 /// The entry that holds the curl program: the absolute path that `ADLC_CURL` or the program
-/// search path selects, and the SHA-256 of that file. The core runs curl by that path.
+/// search path selects, and the SHA-256 of that file. ADLC runs curl by that path.
 pub const CURL_PROGRAM: &str = "curl-program";
 
 /// The route variables, in the order that refusals name them.
@@ -82,14 +82,14 @@ const TRANSPORT: &[&str] = &[
     "XDG_CONFIG_HOME",
 ];
 
-/// Whether the entry `name` is often held for reasons outside the core: the home folder, the
+/// Whether the entry `name` is often held for reasons outside ADLC: the home folder, the
 /// curl program, which is always held, and [`TRANSPORT`], which networks and desktops set.
 /// The launch check counts them only against a record that holds routes.
 pub fn ambient(name: &str) -> bool {
     name == HOME || name == CURL_PROGRAM || TRANSPORT.contains(&name)
 }
 
-/// What [`CURL_PROGRAM`] holds for the environment `get`: for the program that the core runs,
+/// What [`CURL_PROGRAM`] holds for the environment `get`: for the program that ADLC runs,
 /// and for `curl` on the program search path, the SHA-256 of the resolved path and of the
 /// file's bytes. GitHub API calls take curl from the search path also when `ADLC_CURL` is
 /// set, so both count. A program that is not found, or a file that cannot be read, has a
@@ -172,7 +172,7 @@ fn file_digest(path: &std::path::Path) -> Option<String> {
     }
 }
 
-/// What the core holds of the route variables: for each set variable, `sha256:<hex>` of its
+/// What ADLC holds of the route variables: for each set variable, `sha256:<hex>` of its
 /// value or `true`. An unset or empty variable is left out.
 pub type Snapshot = BTreeMap<String, Value>;
 
@@ -214,7 +214,7 @@ pub fn for_run() -> Snapshot {
     held
 }
 
-/// Whether `name` is a secret, which the core holds only as presence.
+/// Whether `name` is a secret, which ADLC holds only as presence.
 pub fn secret(name: &str) -> bool {
     VARIABLES
         .iter()
@@ -287,13 +287,13 @@ fn digest(held: &Value) -> bool {
         .is_some_and(|text| text.starts_with("sha256:"))
 }
 
-/// The parts of a proxy URL that the core holds, in the order that refusals name them.
+/// The parts of a proxy URL that ADLC holds, in the order that refusals name them.
 const PROXY_PARTS: [&str; 3] = ["scheme", "host", "port"];
 
-/// The proxy schemes that the core reads into parts. Curl reads the scheme in any case.
+/// The proxy schemes that ADLC reads into parts. Curl reads the scheme in any case.
 const PROXY_SCHEMES: [&str; 6] = ["http", "https", "socks4", "socks4a", "socks5", "socks5h"];
 
-/// What the core holds of the proxy URL `value`:
+/// What ADLC holds of the proxy URL `value`:
 /// - a value that [`proxy_parts`] reads is held as an object with the SHA-256 of its scheme,
 ///   its host and its port. A missing port is held as the empty text, which no written port
 ///   has. The credentials are not held;
@@ -481,7 +481,7 @@ pub fn check_run_with(
     Err(Refusal::new(
         "route-changed",
         format!(
-            "Run {run} started with other values of {}. These variables choose where the core sends model packets, keys and GitHub calls, so they cannot change during a run.",
+            "Run {run} started with other values of {}. These variables choose where ADLC sends model packets, keys and GitHub calls, so they cannot change during a run.",
             changed.join(", ")
         ),
         next,
@@ -505,7 +505,7 @@ pub fn snapshot_digest(held: &Snapshot) -> String {
     adlc_evidence::sha256(text.as_bytes())
 }
 
-/// An owner's re-pin that the core may offer: the run's routes move from the pin to the
+/// An owner's re-pin that ADLC may offer: the run's routes move from the pin to the
 /// values of a refused call. Only the owner decides it, never the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repin {
@@ -530,7 +530,7 @@ impl Repin {
             .map(|address| format!(" --address {address}"))
             .collect();
         format!(
-            "Or the owner accepts the new proxy address {shown} for this run as an owner decision, re-pin `{question}`: their own words in this chat, which the agent relays with action approve, question `{question}` and the words verbatim as reply, where the run base allows a relayed chat approval (humanGates.chatApproval is on by default); the core's page (confirm kind repin with this run and the new addresses); `adlc-next repin --remote --run {run} --routes {digest}{args}` from their own clone; or `adlc-next repin --run {run}{args}` in their own terminal in this repository. The agent never re-pins, and a proxy or another session never decides it.",
+            "Or the owner accepts the new proxy address {shown} for this run as an owner decision, re-pin `{question}`: their own words in this chat, which the agent relays with action approve, question `{question}` and the words verbatim as reply, where the run base allows a relayed chat approval (humanGates.chatApproval is on by default); ADLC's page (confirm kind repin with this run and the new addresses); `adlc-next repin --remote --run {run} --routes {digest}{args}` from their own clone; or `adlc-next repin --run {run}{args}` in their own terminal in this repository. The agent never re-pins, and a proxy or another session never decides it.",
             shown = addresses.join(", "),
             question = self.question,
             digest = self.digest,
@@ -538,7 +538,7 @@ impl Repin {
     }
 }
 
-/// The re-pin from the pin `pinned` to `now`, or `None` when the core does not offer one.
+/// The re-pin from the pin `pinned` to `now`, or `None` when ADLC does not offer one.
 /// It offers one only when the values differ in proxy addresses alone: each changed variable
 /// is a proxy variable that both sides hold in parts, so the scheme, the host or the port
 /// changed. Every other change refuses as before, also a proxy that was added, removed or

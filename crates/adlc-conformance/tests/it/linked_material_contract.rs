@@ -1,5 +1,5 @@
-//! Contract 7.2, linked material: the core lists the links and asks the owner about each one that the planner
-//! could not read. The core never fetches a link.
+//! Contract 7.2, linked material: ADLC lists the links and asks the owner about each one that the planner
+//! could not read. ADLC never fetches a link.
 use crate::fixture;
 use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
@@ -81,7 +81,7 @@ fn an_unreadable_link_reaches_the_owner_contract() {
         json!({"question": question_id, "text": "continue"}),
     );
     assert_eq!(answered["ok"], true, "{answered}");
-    // The core commits the run fields itself, so one `done` call passes the step.
+    // ADLC commits the run fields itself, so one `done` call passes the step.
     let passed = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(passed["step"], "questions", "{passed}");
     assert!(passed["questions"].is_null(), "{passed}");

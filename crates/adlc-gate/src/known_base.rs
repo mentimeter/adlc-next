@@ -1,4 +1,4 @@
-//! A passing `build` or `static-checks` that carries tests the core saw fail on the run base
+//! A passing `build` or `static-checks` that carries tests ADLC saw fail on the run base
 //! (contract §6, "Tests that fail on the run base"). The gate stays green and names the tests
 //! in a notice. Evidence that does not match its statement is a finding. A failing `mutation`
 //! statement can carry the same record; it never makes mutation pass.
@@ -18,7 +18,7 @@ pub(crate) fn check(
     top: &Path,
     run: &str,
     statements: &[Statement],
-    secret: &Secret,
+    redactor: &Secret,
     findings: &mut Vec<String>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
@@ -45,7 +45,7 @@ pub(crate) fn check(
             .and_then(|bytes| serde_json::from_slice::<KnownBaseFailures>(&bytes).ok());
         match record {
             Some(record) if record.matches_statement(statement) => {
-                lines.push(describe(&record, secret));
+                lines.push(describe(&record, redactor));
             }
             _ => findings.push(format!(
                 "A passing build or static-checks statement records tests known to fail on the run base, but its `{}` evidence is missing, does not match its digest, or names another step or tree; publish the run's original evidence ref, then retry verify.",
@@ -56,7 +56,7 @@ pub(crate) fn check(
     lines
 }
 
-fn describe(record: &KnownBaseFailures, secret: &Secret) -> String {
+fn describe(record: &KnownBaseFailures, redactor: &Secret) -> String {
     let mut tests: Vec<(&str, &str)> = Vec::new();
     for failure in record
         .commands
@@ -73,7 +73,7 @@ fn describe(record: &KnownBaseFailures, secret: &Secret) -> String {
     let mut names: Vec<String> = tests
         .iter()
         .take(NAMED_TESTS)
-        .map(|(_, name)| report::name(&secret.scrub(name)))
+        .map(|(_, name)| report::name(&redactor.scrub(name)))
         .collect();
     if count > NAMED_TESTS {
         names.push(format!("and {} more", count - NAMED_TESTS));

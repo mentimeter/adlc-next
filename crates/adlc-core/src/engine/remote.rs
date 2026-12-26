@@ -1,6 +1,6 @@
 //! A confirmed remote answer or retry (contract §7.2, "Remote run actions").
 //!
-//! The owner clicked the core's page in a chat that may not hold the run. The
+//! The owner clicked ADLC's page in a chat that may not hold the run. The
 //! answer goes through the `answer` op's state checks and its `record_answer`
 //! path, but the run keeps its holder: nothing here adopts the run. Away answers
 //! are off (checked by the caller), so none are taken here. Test-command

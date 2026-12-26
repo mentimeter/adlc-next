@@ -171,7 +171,7 @@ fn step_env(step: &Value, cwd: &Path) -> Vec<(String, String)> {
 }
 
 /// An isolated command for a process that Claude Code starts. It also drops the test
-/// runner's `ADLC_NEXT_NOTIFIER`: under Claude Code the core refuses a launch variable that the
+/// runner's `ADLC_NEXT_NOTIFIER`: under Claude Code ADLC refuses a launch variable that the
 /// session-start hook did not record. A step's `env` can still set it.
 fn claude_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut command = core::isolated_command(program);
@@ -319,7 +319,7 @@ fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
 }
 
 /// Starts `adlc-next mcp`, initializes it, and calls its `adlc_next` tool with the step's
-/// `mcp` arguments. The tool result's text is the core's reply.
+/// `mcp` arguments. The tool result's text is ADLC's reply.
 fn mcp_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
     let mut child = claude_command(bin)
         .arg("mcp")

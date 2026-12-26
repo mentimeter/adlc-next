@@ -11,7 +11,7 @@ use std::path::Path;
 pub const DEFAULT_BRANCH_REF: &str = "refs/remotes/origin/HEAD";
 
 /// A notice when the remote default branch has newer team rules than `base`.
-/// The core reads only local refs and never fetches. It never switches to the
+/// ADLC reads only local refs and never fetches. It never switches to the
 /// newer rules: the run keeps the rules of its base.
 pub fn freshness(
     top: &Path,

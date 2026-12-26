@@ -447,7 +447,7 @@ fn plan_subject(
         };
         (
             "{package}",
-            name.ok_or("the core cannot read the package name of the file")?,
+            name.ok_or("ADLC cannot read the package name of the file")?,
         )
     } else {
         let Subject::File(file) = subject else {
@@ -545,7 +545,7 @@ pub(crate) fn file_arg(relative: &str) -> String {
 }
 
 /// The package script that the selected command runs, when its text is a plain runner call
-/// that the core can reach (contract, "Mutation: related tests").
+/// that ADLC can reach (contract, "Mutation: related tests").
 #[derive(Debug)]
 struct ScriptRun {
     script: test_proof::Script,
@@ -562,7 +562,7 @@ struct ScriptRun {
     workspace: Option<super::workspace::Workspace>,
 }
 
-/// The script run of `selected`, or `None` when the core cannot prove its text plain. The
+/// The script run of `selected`, or `None` when ADLC cannot prove its text plain. The
 /// rule is the one of runner results at `build`: the manager passes arguments through to
 /// the script, the text is the same at the run base and in the working tree, and it holds
 /// only plain words. The text must also set no variables.
@@ -809,7 +809,7 @@ pub(crate) fn file_plans(
     let Some(program) = words.iter().position(|word| !word.assignment_ok) else {
         return (BTreeMap::new(), Some(NO_FORM));
     };
-    // The script is the same for every file, so the core reads it once.
+    // The script is the same for every file, so ADLC reads it once.
     let mut script: Option<Result<ScriptRun, Why>> = None;
     let mut why = None;
     let mut plans = BTreeMap::new();
@@ -1215,7 +1215,7 @@ impl Every {
 /// `files`: the packages that hold or read the files and every tested package that depends on
 /// them, or every tested package when a rule widens the selection (contract §11.1, "Related
 /// test selection"). Its same-build checks must pass first. `None` when no test of the
-/// selected command can reach a file. Any file or listing that the core cannot read gives why.
+/// selected command can reach a file. Any file or listing that ADLC cannot read gives why.
 pub(crate) fn package_command(
     top: &Path,
     packs: &[Pack],
@@ -1754,7 +1754,7 @@ pub(crate) struct Prepared {
     /// The full command on the switched build of each file that no related form plans, but
     /// whose package the parts of the selected command test.
     pub kept: BTreeMap<String, super::kept_switch::KeptFull>,
-    /// Why a file of the change has no switch form, when the core tried one for it.
+    /// Why a file of the change has no switch form, when ADLC tried one for it.
     pub no_switch: Option<String>,
     /// The files whose kept selection had no full command for a switch.
     pub no_switch_files: BTreeSet<String>,

@@ -225,7 +225,7 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
         "{error}"
     );
 
-    // A configured command that the core cannot attribute to a file records the command
+    // A configured command that ADLC cannot attribute to a file records the command
     // result, exit code 0, and marks the file unknown.
     let s = scripted("exit 0");
     write(
@@ -671,7 +671,7 @@ fn config_only_proof_checks_reverted_work_on_merged_side_branches() {
 
 #[test]
 fn pre_head_side_branch_allows_metadata_but_not_reverted_source() {
-    // With `side_first`, the side branch is the first parent of the merge, so the core checks
+    // With `side_first`, the side branch is the first parent of the merge, so ADLC checks
     // each side commit.
     for (source_work, side_first) in [(false, false), (true, false), (false, true), (true, true)] {
         let s = Scenario::new("git --version", true);
@@ -1744,7 +1744,7 @@ fn base_proof_narrows_each_command_per_file() {
         );
     }
 
-    // A file whose package the core cannot read keeps the configured command and records
+    // A file whose package ADLC cannot read keeps the configured command and records
     // why narrowing fell back.
     let s = fake_cargo_scenario(
         &[],

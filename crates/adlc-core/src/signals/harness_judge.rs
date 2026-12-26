@@ -1,8 +1,8 @@
 //! The judge through a harness dispatch, for the signal judge at `start` and `done` and for the
 //! retroactive relation at `start` (contract 5).
 //!
-//! The core writes the typed question to a packet file and refuses the call with a `judge`
-//! dispatch. The agent runs the subagent and repeats the call with the reply text. The core
+//! ADLC writes the typed question to a packet file and refuses the call with a `judge`
+//! dispatch. The agent runs the subagent and repeats the call with the reply text. ADLC
 //! then checks the reply itself. Only undecided signals are in the packet, so a reply can
 //! never remove a signal that the rules added. Each packet gets one try: a repeat without its
 //! reply adds the packet's signals.
@@ -53,7 +53,7 @@ pub(crate) struct HarnessJudge {
 pub(crate) type Dispatch = dyn Fn(&str, &str, Marks) -> Value;
 
 /// The file in the judge folder that maps each dispatched packet id to its title key. Packet
-/// files go away when the core reads a reply, so the repeat count cannot come from them.
+/// files go away when ADLC reads a reply, so the repeat count cannot come from them.
 const TITLES_FILE: &str = "titles.json";
 
 /// Read `triageReplies` (or its old name `judgeReplies`): an object of packet ids to
@@ -177,7 +177,7 @@ impl HarnessJudge {
 
     /// The reply for this exact packet text, or a `judge-dispatch` refusal that asks for it.
     /// `key` is the title key of the dispatch. `what` names the judgment in the refusal, and
-    /// `fallback` says what the core does without a reply. The caller checks the reply itself.
+    /// `fallback` says what ADLC does without a reply. The caller checks the reply itself.
     /// Each packet gets one try, as for signals.
     pub(crate) fn reply(
         &self,
@@ -226,7 +226,7 @@ impl HarnessJudge {
             "judge-dispatch",
             format!("The {what} goes through a harness judge.{stale}"),
             format!(
-                "Dispatch refusal.dispatch to a subagent once. Then call {verb} again{same} with `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier triage reply of this {verb} in the same object. If the subagent fails, times out or refuses, pass empty text for {id}; the core then {fallback}. The triage subagent gets one try: a repeat without this reply {fallback}.",
+                "Dispatch refusal.dispatch to a subagent once. Then call {verb} again{same} with `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier triage reply of this {verb} in the same object. If the subagent fails, times out or refuses, pass empty text for {id}; ADLC then {fallback}. The triage subagent gets one try: a repeat without this reply {fallback}.",
                 verb = self.verb,
                 same = if self.verb == "start" { " with the same request" } else { "" },
             ),
@@ -267,7 +267,7 @@ impl HarnessJudge {
     /// Ask another packet-only role through the harness, with the same one try per packet as
     /// the judge: the reply for this exact packet, a spent try, or a `judge-dispatch` refusal
     /// once the packet file is written. `key` is the title key of the dispatch. `what` names
-    /// the question for the refusal, and `otherwise` says what the core does without a reply.
+    /// the question for the refusal, and `otherwise` says what ADLC does without a reply.
     pub(crate) fn ask(
         &self,
         text: &str,
@@ -320,7 +320,7 @@ impl HarnessJudge {
 /// What [`HarnessJudge::ask`] found for one packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Asked {
-    /// The subagent's reply text. The core checks it itself.
+    /// The subagent's reply text. ADLC checks it itself.
     Reply(String),
     /// The try is spent: the reply is empty, or a repeat came without it.
     Missing,
@@ -479,7 +479,7 @@ pub(crate) fn for_cheap_fallback(
 }
 
 /// Deny a tool call that writes to the judge packet folder, also when no run is open. No agent
-/// writes there: replies reach the core through `start`, never through a file.
+/// writes there: replies reach ADLC through `start`, never through a file.
 pub(crate) fn guard_denial(
     repo: &crate::git::Repo,
     tool: &str,

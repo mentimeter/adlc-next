@@ -458,7 +458,7 @@ fn failed_selection_rows() {
             Some(both.clone()),
             true,
             "not-ready",
-            "The core could not verify the custom command `sh ./failing.sh tests/passing.rs`",
+            "ADLC could not verify the custom command `sh ./failing.sh tests/passing.rs`",
         ),
         (
             "agent repeat",
@@ -482,7 +482,7 @@ fn failed_selection_rows() {
             Some(both),
             true,
             "not-ready",
-            "The core could not verify the custom command `sh ./failing.sh tests/passing.rs`",
+            "ADLC could not verify the custom command `sh ./failing.sh tests/passing.rs`",
         ),
     ];
     for (name, action, plan, runs, code, text) in rows {

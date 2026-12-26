@@ -19,7 +19,7 @@ struct Document {
     code: Option<String>,
     /// Named templates that put one mutant behind a switch. A rule names one in `switch`.
     switch: Option<std::collections::BTreeMap<String, String>>,
-    /// How the core picks the mutants it runs from all generated mutants. Without it, it runs all.
+    /// How ADLC picks the mutants it runs from all generated mutants. Without it, it runs all.
     select: Option<SelectDoc>,
 }
 #[derive(Deserialize)]

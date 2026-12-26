@@ -1,7 +1,7 @@
 # OpenCode adapter
 
 This folder holds the plugin that connects [OpenCode](https://opencode.ai) 2.x to the `adlc-next` core.
-The plugin holds no workflow logic. It forwards events to the core and does what the core answers.
+The plugin holds no workflow logic. It forwards events to ADLC and does what ADLC answers.
 
 To install it and make a first change, follow [getting started](../../docs/getting-started.md).
 
@@ -37,9 +37,9 @@ Doctor warns when OpenCode reads a different config folder, for example because 
 | `/adlc-next bug-report` | Loads the report skill, without starting a run. |
 | `/adlc-next-update [<target>]` | Asks you, in the chat's question form, to install a new core. The target is `release [vX.Y.Z]`, `main`, `branch <name>`, `pr <number>` or `local <path>`. Without a target, it installs the newest release. |
 
-The agent talks to the core through the `adlc_next` tool. The tool forwards `start`, `next`, `done`, `answer`,
+The agent talks to ADLC through the `adlc_next` tool. The tool forwards `start`, `next`, `done`, `answer`,
 `approve`, `confirm`, `status`, `why` and `rebase`. `approve` relays the owner's own chat words for a plan approval, a
-re-pin or a feedback round. `confirm` asks with the core's question form for every other owner decision, such as a grant, a move
+re-pin or a feedback round. `confirm` asks with ADLC's question form for every other owner decision, such as a grant, a move
 or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-decisions).
 
 ## Lead child runs
@@ -49,39 +49,39 @@ A lead chat can start child runs in child sessions. In OpenChamber, create the c
 harness's own session tool. The child metadata `kind: "operator-child"` and its `parentID` give the child its lead
 link. The plugin forwards that link on tool calls.
 
-When a linked child waits for the owner, the plugin posts the core's wake to the lead chat and reports to the core
-whether delivery worked. The core resends the wake every 60 seconds, at most twice more per wait, until the lead
+When a linked child waits for the owner, the plugin posts ADLC's wake to the lead chat and reports to ADLC
+whether delivery worked. ADLC resends the wake every 60 seconds, at most twice more per wait, until the lead
 calls `status` with the child run id. In the lead chat, call `status` with the child run id and show the prompt from
 that reply. Text in chat is never the owner's consent.
 
 The OpenCode `adlc_next` tool has no session field. Do not put the lead's session id in `run`; `run` names the child
 run. At `start`, the plugin also forwards the session that started the child, from
-`metadata.sessionOrigin.sessionID` or `metadata.openchamber.promptedBy.sessionID` on the starting message. The core
+`metadata.sessionOrigin.sessionID` or `metadata.openchamber.promptedBy.sessionID` on the starting message. ADLC
 uses it only for a notice when the child has no lead link.
 
 ## What the plugin does
 
-- **Before every tool call**, including calls from subagents, the plugin asks the core. The core allows or denies it.
-- **At the end of each turn**, the plugin tells the core. The core can send a nudge to keep the run moving.
-- **For a child's leader wake**, the plugin posts the core's text to the lead chat and reports whether the wake
+- **Before every tool call**, including calls from subagents, the plugin asks ADLC. ADLC allows or denies it.
+- **At the end of each turn**, the plugin tells ADLC. ADLC can send a nudge to keep the run moving.
+- **For a child's leader wake**, the plugin posts ADLC's text to the lead chat and reports whether the wake
   reached it.
 - **At start**, the plugin forwards the session that started the child as `startOrigin` for the unlinked notice.
-- **For model dispatch**, the plugin reports the session's provider. The core returns the exact model and agent names
+- **For model dispatch**, the plugin reports the session's provider. ADLC returns the exact model and agent names
   to use.
-- **At plan approval**, the core's `planReview.showSpec` setting decides what shows beside the approval prompt: the
-  plan text in the chat, the core's `openSpec` file opening, both, or only the prompt. The agent asks the core's
-  one-line approval prompt. The plugin forwards the answer to `adlc-next approve --chat`, with the nonces that the
-  core issued before that prompt opened. The core decides what the answer means.
-- **For session titles**, the plugin sets the title that the core supplies. If you rename the session after that, the
+- **At plan approval**, ADLC's `planReview.showSpec` setting decides what shows beside the approval prompt: the
+  plan text in the chat, ADLC's `openSpec` file opening, both, or only the prompt. The agent asks ADLC's
+  one-line approval prompt. The plugin forwards the answer to `adlc-next approve --chat`, with the nonces that
+  ADLC issued before that prompt opened. ADLC decides what the answer means.
+- **For session titles**, the plugin sets the title that ADLC supplies. If you rename the session after that, the
   plugin keeps your title for the rest of the run. When a `done` call runs its checks for longer than 5 seconds, the
   plugin asks for `status` every 10 seconds and shows the check in the title, such as
-  `P4 Build · Mutation 4/14`, when the core can verify the running check. If Windows, unavailable local
+  `P4 Build · Mutation 4/14`, when ADLC can verify the running check. If Windows, unavailable local
   loopback on macOS, an unavailable socket directory, or missing process metadata (for example, no `/proc` on Linux)
   prevents verification from another process, `status` reports uncertainty and the plugin does not show a checking
   title. Wait for the outstanding reply
   rather than retrying `done`. To turn titles off, run `adlc-next settings set session.titleRule ""`.
 
-### When the core is not available
+### When ADLC is not available
 
 The plugin starts a second `serve` process on demand while the first process holds a `done` request, a `turn-ended`
 request or a request with an extended time limit. The second process handles tool checks, the end of a subagent's tool
@@ -96,12 +96,12 @@ undo events stay on the first process.
 The extra processes stay open until the plugin closes. When that wait ends and their pending calls finish, new requests
 go to the first process again.
 
-If the core cannot start, stops, or sends an invalid reply:
+If ADLC cannot start, stops, or sends an invalid reply:
 
 - Every tool still works, and the session gets one warning that the guard cannot check calls.
-- The `adlc_next` tool needs the core, so it fails. With `ADLC_NEXT_EVAL` set, every call is denied.
+- The `adlc_next` tool needs ADLC, so it fails. With `ADLC_NEXT_EVAL` set, every call is denied.
 - The plugin tries again on a later call, at least five seconds after the failure.
-- A new core can start slowly. So a request's time limit starts only when the core first answers. The plugin waits up
+- A new core can start slowly. So a request's time limit starts only when ADLC first answers. The plugin waits up
   to 60 s for that first answer.
 
 These rules apply to each process. A time limit error also names the stalled request, how long it waited and how many
@@ -111,10 +111,10 @@ The error names the cause, so you can tell the failures apart:
 
 | The error starts with | What happened |
 |---|---|
-| `adlc-next did not answer after its time limit` | The core is running but sent no reply in time. The plugin stopped it. |
-| `adlc-next exited` | The core crashed or exited. The error gives the exit code or signal when the plugin can read it. |
-| `adlc-next refused to serve:` | The core refused before it read a request, for example at its launch check. The error quotes the core's reason and its next action. |
-| `adlc-next sent a reply that is not JSON or breaks the protocol` | The core sent a line that the plugin cannot use. The plugin stopped it. |
+| `adlc-next did not answer after its time limit` | ADLC is running but sent no reply in time. The plugin stopped it. |
+| `adlc-next exited` | ADLC crashed or exited. The error gives the exit code or signal when the plugin can read it. |
+| `adlc-next refused to serve:` | ADLC refused before it read a request, for example at its launch check. The error quotes ADLC's reason and its next action. |
+| `adlc-next sent a reply that is not JSON or breaks the protocol` | ADLC sent a line that the plugin cannot use. The plugin stopped it. |
 
 Run `adlc-next doctor` if the problem continues.
 
@@ -138,7 +138,7 @@ Run doctor again after you move the binary.
 ## Known limitation
 
 OpenCode runs tool hooks in the order that plugins register them.
-A plugin that loads later can change a tool call after the core has checked it.
+A plugin that loads later can change a tool call after ADLC has checked it.
 This plugin cannot see that change. Only load plugins that you trust.
 
 ## Tests

@@ -95,7 +95,7 @@ fn copies_moves_and_hard_links_check_carried_links_at_their_new_place() {
             "cp -P src/a/b/up src/a/c/up > src/a/c/up",
         ],
         next(&[
-            "Run the commands separately: copy or move the link in one command, then write through it in the next, so the core can follow the link.",
+            "Run the commands separately: copy or move the link in one command, then write through it in the next, so ADLC can follow the link.",
         ]),
     );
     add(

@@ -1,4 +1,4 @@
-//! The warning of `adlc-next update` about open runs (contract §7.1, "Update the core:
+//! The warning of `adlc-next update` about open runs (contract §7.1, "Update ADLC:
 //! `adlc-next update`"). Before it replaces the binary, update asks the new build what it does
 //! with each open run of the repository, and names each run that goes back a step, each run that
 //! goes on with the build that started it (contract §13, "The kept build") and each run that the

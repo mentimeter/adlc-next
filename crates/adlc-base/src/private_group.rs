@@ -130,12 +130,13 @@ fn only_user_in(gid: u32, user: u32, passwd: &str, group: &str) -> bool {
     let mut allowed = Vec::new();
     let mut account = None;
     for entry in &passwd {
-        let (Ok(uid), Ok(primary)) = (entry[2].parse::<u32>(), entry[3].parse::<u32>()) else {
+        let (Ok(user_number), Ok(primary)) = (entry[2].parse::<u32>(), entry[3].parse::<u32>())
+        else {
             return false;
         };
-        if uid == user || uid == 0 {
+        if user_number == user || user_number == 0 {
             allowed.push(entry[0]);
-            if uid == user && account.is_none() {
+            if user_number == user && account.is_none() {
                 account = Some((entry[0], primary));
             }
         } else if primary == gid {

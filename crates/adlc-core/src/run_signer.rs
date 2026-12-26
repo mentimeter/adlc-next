@@ -1,6 +1,6 @@
 //! The run key of a delegated run signer (contract §9.3, "Delegated run signers"). On an
 //! agent's machine, such as a cloud container, the git signer is often outside the
-//! allowed domain. When the run base allows delegated signers, the core makes one key for
+//! allowed domain. When the run base allows delegated signers, ADLC makes one key for
 //! the run at start and publishes its public half. The owner's remote plan approval, or
 //! the owner's remote `delegate` decision for a run without one, then names that key, and
 //! the gate lets it certify this run's statements. The key proves no person.
@@ -31,7 +31,7 @@ pub(crate) fn public_key(repo: &Repo, run: &str) -> Option<String> {
 }
 
 /// The allowed email domain of a run base that allows delegated run signers
-/// (`signing.delegatedSigners`). The core reads both from the run base commit, never
+/// (`signing.delegatedSigners`). ADLC reads both from the run base commit, never
 /// from the working tree. `None` when the base does not allow them.
 fn allowed(repo: &Repo, st: &RunState) -> Option<adlc_evidence::Domain> {
     let base = crate::signals::trusted_run_base(repo, st).ok().flatten()?;
@@ -53,7 +53,7 @@ fn committer_email(repo: &Repo) -> Option<String> {
 /// the owner's `approve --remote`. It acts only for a real run whose run base allows
 /// delegated signers, and whose git committer email is outside the allowed domain: the
 /// host and the domain rule can then never certify the run's statements. A run makes its
-/// key only before its first statement. Returns the public key, or why the core could
+/// key only before its first statement. Returns the public key, or why ADLC could
 /// not publish it. `None` when the run takes no run key.
 ///
 /// The committer email only chooses the key that signs. It proves nothing: the gate
@@ -90,7 +90,7 @@ pub(crate) fn delegate_command(run: &str) -> String {
 
 /// Makes and publishes the run key at `start` (contract §9.3, "Delegated run signers"),
 /// under the conditions of [`offer`] and only with origin. Returns the start reply's
-/// `delegateElsewhere`: the key and the owner's command, or why the core could not
+/// `delegateElsewhere`: the key and the owner's command, or why ADLC could not
 /// publish the key. `None` when the run takes no run key.
 pub(crate) fn offer_at_start(repo: &Repo, st: &RunState) -> Option<Value> {
     if !crate::publication::has_origin(repo).unwrap_or(false) {
@@ -102,18 +102,18 @@ pub(crate) fn offer_at_start(repo: &Repo, st: &RunState) -> Option<Value> {
             "signer": key,
             "command": command,
             "confirm": crate::remote_decision::page(json!({"action": "delegate", "run": st.run})),
-            "text": format!("This run signs its statements with its own run key, which the owner can delegate. When the express lane or the human gate policy approves the plan, the run has no person's approval to carry the delegation. Then, before the run signs its plan, the owner delegates on the core's page in an OpenCode chat on their own clone of this repository: that chat calls confirm with kind remote-decision and the params in delegateElsewhere.confirm. Otherwise give the owner this command word for word, for their own clone: `{command}`. It needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). A statement that the run signs before the owner signs stays evidence-only. A person's remote plan approval delegates the key itself."),
+            "text": format!("This run signs its statements with its own run key, which the owner can delegate. When the express lane or the human gate policy approves the plan, the run has no person's approval to carry the delegation. Then, before the run signs its plan, the owner delegates on ADLC's page in an OpenCode chat on their own clone of this repository: that chat calls confirm with kind remote-decision and the params in delegateElsewhere.confirm. Otherwise give the owner this command word for word, for their own clone: `{command}`. It needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). A statement that the run signs before the owner signs stays evidence-only. A person's remote plan approval delegates the key itself."),
         }),
         Err(reason) => json!({
             "command": command,
-            "text": format!("The core could not publish the run's signer key, so the owner cannot delegate the run's signer yet: {reason} Statements stay evidence-only without a delegation."),
+            "text": format!("ADLC could not publish the run's signer key, so the owner cannot delegate the run's signer yet: {reason} Statements stay evidence-only without a delegation."),
         }),
     })
 }
 
 /// The `signer-delegations` evidence of a closing statement: the owner's `delegate`
-/// decisions for this run that hold now (contract §9.3, "Delegated run signers"). The
-/// core reads them from origin, newest first, and records at most
+/// decisions for this run that hold now (contract §9.3, "Delegated run signers").
+/// ADLC reads them from origin, newest first, and records at most
 /// [`adlc_evidence::MAX_SIGNER_DELEGATIONS`]. Each must verify with a key in
 /// `humanGates.grantKeys` of the run base, bind to this repository and run, and name
 /// this run's key. Nothing is recorded for a run without a run key, where the run base

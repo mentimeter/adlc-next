@@ -3,7 +3,7 @@
 //!
 //! A `measure.command` or a `files.inventory` command may name a file of its own pack folder,
 //! such as `node .adlc-packs/stories/check.mjs`. A branch could edit that file and loosen the
-//! rules that judge it, so the core never runs the head's copy. It exports the run base's copy
+//! rules that judge it, so ADLC never runs the head's copy. It exports the run base's copy
 //! of the pack folder to a folder outside the checkout and rewrites each word of the command
 //! that names a path inside the pack folder to the exported file. Files outside the pack folder
 //! stay repository code.
@@ -93,7 +93,7 @@ fn words(command: &str) -> Vec<Word> {
 }
 
 /// Whether a word of `command` names a path inside the pack folder `dir`. A word that goes above
-/// its folder is an error: the core cannot tell which file it names, and a pack file may hide
+/// its folder is an error: ADLC cannot tell which file it names, and a pack file may hide
 /// behind it. A command with no pack folder to guard is never refused.
 pub(crate) fn names_pack_path(command: &str, dir: &str, top: &Path) -> Result<bool, String> {
     if dir.is_empty() {
@@ -105,7 +105,7 @@ pub(crate) fn names_pack_path(command: &str, dir: &str, top: &Path) -> Result<bo
             Ok(found) => named |= found.is_some(),
             Err(Escapes(path)) => {
                 return Err(format!(
-                    "The command has the word `{path}`, which goes above the folder of its side, so the core cannot tell whether it names a file of the pack folder `{dir}`. Write each path in the command inside the repository."
+                    "The command has the word `{path}`, which goes above the folder of its side, so ADLC cannot tell whether it names a file of the pack folder `{dir}`. Write each path in the command inside the repository."
                 ));
             }
         }
@@ -117,9 +117,7 @@ pub(crate) fn names_pack_path(command: &str, dir: &str, top: &Path) -> Result<bo
 /// The files are read-only. The reason of a failure is one sentence for the owner.
 pub(crate) fn export(top: &Path, base: &str, dir: &str, into: &Path) -> Result<(), String> {
     let files = read_folder(top, base, dir)
-        .map_err(|e| {
-            format!("The core could not read the pack folder `{dir}` of the run base: {e}")
-        })?
+        .map_err(|e| format!("ADLC could not read the pack folder `{dir}` of the run base: {e}"))?
         .map_err(|reason| {
             format!("The pack folder `{dir}` cannot be read from the run base: {reason}")
         })?;
@@ -127,12 +125,12 @@ pub(crate) fn export(top: &Path, base: &str, dir: &str, into: &Path) -> Result<(
         let file = into.join(&path);
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| format!("The core could not export the pack folder `{dir}`: {e}."))?;
+                .map_err(|e| format!("ADLC could not export the pack folder `{dir}`: {e}."))?;
         }
         std::fs::write(&file, bytes)
-            .map_err(|e| format!("The core could not export the pack folder `{dir}`: {e}."))?;
+            .map_err(|e| format!("ADLC could not export the pack folder `{dir}`: {e}."))?;
         let mut mode = std::fs::metadata(&file)
-            .map_err(|e| format!("The core could not export the pack folder `{dir}`: {e}."))?
+            .map_err(|e| format!("ADLC could not export the pack folder `{dir}`: {e}."))?
             .permissions();
         #[cfg(unix)]
         {
@@ -143,20 +141,20 @@ pub(crate) fn export(top: &Path, base: &str, dir: &str, into: &Path) -> Result<(
         #[cfg(not(unix))]
         mode.set_readonly(true);
         std::fs::set_permissions(&file, mode)
-            .map_err(|e| format!("The core could not export the pack folder `{dir}`: {e}."))?;
+            .map_err(|e| format!("ADLC could not export the pack folder `{dir}`: {e}."))?;
     }
     Ok(())
 }
 
 /// A digest over every entry of the exported folder `dir`: its relative path, its kind, and
-/// its bytes or link target. The core has no sandbox, so a command could edit the export. The
-/// core compares this digest before each command run and after the last one.
+/// its bytes or link target. ADLC has no sandbox, so a command could edit the export.
+/// ADLC compares this digest before each command run and after the last one.
 pub(crate) fn tree_digest(dir: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     fn walk(dir: &Path, prefix: &str, hash: &mut Sha256) -> Result<(), String> {
         let read = |error: std::io::Error| {
             format!(
-                "The core could not read the exported pack files at `{}`: {error}.",
+                "ADLC could not read the exported pack files at `{}`: {error}.",
                 dir.display()
             )
         };
@@ -191,7 +189,7 @@ pub(crate) fn tree_digest(dir: &Path) -> Result<String, String> {
     Ok(adlc_evidence::lower_hex(&hash.finalize()))
 }
 
-/// The exported pack folder with the digest that it had when the core wrote it.
+/// The exported pack folder with the digest that it had when ADLC wrote it.
 pub(crate) struct Guarded {
     dir: std::path::PathBuf,
     digest: String,
@@ -205,7 +203,7 @@ impl Guarded {
         })
     }
 
-    /// Fails with one sentence for the owner when the export is not what the core wrote.
+    /// Fails with one sentence for the owner when the export is not what ADLC wrote.
     pub(crate) fn verify(&self) -> Result<(), String> {
         if tree_digest(&self.dir)? == self.digest {
             Ok(())

@@ -2,13 +2,13 @@
 //! results file").
 //!
 //! A pack without a results file proves the frozen tests from the exit code of the test
-//! command. So the core also checks two things that it can read:
+//! command. So ADLC also checks two things that it can read:
 //!
 //! - the package script behind the test command is the script of the run base;
 //! - a plain `cargo test` prints a result line for each test of a frozen integration test
 //!   file.
 //!
-//! Each check only refuses. Where the core cannot read the fact, it keeps the exit code.
+//! Each check only refuses. Where ADLC cannot read the fact, it keeps the exit code.
 use crate::{
     PackError,
     manifest::{self, Pack},
@@ -43,7 +43,7 @@ pub(crate) struct Script {
 
 impl Script {
     /// The words that stand between the command and arguments for the script, or `None`
-    /// when the core does not pass arguments through this form. npm needs `--`. pnpm, yarn
+    /// when ADLC does not pass arguments through this form. npm needs `--`. pnpm, yarn
     /// and bun pass the words after the script name to the script. A command that already
     /// has words after the script name gets none.
     pub(crate) fn pass_through(&self) -> Option<&'static [&'static str]> {
@@ -101,7 +101,7 @@ const MANAGER_COMMANDS: &[&str] = &[
     "workspaces",
 ];
 
-/// The package script that `command` runs, or `None` when the core cannot name one script
+/// The package script that `command` runs, or `None` when ADLC cannot name one script
 /// in one `package.json`.
 ///
 /// The forms are `<manager> test`, `<manager> run <name>` and, for pnpm and yarn,
@@ -218,7 +218,7 @@ pub(crate) fn scripts_unchanged(
             let Script { file, name, .. } = &script;
             return Err(PackError::new(
                 format!(
-                    "The test command `{command}` runs the script `{name}` of `{file}`, and `{file}` in the working tree is no regular file or is not JSON, so the core cannot read that script. The script must stay as it is at the run base, so that the test command still runs the frozen tests."
+                    "The test command `{command}` runs the script `{name}` of `{file}`, and `{file}` in the working tree is no regular file or is not JSON, so ADLC cannot read that script. The script must stay as it is at the run base, so that the test command still runs the frozen tests."
                 ),
                 format!(
                     "Restore `{file}` to a regular JSON file with the script `{name}` as it is at the run base, then call done."
@@ -319,7 +319,7 @@ fn cargo_lines_with(
     wanted.sort();
     wanted.dedup();
     let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
-    // Without the base tree, the core cannot tell how Cargo found the targets.
+    // Without the base tree, ADLC cannot tell how Cargo found the targets.
     let Ok(base_files) = crate::changes::BaseFiles::read(top, base, &wanted) else {
         return Ok(());
     };
@@ -410,7 +410,7 @@ fn cargo_lines_with(
                 None => {
                     cut = true;
                     problems.push(format!(
-                        "`{path}`: `{command}` printed no result line for the test `{name}` in the first {LOG_LIMIT} of its output. The output passed that limit, so the core cannot read the rest."
+                        "`{path}`: `{command}` printed no result line for the test `{name}` in the first {LOG_LIMIT} of its output. The output passed that limit, so ADLC cannot read the rest."
                     ));
                 }
             }
@@ -422,7 +422,7 @@ fn cargo_lines_with(
     let mut next = "Make the test command run each named test again, then call done. Look at what the change does to the test target settings in Cargo.toml (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), to the workspace members, to the Cargo config (`term.quiet`, a target `runner`) and to the features that select the test. Do not change or skip a frozen test.".to_string();
     if cut {
         next.push_str(&format!(
-            " The core reads only the first {LOG_LIMIT} of the output of a test command. Make the command print less than that: remove output that tests or build scripts print, or split the suite with `test.scopes` in .adlc/config.json before a new run. A repository with a larger suite names a result format with `test.results`."
+            " ADLC reads only the first {LOG_LIMIT} of the output of a test command. Make the command print less than that: remove output that tests or build scripts print, or split the suite with `test.scopes` in .adlc/config.json before a new run. A repository with a larger suite names a result format with `test.results`."
         ));
     }
     Err(PackError::new(
@@ -488,7 +488,7 @@ fn config_sets(text: &str) -> bool {
     false
 }
 
-/// Quiet output or a target runner that the change cannot set: the environment of the core,
+/// Quiet output or a target runner that the change cannot set: the environment of ADLC,
 /// the Cargo config files in the parent folders of the repository, and the Cargo home.
 pub(crate) struct Ambient {
     environment: bool,
@@ -685,7 +685,7 @@ const BUDGET: Duration = Duration::from_secs(5);
 /// The libtest names of the tests that the Rust integration test file `bytes` defines, such as
 /// `api::returns_the_item` for a test in `mod api`.
 ///
-/// The core names a test only when it is sure that libtest runs it under that name:
+/// ADLC names a test only when it is sure that libtest runs it under that name:
 /// - the function has a `#[test]` attribute, or one whose path ends in `::test`;
 /// - its other attributes are lints, docs or `#[should_panic]`. So a test with `#[ignore]`,
 ///   `#[cfg(…)]`, `#[cfg_attr(…)]` or another macro attribute has no name here;

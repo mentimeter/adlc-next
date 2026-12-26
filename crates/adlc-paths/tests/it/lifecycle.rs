@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// A stand-in for the core's table of runs.
+/// A stand-in for ADLC's table of runs.
 struct Fake {
     parents: HashMap<String, String>,
     runs: RefCell<HashMap<String, StepContext>>,

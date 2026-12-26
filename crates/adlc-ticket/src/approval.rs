@@ -252,7 +252,7 @@ pub fn record_change(state_dir: &Path, now: &Covered, text: &str) -> io::Result<
 }
 
 /// A change dispatch exists only for the currently rejected covered plan and
-/// only after the owner has supplied the free-text change through the core.
+/// only after the owner has supplied the free-text change through ADLC.
 pub fn planner_change(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> Option<Change> {
     let approval = id(now);
     let choice = answers.iter().rev().find(|(q, _)| *q == approval)?.1;
@@ -291,7 +291,7 @@ pub fn active_planner_change(state_dir: &Path, answers: &[(&str, &str)]) -> Opti
     planner_change(state_dir, &covered, answers)
 }
 /// Where a plan approval came from. `current-approval.json` records it as `source`
-/// (contract §13), so the core can tell the agent who approved and how.
+/// (contract §13), so ADLC can tell the agent who approved and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     /// The owner's `adlc-next approve` in a terminal.
@@ -367,7 +367,7 @@ pub fn record_approval(state_dir: &Path, now: &Covered, origin: Origin) -> io::R
     )
 }
 
-/// Marks the recorded approval as relayed words that the core could not check against the
+/// Marks the recorded approval as relayed words that ADLC could not check against the
 /// owner's own messages: `ownerCheck` is `not-verified` (contract §13).
 pub fn mark_not_verified(state_dir: &Path) -> io::Result<()> {
     let mut value =
@@ -376,7 +376,7 @@ pub fn mark_not_verified(state_dir: &Path) -> io::Result<()> {
     ticket::write_json(&state_dir.join("current-approval.json"), &value)
 }
 
-/// Whether the recorded approval is relayed words that the core could not check.
+/// Whether the recorded approval is relayed words that ADLC could not check.
 pub fn not_verified(state_dir: &Path) -> bool {
     read_current(state_dir)
         .is_some_and(|value| value["status"] == "approved" && value["ownerCheck"] == "not-verified")
@@ -659,7 +659,7 @@ pub fn retractions(ticket: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Includes the core-owned retroactive binding when the ticket has one.
+/// Includes ADLC-owned retroactive binding when the ticket has one.
 pub fn covered_ticket(spec: &Spec, ticket: &Value) -> Covered {
     let mut result = covered(spec, &ticket::decisions(ticket));
     result.retroactive = ticket.get("retroactive").cloned();

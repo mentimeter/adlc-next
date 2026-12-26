@@ -6,7 +6,7 @@
 //! the checkout holds, and the folders that the call keeps across calls.
 //!
 //! A kept folder of another checkout, a link, a folder of another user, or a folder that
-//! others can enter is never used. The core rebuilds a kept folder that is not its own
+//! others can enter is never used. ADLC rebuilds a kept folder that is not its own
 //! before a build uses it. The write guard reads `owner.json`, as for the switched folder.
 use crate::mutation::parallel;
 use adlc_paths::switched_copy::OWNER_FILE;
@@ -30,11 +30,11 @@ pub const SWITCHED_DIR: &str = "switched";
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Claim {
-    /// The folder was already the core's own for this checkout.
+    /// The folder was already ADLC's own for this checkout.
     Kept,
-    /// The folder was not the core's own. The core rebuilt it empty and claimed it.
+    /// The folder was not ADLC's own. ADLC rebuilt it empty and claimed it.
     Fresh,
-    /// The core could not claim the folder.
+    /// ADLC could not claim the folder.
     Failed,
 }
 
@@ -42,7 +42,7 @@ enum Claim {
 /// lock, so a later call of this checkout uses the kept folder again.
 pub struct Lease {
     pub root: PathBuf,
-    /// True when the core rebuilt the folder before this call.
+    /// True when ADLC rebuilt the folder before this call.
     pub fresh: bool,
     #[allow(dead_code)]
     file: File,
@@ -50,7 +50,7 @@ pub struct Lease {
 
 /// The real place of the system temporary folder.
 fn temp_folder() -> PathBuf {
-    // scratch: allow: reads the place of the temp folder to find the core's own folders there.
+    // scratch: allow: reads the place of the temp folder to find ADLC's own folders there.
     let temp = std::env::temp_dir();
     temp.canonicalize().unwrap_or(temp)
 }

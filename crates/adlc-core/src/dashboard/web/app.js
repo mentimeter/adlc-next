@@ -1,4 +1,4 @@
-// ADLC dashboard: the page draws what the core's snapshot says and sends clicks back to it.
+// ADLC dashboard: the page draws what ADLC's snapshot says and sends clicks back to it.
 'use strict';
 (() => {
   const TOKEN_KEY = 'adlc-dashboard-token';
@@ -1668,7 +1668,7 @@
   }
 
   // ---------- settings: your choices and, read-only, the repository's ----------
-  // Cards open in place; no setting has a page of its own. The core gives each setting its
+  // Cards open in place; no setting has a page of its own. ADLC gives each setting its
   // group, hidden search words and examples, and it saves every change.
   // The line under a value keeps its place when it says nothing, so values never move.
   const SDEF_GAP = '<span class="sdef-gap" aria-hidden="true"></span>';
@@ -1753,7 +1753,7 @@
   const expNote = (x) => (x.key === 'mutation.mode'
     ? '<div class="sexp">🐢 <span><b>Experimental.</b> This is currently slower than it should be.</span></div>'
     : '');
-  // A template setting has placeholders the core gives. A click inserts one at the cursor.
+  // A template setting has placeholders ADLC gives. A click inserts one at the cursor.
   const placeholdersOf = (x) => x.placeholders || [];
   const isTemplateSetting = (x) => placeholdersOf(x).length > 0;
   const PREVIEW_SAMPLES = {
@@ -1907,7 +1907,7 @@
     return m ? `${m[2]} ${m[1]}` : (label || '');
   };
   // ---------- repository settings: editable, saving comes later ----------
-  // Each setting keeps one draft value, of the same shape as its JSON. The core's control
+  // Each setting keeps one draft value, of the same shape as its JSON. ADLC's control
   // describes how to edit it: options, text, number, list, fields, items, map, or auto (the
   // value's own shape). Inputs edit the draft at a path; saving is not built yet.
   const repoDraftKey = (x) => `${S.settingsRepo}|${x.key}`;
@@ -2329,7 +2329,7 @@
     : scope.startsWith('phase:') ? list.filter((x) => x.phase && x.phase.short === scope.slice(6))
       : list.filter((x) => x.group === scope));
   // Repository settings that show first in their phase: the essential ones, then the ones that
-  // teams change most. The others keep the core's order.
+  // teams change most. The others keep ADLC's order.
   const REPO_ORDER = [
     'models', 'signing', 'rounds.perCause', 'rounds.perRun', 'rounds.maxCostUsd', 'publication.pushRunBranch',
     'commit.subjectPattern', 'harnessOwned', 'links.publicHosts', 'policy', 'publication.branchMirror',

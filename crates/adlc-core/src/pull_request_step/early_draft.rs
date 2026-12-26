@@ -1,4 +1,4 @@
-//! The draft pull request that the core opens before review (contract §6, "`pull-request`: the
+//! The draft pull request that ADLC opens before review (contract §6, "`pull-request`: the
 //! early draft"). CI, preview deploys and bot findings then run while review runs, and a run
 //! that stops in review still leaves a pull request. Opening it is best effort: a failure never
 //! blocks the run, and `pull-request` then opens the pull request as before.
@@ -32,24 +32,24 @@ const LATER: &str = "The run writes this part when review ends.";
 /// The text under a findings heading before review ends.
 const FINDINGS: &str = "Review is still running. No findings are in yet.";
 
-/// The steps before which the core opens the early draft: the first review step of the run.
+/// The steps before which ADLC opens the early draft: the first review step of the run.
 const BEFORE: &[&str] = &["review", "second-opinion"];
 
-/// What the core did about the early draft of one run.
+/// What ADLC did about the early draft of one run.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Record {
     pub schema: String,
-    /// The commit that the core pushed for the draft.
+    /// The commit that ADLC pushed for the draft.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
-    /// The pull request that the draft is, when the core opened or found one.
+    /// The pull request that the draft is, when ADLC opened or found one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull: Option<PlanPull>,
-    /// Whether the core found an open pull request of the branch instead of opening one.
+    /// Whether ADLC found an open pull request of the branch instead of opening one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reused: bool,
-    /// Why the core opened no draft, when it did not try the host.
+    /// Why ADLC opened no draft, when it did not try the host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
     /// Whether the skip needs no caveat: a run without a plan step had no usable title.
@@ -65,28 +65,28 @@ pub(crate) fn stored(dir: &Path) -> Option<Record> {
     serde_json::from_slice(&std::fs::read(dir.join(FILE)).ok()?).ok()
 }
 
-/// The pull request that the core opened, or found, before review.
+/// The pull request that ADLC opened, or found, before review.
 pub(crate) fn pull(dir: &Path) -> Option<PlanPull> {
     stored(dir).and_then(|record| record.pull)
 }
 
-/// The caveat for the description when the core could not open the early draft.
+/// The caveat for the description when ADLC could not open the early draft.
 pub(crate) fn caveat(dir: &Path) -> Option<String> {
     let record = stored(dir)?;
     let why = record.error.or(record.skipped.filter(|_| !record.quiet))?;
     Some(format!(
-        "The core could not open the draft pull request before review, so CI and reviewers saw the change only at the end: {why}"
+        "ADLC could not open the draft pull request before review, so CI and reviewers saw the change only at the end: {why}"
     ))
 }
 
-/// Whether the core wants an early draft at `step`, the step that is open after a `done`.
+/// Whether ADLC wants an early draft at `step`, the step that is open after a `done`.
 /// `off` is true when the repository set `pullRequest.earlyDraft` to `false`.
 pub(crate) fn wanted_at(step: &str, eval: bool, hold: bool, off: bool) -> bool {
     !eval && !hold && !off && BEFORE.contains(&step)
 }
 
 /// Whether the repository turned the early draft off with `pullRequest.earlyDraft` in the
-/// config of the run base. A config that cannot be read turns it off: the core never opens a
+/// config of the run base. A config that cannot be read turns it off: ADLC never opens a
 /// pull request against a setting that it cannot read.
 fn turned_off(top: &Path, dir: &Path) -> bool {
     let state: Value = std::fs::read(dir.join("state.json"))
@@ -103,7 +103,7 @@ fn turned_off(top: &Path, dir: &Path) -> bool {
 }
 
 /// The interim title: the plan title, when it matches the repository's title pattern and holds
-/// no CI-skip marker. `Err` holds why the core cannot use it.
+/// no CI-skip marker. `Err` holds why ADLC cannot use it.
 pub(crate) fn interim_title(
     title: Option<&str>,
     pattern: Option<&str>,
@@ -323,7 +323,7 @@ pub(crate) fn draft_body(
     body
 }
 
-/// Why the core opened no early draft, before it tried the host.
+/// Why ADLC opened no early draft, before it tried the host.
 #[derive(Debug)]
 pub(crate) struct Skipped {
     pub why: String,
@@ -678,7 +678,7 @@ mod tests {
             super::super::artifacts::open_pull(&dir).map(|p| p.0),
             Some(9)
         );
-        // The core pushed the run branch at HEAD and opened a draft against main.
+        // ADLC pushed the run branch at HEAD and opened a draft against main.
         let head = git(&repo.top, &["rev-parse", "HEAD"]);
         let origin = repo.top.join(".git/origin.git");
         assert_eq!(git(&origin, &["rev-parse", "refs/heads/change"]), head);

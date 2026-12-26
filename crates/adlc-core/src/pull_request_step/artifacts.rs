@@ -1,10 +1,10 @@
 //! Pull request artifacts (contract §6, "`pull-request`: artifacts").
 //!
-//! The core renders each artifact itself and publishes it with
+//! ADLC renders each artifact itself and publishes it with
 //! `PUT /repos/{repo}/pulls/{number}/artifacts/{name}`, tied to a commit. Publishing is best
 //! effort: GitHub keeps artifacts in a preview that each reader turns on. A failed call never
-//! blocks a step. The core then keeps the page in the run folder and names the command that
-//! publishes it by hand. After a publish, the core links the artifact from one line near the
+//! blocks a step. ADLC then keeps the page in the run folder and names the command that
+//! publishes it by hand. After a publish, ADLC links the artifact from one line near the
 //! top of the pull request description, best effort too.
 use super::PullRequests;
 use crate::refusal::Refusal;
@@ -767,7 +767,7 @@ pub fn rebuild(
         std::fs::write(dir.join("pull-request.json"), format!("{record}\n")).map_err(|_| {
             Refusal::new(
                 "run-folder-unwritable",
-                "The core could not write pull-request.json in the run folder.",
+                "ADLC could not write pull-request.json in the run folder.",
                 "Make the run folder writable, then run adlc-next artifacts --publish again.",
             )
         })?;
@@ -786,7 +786,7 @@ pub fn rebuild(
                         Refusal::new(
                             "run-folder-unwritable",
                             format!(
-                                "The core could not write {}.html in the run folder.",
+                                "ADLC could not write {}.html in the run folder.",
                                 adlc_evidence::artifact_file_stem(&name)
                             ),
                             "Make the run folder writable, then run adlc-next artifacts again.",

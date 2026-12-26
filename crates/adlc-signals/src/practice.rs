@@ -1,7 +1,7 @@
 //! Signals that a pack's practices raise (contract §5, "Practice signals").
 //!
 //! The id of such a signal is `repository/<pack id>/<practice id>`. It is not a built-in
-//! `SignalId`: the base pack decides what it means. The core keeps it beside the built-in
+//! `SignalId`: the base pack decides what it means. ADLC keeps it beside the built-in
 //! signals, and rules never remove it.
 use crate::{Diff, FileChange, Source};
 use serde::{Deserialize, Serialize};

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 struct Run {
-    /// The `serve` process that answers `start` and `done`. The core looks up the repository
+    /// The `serve` process that answers `start` and `done`. ADLC looks up the repository
     /// and the run again for each request, so one process serves every call that has the same
     /// folder and environment. It is the first field, so it stops before its folder goes.
     serve: std::cell::RefCell<Option<Served>>,
@@ -357,7 +357,7 @@ impl Run {
     fn finish(&self, packet: Value) {
         self.finish_with_packets(packet);
     }
-    /// Finishes the run and returns every packet that the core sent.
+    /// Finishes the run and returns every packet that ADLC sent.
     fn finish_with_packets(&self, mut packet: Value) -> Vec<Value> {
         let mut packets = vec![packet.clone()];
         let id = packet["run"].as_str().unwrap().to_owned();
@@ -691,7 +691,7 @@ fn signal_start_saves_a_pre_existing_ignore_file_and_later_checks_its_hidden_fil
 }
 
 /// The end-to-end serve rows of the local-exclude and new-ignore-file kinds of the
-/// start-ignore vectors. The other rows are covered by the core ignore_baseline and
+/// start-ignore vectors. The other rows are covered by ADLC ignore_baseline and
 /// tool_ignore table tests, where the rules live.
 #[test]
 fn signal_start_local_exclude_vectors() {
@@ -888,7 +888,7 @@ fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
     std::fs::write(&hook, "synthetic hook\n").unwrap();
     let expect = case.get("expect");
     let done = r.call(&["done"]);
-    // In a folder where git tracks no file, the core takes the ignore file and the file that
+    // In a folder where git tracks no file, ADLC takes the ignore file and the file that
     // it hides into the baseline at once, with their hashes, and names them.
     if let Some(wanted) = expect.get("noticeIncludes").and_then(Value::as_str) {
         assert_eq!(done["ok"], true, "{}: {done}", case.at());
@@ -1917,14 +1917,14 @@ fn gate_report(r: &Run, base: &str, mode: adlc_gate::Mode) -> adlc_gate::Report 
             Ok(())
         }
     }
-    let secret = adlc_evidence::Secret::new(["synthetic", "key"].join("-"));
+    let redactor = adlc_evidence::Secret::new(["synthetic", "key"].join("-"));
     adlc_gate::verify(
         adlc_gate::Input {
             base,
             head: "HEAD",
             pr: 7,
             mode: Some(mode),
-            secret: &secret,
+            redactor: &redactor,
         },
         &adlc_gate::SafeGit(r.repo.clone()),
         &Host,
@@ -2753,7 +2753,7 @@ fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measur
         .iter()
         .find(|entry| entry["name"] == "practice-records/sample/proof")
         .expect("the statement holds the records that the step used");
-    // The digest is the SHA-256 of the section's table, as the core canonicalises it.
+    // The digest is the SHA-256 of the section's table, as ADLC canonicalises it.
     let table = EVIDENCE_SECTION.split_once('\n').unwrap().1.trim_end();
     let digest = sha2::Sha256::digest(table.as_bytes());
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -3172,7 +3172,7 @@ const ROW_INVENTORY_SCRIPT: &str = ". \"$ADLC_TEST_INVENTORY_SCRIPT\"\n";
 /// at its `build` packet after [`plan_to_build`], and its id. `on_base` is a file of the run
 /// base. The inventory command runs `script`.
 ///
-/// The core runs the inventory command at `done` of `build` and later, and the committed command
+/// ADLC runs the inventory command at `done` of `build` and later, and the committed command
 /// only runs `script` from a file outside the work tree. So the run up to `build` is the same for
 /// each `script`: the test binary builds it once for each `on_base`, into a template, and each
 /// call copies it and writes its own `script`.
@@ -3894,7 +3894,7 @@ fn a_failed_measurement_sends_the_run_back_to_build_or_to_the_plan() {
             assert_eq!(results, ["fail", "pass"], "{done}");
             assert_ne!(done["step"], "measure", "{done}");
         } else {
-            // The core recorded the owner's `change` of the plan, so the planner is next. The
+            // ADLC recorded the owner's `change` of the plan, so the planner is next. The
             // request names the attempt as data.
             let changes: Vec<_> = std::fs::read_dir(&dir)
                 .unwrap()
@@ -5448,7 +5448,7 @@ fn agent_edit_refusal_names_the_sealed_copy() {
     assert_eq!(
         next,
         format!(
-            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
+            "Restore {path} from ADLC's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
             quoted(&state.join("ticket-sealed.json")),
             quoted(&r.repo.join(&path)),
         ),
@@ -6439,7 +6439,7 @@ fn build_refuses_until_the_builder_records_each_premortem_item() {
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "premortem-cover", "{refused}");
     assert!(!dir.join("premortem-cover.json").exists());
-    // A record for each item passes this check, and the core keeps a copy for stats.
+    // A record for each item passes this check, and ADLC keeps a copy for stats.
     let record = json!({"schema":"adlc.premortem-cover/1","items":[covered,
         {"item":2,"status":"dismissed","reason":"The listener is removed on close."}]});
     std::fs::write(r.repo.join(&path), record.to_string()).unwrap();
@@ -6531,10 +6531,10 @@ fn one_done_after_approval_names_the_premortem_subagent() {
                 .requests()
                 .iter()
                 .any(|request| request.body.contains("Act as premortem")),
-            "keyed {keyed}: the core made a premortem call"
+            "keyed {keyed}: ADLC made a premortem call"
         );
     }
-    // With premortem.specExamples "shadow", the packet asks for spec examples. The core stores
+    // With premortem.specExamples "shadow", the packet asks for spec examples. ADLC stores
     // valid ones apart from the items, and counts them; invalid ones never block the step.
     let item =
         json!({"kind":"ambiguity","text":"The spec does not say what an empty export holds."});
@@ -6620,13 +6620,13 @@ fn test_first_brief_names_the_core_copy_of_the_premortem_items() {
     let brief = opened["dispatch"]["brief"].as_str().unwrap();
     let repo = adlc_core::git::discover(&r.repo).unwrap();
     let kept = adlc_core::state::run_dir(&repo.common_dir, &id).join("premortem.json");
-    // The brief names the file that the core keeps, and says that it is the core's copy.
+    // The brief names the file that ADLC keeps, and says that it is ADLC's copy.
     assert!(kept.is_file(), "{}", kept.display());
     // The brief shows the path in its text form (contract section 2): `/` below the repository.
     assert_eq!(repo.common_dir.file_name().unwrap(), ".git");
     let shown = support::run_file_text(repo.common_dir.parent().unwrap(), &id, "premortem.json");
     assert!(
-        brief.contains(&format!("If the core's copy `{shown}` exists")),
+        brief.contains(&format!("If ADLC's copy `{shown}` exists")),
         "{brief}"
     );
 }
@@ -6880,7 +6880,7 @@ fn failed_not_run_signing_falls_back_to_unsigned_with_a_notice() {
     assert_eq!(
         std::fs::read(r.repo.join(".git/config")).unwrap(),
         config,
-        "the core changes no git config"
+        "ADLC changes no git config"
     );
 }
 /// A run that git signs without a key is never certified, so `start` says so at once
@@ -8105,7 +8105,7 @@ fn questions_without_a_question_only_asks_for_done() {
     assert_eq!(packet["dispatch"], Value::Null, "{packet}");
     assert_eq!(
         packet["instruction"],
-        "No planner question is open and no answer needs a link. Do not dispatch the planner. Call done: the core passes this step, or it returns a new question to relay.",
+        "No planner question is open and no answer needs a link. Do not dispatch the planner. Call done: ADLC passes this step, or it returns a new question to relay.",
         "{packet}"
     );
     let done = r.call(&["done"]);
@@ -9036,7 +9036,7 @@ fn the_planner_cannot_retract_a_rule_signal() {
     ticket["retractions"] = json!([{"id": "outside-dependency", "reason": "Local only."}]);
     std::fs::write(&path, ticket.to_string()).unwrap();
     let done = r.call(&["done"]);
-    // The core refuses a rule-raised signal.
+    // ADLC refuses a rule-raised signal.
     assert_eq!(done["ok"], false, "{done}");
     assert_eq!(done["refusal"]["code"], "retraction", "{done}");
     assert!(

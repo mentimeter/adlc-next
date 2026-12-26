@@ -13,7 +13,7 @@ pub const BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
 pub fn step() -> Step {
     Step {
         id: "advisory-check",
-        instruction: "Call done. The core asks a public advisory database about the dependency versions that the change adds. It sends only package names and versions. Do not change files in this step. If done asks about a critical or high advisory, relay the question to the owner unchanged. Do not answer it yourself.",
+        instruction: "Call done. ADLC asks a public advisory database about the dependency versions that the change adds. It sends only package names and versions. Do not change files in this step. If done asks about a critical or high advisory, relay the question to the owner unchanged. Do not answer it yourself.",
         may_write: &[],
         why: "A dependency version that the change adds can have a known critical or high advisory.",
         check,

@@ -135,7 +135,7 @@ fn version_limit() -> Duration {
         VERSION_LIMIT
     }
 }
-/// The oldest git that the core supports: `git patch-id --verbatim` needs git 2.39.
+/// The oldest git that ADLC supports: `git patch-id --verbatim` needs git 2.39.
 pub const GIT_MINIMUM: (u32, u32) = (2, 39);
 /// What `<program> --version` gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -766,7 +766,7 @@ pub fn external_pack_lines(top: &Path) -> Vec<String> {
                 },
                 match &pack.state {
                     Loaded::Refused(reason) => reason.as_str(),
-                    _ => "The core did not read the pack.",
+                    _ => "ADLC did not read the pack.",
                 },
                 pack.config.path
             ),
@@ -1093,7 +1093,7 @@ fn dry_run_line(
     }
 }
 
-/// What doctor found when it checked GitHub access the way the core reads GitHub.
+/// What doctor found when it checked GitHub access the way ADLC reads GitHub.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitHubAccess {
     /// A token read the repository.
@@ -1104,7 +1104,7 @@ pub enum GitHubAccess {
     TokenOnly(&'static str),
     /// The GitHub API URL or repository setting is wrong. The text names the fix.
     Invalid(String),
-    /// No token variable is set, and the core finds no `gh`.
+    /// No token variable is set, and ADLC finds no `gh`.
     NoGh,
     /// No token variable is set, and `gh auth token` gave no token for the host.
     NoToken { host: String, reason: String },
@@ -1277,7 +1277,7 @@ pub fn signing_email_line(
                 "That approval also delegates the run's signer key, which lets the key certify the run's statements. For an express or policy plan approval, delegate it right after the run starts: on the same page with action delegate, or with adlc-next delegate --remote --run <id>"
             };
             format!(
-                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, sign it from your own clone, with a key that humanGates.grantKeys lists: on the core's remote-decision page in an OpenCode chat there, or with adlc-next approve --remote <run branch> --run <id>. {route}"
+                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, sign it from your own clone, with a key that humanGates.grantKeys lists: on ADLC's remote-decision page in an OpenCode chat there, or with adlc-next approve --remote <run branch> --run <id>. {route}"
             )
         } else {
             format!(
@@ -1287,7 +1287,7 @@ pub fn signing_email_line(
     })
 }
 
-/// Check GitHub access with the destination, token lookup and REST transport the core uses.
+/// Check GitHub access with the destination, token lookup and REST transport ADLC uses.
 fn github_access(top: Option<&Path>) -> GitHubAccess {
     use crate::pull_request_step::{GitHubDestination, github_destination};
     let Some(top) = top else {
@@ -1927,7 +1927,7 @@ pub(crate) fn temp_name(target: &Path) -> PathBuf {
     ))
 }
 
-/// The text of the `adlc-next-user-config` skill, which runs the core at `pin`.
+/// The text of the `adlc-next-user-config` skill, which runs ADLC at `pin`.
 /// The caller has already encoded `pin`, so it is UTF-8.
 pub(crate) fn settings_skill(pin: &Path) -> String {
     let core = crate::settings::single_quote(pin.to_str().expect("encoded pin"));
@@ -2292,7 +2292,7 @@ fn remove_integration(config: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The core that adapter pins name: the `adlc-next` that `PATH` finds, when it is absolute,
+/// The adlc-next binary that adapter pins name: the `adlc-next` that `PATH` finds, when it is absolute,
 /// else the running binary.
 pub(crate) fn adapter_pin() -> io::Result<PathBuf> {
     let running = running_binary()?;
@@ -2474,7 +2474,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     if !opencode_present && opencode_state == crate::harness_setup::State::On {
         writeln!(
             out,
-            "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only."
+            "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use ADLC through its CLI only."
         )?;
     }
     let project = std::env::current_dir()
@@ -2821,7 +2821,7 @@ pub const OUTSIDE_REPOSITORY_LINE: &str = "repository: skipped: doctor runs outs
 /// The first line of `git --version` and the `--version` probes of the detected packs' tools.
 /// The probes run at the same time, so together they take at most [`VERSION_LIMIT`].
 fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) {
-    // In a repository, doctor asks the trusted git that the core runs.
+    // In a repository, doctor asks the trusted git that ADLC runs.
     let git = match top {
         Some(top) => adlc_evidence::git_read_command(top).ok(),
         None => Some(std::process::Command::new("git")),
@@ -3061,7 +3061,7 @@ fn publication_line(
 }
 
 /// The note for a `models` section that equals an earlier built-in set. A changed section gets
-/// no note: the core does not guess the owner's intent.
+/// no note: ADLC does not guess the owner's intent.
 fn earlier_defaults_note(top: &Path) -> Option<String> {
     let text = adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")).ok()?;
     let root: serde_json::Value = serde_json::from_str(&text).ok()?;

@@ -3,7 +3,7 @@ use crate::support;
 use serde_json::{Value, json};
 use support::model::{Call, Model};
 
-/// A synthetic model base with a private path segment, which the core must never store.
+/// A synthetic model base with a private path segment, which ADLC must never store.
 fn base() -> (String, String) {
     let segment = ["synthetic", "private", "path"].join("-");
     (format!("https://models.example.test/{segment}"), segment)

@@ -1,4 +1,4 @@
-//! External rule packs: a pack whose files live in the repository, outside the core
+//! External rule packs: a pack whose files live in the repository, outside ADLC
 //! (contract §11.2, "External rule packs").
 //!
 //! The config of the run base names the pack folder. A reader of the run base supplies the
@@ -202,10 +202,10 @@ pub struct Files {
     /// Globs of the files that wire proof files together. They may change freely, but a run
     /// that has an inventory command still covers each item that they add or change.
     pub registries: Vec<String>,
-    /// The command line that lists every item of the proof with a digest. The core runs it
+    /// The command line that lists every item of the proof with a digest. ADLC runs it
     /// without a shell, on the run base and on the head tree.
     pub inventory: Option<String>,
-    /// The pack folder from the repository root. The core sets it when it reads the pack.
+    /// The pack folder from the repository root. ADLC sets it when it reads the pack.
     /// The inventory command runs the run base's copy of every word that names a path in it.
     pub pack_dir: String,
 }
@@ -244,7 +244,7 @@ pub const FILES_TARGET: &str = "{files}";
 /// The run entry that expands to the changed paths that an entry matches and that the change adds.
 pub const ADDED_TARGET: &str = "{added}";
 
-/// `measure.at`: when the core runs the measurement of a practice.
+/// `measure.at`: when ADLC runs the measurement of a practice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum At {
     /// The `measure` step, after `review` and `second-opinion`.
@@ -268,7 +268,7 @@ pub enum Mode {
 /// The measurement of a practice (contract §11.2, "Practices", `measure`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Measure {
-    /// The command line. The core runs it without a shell.
+    /// The command line. ADLC runs it without a shell.
     pub command: String,
     pub at: At,
     pub mode: Mode,
@@ -280,7 +280,7 @@ pub struct Measure {
     /// What the pull request gate does when the practice applies and no passing measurement
     /// covers the certified commit.
     pub gate: Gate,
-    /// The pack folder from the repository root. The core sets it when it reads the pack.
+    /// The pack folder from the repository root. ADLC sets it when it reads the pack.
     /// The command runs the run base's copy of every word that names a path in it.
     pub pack_dir: String,
 }
@@ -295,7 +295,7 @@ pub enum Gate {
     Require,
 }
 
-/// `measure.report`: where the core publishes the measurement report.
+/// `measure.report`: where ADLC publishes the measurement report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     /// The artifact name.
@@ -304,7 +304,7 @@ pub struct Report {
     pub heading: String,
 }
 
-/// The artifact names that the core uses itself. A report never takes one of them.
+/// The artifact names that ADLC uses itself. A report never takes one of them.
 pub const RESERVED_ARTIFACTS: &[&str] = &["ADLC run report", "Visual diff", "Visual code tour"];
 
 /// The time limit of one measurement command run, when the pack names none.
@@ -341,7 +341,7 @@ impl Practice {
 /// The state of a configured external pack in a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Loaded {
-    /// The config names the pack, and the core has not read the run base yet.
+    /// The config names the pack, and ADLC has not read the run base yet.
     Unread,
     Active(ExternalPack),
     /// The pack is refused as a whole. The text is the reason.
@@ -381,7 +381,7 @@ impl External {
                 value["digest"] = json!(pack.digest);
             }
             Loaded::Refused(reason) => value["refused"] = json!(reason),
-            Loaded::Unread => value["refused"] = json!("The core did not read the pack."),
+            Loaded::Unread => value["refused"] = json!("ADLC did not read the pack."),
         }
         (
             format!(
@@ -1082,7 +1082,7 @@ fn parse_report(id: &str, value: &Value) -> Result<Report, String> {
         .any(|page| page.to_ascii_lowercase().replace(' ', "-") == artifact)
     {
         return Err(format!(
-            "Practice `{id}` measure.report.artifact `{artifact}` is a name that the core uses for its own page. Choose another name."
+            "Practice `{id}` measure.report.artifact `{artifact}` is a name that ADLC uses for its own page. Choose another name."
         ));
     }
     let heading = object

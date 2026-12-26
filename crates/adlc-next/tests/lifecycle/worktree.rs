@@ -39,7 +39,7 @@ impl Fixture {
         let main = scratch.join("main");
         let origin = scratch.join("origin.git");
         std::fs::create_dir_all(&main).unwrap();
-        // The core reports canonical paths, for example /private/var on macOS.
+        // ADLC reports canonical paths, for example /private/var on macOS.
         let main = adlc_conformance::test_paths::plain_canonical(&main);
         init_repo(&main);
         git(&main, &["checkout", "--quiet", "-b", "main"]);
@@ -170,7 +170,7 @@ fn new_work_from_a_dirty_main_checkout_gets_a_worktree_from_the_latest_origin() 
     assert_eq!(hand_off.branch, "main");
     assert_eq!(
         hand_off.base, latest,
-        "the core fetches origin's default branch"
+        "ADLC fetches origin's default branch"
     );
     assert_eq!(hand_off.notice, None);
     assert_eq!(git(&hand_off.path, &["rev-parse", "HEAD"]), latest);
@@ -816,7 +816,7 @@ fn command(cwd: &Path, settings: &Path, arguments: &str) -> Value {
     )
 }
 
-/// The `command` reply when the core runs inside OpenChamber.
+/// The `command` reply when ADLC runs inside OpenChamber.
 fn command_in_openchamber(cwd: &Path, settings: &Path, arguments: &str) -> Value {
     serve_with(
         cwd,
@@ -1065,7 +1065,7 @@ fn attached_files_stay_in_the_request_of_the_new_run() {
     }
     let f = Fixture::new("worktree-attached-request");
     let settings = f.main.parent().unwrap().join("settings.json");
-    // An open run on main makes the next request separate work, and the core copies its files.
+    // An open run on main makes the next request separate work, and ADLC copies its files.
     std::fs::write(&settings, r#"{"worktree":{"mode":"off"}}"#).unwrap();
     let held = serve_as(
         &f.main,
@@ -1203,7 +1203,7 @@ fn open_run_cases(f: &Fixture, settings: &Path) {
         assert_eq!(reply["request"], request, "{name}: {reply}");
         assert!(reply.get("worktree").is_none(), "{name}: {reply}");
     }
-    // `ask` hands separate work off too: the core asks the owner nothing.
+    // `ask` hands separate work off too: ADLC asks the owner nothing.
     std::fs::write(settings, r#"{"worktree":{"mode":"ask"}}"#).unwrap();
     for (op, field) in [("command", "arguments"), ("start", "request")] {
         let reply = serve_as(
@@ -1266,7 +1266,7 @@ fn open_run_cases(f: &Fixture, settings: &Path) {
         assert!(is_hand_off(&handed), "{handed}");
         let attachments = &handed["attachments"];
         let folder = Path::new(attachments["folder"].as_str().unwrap()).to_path_buf();
-        // scratch: allow: names the core's hand-off folder; it makes no test folder
+        // scratch: allow: names ADLC's hand-off folder; it makes no test folder
         let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
         assert!(folder.starts_with(temp.join("adlc")), "{handed}");
         assert_eq!(
@@ -1594,7 +1594,7 @@ fn in_openchamber_new_work_leaves_the_worktree_to_openchamber() {
         json!({"tool":"session.moveToWorktree","worktree":"add-csv-export","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
         "{reply}"
     );
-    assert_eq!(reply["worktree"]["base"], json!(latest), "the core fetches");
+    assert_eq!(reply["worktree"]["base"], json!(latest), "ADLC fetches");
     assert!(reply["worktree"]["path"].is_null() && reply["worktree"]["command"].is_null());
     let text = reply["text"].as_str().unwrap();
     assert!(
@@ -1604,7 +1604,7 @@ fn in_openchamber_new_work_leaves_the_worktree_to_openchamber() {
     assert_message(text, request);
     assert!(
         worktree::list(&f.common()).is_empty(),
-        "the core creates no worktree"
+        "ADLC creates no worktree"
     );
     assert_eq!(git(&f.main, &["branch", "--show-current"]), "main");
     assert_eq!(

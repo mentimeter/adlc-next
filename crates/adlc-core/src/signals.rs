@@ -711,7 +711,7 @@ fn existing_test_refusal(
 /// The part of an existing-test refusal for a line that holds a focus or skip marker.
 const MARKER_NEXT: &str = " If a match is not a focus or skip marker, reword the line. Otherwise, list the file with a reason under ## Changed tests.";
 
-/// Check the paths the core found before planning (B..H for a retroactive run).
+/// Check the paths ADLC found before planning (B..H for a retroactive run).
 pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal> {
     if !load(ctx.state_dir)?.is_some_and(|run| {
         run.signals.contains(SignalId::Retroactive)
@@ -982,7 +982,7 @@ fn verified(
     {
         return Err(Refusal::new(
             "signals-state",
-            "signals.json differs from the core's saved digest in state.json.",
+            "signals.json differs from ADLC's saved digest in state.json.",
             restart_next(dir),
         ));
     }
@@ -1705,7 +1705,7 @@ pub(crate) fn run_rule_packs(
 }
 
 /// The proof file globs of the practices of the packs at the run base of the run in `state_dir`.
-/// A base that the core cannot read gives none.
+/// A base that ADLC cannot read gives none.
 pub(crate) fn proof_globs(top: &Path, state_dir: &Path) -> Vec<String> {
     let base = recorded_run_base(top, state_dir, None).unwrap_or(None);
     practices::proof_globs(top, base.as_deref())
@@ -1775,7 +1775,7 @@ fn required_packs_loaded(packs: &[adlc_packs::external::External]) -> Result<(),
         "config",
         pack.notice().unwrap_or_else(|| {
             format!(
-                "The core did not read the external rule pack `{}`.",
+                "ADLC did not read the external rule pack `{}`.",
                 pack.config.id
             )
         }),
@@ -2010,7 +2010,7 @@ pub(crate) fn move_base(
 }
 
 /// Saves `run`, derived on `to` by [`rederive_at`], as the signals of a retroactive run whose
-/// commits the core replayed onto `to`. The recorded base moves to `to` and the starting commit
+/// commits ADLC replayed onto `to`. The recorded base moves to `to` and the starting commit
 /// to `head`, the replay of the recorded head.
 pub(crate) fn move_retroactive_base(
     top: &Path,
@@ -2240,7 +2240,7 @@ fn derive_run_steps(
 }
 
 /// The run's signals as `ticket.json` holds them. The ticket schema has no `measure`,
-/// `static_only` or `plan` field: the core reads them from the pack at the run base. Every
+/// `static_only` or `plan` field: ADLC reads them from the pack at the run base. Every
 /// writer of the ticket's signals uses this, so no path can copy them into the ticket.
 pub(crate) fn ticket_signals(signals: &SignalSet) -> Value {
     let mut value = json!(signals);
@@ -2284,7 +2284,7 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
 
 /// Applies the planner's retractions at `plan`, before the plan statement records the run's signals
 /// (§5, "Retracting a judgment signal"). A signal that a rule, a planner hint, open questions or the
-/// checked chain raises stays, and the core refuses the retraction. A later step refuses a new or
+/// checked chain raises stays, and ADLC refuses the retraction. A later step refuses a new or
 /// changed retraction.
 pub(crate) fn retract_before_record(
     repo: &Repo,
@@ -2362,7 +2362,7 @@ fn retracted_now(run: &RunSignals) -> bool {
 }
 
 /// Lets the ticket rewrite drop a retracted signal and the steps that only it added, and for
-/// `behavior-change` the required failing test. The baseline is the core's own record, so this is
+/// `behavior-change` the required failing test. The baseline is ADLC's own record, so this is
 /// the only way a signal leaves the ticket.
 fn allow_retracted(baseline: &mut Value, run: &RunSignals, steps: &[String]) {
     for retraction in run.retracted.iter().filter(|r| !run.signals.contains(r.id)) {
@@ -2594,7 +2594,7 @@ pub(crate) fn start(
     let judge_diff = branch.as_ref().is_some_and(|(_, outcome, found)| {
         !outcome.undecided.is_empty() || !found.undecided.is_empty()
     });
-    // The signal judge goes only through the harness. The core makes no model call for it.
+    // The signal judge goes only through the harness. ADLC makes no model call for it.
     let mut outside_facts = None;
     if harness.is_none() {
         let scope = if request
@@ -3296,7 +3296,7 @@ pub(crate) fn replace_schedule(
     let bytes = std::fs::read(dir.join("signals.json")).map_err(failure)?;
     if !digest_saved(&bytes, st) {
         return Err(failure(
-            "signals.json differs from the core's saved digest in state.json",
+            "signals.json differs from ADLC's saved digest in state.json",
         ));
     }
     let mut run: RunSignals = serde_json::from_slice(&bytes).map_err(failure)?;
@@ -4268,7 +4268,7 @@ fn skip_current_reviews(
         let Some(review) = crate::second_opinion_step::load(dir, step).map_err(failure)? else {
             break;
         };
-        // A review whose fix the core reverted passes once more, so that its statement
+        // A review whose fix ADLC reverted passes once more, so that its statement
         // records the revert.
         if review.phase != adlc_review::state::Phase::Passed || review.restate {
             break;
@@ -5174,7 +5174,7 @@ pub(crate) fn after_with_eval(
         }
         if selected_bounded {
             // The initial schedule was provisional. Only this first plan choice may
-            // remove its pending behavior-change proof steps from the core baseline.
+            // remove its pending behavior-change proof steps from ADLC's baseline.
             baseline["tests"]["required"] = json!(false);
             if let Some(steps) = baseline["steps"].as_array_mut() {
                 steps.retain(|step| !matches!(step.as_str(), Some("premortem" | "test-first")));
@@ -7529,7 +7529,7 @@ mod scope_hits_tests {
     }
 }
 
-/// Contract §5, "Level floors": the core reads the floors only from the run base, and matches
+/// Contract §5, "Level floors": ADLC reads the floors only from the run base, and matches
 /// them against the plan's scope and the diff from the base.
 #[cfg(all(test, unix))]
 mod level_floor_tests {

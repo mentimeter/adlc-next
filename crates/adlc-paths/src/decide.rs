@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 /// The deepest chain of parent sessions that [`decide_for_session`] follows.
 pub const MAX_SESSION_DEPTH: usize = 32;
 
-/// What the core knows about the open step of a run.
+/// What ADLC knows about the open step of a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepContext {
     pub harness: String,
@@ -84,7 +84,7 @@ impl BroadTestCommands {
             ""
         };
         format!(
-            "The configured test command `{}` was skipped because it has no filter. Run `{}` for the changed tests instead. The core runs `{}` itself at done.{ci}",
+            "The configured test command `{}` was skipped because it has no filter. Run `{}` for the changed tests instead. ADLC runs `{}` itself at done.{ci}",
             entry.command, entry.limited, entry.command
         )
     }
@@ -148,7 +148,7 @@ impl Decision {
 /// section 8, "`git push`".
 macro_rules! run_branch_origin {
     () => {
-        "The core puts the run branch on origin itself: after each `done` when `publication.pushRunBranch` allows it (by default only in a Claude Code cloud session), and at the certificate step, in one push with the run's evidence, before the pull-request step."
+        "ADLC puts the run branch on origin itself: after each `done` when `publication.pushRunBranch` allows it (by default only in a Claude Code cloud session), and at the certificate step, in one push with the run's evidence, before the pull-request step."
     };
 }
 
@@ -262,7 +262,7 @@ fn protected_write(
     let protected = protected.to_str()?;
     // Each spelling of the protected path, with the volume it is read from. On Windows,
     // `\\?\C:\x` and `C:\x` are the same file, so the scan compares both forms.
-    // A Windows path that the core cannot place (a short name it cannot spell, or a network
+    // A Windows path that ADLC cannot place (a short name it cannot spell, or a network
     // or device path outside the root) may name the file. Fail closed: such a protected
     // spelling, or such a written path, counts as a match.
     let unplaced = |error: &ResolveError| {
@@ -1399,9 +1399,9 @@ fn scoped_commit_attempt(ctx: &StepContext, tool: &str, args: &Value) -> bool {
             .is_some_and(shell::stages_or_commits)
 }
 
-const SEPARATE_LINK_COMMANDS: &str = "Run the commands separately: make the link in one command, then write through it in the next, so the core can follow the link.";
-const SEPARATE_CARRY_COMMANDS: &str = "Run the commands separately: copy or move the link in one command, then write through it in the next, so the core can follow the link.";
-const SEPARATE_RESTORE_COMMANDS: &str = "Run the commands separately: restore or check out in one command, then write in the next, so the core can follow any link it brings back.";
+const SEPARATE_LINK_COMMANDS: &str = "Run the commands separately: make the link in one command, then write through it in the next, so ADLC can follow the link.";
+const SEPARATE_CARRY_COMMANDS: &str = "Run the commands separately: copy or move the link in one command, then write through it in the next, so ADLC can follow the link.";
+const SEPARATE_RESTORE_COMMANDS: &str = "Run the commands separately: restore or check out in one command, then write in the next, so ADLC can follow any link it brings back.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Origin {
@@ -1424,7 +1424,7 @@ fn restored_link_denial(path: &str, at: &str) -> Decision {
 fn uncertain_directory(why: &str) -> Decision {
     deny(
         format!("Cannot establish the cd folder: {why}."),
-        "Write the cd target as ./folder, using the actual folder name, or run the commands separately so the core can check the folder.".into(),
+        "Write the cd target as ./folder, using the actual folder name, or run the commands separately so ADLC can check the folder.".into(),
     )
 }
 
@@ -1443,9 +1443,9 @@ fn git_environment_denial() -> Decision {
     )
 }
 
-/// The signing denial of a shell line. An update of the core is not one: the agent may run it
+/// The signing denial of a shell line. An update of ADLC is not one: the agent may run it
 /// (contract section 8, "The signing check").
-/// The denial of a shell call that starts the core's request interface, `adlc-next serve` or
+/// The denial of a shell call that starts ADLC's request interface, `adlc-next serve` or
 /// `adlc-next mcp`, or that the guard cannot read well enough to rule that out. The step guard
 /// denies these for the sessions of a run; this applies the same rule to a session outside a
 /// run, where a request through the interface could name another session.
@@ -1471,56 +1471,56 @@ fn shell_signing_denial(command: &str) -> Option<shell::SigningDenial> {
 
 /// The reason for a command whose `$(…)`, backticks or here-document hold reserved words. The
 /// words alone cause the denial, so the reason says that plain notes count too.
-pub const PARSE_ERROR_REASON: &str = "Cannot read this shell command containing reserved signing text. Text inside $(…), backticks or a here-document names a reserved action or ref, such as adlc-next with approve, refs/adlc or update-ref. The core does not read that text, so these words cause the denial even in plain notes or a commit message.";
+pub const PARSE_ERROR_REASON: &str = "Cannot read this shell command containing reserved signing text. Text inside $(…), backticks or a here-document names a reserved action or ref, such as adlc-next with approve, refs/adlc or update-ref. ADLC does not read that text, so these words cause the denial even in plain notes or a commit message.";
 
 /// The next action for [`PARSE_ERROR_REASON`]: a route for data, and a route for a command.
-pub const PARSE_ERROR_NEXT: &str = "Rewrite a command without $(…), backticks or a here-document, so the core can read it. For notes or a message, write the text to a file with the write tool, then pass the file, such as `git commit -F <file>` where the step allows it.";
+pub const PARSE_ERROR_NEXT: &str = "Rewrite a command without $(…), backticks or a here-document, so ADLC can read it. For notes or a message, write the text to a file with the write tool, then pass the file, such as `git commit -F <file>` where the step allows it.";
 
 fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
         shell::SigningDenial::Grant => grant_denial(),
         shell::SigningDenial::LaunchPath => launch_path_denial(),
-        // Claude Code's adlc_next tool has no confirm action, so its owner reaches the core's
+        // Claude Code's adlc_next tool has no confirm action, so its owner reaches ADLC's
         // pages from an OpenCode chat, and relays chat words with approve or chat-stop.
-        shell::SigningDenial::GrantVerb if harness == "claude-code" => deny("Granting a run is reserved for the person.".into(), "The owner grants the run on the core's page from an OpenCode chat of this repository: confirm kind grant with params scope, expires and, for a standing grant, standing. Otherwise the owner runs adlc-next grant in their terminal.".into()),
-        shell::SigningDenial::RemoteAnswerVerb if harness == "claude-code" => deny("Answering an owner question from another machine is reserved for the person.".into(), "Ask the owner to answer the open question in this chat. From another clone, the owner answers on the core's page from an OpenCode chat on their own clone: confirm kind remote-decision with the params in answerElsewhere. Otherwise the owner runs the answerElsewhere command there. Then call next.".into()),
-        shell::SigningDenial::DelegateVerb if harness == "claude-code" => deny("Delegating a run's signer key is reserved for the person.".into(), "The owner delegates on the core's page from an OpenCode chat on their own clone: confirm kind remote-decision with the params in the start reply's delegateElsewhere. Otherwise the owner runs the delegateElsewhere command there. Then call next.".into()),
-        shell::SigningDenial::CountersignVerb if harness == "claude-code" => deny("Countersigning a run's certificate is reserved for the person.".into(), "Tell the owner that the trusted base requires their countersignature. The owner countersigns on the core's page from an OpenCode chat on their own clone: confirm kind remote-decision with params action countersign and the run id. Otherwise the owner runs adlc-next countersign --remote --run <id> there.".into()),
-        shell::SigningDenial::ArchiveVerb if harness == "claude-code" => deny("Archiving a run from the command line is reserved for the person.".into(), "The owner archives the run on the core's page from an OpenCode chat of this repository: confirm kind archive, or kind remote-decision with action archive. Otherwise the owner runs adlc-next archive --remote in their terminal.".into()),
+        shell::SigningDenial::GrantVerb if harness == "claude-code" => deny("Granting a run is reserved for the person.".into(), "The owner grants the run on ADLC's page from an OpenCode chat of this repository: confirm kind grant with params scope, expires and, for a standing grant, standing. Otherwise the owner runs adlc-next grant in their terminal.".into()),
+        shell::SigningDenial::RemoteAnswerVerb if harness == "claude-code" => deny("Answering an owner question from another machine is reserved for the person.".into(), "Ask the owner to answer the open question in this chat. From another clone, the owner answers on ADLC's page from an OpenCode chat on their own clone: confirm kind remote-decision with the params in answerElsewhere. Otherwise the owner runs the answerElsewhere command there. Then call next.".into()),
+        shell::SigningDenial::DelegateVerb if harness == "claude-code" => deny("Delegating a run's signer key is reserved for the person.".into(), "The owner delegates on ADLC's page from an OpenCode chat on their own clone: confirm kind remote-decision with the params in the start reply's delegateElsewhere. Otherwise the owner runs the delegateElsewhere command there. Then call next.".into()),
+        shell::SigningDenial::CountersignVerb if harness == "claude-code" => deny("Countersigning a run's certificate is reserved for the person.".into(), "Tell the owner that the trusted base requires their countersignature. The owner countersigns on ADLC's page from an OpenCode chat on their own clone: confirm kind remote-decision with params action countersign and the run id. Otherwise the owner runs adlc-next countersign --remote --run <id> there.".into()),
+        shell::SigningDenial::ArchiveVerb if harness == "claude-code" => deny("Archiving a run from the command line is reserved for the person.".into(), "The owner archives the run on ADLC's page from an OpenCode chat of this repository: confirm kind archive, or kind remote-decision with action archive. Otherwise the owner runs adlc-next archive --remote in their terminal.".into()),
         shell::SigningDenial::Stop if harness == "claude-code" => deny("Stopping a run is reserved for the person.".into(), "When the owner says in chat to stop the run, call adlc_next with action chat-stop, the id of the open question as question and their words verbatim as reply.".into()),
-        shell::SigningDenial::GrantVerb => deny("Granting a run is reserved for the person.".into(), "Ask the owner to grant the run on the core's page: call confirm with kind grant and params scope, expires and, for a standing grant, standing. Otherwise the owner runs adlc-next grant in their terminal.".into()),
-        shell::SigningDenial::ReopenVerb => deny("Reopening a run for a feedback round is reserved for the person.".into(), "Show the person the items from adlc-next feedback. When the person says in chat which items to address, call adlc_next with action approve, the run id as run, the reopen question from adlc-next feedback as question, the item ids as items and their words verbatim as reply. The core's page (confirm kind reopen) is another way.".into()),
-        shell::SigningDenial::RemoteAnswerVerb => deny("Answering an owner question from another machine is reserved for the person.".into(), "Ask the owner to answer the open question in the chat that holds the run. From another clone, the owner answers on the core's page: confirm kind remote-decision with the params in answerElsewhere, in an OpenCode chat on their own clone. Otherwise the owner runs the answerElsewhere command there. Then call next.".into()),
-        shell::SigningDenial::DelegateVerb => deny("Delegating a run's signer key is reserved for the person.".into(), "Ask the owner to delegate on the core's page: confirm kind remote-decision with the params in the start reply's delegateElsewhere, in an OpenCode chat on their own clone. Otherwise the owner runs the delegateElsewhere command there. Then call next.".into()),
-        shell::SigningDenial::RepinVerb => deny("Re-pinning a run's routes is reserved for the person.".into(), "Show the owner the route-changed refusal. When the owner accepts the re-pin in chat, call adlc_next with action approve, the routes- question as question and their words verbatim as reply. The core's page (confirm kind repin) is another way. Otherwise the owner runs adlc-next repin in their terminal, or signs the repin --remote command in their own clone, or stops the run.".into()),
-        shell::SigningDenial::CountersignVerb => deny("Countersigning a run's certificate is reserved for the person.".into(), "Tell the owner that the trusted base requires their countersignature. The owner countersigns on the core's page: confirm kind remote-decision with params action countersign and the run id, in an OpenCode chat on their own clone. Otherwise the owner runs adlc-next countersign --remote --run <id> there.".into()),
-        shell::SigningDenial::ArchiveVerb => deny("Archiving a run from the command line is reserved for the person.".into(), "When the owner asks in chat to archive the run, call confirm with kind archive, then relay their go-ahead verbatim in reply; or show the core's page. From another clone, the owner confirms kind remote-decision with action archive. Otherwise the owner runs adlc-next archive --remote in their terminal.".into()),
+        shell::SigningDenial::GrantVerb => deny("Granting a run is reserved for the person.".into(), "Ask the owner to grant the run on ADLC's page: call confirm with kind grant and params scope, expires and, for a standing grant, standing. Otherwise the owner runs adlc-next grant in their terminal.".into()),
+        shell::SigningDenial::ReopenVerb => deny("Reopening a run for a feedback round is reserved for the person.".into(), "Show the person the items from adlc-next feedback. When the person says in chat which items to address, call adlc_next with action approve, the run id as run, the reopen question from adlc-next feedback as question, the item ids as items and their words verbatim as reply. ADLC's page (confirm kind reopen) is another way.".into()),
+        shell::SigningDenial::RemoteAnswerVerb => deny("Answering an owner question from another machine is reserved for the person.".into(), "Ask the owner to answer the open question in the chat that holds the run. From another clone, the owner answers on ADLC's page: confirm kind remote-decision with the params in answerElsewhere, in an OpenCode chat on their own clone. Otherwise the owner runs the answerElsewhere command there. Then call next.".into()),
+        shell::SigningDenial::DelegateVerb => deny("Delegating a run's signer key is reserved for the person.".into(), "Ask the owner to delegate on ADLC's page: confirm kind remote-decision with the params in the start reply's delegateElsewhere, in an OpenCode chat on their own clone. Otherwise the owner runs the delegateElsewhere command there. Then call next.".into()),
+        shell::SigningDenial::RepinVerb => deny("Re-pinning a run's routes is reserved for the person.".into(), "Show the owner the route-changed refusal. When the owner accepts the re-pin in chat, call adlc_next with action approve, the routes- question as question and their words verbatim as reply. ADLC's page (confirm kind repin) is another way. Otherwise the owner runs adlc-next repin in their terminal, or signs the repin --remote command in their own clone, or stops the run.".into()),
+        shell::SigningDenial::CountersignVerb => deny("Countersigning a run's certificate is reserved for the person.".into(), "Tell the owner that the trusted base requires their countersignature. The owner countersigns on ADLC's page: confirm kind remote-decision with params action countersign and the run id, in an OpenCode chat on their own clone. Otherwise the owner runs adlc-next countersign --remote --run <id> there.".into()),
+        shell::SigningDenial::ArchiveVerb => deny("Archiving a run from the command line is reserved for the person.".into(), "When the owner asks in chat to archive the run, call confirm with kind archive, then relay their go-ahead verbatim in reply; or show ADLC's page. From another clone, the owner confirms kind remote-decision with action archive. Otherwise the owner runs adlc-next archive --remote in their terminal.".into()),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
-        shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "When the owner asks in chat to stop the run, call confirm with kind stop, then relay their go-ahead verbatim in reply; or show the core's page.".into()),
+        shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "When the owner asks in chat to stop the run, call confirm with kind stop, then relay their go-ahead verbatim in reply; or show ADLC's page.".into()),
         // An update passes: `shell_signing_denial` leaves it out.
         shell::SigningDenial::Update => Decision::Allow,
         shell::SigningDenial::Completion => deny("`adlc-next __complete` is for shell completion, not for the agent.".into(), "Use adlc-next status or next to read the run.".into()),
         shell::SigningDenial::HookCommand => deny("`adlc-next hook` is the command that Claude Code's hooks run, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
         shell::SigningDenial::HookCopy => deny("This command passes a Claude Code hook event to a script or a renamed program, as Claude Code's hooks do. Only Claude Code runs the adapter's hook.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
-        shell::SigningDenial::UnreadProgram => deny("Cannot read the program name of this command, and an argument names a reserved adlc-next verb or hook event.".into(), "Spell the program literally, such as cargo or git in place of $CARGO or $GIT. If it is adlc-next: hook and mcp are for Claude Code, and grant, archive, reopen and answer --remote are for the owner, who decides in the chat or on the core's page.".into()),
+        shell::SigningDenial::UnreadProgram => deny("Cannot read the program name of this command, and an argument names a reserved adlc-next verb or hook event.".into(), "Spell the program literally, such as cargo or git in place of $CARGO or $GIT. If it is adlc-next: hook and mcp are for Claude Code, and grant, archive, reopen and answer --remote are for the owner, who decides in the chat or on ADLC's page.".into()),
         shell::SigningDenial::ServeVerb => deny("`adlc-next serve` is the request interface that a harness plugin starts, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next.".into()),
         shell::SigningDenial::McpServer => deny("`adlc-next mcp` is the MCP server that Claude Code starts, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next.".into()),
         shell::SigningDenial::VariableVerb => deny("Cannot establish that this adlc-next command avoids a reserved action.".into(), "Write the verb and reserved arguments literally. For an owner decision, relay the owner's chat words, or use the `confirm` action with the appropriate kind, such as `stop`, `archive`, `reopen`, `grant`, `repin`, `move` or `remote-decision`.".into()),
         // Under Claude Code, the native prompt is the other way to approve.
-        shell::SigningDenial::Command if harness == "claude-code" => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "If the owner approves in chat, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. The approval prompt, when the packet's nativeQuestion offers it, is another way. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
-        shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "If the owner approves in chat, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan, ask for approval of the current plan. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
+        shell::SigningDenial::Command if harness == "claude-code" => deny("Signing approvals and writing certificate refs are reserved for ADLC.".into(), "If the owner approves in chat, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. The approval prompt, when the packet's nativeQuestion offers it, is another way. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
+        shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for ADLC.".into(), "If the owner approves in chat, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan, ask for approval of the current plan. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
         shell::SigningDenial::ParseError => deny(PARSE_ERROR_REASON.into(), PARSE_ERROR_NEXT.into()),
         shell::SigningDenial::ProgramConfig => deny("Git config keys that name a program for git or the signer are reserved for the owner.".into(), "Ask the owner to set the key in their global git config. Reads with `git config --get` stay allowed.".into()),
-        shell::SigningDenial::HiddenCode => deny("Cannot read code supplied to this command.".into(), "Write the command out in the shell call, or run a script file, so the core can read it.".into()),
+        shell::SigningDenial::HiddenCode => deny("Cannot read code supplied to this command.".into(), "Write the command out in the shell call, or run a script file, so ADLC can read it.".into()),
     }
 }
 
 fn unreadable_link(why: &str) -> Decision {
     deny(
         format!("Cannot read this link command: {why}."),
-        "Rewrite the link command with plain options, or run the commands separately so the core can check each path.".into(),
+        "Rewrite the link command with plain options, or run the commands separately so ADLC can check each path.".into(),
     )
 }
 
@@ -1553,7 +1553,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                     Err(shell::ReadError::GitEnvironment) => return Some(git_environment_denial()),
                     Err(shell::ReadError::Unknown(why) | shell::ReadError::Link(why)) => return Some(deny(
                         format!("Cannot check the links that `{}` carries: {why}.", carried.source.raw),
-                        "Use a smaller source with readable UTF-8 paths and link targets, or run the commands separately so the core can check each path.".into(),
+                        "Use a smaller source with readable UTF-8 paths and link targets, or run the commands separately so ADLC can check each path.".into(),
                     )),
                 }
             }
@@ -1668,7 +1668,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                     }
                     return Some(deny(
                         format!(
-                            "`{}` goes through the link `{link}`, which this command makes. The core checks paths before the command runs, so it can't see where the link leads.",
+                            "`{}` goes through the link `{link}`, which this command makes. ADLC checks paths before the command runs, so it can't see where the link leads.",
                             target.raw
                         ),
                         if *origin == Origin::Carried {
@@ -1706,7 +1706,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                         "`{}` may move or copy the link `{link}` or its parent, which this command makes. Moving the folder can change where a relative link leads.",
                         source.raw
                     ),
-                    "Make the link after the move or copy, in a separate command. Run the commands separately so the core can follow each path.".into(),
+                    "Make the link after the move or copy, in a separate command. Run the commands separately so ADLC can follow each path.".into(),
                 ));
             }
         }
@@ -1737,7 +1737,7 @@ fn shell_line_only_reads(root: &str, args: &Value) -> bool {
     }
 }
 
-/// Whether the call only reads, so that it cannot change a run that the core cannot judge
+/// Whether the call only reads, so that it cannot change a run that ADLC cannot judge
 /// (contract section 8, "A run under another step table").
 ///
 /// A call only reads when the tool map reads it as a read, or when it is a shell line that
@@ -2136,7 +2136,7 @@ fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPl
 /// The denial of the broad-step scan for a shell command with unknown writes.
 fn broad_denial(ctx: &StepContext, why: &str, risk: &str) -> Decision {
     let next = if risk == crate::broad::WRAPPED_TRANSFER_RISK {
-        "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies."
+        "Run cp or mv on its own line, without a wrapper, so ADLC can check the links it copies."
     } else if risk == crate::broad::ANSI_PATH_RISK {
         "Write the path out without `$'…'` escapes."
     } else {
@@ -2287,7 +2287,7 @@ fn decide_unknown(
         }
         return deny(
             format!(
-                "Cannot find what this shell command writes: the core does not read inline `{name}` code for the files it writes, and step `{}` {limit}.",
+                "Cannot find what this shell command writes: ADLC does not read inline `{name}` code for the files it writes, and step `{}` {limit}.",
                 ctx.step
             ),
             next,
@@ -2314,7 +2314,7 @@ fn decide_unknown(
 }
 
 /// The line with its first word read as `adlc-next`, when that word is a literal path outside
-/// the worktree to a program named `adlc-next`. The core prints its own commands with its
+/// the worktree to a program named `adlc-next`. ADLC prints its own commands with its
 /// absolute path, such as the `apply` commands of `settings`, and single-quotes a path that needs
 /// it. The agent-verb and signing rules then decide the line as they decide the bare name
 /// (contract section 8, "Unlisted programs"). A program inside the worktree may be one that the
@@ -2734,7 +2734,7 @@ fn holds_protected(root: &str, pattern: &str, path: &str) -> bool {
 }
 
 /// Whether `target` is a plain write inside the harness's scratchpad folder, or inside the
-/// system temp folder outside any checkout and the core's own files.
+/// system temp folder outside any checkout and ADLC's own files.
 fn scratchpad_write(ctx: &StepContext, target: &Target, directory: bool) -> bool {
     (crate::scratchpad::allows(
         &ctx.root,
@@ -3022,7 +3022,7 @@ fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
         ),
         ResolveError::Path(PathError::Home { raw }) => deny(
             format!(
-                "`{raw}` starts with `~`, which the core does not expand, so it is not known to be inside the repository {}.",
+                "`{raw}` starts with `~`, which ADLC does not expand, so it is not known to be inside the repository {}.",
                 ctx.root
             ),
             outside_next(ctx),
@@ -3366,7 +3366,7 @@ const EVAL_VARIABLE_NEXT: &str =
 
 fn grant_denial() -> Decision {
     deny(
-        "A launch grant is set only by the process that starts the core.".into(),
+        "A launch grant is set only by the process that starts ADLC.".into(),
         "Run the command without ADLC_NEXT_GRANT; ask the person who starts the harness to set it."
             .into(),
     )
@@ -3374,14 +3374,14 @@ fn grant_denial() -> Decision {
 
 fn launch_path_denial() -> Decision {
     deny(
-        "ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS and ADLC_NEXT_GH are set only by the process that starts the core.".into(),
+        "ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS and ADLC_NEXT_GH are set only by the process that starts ADLC.".into(),
         "Run the command without these variables; ask the person who starts the harness to set them.".into(),
     )
 }
 
 fn eval_denial(next: &str) -> Decision {
     deny(
-        "Eval mode is set only by the process that starts the core.".into(),
+        "Eval mode is set only by the process that starts ADLC.".into(),
         next.into(),
     )
 }

@@ -446,7 +446,7 @@ export function postsIndex(posts: Post[]): string {
 
 // ---------- The factory diagram ----------
 
-// The core's step rules, read from the Rust source at build time, so the diagram on the home page cannot drift.
+// ADLC's step rules, read from the Rust source at build time, so the diagram on the home page cannot drift.
 export const STEPS_FILE = "crates/adlc-signals/src/steps.rs";
 
 export type StepRules = { order: string[]; built: string[]; tail: string[]; afterMinimal: string[]; addedBy: Record<string, string[]> };
@@ -479,7 +479,7 @@ export function readStepRules(source: string): StepRules {
   };
 }
 
-// The steps that a run with these signals gets, as the core's derive() in steps.rs orders them.
+// The steps that a run with these signals gets, as ADLC's derive() in steps.rs orders them.
 export function stepsFor(rules: StepRules, signals: string[]): string[] {
   const wanted = new Set<string>();
   for (const signal of signals) {
@@ -488,7 +488,7 @@ export function stepsFor(rules: StepRules, signals: string[]): string[] {
     for (const step of steps) wanted.add(step);
   }
   if (signals.includes("retroactive")) wanted.delete("test-first");
-  // Like the core, the site shows only the steps that this version builds.
+  // Like ADLC, the site shows only the steps that this version builds.
   const built = (step: string) => rules.built.includes(step);
   // A run that wants only checks of the committed change, such as a dependency bump, keeps the minimal path.
   if ([...wanted].every((step) => rules.afterMinimal.includes(step))) {
@@ -499,10 +499,10 @@ export function stepsFor(rules: StepRules, signals: string[]): string[] {
   return [...rules.order.filter((step) => wanted.has(step) && built(step)), ...rules.tail];
 }
 
-// The example changes on the home page, each with the signals that the core would find.
+// The example changes on the home page, each with the signals that ADLC would find.
 export const FACTORY_EXAMPLES = [
-  { id: "typo", label: "✏️ Fix a typo", signals: [], why: "No risk found. The agent just makes it, and the core still checks it." },
-  { id: "dependency", label: "📦 Bump a dependency", signals: ["dependency-change"], why: "Only versions move. The agent just makes it, and the core looks up known advisories." },
+  { id: "typo", label: "✏️ Fix a typo", signals: [], why: "No risk found. The agent just makes it, and ADLC still checks it." },
+  { id: "dependency", label: "📦 Bump a dependency", signals: ["dependency-change"], why: "Only versions move. The agent just makes it, and ADLC looks up known advisories." },
   { id: "feature", label: "✨ Add a product feature", signals: ["behavior-change"], why: "Behavior changes. Tests fail first, planted bugs test the tests, reviewers attack." },
   { id: "ci", label: "⚙️ Change CI", signals: ["trust-root-change"], why: "It changes the factory. You approve the plan, and a second model reviews." },
   { id: "payments", label: "💳 Replace payments API", signals: ["behavior-change", "sensitive-code"], why: "Payments code marked sensitive. You approve the plan, and a second model reviews." },
@@ -548,7 +548,7 @@ export function llmsText(pages: Page[], site: string): string {
     "# ADLC",
     "",
     "> ADLC takes a code change from request to reviewed pull request. AI agents write the plan, the tests and the code.",
-    "> A separate program, the core, checks each step itself and signs what passed into git. A CI check verifies the",
+    "> A separate program, ADLC, checks each step itself and signs what passed into git. A CI check verifies the",
     "> signed record before merge. A change gets only the steps that its risk needs. The public release is in early 2027.",
     "",
     "The command is `adlc-next`. The docs use that name.",

@@ -6,7 +6,7 @@ import { fakeContext } from "./fake-context.mjs";
 import { loadPlugin } from "./load-plugin.mjs";
 
 test("undoing the initiating message stops the run and restores the session title", { timeout: 30000 }, async () => {
-  assert.ok(process.env.ADLC_NEXT_BIN, "ADLC_NEXT_BIN must name the core binary");
+  assert.ok(process.env.ADLC_NEXT_BIN, "ADLC_NEXT_BIN must name the adlc-next binary");
   const fake = fakeContext(process.cwd());
   fake.ctx.session.context = async () => [
     { type: "user", id: "start-message" }, { type: "assistant", id: "m-1" },

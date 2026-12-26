@@ -1,5 +1,5 @@
 //! Releasing the hold of a finished run's pull request (contract §6, "`pull-request`: a held
-//! pull request"). The owner's words set `pullRequest.hold` to false for the run. The core then
+//! pull request"). The owner's words set `pullRequest.hold` to false for the run. ADLC then
 //! reopens the run at `pull-request` only, on the certified commit, and the normal step opens
 //! the pull request, or edits the one that is already open for the branch.
 use crate::git::Repo;

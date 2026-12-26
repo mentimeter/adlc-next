@@ -6,10 +6,10 @@ use crate::refusal::Refusal;
 use std::cmp::Ordering;
 use std::path::Path;
 
-/// The first words of a message that says the core is older than the repository.
+/// The first words of a message that says ADLC is older than the repository.
 const OLDER: &str = "This core is older than the repository: ";
 
-/// The sentence that a message gains when the core may be older than the repository.
+/// The sentence that a message gains when ADLC may be older than the repository.
 const MAY_BE_OLDER: &str = "This core may be older than the repository: ";
 
 /// The crate version of this core.
@@ -18,15 +18,15 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How this core compares with the checkout at the repository root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Order {
-    /// The core is older than the checkout. The text says why.
+    /// ADLC is older than the checkout. The text says why.
     Older(String),
-    /// The core is the same as the checkout, or newer.
+    /// ADLC is the same as the checkout, or newer.
     NotOlder,
     /// Nothing proves an order.
     Unknown,
 }
 
-/// The core's identity for a person: `adlc-next 0.1.0 (build commit 0123abcd)` or
+/// ADLC's identity for a person: `adlc-next 0.1.0 (build commit 0123abcd)` or
 /// `adlc-next 0.1.0 (no build commit)`.
 pub(crate) fn identity(version: &str, commit: Option<&str>) -> String {
     match commit {
@@ -196,17 +196,17 @@ pub(crate) fn unknown_key(message: &str) -> Option<&str> {
     .then_some(key)
 }
 
-/// The routes to a newer core. The agent updates the core itself.
+/// The routes to a newer core. The agent updates ADLC itself.
 pub(crate) fn update_routes(claude_code: bool) -> &'static str {
     if claude_code {
-        "Update the core. Run adlc-next update in the shell with --yes and a release tag such as v1.2.3 or a branch such as main. It has no time limit. Or start a new session in an environment that builds from main. A cloud environment can reuse a container, so change its setup script to force a fresh build."
+        "Update ADLC. Run adlc-next update in the shell with --yes and a release tag such as v1.2.3 or a branch such as main. It has no time limit. Or start a new session in an environment that builds from main. A cloud environment can reuse a container, so change its setup script to force a fresh build."
     } else {
-        "Update the core. Run adlc-next update in the shell with --yes and a release tag such as v1.2.3 or a branch such as main. It has no time limit."
+        "Update ADLC. Run adlc-next update in the shell with --yes and a release tag such as v1.2.3 or a branch such as main. It has no time limit."
     }
 }
 
 /// A config refusal for a key that this core does not know becomes "this core is older than the
-/// repository", with the update routes. When the checkout proves that the core is not older, the
+/// repository", with the update routes. When the checkout proves that ADLC is not older, the
 /// key is a typo, and the refusal stays as it is.
 pub(crate) fn explain(refusal: Refusal, top: &Path, claude_code: bool) -> Refusal {
     explain_with(
@@ -322,7 +322,7 @@ pub(crate) fn build_base_notice_with(
 }
 
 /// The supported way to get a core built for a run's base. `start` bases a run on the newest main,
-/// so the owner updates the core from main just before `start`. The run itself never rebuilds or
+/// so the owner updates ADLC from main just before `start`. The run itself never rebuilds or
 /// replaces its own core.
 pub(crate) fn base_route(claude_code: bool) -> &'static str {
     if claude_code {
@@ -344,8 +344,8 @@ const CHECK_SCHEMA: &str = "adlc.update-check/2";
 /// when it cuts the list.
 const MAX_COMPARE_FILES: usize = 300;
 
-/// The notice that this core is older than the newest build of its own source. `core_time` is the
-/// core's build time in Unix seconds. `newest` is the update target of the same source, `main` for a
+/// The notice that this core is older than the newest build of its own source. `core_time` is
+/// ADLC's build time in Unix seconds. `newest` is the update target of the same source, `main` for a
 /// branch core or the tag of the newest release for a release core, with that build's time. Any newer
 /// build gives the notice. Without either time there is none. `behind` is the count of newer commits
 /// on that target, when GitHub gave it.
@@ -453,7 +453,7 @@ struct Dates {
     newest: Option<(String, i64)>,
     behind: Option<u64>,
     /// The files that the newer commits changed. `None` when the read failed or the list was
-    /// cut, so the core cannot say which module changed.
+    /// cut, so ADLC cannot say which module changed.
     files: Option<Vec<String>>,
 }
 
@@ -557,7 +557,7 @@ fn compare_commits(
     (behind, files)
 }
 
-/// Ask GitHub for the newest build of the core's own source, and for the core's own date when the
+/// Ask GitHub for the newest build of ADLC's own source, and for ADLC's own date when the
 /// build does not hold it. A branch core compares with main. A release core, which has no build
 /// commit, compares with the newest release.
 fn fetch_dates(top: &Path) -> Dates {
@@ -973,7 +973,7 @@ mod tests {
         );
     }
 
-    // `old_core_notice(core_time, newest)`: the core's build time, and the update target of its
+    // `old_core_notice(core_time, newest)`: ADLC's build time, and the update target of its
     // own source with that target's time, both in Unix seconds. The target is `main` for a
     // branch core and the newest release's tag for a release core. Dates show in UTC.
     type Words = Option<&'static [&'static str]>;

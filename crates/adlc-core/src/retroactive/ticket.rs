@@ -67,7 +67,7 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
     {
         let expected =
             adlc_packs::test_record::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
-        // A run that asked before the core kept the asked text gets the question without
+        // A run that asked before ADLC kept the asked text gets the question without
         // commit subjects.
         let asked = work[super::planning_read::QUESTION_FIELD]
             .as_str()

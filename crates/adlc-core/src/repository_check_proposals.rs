@@ -4,7 +4,7 @@
 //!
 //! The kind of a check comes from the names that the repository uses, never from the name of
 //! a tool. `init` tests each proposed format check by running it. A CI step that the rules
-//! cannot sort gives one instruction for the agent, whose answer the core checks the same way.
+//! cannot sort gives one instruction for the agent, whose answer ADLC checks the same way.
 use crate::ci_tests::PullRequestStep;
 use adlc_packs::config::RepositoryCheckKind as Kind;
 use serde_json::{Value, json};

@@ -257,7 +257,7 @@ mod tests {
         assert!(done_running::lock_busy(&dir));
         assert!(child.try_wait().unwrap().is_none());
 
-        // The harness that started the core reaps it when it ends.
+        // The harness that started ADLC reaps it when it ends.
         let reaped = std::thread::spawn(move || child.wait());
         let cancelled = end(&dir, "s-1").unwrap();
         assert!(matches!(cancelled, Cancelled::Ended { .. }));

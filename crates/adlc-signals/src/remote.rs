@@ -37,7 +37,7 @@ pub enum Action {
     Reopen,
     /// Answer one open handover question, at one generation, with `retry` or `stop`.
     Answer,
-    /// Install one release binary, named by its SHA-256, as the core of the run's machine.
+    /// Install one release binary, named by its SHA-256, as the adlc-next binary of the run's machine.
     UpdateCore,
     /// Delegate the run's signer key for a run without a person's remote plan approval,
     /// such as an express or policy run.
@@ -122,7 +122,7 @@ pub struct Decision {
     /// The generation of the open question that an answer is for: 12 lowercase hex
     /// digits that the agent's core drew when it showed the question. For an answer only.
     pub generation: Option<String>,
-    /// The number of answers that the run held for the question id when the core
+    /// The number of answers that the run held for the question id when ADLC
     /// showed it, from 0 to [`MAX_ANSWERS`]. For an answer only.
     pub answers: Option<u64>,
     /// The answer: one of [`ANSWERS`]. For an answer only.
@@ -260,7 +260,7 @@ pub fn countersign_question(commit: &str) -> Option<String> {
 }
 
 /// The question id of the re-pin with the digest `routes`: `routes-` and digits 8 to 19 of
-/// the digest, as the core names it in a `route-changed` refusal.
+/// the digest, as ADLC names it in a `route-changed` refusal.
 pub fn repin_question(routes: &str) -> Option<String> {
     sha256_digest(routes).then(|| format!("routes-{}", &routes[7..19]))
 }

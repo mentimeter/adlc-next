@@ -1098,7 +1098,7 @@ fn run_ab(
                     {
                         let mut error = base_red(ctx, step, &a_id, commands, decision, false);
                         error.message.push_str(&format!(
-                            " The core skipped the whole test command once more (`{whole}`): its last run took {} s, and only {} s of the step budget was left.",
+                            " ADLC skipped the whole test command once more (`{whole}`): its last run took {} s, and only {} s of the step budget was left.",
                             seconds(recorded),
                             seconds(remaining)
                         ));
@@ -1622,7 +1622,7 @@ fn base_red(
 ) -> PackError {
     let mut error = match decision.accepted() {
         Err(error) => error,
-        Ok(_) => return error("The base run failed, but the core read it as proof."),
+        Ok(_) => return error("The base run failed, but ADLC read it as proof."),
     };
     let path = ctx
         .run_dir
@@ -1789,7 +1789,7 @@ pub fn repair_missing(
     missing.into_iter().collect()
 }
 
-/// Whether the core runs the changed test paths at HEAD when Run C does not apply.
+/// Whether ADLC runs the changed test paths at HEAD when Run C does not apply.
 pub fn repair_head_run(head_run: bool, changed_after_head: &[String]) -> bool {
     !head_run && !changed_after_head.is_empty()
 }
@@ -1886,7 +1886,7 @@ fn red_at_head_named_error(names: &[String], log: &str) -> PackError {
     error
 }
 
-/// The core supplies its checked merge-base and the same context as test-first.
+/// ADLC supplies its checked merge-base and the same context as test-first.
 pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.folder);
@@ -2648,7 +2648,7 @@ impl RunCache {
 }
 
 /// The file globs that the selected commands collect, by the runner forms of `packs`. A
-/// command whose runner form the pack does not know adds no glob: the core cannot tell what
+/// command whose runner form the pack does not know adds no glob: ADLC cannot tell what
 /// it collects.
 fn collect_globs(packs: &[manifest::Pack], commands: &[&str]) -> Vec<String> {
     let mut globs: Vec<String> = Vec::new();
@@ -2746,7 +2746,7 @@ fn write_collect_log(
 }
 
 /// The changed test files that none of the selected commands collects. A command whose
-/// runner form the pack does not know is skipped: the core cannot tell what it collects.
+/// runner form the pack does not know is skipped: ADLC cannot tell what it collects.
 fn uncollected_tests(packs: &[manifest::Pack], commands: &[&str], tests: &[String]) -> Vec<String> {
     let mut files: Vec<Vec<String>> = Vec::new();
     for command in commands {

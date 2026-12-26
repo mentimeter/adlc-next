@@ -12,7 +12,7 @@ const REQUEST_LIMIT: usize = 8 * 1024;
 const PATH_BYTES: usize = 32 * 1024;
 const PATH_COUNT: usize = 100;
 const GIT_LIMIT: Duration = Duration::from_secs(15);
-/// The longest harness reply that the core reads, in bytes.
+/// The longest harness reply that ADLC reads, in bytes.
 const REPLY_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

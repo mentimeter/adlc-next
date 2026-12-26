@@ -471,7 +471,7 @@ fn a_static_check_that_timed_out_beside_build_is_not_kept() {
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     let clock = adlc_base::clock::Manual::new();
     let _clock = clock.install();
-    // The two done-when checks and the test command finish first, and the core records each
+    // The two done-when checks and the test command finish first, and ADLC records each
     // finished command. Move the manual clock only after those records exist and the slow
     // static check has started, so only the static check reaches the time limit.
     let state = s.state.clone();

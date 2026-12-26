@@ -608,7 +608,7 @@ fn owner_terminal(repo: &Path, args: &[&str], word: &str) -> Option<Value> {
     drop(stdin);
     child.wait().unwrap();
     let text = output.replace('\r', "");
-    assert!(!deadline.passed(), "the core did not end in time: {text}");
+    assert!(!deadline.passed(), "ADLC did not end in time: {text}");
     Some(
         text.lines()
             .rev()

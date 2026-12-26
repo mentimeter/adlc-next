@@ -1,11 +1,11 @@
 //! Linked material in a request (contract 7.2, linked material).
 //!
-//! The core lists the links in the request and in the named issue, and a Linear issue that the
+//! ADLC lists the links in the request and in the named issue, and a Linear issue that the
 //! request names. It never fetches them. The planner reads each source fully with the harness's
 //! own tools, the MCP tools of its host included, and reports it under `### Links` in the spec.
-//! The core asks the owner about each link the planner could not read, and stops planning when
+//! ADLC asks the owner about each link the planner could not read, and stops planning when
 //! a source needs an MCP server that the session does not have. A link in outside text to a host
-//! that the core does not know waits for the owner before the planner reads it.
+//! that ADLC does not know waits for the owner before the planner reads it.
 pub(crate) mod hosts;
 pub(crate) mod public;
 
@@ -24,11 +24,11 @@ const HEADER: &str = "# Read each source below fully with your own tools: the ti
 # After the owner replies retry, read the link again and rewrite its line.
 # Open no other link in the request or the issue: the owner did not allow it.
 ";
-/// The prefix of the core question about a link that the planner could not read.
+/// The prefix of ADLC's question about a link that the planner could not read.
 pub(crate) const QUESTION_PREFIX: &str = "link-";
-/// The prefix of the core question about a source whose MCP server the session does not have.
+/// The prefix of ADLC's question about a source whose MCP server the session does not have.
 pub(crate) const MCP_PREFIX: &str = "mcp-";
-/// The most links that the core lists.
+/// The most links that ADLC lists.
 const MAX_LINKS: usize = 20;
 /// A longer link is not listed.
 const MAX_LINK: usize = 2048;
@@ -91,7 +91,7 @@ pub(crate) fn find(text: &str) -> Vec<String> {
 }
 
 /// Lists the links in the request and in `issue.md`, except the named GitHub issue itself, which
-/// the core reads. A Linear issue named by its key alone comes first, as `linear:<KEY>`.
+/// ADLC reads. A Linear issue named by its key alone comes first, as `linear:<KEY>`.
 /// Writes nothing when there is no link, and removes an older list.
 ///
 /// A link that only an outside issue's title or body holds, to a host that is not known (see
@@ -120,7 +120,7 @@ pub(crate) fn save(
         }
     }
     // The links that only the text of someone outside the repository holds. When the body is
-    // from outside, the core cannot tell which part of issue.md holds a link, so each link
+    // from outside, ADLC cannot tell which part of issue.md holds a link, so each link
     // waits unless a comment from inside the repository holds it too.
     let mut untrusted = Vec::new();
     for link in find(&issue) {
@@ -164,7 +164,7 @@ pub(crate) fn save(
     Ok((!waiting.is_empty()).then(|| hosts::question(&waiting)))
 }
 
-/// The links that the core listed for this run.
+/// The links that ADLC listed for this run.
 pub(crate) fn listed(state_dir: &Path) -> Vec<String> {
     std::fs::read_to_string(state_dir.join(FILE))
         .unwrap_or_default()
@@ -259,7 +259,7 @@ pub(crate) fn digest(text: &str) -> String {
         .collect()
 }
 
-/// The core question id for an unreadable link: the link part stays, the line part changes with the line.
+/// ADLC's question id for an unreadable link: the link part stays, the line part changes with the line.
 fn question_id(link: &str, line: &str) -> String {
     prefixed_id(QUESTION_PREFIX, link, line)
 }
@@ -269,7 +269,7 @@ fn prefixed_id(prefix: &str, link: &str, line: &str) -> String {
 }
 
 /// Stops planning while a listed source is marked `no-mcp`. It reads the `### Links` lines
-/// from the raw spec text, so the planner can stop before the rest of the spec exists. The core
+/// from the raw spec text, so the planner can stop before the rest of the spec exists. ADLC
 /// never lets the plan go on without such a source: the owner connects the MCP servers and
 /// replies retry, or stops the run.
 ///
@@ -305,7 +305,7 @@ pub(crate) fn no_mcp(
                 entry.link
             ),
             format!(
-                "Have the planner read `{}` again with the MCP tools of its host and rewrite its line under {PART}. If the session still has no such MCP server, write the line again with a new note, so the core asks the owner again. Never plan from a guess. Call done again.",
+                "Have the planner read `{}` again with the MCP tools of its host and rewrite its line under {PART}. If the session still has no such MCP server, write the line again with a new note, so ADLC asks the owner again. Never plan from a guess. Call done again.",
                 entry.link
             ),
         )));
@@ -324,7 +324,7 @@ fn mcp_question(id: &str, link: &str) -> Question {
     Question {
         id: id.into(),
         text: format!(
-            "The planner cannot read {link}: this session has no MCP server for its host, such as the Linear MCP for a Linear issue. The core does not plan from a guess. Connect the MCP server and reply retry, so the planner reads it. Or reply stop to end the run."
+            "The planner cannot read {link}: this session has no MCP server for its host, such as the Linear MCP for a Linear issue. ADLC does not plan from a guess. Connect the MCP server and reply retry, so the planner reads it. Or reply stop to end the run."
         ),
         options: vec!["retry".into(), "stop".into()],
         recommended: None,
@@ -333,7 +333,7 @@ fn mcp_question(id: &str, link: &str) -> Question {
     }
 }
 
-/// True for the core question about a source whose MCP server the session does not have.
+/// True for ADLC's question about a source whose MCP server the session does not have.
 pub(crate) fn is_mcp_question(id: &str) -> bool {
     id.strip_prefix(MCP_PREFIX).is_some_and(hashed)
 }
@@ -426,7 +426,7 @@ fn question(id: &str, link: &str) -> Question {
     }
 }
 
-/// True for the core question about an unreadable link.
+/// True for ADLC's question about an unreadable link.
 pub(crate) fn is_question(id: &str) -> bool {
     id.strip_prefix(QUESTION_PREFIX).is_some_and(hashed)
 }
@@ -453,7 +453,7 @@ pub(crate) fn validate_answer(text: &str) -> Result<(), crate::refusal::Refusal>
     Ok(())
 }
 
-/// True when the reply gives another source, which the core adds to the request.
+/// True when the reply gives another source, which ADLC adds to the request.
 pub(crate) fn is_other_source(text: &str) -> bool {
     let choice = text.trim();
     !choice.eq_ignore_ascii_case("retry") && !choice.eq_ignore_ascii_case("continue")
@@ -569,7 +569,7 @@ mod tests {
             no_mcp(&dir, again, &retried).unwrap().unwrap()[0].id,
             question.id
         );
-        // A read source, or a no-mcp line for a link the core did not list, does not stop.
+        // A read source, or a no-mcp line for a link ADLC did not list, does not stop.
         for spec in [
             "### Links\n\n- `linear:ABC-12`: read\n",
             "### Links\n\n- `https://example.test/x`: no-mcp\n",
@@ -577,7 +577,7 @@ mod tests {
             assert!(no_mcp(&dir, spec, &[]).is_none(), "{spec}");
         }
         // Every source without its MCP server is asked in one turn. A retry that left one
-        // line the same refuses before the core asks about the others.
+        // line the same refuses before ADLC asks about the others.
         let two = run_dir(&["https://example.test/a", "https://example.test/b"]);
         let both =
             "### Links\n\n- `https://example.test/a`: no-mcp\n- `https://example.test/b`: no-mcp\n";

@@ -87,7 +87,7 @@ pub struct Confirmation {
     pub reason: String,
 }
 
-/// The confirmation evidence record that the core writes for the review statement.
+/// The confirmation evidence record that ADLC writes for the review statement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Confirmed {
     pub schema: String,

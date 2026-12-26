@@ -193,7 +193,7 @@ pub(super) fn planning_command_reads(
                 && gh_targets(args).is_ok()
         }
         "xargs" => assignments == 0 && xargs_inner(args).is_some(),
-        // `tee` only writes the folder that the harness or the core names as the scratchpad.
+        // `tee` only writes the folder that the harness or ADLC names as the scratchpad.
         "tee" => {
             assignments == 0
                 && scratchpad.is_some_and(|pad| {

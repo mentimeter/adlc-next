@@ -912,8 +912,8 @@ fn commit_files(top: &std::path::Path, message: &str, files: &[(String, &str)]) 
     }
 }
 
-/// After `static-checks` passes, the core folds the committed run files into the run record
-/// and deletes them in its own commit. Mutation reads that commit as the core's, not as a
+/// After `static-checks` passes, ADLC folds the committed run files into the run record
+/// and deletes them in its own commit. Mutation reads that commit as ADLC's, not as a
 /// change of the step, also under a later commit of the agent, such as a test for a survivor.
 /// A folded file that the agent brings back still counts (contract §7.2, "Folded run files").
 #[test]

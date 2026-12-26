@@ -243,7 +243,7 @@ const GRANT_FILE: &str = "grant.json";
 
 /// Writes a terminal grant: a commit whose tree holds `grant` as `grant.json`, signed by
 /// `signer` with `Adlc-Actor: person` and `Adlc-Approval-Source: <source>`: `terminal`, or
-/// `chat` for a grant from the core's page. It sets
+/// `chat` for a grant from ADLC's page. It sets
 /// `refs/adlc/grants/<id>`, and `refs/adlc/grants/standing` when `standing`, then pushes
 /// the grant ref to origin when the clone has one. Returns the commit.
 pub fn write_grant(
@@ -273,7 +273,7 @@ pub fn write_grant(
     if matches!(signer, crate::Signer::Git) && !crate::sign::signature_shaped(repo, &commit)? {
         return Err(Error::new(
             "The grant does not carry one OpenPGP or SSH signature header.",
-            "Use an OpenPGP or SSH signing key (gpg.format openpgp or ssh), then sign the grant again on the core's page in an OpenCode chat (confirm kind grant) or with adlc-next grant.",
+            "Use an OpenPGP or SSH signing key (gpg.format openpgp or ssh), then sign the grant again on ADLC's page in an OpenCode chat (confirm kind grant) or with adlc-next grant.",
         ));
     }
     crate::git::update(repo, &reference, &commit, None)?;
@@ -309,7 +309,7 @@ pub fn read_grant(repo: &Path, reference: &str) -> Result<Option<StoredGrant>, E
     if checked != commit {
         return Err(Error::new(
             "The grant commit does not hash to its ref.",
-            "Sign the grant again on the core's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal.",
+            "Sign the grant again on ADLC's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal.",
         ));
     }
     Ok(Some(StoredGrant { commit, raw, grant }))
@@ -322,7 +322,7 @@ pub fn grant_commit(repo: &Path, raw: &[u8], grant: &[u8]) -> Result<String, Err
     let invalid = |what: &str| {
         Error::new(
             format!("The terminal grant's commit {what}."),
-            "Sign the grant again on the core's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal, then start a new run with it.",
+            "Sign the grant again on ADLC's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal, then start a new run with it.",
         )
     };
     let blob = crate::git::text(repo, &["hash-object", "--stdin"], grant)?;

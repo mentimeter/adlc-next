@@ -1,5 +1,5 @@
 //! The practices of external packs as signal rules and as proof file globs (contract §5,
-//! "Practice signals"). The core reads them from the packs of the run base, and the gate reads
+//! "Practice signals"). ADLC reads them from the packs of the run base, and the gate reads
 //! them from the packs of the pull request's base.
 use crate::external::{External, Loaded};
 use adlc_signals::practice;

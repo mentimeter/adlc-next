@@ -1098,7 +1098,7 @@ fn doctor_without_origin_warns_after_the_publication_line_and_names_the_git_vers
         text.contains("\npublication: ok (no origin; runs stay local)\norigin: warning: this clone has no remote named origin, so a run cannot publish its evidence and the pull request step refuses. Fix: git remote add origin <url of the GitHub repository>, then git fetch origin and git remote set-head origin --auto\n"),
         "{text}"
     );
-    // The test machine's git is 2.39 or later, as the core needs.
+    // The test machine's git is 2.39 or later, as ADLC needs.
     let git = line_with(&text, "git:");
     assert!(
         git.strip_prefix("git: ")
@@ -1230,7 +1230,7 @@ fn repo_doctor(repo: &Path, path: &std::ffi::OsStr, envs: &[(&str, &std::ffi::Os
 }
 
 /// A repository whose origin is a local bare repository, bound to `acme/widget`
-/// through `GITHUB_REPOSITORY`, as the core binds a local origin.
+/// through `GITHUB_REPOSITORY`, as ADLC binds a local origin.
 /// A repository and its bare origin. Both folders are removed when the values drop.
 fn bound_repo(
     label: &str,
@@ -1405,7 +1405,7 @@ fn doctor_names_missing_gh_a_gh_without_login_and_a_stalled_gh() {
 #[cfg(unix)]
 #[test]
 fn doctor_refreshes_only_an_opencode_that_is_set_up() {
-    const NOTE: &str = "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only.";
+    const NOTE: &str = "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use ADLC through its CLI only.";
     let root = scratch_repo("doctor-no-opencode");
     // A PATH folder that holds the binary under test and no `opencode`.
     let bare = root.join("bare");
@@ -2085,7 +2085,7 @@ fn doctor_reads_chat_approval_from_the_default_branch_as_the_core_does() {
         "{text}"
     );
     assert_eq!(text.matches("\nchat-approval:").count(), 1, "{text}");
-    // Allowed, but a stricter setting makes the core refuse it: the line names the setting.
+    // Allowed, but a stricter setting makes ADLC refuse it: the line names the setting.
     for (stricter, named) in [
         (
             r#""remoteApproval":"required""#,
@@ -2108,7 +2108,7 @@ fn doctor_reads_chat_approval_from_the_default_branch_as_the_core_does() {
             assert_eq!(
                 line_with(&text, "chat-approval:"),
                 format!(
-                    "chat-approval: off on {base}: humanGates.chatApproval is allowed, but {named} required there, so the core refuses a chat approval"
+                    "chat-approval: off on {base}: humanGates.chatApproval is allowed, but {named} required there, so ADLC refuses a chat approval"
                 ),
                 "{stricter} cloud={cloud}"
             );
@@ -2132,10 +2132,10 @@ fn doctor_reads_chat_approval_from_the_default_branch_as_the_core_does() {
 
 #[cfg(unix)]
 fn old_machine_lock_path(temp: &Path) -> std::path::PathBuf {
-    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
-    assert!(uid.status.success(), "{uid:?}");
-    let uid = String::from_utf8(uid.stdout).unwrap();
-    temp.join(format!("adlc-next-heavy-step-{}.lock", uid.trim()))
+    let user_number = std::process::Command::new("id").arg("-u").output().unwrap();
+    assert!(user_number.status.success(), "{user_number:?}");
+    let user_number = String::from_utf8(user_number.stdout).unwrap();
+    temp.join(format!("adlc-next-heavy-step-{}.lock", user_number.trim()))
 }
 
 #[cfg(unix)]
@@ -2535,8 +2535,8 @@ fn doctor_remote_key_reads_the_git_signing_key_under_home() {
     }
 }
 
-/// A config key that this core does not know, in a checkout that proves the core older, says that the
-/// core is older than the repository and names the update routes, not "remove the key".
+/// A config key that this core does not know, in a checkout that proves ADLC older, says that
+/// ADLC is older than the repository and names the update routes, not "remove the key".
 #[test]
 fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
     let root = scratch_repo("doctor-core-older");
@@ -2567,7 +2567,7 @@ fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
         gates.contains("This core is older than the repository: adlc-next ")
             && gates.contains("is below version 999.0.0 of this checkout")
             && gates.contains("unknown key humanGates.futureKey")
-            && gates.contains("Fix: Do not remove the key. Update the core.")
+            && gates.contains("Fix: Do not remove the key. Update ADLC.")
             && gates.contains("Run adlc-next update in the shell")
             && gates.contains("--yes")
             && !gates.contains("Remove it"),
@@ -2577,7 +2577,7 @@ fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
         .lines()
         .find(|line| line.starts_with("core: older than the repository: adlc-next "))
         .unwrap_or_else(|| panic!("{text}"));
-    assert!(core.contains("Fix: Update the core."), "{core}");
+    assert!(core.contains("Fix: Update ADLC."), "{core}");
     assert!(core.contains("--yes"), "{core}");
     assert!(
         text.find("\ncore: older").unwrap() < text.find("\nsigning: note:").unwrap(),

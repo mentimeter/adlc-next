@@ -3,7 +3,7 @@ import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const mode = process.argv[2];
 if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
-  // One answered question on stdin; echo what the core would need, or no text for other questions.
+  // One answered question on stdin; echo what ADLC would need, or no text for other questions.
   let input = ""; for await (const chunk of process.stdin) input += chunk;
   const r = JSON.parse(input), header = r.input?.questions?.[0]?.header;
   await new Promise(resolve => setTimeout(resolve, Number(process.argv[5] ?? 0)));
@@ -34,7 +34,7 @@ const usageLock = { freeAt: undefined, requests: 0, inbox: [], drained: [] };
 let heldStart, startCount = 0;
 const lateRun = "T-01J0000000000000000000000B", lateStart = /^(late-start|overlap-start)/.test(mode);
 const sendBudget = (id, replyTimeoutMs, phase) => console.log(JSON.stringify({ id, replyTimeoutMs, phase }));
-// A slow reply waits `ms`, or less when the test writes a release file in the core's folder. The nth wait of a
+// A slow reply waits `ms`, or less when the test writes a release file in ADLC's folder. The nth wait of a
 // name (counted from 0) ends at `release-<name>-<n>`, so a release that comes after its wait timed out cannot end a
 // later wait. A test that releases a reply after the calls it checks needs no fixed wait; other tests keep `ms`.
 const holds = new Map();
@@ -64,7 +64,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     process.exit(0);
   }
   // An old core that runs on after an install: after its first reply, every run is newer than itself. With
-  // `too-old-always`, every run is newer than the core from the first request.
+  // `too-old-always`, every run is newer than ADLC from the first request.
   if ((mode === "too-old" && !firstReply) || mode === "too-old-always") {
     firstReply = false;
     console.log(JSON.stringify({ id: r.id, ok: false, refusal: { code: "core-too-old", message: "Synthetic newer run.", next: "Update adlc-next." } }));
@@ -72,7 +72,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if ((mode === "old-snapshot" && ["next-snapshot", "status-snapshot"].includes(r.op)) ||
       (mode === "old-status-only" && r.op === "status-snapshot")) {
-    console.log(JSON.stringify({ id: r.id, ok: false, refusal: { code: "unknown-op", message: "Unknown operation.", next: "Update the core." } }));
+    console.log(JSON.stringify({ id: r.id, ok: false, refusal: { code: "unknown-op", message: "Unknown operation.", next: "Update ADLC." } }));
     continue;
   }
   if (mode === "junk") { console.log("not JSON"); continue; }
@@ -106,7 +106,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const bad = { "budget-zero": 0, "budget-fraction": 10000.5, "budget-overflow": 2147483648, "budget-string": "10000" };
     if (Object.hasOwn(bad, mode)) sendBudget(r.id, bad[mode]);
   }
-  // A done that runs until a cancel or a stop on the second process ends this process. As the core writes its
+  // A done that runs until a cancel or a stop on the second process ends this process. As ADLC writes its
   // done marker, the pid is on disk before the budget line, so a cancel sent after that line finds it.
   const endable = (mode === "slow-done-cancel" || mode === "slow-done-stop") && r.op === "done";
   if (endable) writeFileSync("done.pid", String(process.pid));
@@ -142,7 +142,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "late-confirm" && r.op === "confirm") await hold("confirm", 3000);
   if (mode === "budgeted-silent-done" && r.op === "done") continue;
   if (endable) continue;
-  // A confirmed stop on the second process ends the done, as the core does.
+  // A confirmed stop on the second process ends the done, as ADLC does.
   if (mode === "slow-done-stop" && r.op === "confirm") {
     process.kill(Number(readFileSync("done.pid", "utf8")), "SIGKILL");
     console.log(JSON.stringify({ id: r.id, ok: true, status: "stopped", endedCheck: { step: "mutation", endedGroups: [] }, endChildren: ["child-a"] }));

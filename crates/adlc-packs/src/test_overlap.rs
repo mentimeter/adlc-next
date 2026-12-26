@@ -24,7 +24,7 @@ pub const SCHEMA: &str = "adlc.test-overlap/1";
 pub const EVIDENCE: &str = "reused-test-results";
 /// The most entries kept in the run folder.
 const MAX_ENTRIES: usize = 128;
-/// The largest ledger file that the core reads.
+/// The largest ledger file that ADLC reads.
 const MAX_BYTES: u64 = 1024 * 1024;
 
 /// One passing test command in `test-overlap.json`.
@@ -387,7 +387,7 @@ pub(crate) fn record_pending(
 }
 
 /// The code words of a command for matching it to its configured scope entry, with
-/// `--no-fail-fast` removed because the core may add it to a whole-suite command.
+/// `--no-fail-fast` removed because ADLC may add it to a whole-suite command.
 fn normalized_words(command: &str) -> Vec<String> {
     command::words(command)
         .into_iter()
@@ -395,8 +395,8 @@ fn normalized_words(command: &str) -> Vec<String> {
         .collect()
 }
 
-/// The configured scope rules that belong to `command`: exact commands, commands that the
-/// core narrowed by appending words, and commands that name the same Cargo packages.
+/// The configured scope rules that belong to `command`: exact commands, commands that
+/// ADLC narrowed by appending words, and commands that name the same Cargo packages.
 fn own_rules(command: &str, rules: &[ScopeRule]) -> Vec<usize> {
     let words = normalized_words(command);
     let packages = command_packages(command);
@@ -573,7 +573,7 @@ impl PackageGraph {
         }
     }
 
-    /// The package that holds `file`, when the core can read it.
+    /// The package that holds `file`, when ADLC can read it.
     fn package_of(&self, top: &Path, file: &str, key: &PackageKey) -> Option<String> {
         let (_, name) = crate::mutation::related::nearest_package(top, file, key)?;
         Some(name)

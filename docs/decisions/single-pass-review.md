@@ -1,4 +1,4 @@
-# Decision: review runs one pass, the core's checks prove a fix, and review never blocks the run
+# Decision: review runs one pass, ADLC's checks prove a fix, and review never blocks the run
 
 ## Context
 
@@ -55,7 +55,7 @@ Review never stops a run to ask the owner about a finding. The human reviewer of
 
 - A dismissed finding of any severity no longer hands over to the owner.
 - With a provider key, the provider still checks each dismissal. A dismissal that it does not uphold goes to the fixer.
-- Each finding that the run does not fix gets a stable id from the core's records: `R<n>` for `review`, `S<n>` for
+- Each finding that the run does not fix gets a stable id from ADLC's records: `R<n>` for `review`, `S<n>` for
   `second-opinion`. An id never changes and is never given again in the run.
 - The pull request description, `status` and the finished packet list these findings by id in three groups:
 
@@ -94,11 +94,11 @@ after the certificate, so the round takes the run's findings as items.
 
 - `adlc-next feedback` lists each Not fixed, Disputed and Follow-up finding as an item of kind `finding`, in group
   `run`. The item has the finding's id, severity, path, line and text.
-- The source is the core's review records only, never the pull request description. An edited description cannot
+- The source is ADLC's review records only, never the pull request description. An edited description cannot
   add, change or hide a finding.
 - The finding text stays untrusted reviewer text, with the same scrub and limits as other items. A `finding` item has
   no reply draft and no post command.
-- The owner picks ids, such as "fix R3 and S1", in chat, on the core's confirmation page or with `adlc-next reopen`.
+- The owner picks ids, such as "fix R3 and S1", in chat, on ADLC's confirmation page or with `adlc-next reopen`.
 - The owner's pick is the verdict. The picked finding goes to the round's builder without the verifier, also when the
   verifier dismissed it or it is below the autofix level.
 - The fix goes through build, the run's checks and one review pass of the new diff.
@@ -112,7 +112,7 @@ The studies above support this design:
 - More review rounds add false positives ([More Rounds, More Noise](https://arxiv.org/abs/2603.16244)). So a person,
   not another verifier pass, decides that a disputed finding needs a fix.
 - LLMs often lose track of a defect's state across review rounds ([MCR-Bench](https://arxiv.org/abs/2608.27442)). So
-  the core's records, not a reviewer or the description, keep each finding's id and group.
+  ADLC's records, not a reviewer or the description, keep each finding's id and group.
 - The [cubic report](https://www.cubic.dev/blog/learnings-from-building-ai-agents) puts the fix for false positives in
   the review design, not in more rounds. So the round reviews its new diff once.
 
@@ -161,22 +161,22 @@ The exact rules are in [the contract](../contract.md#review-rounds).
 - Accepted risk: at `high`, medium findings reach the pull request only as follow-ups that no verifier checked. The
   human review must read them. The gate comment names the level, so that reader knows.
 - At `low`, a run costs more: the verifier checks more findings, and the fixer changes more code. Each fix still
-  needs the core's checks, and no reviewer reads it (the `fix-review` mark).
+  needs ADLC's checks, and no reviewer reads it (the `fix-review` mark).
 - The level is a personal choice with a team default. An organisation lock on `review.autofix` only advises
   `settings`, as other locks do: runs do not read it. The gate accepts any level.
 - Runs from an older core record no level. They use `medium`, the behavior that they had.
 
-## Decision: the core reverts a fix that fails its checks
+## Decision: ADLC reverts a fix that fails its checks
 
-A fix can still fail the test command, the static checks or mutation after the fixer's last try. The core then
+A fix can still fail the test command, the static checks or mutation after the fixer's last try. ADLC then
 reverts the fix. The run does not stop to ask the owner.
 
-- The core restores the reviewed tree, the tree before the fix, from its own snapshot commit.
+- ADLC restores the reviewed tree, the tree before the fix, from its own snapshot commit.
 - It restores only the paths that differ from the reviewed tree, outside run data. It never touches run data.
 - Each confirmed finding of the fix becomes Not fixed, with the failing check as its reason.
 - The step passes on the restored tree. The review statement records the revert with the `missingCapabilities` value
   `fix-reverted`, and the gate comment names it.
-- When the core cannot restore, for example because a changed path is protected, the run hands over to the owner.
+- When ADLC cannot restore, for example because a changed path is protected, the run hands over to the owner.
   The question holds the exact restore line.
 
 The exact rules are in [the contract](../contract.md#review-a-fix-that-fails-its-checks).
@@ -193,7 +193,7 @@ already passed every check, and hands the finding to one human review of the pul
   pull request reviewer decides.
 - The revert costs one more pass of the checks after it: the failing step and the steps after it run again on the
   reviewed tree, and the review step passes once more to record the revert.
-- The agent commits the restore with the exact commit line from the refusal. The core does not commit for it, so the
+- The agent commits the restore with the exact commit line from the refusal. ADLC does not commit for it, so the
   clone's own signing and hooks still apply.
 
 ## Decision: one reviewer reads a fix that is not minimal
@@ -201,8 +201,8 @@ already passed every check, and hands the finding to one human review of the pul
 A fix can itself add a bug, weaken a test or miss part of a finding. The deterministic checks catch some of these,
 but not all. Yet another full reviewer round on every fix repeats the false-positive problem above.
 
-- The core sizes each fix diff with the same level rules as a request or a feedback round, including carried risks.
-- A minimal fix diff (`quick` size, no carried risk) skips the fix review. The core records its paths in the
+- ADLC sizes each fix diff with the same level rules as a request or a feedback round, including carried risks.
+- A minimal fix diff (`quick` size, no carried risk) skips the fix review. ADLC records its paths in the
   `fix-paths` evidence with no caveat.
 - A larger fix diff, or one with a carried risk, gets one reviewer of only the fix diff against the confirmed
   findings. The review is `cheap` for a `light` fix with no carried risk and no `full` reason, else

@@ -14,7 +14,7 @@ use std::path::{Component, Path};
 /// A larger transcript is not read. The run then records the model as unknown.
 pub const MAX_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The longest model name that the core takes from a transcript.
+/// The longest model name that ADLC takes from a transcript.
 const MAX_MODEL_CHARS: usize = 128;
 
 /// The longest session id that can name a transcript file.
@@ -33,7 +33,7 @@ fn plain_session(session: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Whether `model` is a model name that the core records: 1 to 128 ASCII letters, digits
+/// Whether `model` is a model name that ADLC records: 1 to 128 ASCII letters, digits
 /// and `.`, `-`, `_`, `:`, `/`, `@`.
 pub fn valid_model(model: &str) -> bool {
     !model.is_empty()
@@ -85,7 +85,7 @@ pub fn session_model(path: &Path, session: &str) -> Result<String, String> {
 }
 
 /// The bytes of the transcript at `path`, which must be the transcript of `session`. `Err`
-/// says why the core does not read it.
+/// says why ADLC does not read it.
 pub fn read(path: &Path, session: &str) -> Result<Vec<u8>, String> {
     check_path(path, session)?;
     let real = path
@@ -103,7 +103,7 @@ pub fn read(path: &Path, session: &str) -> Result<Vec<u8>, String> {
     }
     let too_large = || {
         format!(
-            "the transcript {} is larger than {MAX_TRANSCRIPT_BYTES} bytes, so the core does not read it",
+            "the transcript {} is larger than {MAX_TRANSCRIPT_BYTES} bytes, so ADLC does not read it",
             real.display()
         )
     };

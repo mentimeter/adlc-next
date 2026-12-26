@@ -95,8 +95,8 @@ impl Fixture {
         evidence.name = "base-proof".into();
         evidence
     }
-    /// Signs a chain of `steps`. One read scope covers the chain, as one request of the
-    /// core does: each subject is computed once.
+    /// Signs a chain of `steps`. One read scope covers the chain, as one request of
+    /// ADLC does: each subject is computed once.
     fn chain(
         &self,
         steps: &[&str],
@@ -199,7 +199,7 @@ impl Fixture {
                 head: &self.head,
                 pr: 7,
                 mode: Some(Mode::Enforce),
-                secret: &Secret::new(String::new()),
+                redactor: &Secret::new(String::new()),
             },
             &SafeGit(self.repo.0.clone()),
             &Host("author@example.org"),

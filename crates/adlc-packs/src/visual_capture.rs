@@ -1,9 +1,9 @@
 //! Running the capture command of the `visual-check` pack (contract §11.2, "Visual-check
 //! pack", "Capture commands").
 //!
-//! The core runs the repository's command once per side per retake: in a raw export of the
+//! ADLC runs the repository's command once per side per retake: in a raw export of the
 //! run base with the checkout's installed dependencies (side `base`), and in the working tree
-//! (side `head`). The command writes one PNG file per shot into an empty folder. The core reads
+//! (side `head`). The command writes one PNG file per shot into an empty folder. ADLC reads
 //! only those files. Browsers and Storybook stay in the command.
 use crate::visual_check::{Rung, Settings};
 use crate::{
@@ -24,7 +24,7 @@ pub const MAX_SHOTS: usize = 64;
 /// The time limit of one capture command.
 pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The environment variables that the core sets for the capture command.
+/// The environment variables that ADLC sets for the capture command.
 pub const ENV_SIDE: &str = "ADLC_VISUAL_SIDE";
 pub const ENV_RETAKE: &str = "ADLC_VISUAL_RETAKE";
 pub const ENV_OUT: &str = "ADLC_VISUAL_OUT";
@@ -36,7 +36,7 @@ pub const ENV_URL: &str = "ADLC_VISUAL_URL";
 pub enum Captured {
     /// The shots of every retake of both sides.
     Shots(Vec<Capture>),
-    /// The capture did not run or gave no usable shots. The core records `not-run` with this
+    /// The capture did not run or gave no usable shots. ADLC records `not-run` with this
     /// reason and asks no person.
     NotRun(String),
 }
@@ -45,11 +45,10 @@ pub enum Captured {
 /// named `<shot>.png`.
 fn read_shots(out: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let entries = std::fs::read_dir(out)
-        .map_err(|e| format!("the core could not read the capture folder: {e}"))?;
+        .map_err(|e| format!("ADLC could not read the capture folder: {e}"))?;
     let mut shots = BTreeMap::new();
     for entry in entries {
-        let entry =
-            entry.map_err(|e| format!("the core could not read the capture folder: {e}"))?;
+        let entry = entry.map_err(|e| format!("ADLC could not read the capture folder: {e}"))?;
         let file = entry.file_name();
         let file = file.to_str().unwrap_or("<not UTF-8>");
         let Some(name) = file
@@ -61,7 +60,7 @@ fn read_shots(out: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
             ));
         };
         let meta = std::fs::symlink_metadata(entry.path())
-            .map_err(|e| format!("the core could not read `{file}`: {e}"))?;
+            .map_err(|e| format!("ADLC could not read `{file}`: {e}"))?;
         if !meta.is_file() {
             return Err(format!("`{file}` is not a regular file"));
         }
@@ -75,7 +74,7 @@ fn read_shots(out: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
             return Err(format!("it wrote more than {MAX_SHOTS} shots"));
         }
         let bytes = std::fs::read(entry.path())
-            .map_err(|e| format!("the core could not read `{file}`: {e}"))?;
+            .map_err(|e| format!("ADLC could not read `{file}`: {e}"))?;
         shots.insert(name.to_owned(), bytes);
     }
     Ok(shots)
@@ -95,7 +94,7 @@ fn exit_text(exit: command::Exit) -> String {
 /// Capture the shots of `rung` for the change at `top` against the run base `base`.
 ///
 /// A rung without capture, a command that fails or output that breaks the rules gives
-/// [`Captured::NotRun`] with the reason. An error is only a problem of the core itself.
+/// [`Captured::NotRun`] with the reason. An error is only a problem of ADLC itself.
 pub fn capture(
     top: &Path,
     base: &str,
@@ -114,7 +113,7 @@ pub fn capture(
         Ok(export) => export,
         Err(error) => {
             return Ok(Captured::NotRun(format!(
-                "The core could not export the run base for capture: {}",
+                "ADLC could not export the run base for capture: {}",
                 error.message
             )));
         }
