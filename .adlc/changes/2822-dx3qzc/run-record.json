@@ -37,6 +37,16 @@
   },
   "run": "T-01MASKAGJVWA370V3VBRDX3QZC",
   "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "docs/contract.md §7.2: the no-command rule names the approval, re-pin, grant and terminal fallback exceptions",
+          "item": 1,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
     "premortem.json": {
       "items": [
         {
