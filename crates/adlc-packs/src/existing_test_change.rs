@@ -1,0 +1,88 @@
+//! The prefix rule of `existing-test-change` (contract §5, "`existing-test-change`").
+//!
+//! A test file that exists at the comparison commit is changed when it is deleted,
+//! renamed away, changes to or from a symlink, is binary, or does not keep the old lines
+//! as an exact prefix. Appended focus or skip markers also count. A path that is test
+//! data and not a pack test file counts for any change, an append too.
+use crate::manifest::Pack;
+use crate::test_data::{self, TestData};
+use adlc_signals::{Diff, Status};
+use std::collections::BTreeMap;
+
+/// One test file whose committed change raises `existing-test-change`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExistingTestChange<'a> {
+    pub path: &'a str,
+    pub marker_line: Option<(&'a str, &'a str)>,
+}
+
+/// The test files in `diff` that count as existing tests at the diff's base commit.
+/// The result is sorted by path. A path that appears more than once is listed once.
+pub fn changes<'a>(
+    diff: &'a Diff,
+    packs: &'a [Pack],
+    data: &TestData,
+) -> Vec<ExistingTestChange<'a>> {
+    let is_test = |path: &str| test_data::is_test_or_data(packs, data, path);
+    let is_data = |path: &str| !packs.iter().any(|pack| pack.is_test(path)) && data.covers(path);
+    let mut changes: BTreeMap<&'a str, ExistingTestChange<'a>> = BTreeMap::new();
+    for file in &diff.files {
+        let path = file.status.renamed_from().unwrap_or(&file.path);
+        if !is_test(path) {
+            continue;
+        }
+        let mut matching_packs = packs.iter().filter(|pack| pack.is_test(path));
+        let mut marker_line = None;
+        let changed = match file.status {
+            Status::Added => false,
+            Status::Deleted | Status::Renamed { .. } => true,
+            _ if file.symlink_changed => true,
+            Status::ModeOnly => false,
+            Status::Modified if file.binary => true,
+            Status::Modified => {
+                // Inserting anything inside existing tests can disable them.
+                // Keep the old lines intact through the last non-blank line.
+                let mut old: Vec<_> = file
+                    .old
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split('\n')
+                    .collect();
+                while old.last().is_some_and(|line| line.trim().is_empty()) {
+                    old.pop();
+                }
+                let mut appended = file.new.as_deref().unwrap_or_default();
+                let keeps_old = old.into_iter().all(|line| {
+                    let (next, rest) = appended.split_once('\n').unwrap_or((appended, ""));
+                    appended = rest;
+                    next == line
+                });
+                if keeps_old
+                    && let Some((marker, offset)) =
+                        matching_packs.find_map(|pack| pack.find_test_focus_skip_marker(appended))
+                {
+                    let start = appended[..offset].rfind('\n').map_or(0, |pos| pos + 1);
+                    let end = appended[offset..]
+                        .find('\n')
+                        .map_or(appended.len(), |pos| offset + pos);
+                    marker_line = Some((marker, &appended[start..end]));
+                }
+                // An appended data line can override or disable an earlier case.
+                !keeps_old || marker_line.is_some() || (is_data(path) && file.old != file.new)
+            }
+        };
+        if !changed {
+            continue;
+        }
+        let change = ExistingTestChange { path, marker_line };
+        changes
+            .entry(path)
+            .and_modify(|known| {
+                if known.marker_line.is_none() {
+                    known.marker_line = change.marker_line;
+                }
+            })
+            .or_insert(change);
+    }
+    changes.into_values().collect()
+}
