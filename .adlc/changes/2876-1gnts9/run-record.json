@@ -55,6 +55,68 @@
           "text": "The no-record fallback uses the schedule's previous step, which suppresses the intro at a later step in the same phase. That conflicts with the requirement to introduce a phase after a builder moves into it even when the open step is not its first step, for example on an older run with no recorded intro. Should older runs be exempt, or should a missing record trigger the current phase intro?"
         }
       ]
+    },
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 4217,
+          "path": "crates/adlc-next/tests/planning/planning.rs",
+          "risk": "weakened-test",
+          "severity": "medium",
+          "text": "`start_dispatches_the_planner` passes a deterministic request (`\"Export rows as text\"`) with `Model::asking_first`, where `start` always builds a packet for the main agent and records the P1 `phaseIntro`. The `if started.get(\"phaseIntro\").is_some() ... else ...` branch makes the assertion conditional so the test passes even if `start` drops `phaseIntro`; assert directly that `started[\"phaseIntro\"] == intro` and `reply.get(\"phaseIntro\").is_none()`."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-next --test planning start_dispatches_the_planner",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2876'",
+                "exit": 3
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2876-1gnts9/spec.md",
+              ".adlc/changes/2876-1gnts9/run-record.json",
+              "crates/adlc-next/tests/planning/planning.rs",
+              "crates/adlc-next/tests/support/model.rs",
+              "crates/adlc-next/tests/support/planning.rs",
+              "crates/adlc-conformance/src/core.rs",
+              "crates/adlc-core/src/engine/start.rs",
+              "crates/adlc-core/src/engine/dispatch.rs",
+              "crates/adlc-core/src/engine/packet.rs",
+              "crates/adlc-core/src/phase_intro.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-tests-1",
+          "reason": "The focused planner dispatch test passed. Model::asking_first uses the planning table and sends start and next as the same main session. The approved spec and packet contract put the P1 intro on the first eligible main-agent reply. Here start builds that packet at plan, then records phase 1 and persists it before returning; next at plan therefore omits the intro. The test's else arm nevertheless accepts a reply sequence where start omits the intro and next supplies it. The two proposed direct assertions match this order and would reject that regression without changing the approved behavior.",
+          "verdict": "confirmed"
+        }
+      ]
     }
   },
   "schema": "adlc.run-record/1"
