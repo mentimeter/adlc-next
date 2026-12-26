@@ -1,0 +1,54 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [],
+  "id": "T-01MAS5PTBS89RAX5E7WASVPYDT",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2869",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(core): show test proof in the run report with a one-line footer hint",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2869"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/2869"
+  },
+  "scope": [
+    "crates/adlc-core/src/statements.rs",
+    "crates/adlc-core/src/pull_request_step.rs",
+    "crates/adlc-core/src/pull_request_step/guide.rs",
+    "crates/adlc-core/src/pull_request_step/run_report.rs",
+    "crates/adlc-core/src/pull_request_step/artifacts.rs",
+    "crates/adlc-core/src/pull_request_step/visual_report.rs",
+    "crates/adlc-core/src/pull_request_step/tour.rs",
+    "crates/adlc-core/src/pull_request_step/test_proof.rs",
+    "crates/adlc-core/src/pull_request_step/test_proof/tests.rs",
+    "crates/adlc-core/src/run_stats/parts.rs",
+    "crates/adlc-schema/src/lib.rs",
+    "conformance/vectors/run-state/test-proof.jsonl",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge reply invalid; add conservatively"
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Show test proof in the run report with a one-line footer hint"
+}
