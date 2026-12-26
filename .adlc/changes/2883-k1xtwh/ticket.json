@@ -1,6 +1,42 @@
 {
-  "schema": "adlc.ticket/1",
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Light + plan approval.",
+      "by": "context",
+      "id": "D1",
+      "question": "What should agreed decisions cost for the run level?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Reuse the existing planApproval.owner-decision gate; no new gate.",
+      "by": "context",
+      "id": "D2",
+      "question": "Which gate settles that plan approval?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "One shared rule used by both the core and the gate.",
+      "by": "context",
+      "id": "D3",
+      "question": "How should the code decide?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Only spec-linked: a decision outside of the implementation shouldn't affect our tiering.",
+      "by": "context",
+      "id": "D4",
+      "question": "Do agreed decisions that do not touch the code count?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "File issue, then start an adlc-next run.",
+      "by": "context",
+      "id": "D5",
+      "question": "How do we start?",
+      "specSection": null,
+      "noChange": true
+    }
+  ],
   "id": "T-01MASE49YWVWMY2X664WK1XTWH",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/2883",
@@ -16,6 +52,7 @@
     },
     "text": "Fix https://github.com/mentimeter/adlc-next/issues/2883"
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-ticket/src/approval.rs",
     "crates/adlc-core/src/signals.rs",
