@@ -82,7 +82,7 @@ version_line() {
   TZ=UTC "$1" --version 2>/dev/null </dev/null | head -n 1
 }
 
-# True when ADLC of version line $1 is newer than ADLC of version line $2, in the order of the run's
+# True when the adlc-next of version line $1 is newer than the one of version line $2, in the order of the run's
 # writer (contract §13): a newer version is newer; with the same version, a later build time is newer when both
 # lines have one. Lines that cannot be ordered are not newer.
 newer_core() {

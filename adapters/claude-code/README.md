@@ -16,7 +16,7 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 | What `setup claude-code` installs | Where |
 |---|---|
 | [`hook.mjs`](hook.mjs) | `~/.claude/adlc-next/hook.mjs` |
-| `binary.json`, the absolute path of ADLC that runs `setup` | `~/.claude/adlc-next/binary.json` |
+| `binary.json`, the absolute path of the adlc-next binary that runs `setup` | `~/.claude/adlc-next/binary.json` |
 | [`commands/adlc-next-update.md`](commands/adlc-next-update.md) | `~/.claude/commands/adlc-next-update.md` |
 | The [`adlc-next`](../opencode/skills/adlc-next/SKILL.md) skill, to start or resume a run | `~/.claude/skills/adlc-next/SKILL.md` |
 | The [`adlc-next-report-issue`](../opencode/skills/adlc-next-report-issue/SKILL.md) skill, to report a problem | `~/.claude/skills/adlc-next-report-issue/SKILL.md` |

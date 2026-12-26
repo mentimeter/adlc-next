@@ -176,7 +176,7 @@ pub(crate) fn npm_next(target: &Target) -> String {
 }
 
 fn run(target: Target, yes: bool) -> Result<i32, Failure> {
-    // An eval measures ADLC that it started with, so nothing replaces it during the eval.
+    // An eval measures the adlc-next binary that it started with, so nothing replaces it during the eval.
     if crate::eval::process_env().is_some() {
         return Err(Failure::new(
             "An eval process cannot update adlc-next. Nothing changed.",

@@ -11228,7 +11228,7 @@ project's test suite, so doctor says so before it starts:
 - It writes `binary.json` beside the installed OpenCode plugin.
 - It prints `plugin-binary: <path> (pinned)`.
 
-The plugin selects ADLC in this order:
+The plugin selects the adlc-next binary in this order:
 
 1. `ADLC_NEXT_BIN`.
 2. The pin.
@@ -11452,7 +11452,7 @@ plugin files and the skills.
 `skills/adlc-pr-artifact/assets/starter.html` in that folder. Earlier versions installed the `/adlc-next` rules as
 `commands/adlc-next.md`. Setup and doctor remove that old file when it exists; keep this cleanup at least through
 2027-06-30.
-`binary.json` holds the absolute path of ADLC that the OpenCode pin names (§7.1, "Plugin binary"). The skills are
+`binary.json` holds the absolute path of the adlc-next binary that the OpenCode pin names (§7.1, "Plugin binary"). The skills are
 the OpenCode skills of the same names: the `adlc-next` skill is the same text, the report skill reads the pin at
 `../../adlc-next/binary.json` relative to its folder, the settings skill runs the pinned core by its absolute path,
 and the pull request artifact skill is the same text. Removal removes a skill folder only when it
@@ -11533,7 +11533,7 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - The refusal exists because the guard lets tool calls through, with a warning, for runs that a newer core saved
   (§8, "A core older than the run"). It is defense in depth, not a boundary: removing or replacing ADLC falls
   under the outage rule (§8, "When ADLC cannot start").
-- An eval process (§7.5) refuses every form and installs nothing: an eval measures ADLC that it started with.
+- An eval process (§7.5) refuses every form and installs nothing: an eval measures the adlc-next binary that it started with.
 - A build without a terminal prints the branch, the short commit and its time, and that it builds code that may not be
   reviewed. It has no time limit; the agent may run it in the background.
 - Update refuses when the program was started under a name other than `adlc-next`, such as a link.
@@ -14577,7 +14577,7 @@ When the run state lives on another machine, such as a cloud agent's container, 
 decision** in a clone of the same repository: on ADLC's page in a chat on that clone (§7.2, "Remote decisions
 from chat"), or with a command in its terminal. A remote decision approves one exact plan, stops a run, archives a
 stopped run, reopens a finished run for a feedback round (§6), answers one open handover question, installs one
-release of ADLC on the machine that holds the run, delegates the run's signer key, or re-pins the run's routes. The agent's core reads it from origin and acts once (§7.2,
+release of adlc-next on the machine that holds the run, delegates the run's signer key, or re-pins the run's routes. The agent's core reads it from origin and acts once (§7.2,
 "Remote decisions"). A **countersignature** is a remote decision for the pull request gate, not for the run: the gate
 reads it, and the run never acts on it (§10, "Owner countersignature").
 
@@ -22811,7 +22811,7 @@ machine and prints one `serve-orphans:` line. Windows gets no line.
 - The `serve_orphans_names_serve_processes_whose_parent_is_gone` test in
   [doctor_checks.rs](../crates/adlc-next/tests/cli/doctor_checks.rs) pins these rules.
 
-`hook.mjs` selects ADLC in this order. It never runs a bare program name, because Windows looks for a bare name in
+`hook.mjs` selects the adlc-next binary in this order. It never runs a bare program name, because Windows looks for a bare name in
 the working folder first, and the agent can write there:
 
 1. `ADLC_NEXT_BIN`.
@@ -30626,7 +30626,7 @@ entries are dropped above the bounds. Each entry has these fields:
 | `commandKey` | The command key of [`command::running::key`](../crates/adlc-packs/src/command/running.rs): 12 hex digits of the scrubbed command text |
 | `cwd` | `.`, the repository root |
 | `base` | The run base |
-| `binaryVersion` | The version of ADLC that ran it |
+| `binaryVersion` | The adlc-next version that ran it |
 | `configDigest` | The SHA-256 digest of the run's config, or empty when it cannot be read |
 | `envPolicy` | `inherited`, the environment of test commands |
 | `snapshot` | The change snapshot that the command ran on, without the run's own recognized data files under `.adlc/changes/<folder>/` |
@@ -31058,7 +31058,7 @@ the same key replaces the earlier pass, and the oldest passes are dropped above 
 | `cwd` | `.`, the repository root |
 | `ms` | The time of the passing run, in milliseconds |
 | `step` | The step that ran the command: `test-first`, `build`, `static-checks` or `mutation` |
-| `binaryVersion` | The version of ADLC that ran it |
+| `binaryVersion` | The adlc-next version that ran it |
 | `base` | The run base |
 | `snapshot` | The SHA-256 digest of the change snapshot: every Git-visible file with its bytes and mode |
 | `configDigest` | The SHA-256 digest of `.adlc/config.json`, or `none` |
@@ -33974,7 +33974,7 @@ These confirmation kinds also refuse `leader-answer-not-allowed`:
 | `setting` | It writes the owner's personal settings |
 | `leader-answers` | A leader cannot turn on its own opt-in |
 | `remote-decision` | It is the owner's signed decision |
-| `update-core` | It replaces ADLC that enforces these rules |
+| `update-core` | It replaces the adlc-next binary that enforces these rules |
 | `move` | It replays the run's commits with the owner's git signature, and only a person signs a base move |
 | `reopen` | Only a person signs a feedback round |
 | `grant` | It is the owner's signed authority over many runs, not a wait of this run |

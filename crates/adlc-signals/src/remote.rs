@@ -37,7 +37,7 @@ pub enum Action {
     Reopen,
     /// Answer one open handover question, at one generation, with `retry` or `stop`.
     Answer,
-    /// Install one release binary, named by its SHA-256, as ADLC of the run's machine.
+    /// Install one release binary, named by its SHA-256, as the adlc-next binary of the run's machine.
     UpdateCore,
     /// Delegate the run's signer key for a run without a person's remote plan approval,
     /// such as an express or policy run.

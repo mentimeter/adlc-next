@@ -2328,7 +2328,7 @@ esac
                 }
             }
         }
-        // An eval process never replaces ADLC that it measures.
+        // An eval process never replaces the adlc-next binary that it measures.
         bed.reset();
         let assets = bed.archive_release(NEW_VERSION);
         bed.releases(&[(NEW_VERSION, &assets)]);
@@ -2769,7 +2769,7 @@ fn hook_stops_when_its_parent_is_gone_before_it_starts() {
     }
     let stderr = repo.join("core-stderr");
     // The shell prints the pid of a subshell and exits. The subshell waits until the shell is gone,
-    // so ADLC that it becomes starts with a parent that is already gone. It keeps its pid.
+    // so the adlc-next process that it becomes starts with a parent that is already gone. It keeps its pid.
     let script = r#"
 sleep 20 2>/dev/null 1<> "$1" &
 outer=$$

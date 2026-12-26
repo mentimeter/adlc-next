@@ -1,6 +1,6 @@
 [package]
 name = "adlc-core"
-description = "ADLC of adlc-next."
+description = "The workflow, the rules and every check of adlc-next."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -4,7 +4,7 @@
 //! fetches it at `next`, `done` and `status`, checks it and acts once. A decision approves
 //! a plan, stops or archives a run, reopens a finished run for a feedback round, answers
 //! one open handover question at one generation, or installs one release executable, named
-//! by its SHA-256, as ADLC of the run's machine.
+//! by its SHA-256, as the adlc-next binary of the run's machine.
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -1045,7 +1045,7 @@ pub(crate) fn answer_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
 }
 
 /// The `updateElsewhere` field of a `status` reply: the owner's command, for their own
-/// machine, that signs the install of a release as ADLC of this machine. `None` for an
+/// machine, that signs the install of a release as the adlc-next binary of this machine. `None` for an
 /// eval or chat run, without origin, or on a computer that has no release download.
 pub(crate) fn update_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     if st.eval || chat_approval(st) || !crate::publication::has_origin(repo).unwrap_or(false) {
@@ -1760,7 +1760,7 @@ pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Ref
                 "Downgrade: not allowed. The agent's core refuses this release when it is older than the running core."
             };
             let shown = format!(
-                "Run: {run}\nRepository: {repository}\nAction: install adlc-next {} ({kind}, version {}) as ADLC of the machine that holds the run.\nTarget: {target}\nDownload: {}, SHA-256 {} as the release's checksum files list it\nExecutable: SHA-256 {binary}\n{downgrade}\n\nThe agent's core installs only an executable with this SHA-256, at its next call for the run while the run waits for the owner, is stopped or is finished, within one hour. It refuses the decision otherwise.\nAfter the install, a running OpenCode session with a plugin that reloads switches to it at its next request. A session of another harness, or an OpenCode session with an older plugin that cannot reload, must restart to load it.",
+                "Run: {run}\nRepository: {repository}\nAction: install adlc-next {} ({kind}, version {}) on the machine that holds the run.\nTarget: {target}\nDownload: {}, SHA-256 {} as the release's checksum files list it\nExecutable: SHA-256 {binary}\n{downgrade}\n\nThe agent's core installs only an executable with this SHA-256, at its next call for the run while the run waits for the owner, is stopped or is finished, within one hour. It refuses the decision otherwise.\nAfter the install, a running OpenCode session with a plugin that reloads switches to it at its next request. A session of another harness, or an OpenCode session with an older plugin that cannot reload, must restart to load it.",
                 release.tag, release.version, fetched.asset, fetched.sha256
             );
             decision.downgrade = request.downgrade.then_some(true);

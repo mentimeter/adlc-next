@@ -2235,7 +2235,7 @@ fn remove_integration(config: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// ADLC that adapter pins name: the `adlc-next` that `PATH` finds, when it is absolute,
+/// The adlc-next binary that adapter pins name: the `adlc-next` that `PATH` finds, when it is absolute,
 /// else the running binary.
 pub(crate) fn adapter_pin() -> io::Result<PathBuf> {
     let running = running_binary()?;
