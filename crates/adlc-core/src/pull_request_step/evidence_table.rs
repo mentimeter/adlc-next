@@ -4,8 +4,8 @@
 use serde_json::Value;
 use std::path::Path;
 
-/// The longest promise text in a row, in characters.
-const MAX_PROMISE_CHARS: usize = 160;
+/// The longest record text in a row, in characters. A promise is never cut.
+const MAX_RECORD_CHARS: usize = 160;
 
 /// One row of the table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,12 +26,18 @@ const ASSUMED: &str = "Assumed";
 const NOT_CHECKED: &str = "Not checked";
 const PREMORTEM_NOT_RUN: &str = "Premortem: not run";
 
+/// `text` on one line, with each run of white space as one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` on one line, cut to [`MAX_RECORD_CHARS`] characters with `…`.
 fn cut(text: &str) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= MAX_PROMISE_CHARS {
+    let text = one_line(text);
+    if text.chars().count() <= MAX_RECORD_CHARS {
         return text;
     }
-    let mut short: String = text.chars().take(MAX_PROMISE_CHARS - 1).collect();
+    let mut short: String = text.chars().take(MAX_RECORD_CHARS - 1).collect();
     short.push('…');
     short
 }
@@ -105,7 +111,7 @@ pub(crate) fn rows(
             };
             EvidenceRow {
                 number: n.to_string(),
-                promise: cut(without_marker(&line.text)),
+                promise: one_line(without_marker(&line.text)),
                 backed_by,
                 record,
             }
@@ -118,7 +124,7 @@ pub(crate) fn rows(
         };
         EvidenceRow {
             number: String::new(),
-            promise: cut(&state.label),
+            promise: one_line(&state.label),
             backed_by,
             record,
         }

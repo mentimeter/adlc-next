@@ -8236,11 +8236,11 @@ Each finding is in one group:
 | Group | Name | Holds |
 | --- | --- | --- |
 | `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner, design changes (see "Review: design changes"), and the findings that a stop kept before a review round checked them. |
-| `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. |
+| `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. The run keeps them for its statistics. People never see them: no view for people lists them. |
 | `followUps` | Follow-ups | Findings below the run's autofix level. |
 
-Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`: the
-verifier's reason. A not-fixed entry whose fix ADLC reverted also has `reason`: the check that the fix failed (see
+Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. It also has `problem`, `impact` and `fix`
+when the reviewer wrote them (see "Review: short fields"). A disputed entry also has `reason`: the verifier's reason. A not-fixed entry whose fix ADLC reverted also has `reason`: the check that the fix failed (see
 "Review: a fix that fails its checks"). A not-fixed entry that the fixer left for the owner has `reason`
 `needs-owner: <detail>` (see "Review: fixes"). A not-fixed entry that a stop kept, because no review round checked it,
 has `reason` `stopped: the run stopped before a review round checked this finding` (§7.1, "Stop a run:
@@ -8252,11 +8252,11 @@ finding has a risk kind also has `risk` (see "Review: duplicate findings"). In e
 
 | Where | What it shows |
 | --- | --- |
-| `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. |
+| `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. It is the run's record, so it also holds the disputed group. |
 | The `pull-request` instruction and guide file | The ids of the findings, and the fact that ADLC writes them into the description (§6, "`pull-request`: the follow-up sections"). The agent does not list them. |
-| The pull request description | One section for the design changes with a decision, then one follow-ups list in the ADLC block with the other not-fixed findings and the follow-ups, in ADLC's footer block. The disputed findings show in the run report, or in their own section when the report is not published (§6, "`pull-request`: the follow-up sections"). |
+| The pull request description | One section for the design changes with a decision, then one follow-ups list in the ADLC block with the other not-fixed findings and the follow-ups, in ADLC's footer block. Each finding is a short card (§6, "`pull-request`: the follow-up sections"). The disputed findings are not in it. |
 | The run record | `followUps` (§7.2, "The run record"). |
-| The finished packet | `reviewFindings`, and an instruction to list the entries for the owner by id and group. Entries of one group with the same risk key are one item. |
+| The finished packet | An instruction that gives the owner each entry as a short card (id, severity, place, problem, why it matters and fix), by group, without the full text and without the disputed group. Entries of one group with the same risk key are one item. The packet has no `reviewFindings` key; `status` has it. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
 
 Each view reads ADLC's saved review records on each call. So a later certificate, such as after a feedback round,
@@ -8283,6 +8283,25 @@ The pinning tests are `groups_list_each_finding_by_its_id` and
 [`review_findings.rs`](../crates/adlc-core/src/review_findings.rs), and
 `a_dismissed_high_finding_passes_as_disputed_with_a_stable_id` in
 [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+
+#### Review: short fields
+
+A reviewer writes each finding twice: the full `text` for agents, and three short fields for people. The reviewer
+answers with both in the same reply. ADLC makes no other model call for them.
+
+| Field | Holds |
+| --- | --- |
+| `problem` | What is wrong, in one plain sentence. |
+| `impact` | Why it matters, in one plain sentence. |
+| `fix` | What to do, in one plain sentence. |
+
+- Each field is about 120 characters, with no code names and no paths. The reviewer schema asks for all three.
+- ADLC does not retry and does not refuse a reply for a long or missing short field. It scrubs a field, puts it on
+  one line and cuts it to 140 characters: at the last whole sentence that fits, else at a word, with `…`.
+- A finding without a short field, such as one from an older run record, shows a best-effort short form of `text` as
+  its problem and has no other card line.
+- A person sees a finding as a card with these fields (§6, "`pull-request`: the follow-up sections"). Agents keep
+  reading `text`.
 
 #### Review: duplicate findings
 
@@ -8880,7 +8899,7 @@ them. ADLC cannot see who wrote a file. It applies these rules:
 | Finished answer | Every harness-route reviewer answer | `done` takes a reviewer answer only when it holds `"complete": true`. An empty findings list alone is not a review. |
 | Dismissal check | The harness reports `subagents` (§7.4) | A `reviewer.dismissal` subagent checks each dismissal. A dismissal stands only when the check upholds it. |
 | Fix review | A fix review runs (§6, "Review: the fix review") | A `reviewer.fix` subagent reads only the diff of the fix and its packet. Its answer file is run data. |
-| Owner | Never | A dismissal that stands does not hand over to the owner. The finding is disputed, and the pull request lists it with the verifier's reason. |
+| Owner | Never | A dismissal that stands does not hand over to the owner. The finding is disputed, and only the run's records and statistics hold it. |
 
 **Subagent call.** ADLC keeps the call for the round, apart from the wait record
 (§7.2, "Rules for `done`: a dispatched subagent of any role"):
@@ -9430,7 +9449,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
 | `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading whose whole text is its record has content under it. Headings match as above. Content is a line with a letter or a digit outside tags and a `<summary>` label. A folded block counts; a comment, a rule or a fence line does not. The refusal names each missing record. |
-| `review-findings` | The run has a review finding that it did not fix, and no visible line or list entry in a core follow-up section or in the folded follow-ups list names its id as a whole word. A table row does not count. A run with no such finding needs no group. When the run report is published for the certified commit, only a design change needs a line: the ADLC block links the report that lists the follow-ups, the other not-fixed findings and the disputed findings. |
+| `review-findings` | The run has a review finding that it did not fix, and no visible line or list entry in a core follow-up section or in the folded follow-ups list names its id as a whole word. A table row does not count. A run with no such finding needs no group. When the run report is published for the certified commit, only a design change needs a line: the ADLC block links the report that lists the follow-ups and the other not-fixed findings. A disputed finding needs no line. |
 | `core-sections` | The agent's `text` holds a section that has the title of one of ADLC's sections, `ADLC` included, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
 | `mutation-not-passed` | The latest mutation is incomplete or has valid mutation-off evidence (§6, "Mutation: off"), and author prose explicitly says mutation passed. It reads folded prose too, but skips code, comments and ADLC's footer. It is a syntactic guard, not a semantic check of every possible claim. |
 | `mutation-stale-error` | An earlier valid mutation tool error is no longer current, but author prose describes it as current. Remove the claim or mark it as an earlier attempt. This is a syntactic guard, not a semantic check. |
@@ -9452,42 +9471,52 @@ their own check.
 ADLC, not the agent, writes the review findings that the run does not fix into the description (§6, "Review:
 findings the run does not fix"). They go in ADLC's footer block (see "`pull-request`: the footer block"). The
 display changes nothing in the groups: `status`, the run record and the review statement keep `notFixed`, `disputed`
-and `followUps`.
+and `followUps`. A disputed finding is not in the description.
 
 | What | Where in the description |
 |---|---|
 | Design changes (Not fixed, with `decision`), then the changed Appendix checks | The section `ADLC: needs your decision` |
 | The other Not fixed findings and the Follow-ups | One follow-ups list in the ADLC block (see "`pull-request`: the ADLC block") |
-| Disputed | Only in the run report. When the run report is not published for the certified commit, the section `ADLC: disputed` |
+| Disputed | Nowhere. The run records keep it for statistics |
 
 The first section title starts with 🧭. ADLC does not put a rule between its own sections. Each section folds its
 finding list and shows the severity counts in the summary.
 
 The follow-ups list holds the follow-ups and the not-fixed findings that are not design changes, highest severity
-first, then in id order. Each entry is a list item with a nested line for its text:
+first, then in id order. Each entry is a short card: a list item with the id, the severity and the link, then one
+nested line for each short field, then one line that folds the full text:
 
 ```markdown
 - **R7** (🟠 medium): [Chart.tsx:102](https://github.com/example/project/blob/<commit>/src/Chart.tsx#L102)
-    - The text of the finding. Reason: needs-owner: The plan has no retry setting.
+    - **Problem:** One plain sentence.
+    - **Why it matters:** One plain sentence.
+    - **Fix:** One plain sentence.
+    - **Reason:** needs-owner: The plan has no retry setting.
+    <details><summary>Full reviewer text</summary>The text of the finding.</details>
 ```
 
 - The summary counts only the findings of its list or section. It omits zero counts and orders the others critical,
   high, medium, low.
 - The follow-ups summary splits its counts into `defects: <counts>` and `suggestions: <counts>`, joined by ` · `, and
   leaves out an empty part, such as `ADLC follow-ups (defects: 🟠 1 medium · suggestions: 🟡 4 low)`. The
-  design-change and disputed summaries count by severity only.
+  design-change summary counts by severity only.
 - The severity has its label from "Review: findings the run does not fix".
 - The link label is the file name and the line. The link is a permalink at the certified commit. The path in it is
   percent-encoded: every byte except a letter, a digit, `-`, `.`, `_`, `~` and `/` is written as `%XX`.
 - A path whose file type GitHub renders (`md`, `rst`, `adoc`, `ipynb`, `svg` and `csv`) gets `?plain=1` before `#L`, so
   the link shows the line.
 - An entry without a link shows the whole path and the line as plain text.
-- A not-fixed entry with a reason ends its nested line with `Reason:` and the reason, such as the check that a reverted
-  fix failed or `needs-owner: <detail>`. A disputed entry ends it with `Verifier reason:` and the reason.
-- The text and the reason are a reviewer's. ADLC includes them in full when the body fits and puts each on one
-  line. It replaces whitespace and control characters with spaces and escapes Markdown and HTML in them.
+- A not-fixed entry with a reason has a `Reason:` line after the short fields, with the reason, such as the check that
+  a reverted fix failed or `needs-owner: <detail>`.
+- The short fields come from the finding's `problem`, `impact` and `fix`. A finding without `problem` shows a best-effort
+  short form of its text as `Problem`, and has no `Why it matters` and no `Fix` line. The fold holds the full text on
+  one line, with HTML escaped.
+- The text, the short fields and the reason are a reviewer's. ADLC puts each on one line. It replaces whitespace and
+  control characters with spaces and escapes Markdown and HTML in them.
+- A compact footer (when the description does not fit) keeps the card of each finding without its fold. A low finding
+  keeps only its first line.
 - The follow-ups list has one hint, with its first id: `<small>To act on a follow-up, ask your agent to "fix
-  <id>".</small>`. The entries, not the hint, name every id. The disputed section has no hint.
+  <id>".</small>`. The entries, not the hint, name every id.
 - A design change keeps its one-line entry, `- **R1** (🔴 high) [src/a.rs:120](<permalink>): <text> Reason: <reason>`,
   and has four lines below it: `Approved:`, `Observed:`, `Remedy:` and `Consequence:`, each with the field of its
   `decision`. When `kept_in_round` is set, it adds the line `Kept by the owner in feedback round <n>.` A compact
@@ -9874,9 +9903,8 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 | Summary part | Source |
 |---|---|
 | Run level, with its meter of four dots, such as `full ●●●○` | ADLC's current run level |
-| Follow-ups (counts): the hint, then the follow-ups list, as nested lists. The heading counts defects and suggestions as the follow-ups summary does, such as `Follow-ups (defects: 1 high · suggestions: 1 low)` | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
+| Follow-ups (counts): the hint `Nothing is needed from you. To act on one, ask your agent to "fix <id>".`, then one card for each finding. A card has a heading line with the id, a badge with the severity, and the link, then the labels `Problem`, `Why it matters`, `Fix` and, when there is one, `Reason`, and a folded `Full reviewer text`. At 720 pixels wide or less, a label and its text stack. The heading counts defects and suggestions as the follow-ups summary does, such as `Follow-ups (defects: 1 high · suggestions: 1 low)` | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
 | Flagged failures (n): each failed check that ADLC flagged and continued, folded under its step, cause, failed tests, command and bounded failure summary. The section says that the gate stays red and CI decides | The `build-failure-continued` evidence of each `fail` statement with `flagged: true` (§6, "Build failure: ADLC goes on") |
-| Disputed (n severity): a folded list of each disputed finding as the follow-ups list shows it, with `Verifier reason:` and the reason. The summary names the counts by severity, such as `Disputed (1 medium)` | The review records |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Done when (n): one row for each Done-when line, each outside state and the premortem, with what backs it and what the records show | The spec at the commit, the statements of the certificate chain, and the premortem records of the run folder. See "The Done-when table" below |
 | Test proof: a counts line and a folded per-file table, with the path, the base result, the Run B failure, the `Done when` lines and the moved note. A preserved-behaviour run shows the route, the kept behaviours and the tests reviewer's result in place of the table. A run without a `base-proof` statement has no section | The latest passing `base-proof` statement's evidence, the `baseTests` stats, the spec's `- Keeps:` lines, the tests reviewer's result and the run log. See "The Test proof section" below |
@@ -9944,7 +9972,7 @@ folder:
 | No file, and the chain has a `premortem` statement | `Premortem: no record` |
 | No file, and no `premortem` statement | No row |
 
-A promise or a reason longer than 160 characters is cut, with `…`. A row never says more than its record: the table
+A reason longer than 160 characters is cut, with `…`. A promise is never cut: it shows in full, on one line. A row never says more than its record: the table
 never says "proven" or "verified". [evidence-table.jsonl](../conformance/vectors/run-state/evidence-table.jsonl) pins
 the rows.
 
@@ -9977,7 +10005,7 @@ After the summary, the page holds its **detail** when the level wants it: always
 
 - a changed file outside the planned scope;
 - a step whose statement is not a pass, other than a step that is off. A step shows once for each result;
-- a review finding that the run did not fix, or that is disputed;
+- a review finding that the run did not fix;
 - a mutant that survived;
 - a large source file that the change makes longer (§6, "Review: large files that grow").
 
@@ -10248,7 +10276,7 @@ rounds from the owner's words"), `commit`, the certified commit, and `round`, th
 | `review` | A review | It has words, or it requests changes. Pending and dismissed reviews do not count |
 | `review-comment` | A comment on a line of the diff | It has words |
 | `comment` | A comment on the pull request | It has words |
-| `finding` | A review finding of the run, from ADLC's review records, or from `followUps` in the run record at `HEAD` when the run folder holds no review records | It is in the Not fixed, Disputed or Follow-ups group (§6, "Review: findings the run does not fix") |
+| `finding` | A review finding of the run, from ADLC's review records, or from `followUps` in the run record at `HEAD` when the run folder holds no review records | It is in the Not fixed or Follow-ups group (§6, "Review: findings the run does not fix"). A disputed finding is not an item |
 
 - Each item has a `group`. Checks and statuses are in `ci`.
 - A review, review comment or comment from a bot is in `bot`.
@@ -10267,12 +10295,13 @@ A `finding` item has the finding's stable id as `id`, such as `R3` or `S1`. It a
 
 | Field | Value |
 |---|---|
-| `state` | The finding's group: `not-fixed`, `disputed` or `follow-up`. |
+| `state` | The finding's group: `not-fixed` or `follow-up`. |
 | `step` | `review` or `second-opinion`. |
 | `severity` | The finding's severity. |
 | `author` | The reviewer that raised the finding. |
 | `path`, `line` | Where the finding points. |
 | `text` | The reviewer's text. |
+| `problem`, `impact`, `fix` | The short fields of the finding's card, or `null`. `problem` is a best-effort short form of `text` for a finding that has none. A person sees a finding as a card from these fields, not as `text`. |
 | `designChange` | `true` for a not-fixed finding that the verifier gave `design-change`, with an accepted witness or not (§6, "Review: design changes"). Absent otherwise. |
 
 ADLC reads findings only from its own review records, never from the pull request or its description. So an
@@ -10509,8 +10538,8 @@ decision. The checks of the round are the checks of a build after review:
 
 A picked `finding` item reopens the run for one of its own review findings. The owner's pick is the verdict:
 
-- The finding goes to the round's builder with the other items. No verifier judges it again, also when it is disputed
-  or a follow-up.
+- The finding goes to the round's builder with the other items. No verifier judges it again, also when it is
+  a follow-up.
 - The fix goes through the round's checks, as above. Review checks the new diff once, and its new findings get the
   next ids.
 - When ADLC writes the round's certificate, each picked finding leaves its group. Its id is never given again.
@@ -16827,10 +16856,11 @@ Follow-ups in the record:
 
 - `followUps` lists each review finding that the run does not fix (§6, "Review: findings the run does not fix"), so a
   reader in a clone with no run folder can resolve a finding id such as `R1`. It is a list in group order (Not fixed,
-  Disputed, Follow-ups), and `review` comes before `second-opinion` in each group. The key is absent when the list is
+  Disputed, Follow-ups), and `review` comes before `second-opinion` in each group. The list keeps the disputed findings
+  for the statistics; no view for people shows them. The key is absent when the list is
   empty.
 - Each entry has `id`, `group` (`notFixed`, `disputed` or `followUps`), `step`, `severity`, `reviewer`, `path`, `line`
-  and `text`, as the groups of `status` have them, `reason` for a disputed finding or a reverted fix, and `risk` when
+  and `text`, as the groups of `status` have them, `problem`, `impact` and `fix` when the reviewer wrote them, `reason` for a disputed finding or a reverted fix, and `risk` when
   the finding has a risk kind. A design
   change also has `reason` and, when its witness was accepted, `decision` (§6, "Review: design changes"). `line` is the
   line that the reviewers saw, not a line at the certified commit.

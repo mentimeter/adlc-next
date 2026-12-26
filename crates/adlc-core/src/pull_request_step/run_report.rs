@@ -61,8 +61,6 @@ pub(crate) struct Report {
     /// The follow-ups list: the follow-ups and the not-fixed findings that are not design
     /// changes, highest severity first (see [`super::follow_ups::follow_up_entries`]).
     pub follow_ups: Vec<FollowUpRow>,
-    /// The disputed findings, highest severity first, each with the verifier's reason.
-    pub disputed: Vec<FollowUpRow>,
     /// The "Run time" and "Review" sections from the run record's stats (see
     /// [`crate::run_stats::block`]), or empty without stats.
     pub stats: String,
@@ -144,8 +142,16 @@ pub(crate) struct FollowUpRow {
     pub url: Option<String>,
     /// Text after the place, such as ` (not in the certified commit)`.
     pub note: String,
+    /// The full text, folded under the card.
     pub text: String,
-    /// The reason that the run did not fix it, or the verifier's reason for a disputed one.
+    /// The card's problem: the reviewer's short sentence, else a best-effort short form of
+    /// `text`.
+    pub problem: String,
+    /// The card's "Why it matters" sentence, when the reviewer wrote one.
+    pub impact: Option<String>,
+    /// The card's "Fix" sentence, when the reviewer wrote one.
+    pub fix: Option<String>,
+    /// The reason that the run did not fix it.
     pub reason: Option<String>,
 }
 
@@ -562,7 +568,7 @@ impl Report {
             .find(|line| line.starts_with(NOTHING_TO_TEST));
         report.findings = crate::review_findings::groups(dir);
         let certified = super::valid_commit(commit).then_some(commit);
-        let groups = crate::review_findings::grouped(dir);
+        let groups = crate::review_findings::shown(dir);
         let row = |entry: adlc_review::state::Unfixed| {
             let at = super::follow_ups::located(top, certified, &entry);
             FollowUpRow {
@@ -571,16 +577,15 @@ impl Report {
                 name: at.name,
                 url: at.url,
                 note: at.note,
+                problem: crate::review_findings::card_problem(&entry.finding),
+                impact: entry.finding.impact.clone(),
+                fix: entry.finding.fix.clone(),
                 text: entry.finding.text.clone(),
                 reason: entry.reason,
                 id: entry.id,
             }
         };
         report.follow_ups = super::follow_ups::follow_up_entries(&groups)
-            .into_iter()
-            .map(|(_, entry)| row(entry))
-            .collect();
-        report.disputed = super::follow_ups::disputed_entries(&groups)
             .into_iter()
             .map(|(_, entry)| row(entry))
             .collect();
@@ -603,7 +608,7 @@ impl Report {
     }
 
     /// What is unusual in the run, one line each: an unplanned file, a step that did not pass,
-    /// a review finding that the run did not fix or that is disputed, and a mutant
+    /// a review finding that the run did not fix, and a mutant
     /// that survived. Below `every`, ADLC publishes the report only when this is not empty.
     pub(crate) fn exceptions(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -622,15 +627,16 @@ impl Report {
                 out.push(line);
             }
         }
-        for (key, what) in [("notFixed", "not fixed"), ("disputed", "disputed")] {
-            let count = self
-                .findings
-                .as_ref()
-                .and_then(|groups| groups[key].as_array())
-                .map_or(0, Vec::len);
-            if count > 0 {
-                out.push(format!("{} review findings {what}.", number(count as u64)));
-            }
+        let not_fixed = self
+            .findings
+            .as_ref()
+            .and_then(|groups| groups["notFixed"].as_array())
+            .map_or(0, Vec::len);
+        if not_fixed > 0 {
+            out.push(format!(
+                "{} review findings not fixed.",
+                number(not_fixed as u64)
+            ));
         }
         if !self.mutants.is_empty() {
             out.push(format!(
@@ -748,8 +754,7 @@ impl Report {
         out.push_str("</tbody></table></div></section>");
     }
 
-    /// The sections that every page holds: the follow-ups, the disputed findings, the questions
-    /// and the stats.
+    /// The sections that every page holds: the follow-ups, the questions and the stats.
     fn render_summary(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         if let Some(first) = self.follow_ups.first() {
             let severities: Vec<Severity> = self
@@ -769,21 +774,12 @@ impl Report {
             let counts = super::follow_ups::kind_counts(&severities, false);
             let _ = write!(
                 out,
-                "<section><h2>Follow-ups ({})</h2><p class=\"muted\">To act on a follow-up, ask your agent to \"fix {}\".</p>",
+                "<section><h2>Follow-ups ({})</h2><p class=\"muted\">Nothing is needed from you. To act on one, ask your agent to \"fix {}\".</p>",
                 e(&counts),
                 e(&first.id)
             );
-            findings_list(out, e, &self.follow_ups, "Reason");
+            findings_list(out, e, &self.follow_ups);
             out.push_str("</section>");
-        }
-        if !self.disputed.is_empty() {
-            let _ = write!(
-                out,
-                "<section><details class=\"disputed\"><summary>Disputed ({})</summary><div class=\"details-body\">",
-                e(&severity_counts(&self.disputed))
-            );
-            findings_list(out, e, &self.disputed, "Verifier reason");
-            out.push_str("</div></details></section>");
         }
         if !self.flagged_failures.is_empty() {
             let _ = write!(
@@ -1243,54 +1239,50 @@ impl Report {
 /// it at every level.
 const NOTHING_TO_TEST: &str = "Mutation testing had nothing to test in ";
 
-/// The severities of `rows` as counts, highest first, such as `2 medium, 1 low`.
-fn severity_counts(rows: &[FollowUpRow]) -> String {
-    let mut counts: Vec<(&str, usize)> = Vec::new();
-    for row in rows {
-        // The severity reads `<emoji> <word>`; the word is the last part.
-        let word = row.severity.rsplit(' ').next().unwrap_or(&row.severity);
-        match counts.iter_mut().find(|(seen, _)| *seen == word) {
-            Some((_, count)) => *count += 1,
-            None => counts.push((word, 1)),
-        }
-    }
-    counts
-        .iter()
-        .map(|(word, count)| format!("{count} {word}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// `rows` as a list: one item for each finding, with its id, severity and place, and a nested
-/// item with its text and its reason under the name `reason_name`.
-fn findings_list(
-    out: &mut String,
-    e: &dyn Fn(&str) -> String,
-    rows: &[FollowUpRow],
-    reason_name: &str,
-) {
-    out.push_str("<ul class=\"findings\">");
+/// `rows` as cards: a heading line with the id, the severity badge and the place, a list of
+/// the short fields ("Problem", "Why it matters", "Fix" and a reason when there is one), and the
+/// full text folded below.
+fn findings_list(out: &mut String, e: &dyn Fn(&str) -> String, rows: &[FollowUpRow]) {
+    out.push_str("<div class=\"fcards\">");
     for row in rows {
         let at = match row.url.as_deref().filter(|url| web_url(url)) {
-            Some(url) => format!("<a href=\"{}\">{}</a>", e(url), e(&row.name)),
+            Some(url) => format!(
+                "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>",
+                e(url),
+                e(&row.name)
+            ),
             None => format!("<code>{}</code>", e(&row.at)),
         };
-        let reason = row.reason.as_deref().map_or_else(String::new, |reason| {
-            format!(
-                " <span class=\"muted\">{reason_name}: {}</span>",
-                super::report_markdown::inline(&e(reason))
-            )
-        });
+        // The severity reads `<emoji> <word>`.
         let _ = write!(
             out,
-            "<li><strong>{}</strong> ({}): {at}{}<ul><li>{}{reason}</li></ul></li>",
+            "<article class=\"fcard\"><h3><strong>{}</strong><span class=\"badge\">{}</span>{at}{}</h3><dl>",
             e(&row.id),
             e(&row.severity),
             e(&row.note),
+        );
+        let fields = [
+            ("Problem", Some(row.problem.as_str())),
+            ("Why it matters", row.impact.as_deref()),
+            ("Fix", row.fix.as_deref()),
+            ("Reason", row.reason.as_deref()),
+        ];
+        for (name, text) in fields {
+            if let Some(text) = text.filter(|text| !text.is_empty()) {
+                let _ = write!(
+                    out,
+                    "<dt>{name}</dt><dd>{}</dd>",
+                    super::report_markdown::inline(&e(text))
+                );
+            }
+        }
+        let _ = write!(
+            out,
+            "</dl><details><summary>Full reviewer text</summary>{}</details></article>",
             super::report_markdown::render(&e(&row.text))
         );
     }
-    out.push_str("</ul>");
+    out.push_str("</div>");
 }
 
 fn commit_url(top: &Path, commit: &str) -> Option<String> {
@@ -1354,7 +1346,7 @@ const STYLE: &str = r#"
 :root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--card:#f6f8fa;--add:#1a7f37;--del:#cf222e;--warn:#9a6700;--warnbg:#fff8c5;--ok:#1a7f37;--link:#0969da}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--card:#151b23;--add:#3fb950;--del:#f85149;--warn:#d29922;--warnbg:#2e2512;--ok:#3fb950;--link:#58a6ff}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}main{max-width:960px;margin:0 auto;padding:32px 20px 64px}header{padding-bottom:12px}h1{font-size:1.7em;line-height:1.2;margin:.25em 0 .45em;overflow-wrap:anywhere}h2{font-size:1.15em;margin:.2em 0 .7em}h3{font-size:1em;margin:1.2em 0 .4em}section:not(.stats){margin-top:28px}code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);padding:.1em .35em;border-radius:6px;overflow-wrap:anywhere}a{color:var(--link)}.kicker,.eyebrow{margin:0;color:var(--muted);font-size:.75em;font-weight:600;text-transform:uppercase;letter-spacing:.08em}.meta,.muted,.note{color:var(--muted)}.meta{overflow-wrap:anywhere}.note{font-size:.85em}.stats{display:flex;flex-wrap:wrap;gap:8px 24px;border-block:1px solid var(--line);padding:12px 0}.stat{display:flex;gap:7px;align-items:baseline;font-size:.84em}.stat span{color:var(--muted)}.stat strong{font-size:1em;font-variant-numeric:tabular-nums}.stat.add strong,.add{color:var(--add)}.stat.del strong,.del{color:var(--del)}.stat.warn strong{color:var(--warn)}.exceptions-panel{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:8px;padding:16px 18px;background:var(--card)}.exceptions-panel h2{margin-top:0}.exceptions{padding-left:1.3em}.shot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px}.shot{border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--card);min-width:0}.shot p{font-variant-numeric:tabular-nums;margin:.7em 0;color:var(--muted);font-size:.9em}.shot a{font-size:.85em;margin-right:8px}.validation-summary{display:flex;flex-wrap:wrap;gap:8px}.validation-summary span{border:1px solid var(--line);border-radius:6px;background:var(--card);padding:6px 12px;font-size:.9em}.validation-summary strong{font-variant-numeric:tabular-nums}.package-summary{border:1px solid var(--line);border-radius:8px}.package-summary summary{cursor:pointer;font-weight:600;padding:14px 16px}.details-body{border-top:1px solid var(--line);padding:0 16px 12px}.package-list li{margin:.4em 0}.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92em}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-tfoot td{font-weight:600;border-bottom:0}tr.unplanned td{background:var(--warnbg)}.badge{display:inline-block;font-size:.75em;padding:.05em .55em;border:1px solid var(--line);border-radius:2em;color:var(--muted)}.badge.warn{color:var(--warn);border-color:var(--warn)}.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--del);border-color:var(--del)}ol.steps{padding-left:1.4em}ol.steps li{margin:.35em 0}@media (max-width:480px){main{padding:22px 16px 48px}.stats{gap:8px 16px}}@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+tfoot td{font-weight:600;border-bottom:0}tr.unplanned td{background:var(--warnbg)}.badge{display:inline-block;font-size:.75em;padding:.05em .55em;border:1px solid var(--line);border-radius:2em;color:var(--muted)}.badge.warn{color:var(--warn);border-color:var(--warn)}.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--del);border-color:var(--del)}ol.steps{padding-left:1.4em}ol.steps li{margin:.35em 0}@media (max-width:480px){main{padding:22px 16px 48px}.stats{gap:8px 16px}}@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}.fcards{display:grid;gap:12px;margin:12px 0}.fcard{border:1px solid var(--line);border-radius:8px;background:var(--card);padding:14px 16px}.fcard h3{margin:0 0 10px;font-size:1em;font-weight:600;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:baseline}.fcard dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;line-height:1.5}.fcard dt{font-weight:600}.fcard dd{margin:0}.fcard details{margin-top:10px;font-size:.9em}.fcard summary{cursor:pointer;color:var(--muted)}.fcard details p{color:var(--muted);margin:.6em 0 0}@media (max-width:720px){.fcard dl{grid-template-columns:1fr}.fcard dd{margin-bottom:6px}}
 "#;
 
 #[cfg(test)]
@@ -1567,6 +1559,9 @@ mod tests {
                     ),
                     note: String::new(),
                     text: "Retry the call.".into(),
+                    problem: "A failed call is not tried again.".into(),
+                    impact: Some("One network error stops the save.".into()),
+                    fix: Some("Try the call once more.".into()),
                     reason: Some("needs-owner: The plan has no retry setting.".into()),
                 },
                 FollowUpRow {
@@ -1579,19 +1574,12 @@ mod tests {
                     )),
                     note: String::new(),
                     text: format!("{hostile} [spec](docs/spec.md) ![logo] [1]: x"),
+                    problem: format!("{hostile} [spec](docs/spec.md)"),
+                    impact: None,
+                    fix: None,
                     reason: None,
                 },
             ],
-            disputed: vec![FollowUpRow {
-                id: "R3".into(),
-                severity: "🟠 medium".into(),
-                at: "src/gone.rs:4".into(),
-                name: "gone.rs:4".into(),
-                url: None,
-                note: " (not in the certified commit)".into(),
-                text: "A race.".into(),
-                reason: Some("The lock covers it.".into()),
-            }],
             overrides: vec![
                 crate::state::RunOverride {
                     key: "questions.level".into(),
@@ -1685,23 +1673,28 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("<h3>P1 Plan</h3>"), "{html}");
-        // One follow-ups list, highest severity first, with the hint for its first id. Each
-        // entry nests its text and reason, and its link shows the file name.
+        // One follow-ups list of cards, highest severity first, with the hint for its first id.
+        // Each card has the short fields, and its link shows the file name. The full text is
+        // folded under it, with no reason in the short fields' place.
         assert!(
             html.contains("<h2>Follow-ups (defects: 1 high · suggestions: 1 low)</h2>"),
             "{html}"
         );
-        assert!(html.contains("ask your agent to \"fix R1\"."), "{html}");
         assert!(
-            html.contains("<li><strong>R1</strong> (🔴 high): <a href=\"https://github.com/example/project/blob/c/src/deep/Chart.tsx#L102\">Chart.tsx:102</a><ul><li>Retry the call. <span class=\"muted\">Reason: needs-owner: The plan has no retry setting.</span></li></ul></li>"),
+            html.contains(
+                "Nothing is needed from you. To act on one, ask your agent to \"fix R1\"."
+            ),
             "{html}"
         );
-        // The disputed findings follow, with the verifier's reason.
         assert!(
-            html.contains("<section><details class=\"disputed\"><summary>Disputed (1 medium)</summary><div class=\"details-body\"><ul class=\"findings\"><li><strong>R3</strong> (🟠 medium): <code>src/gone.rs:4</code> (not in the certified commit)<ul><li>A race. <span class=\"muted\">Verifier reason: The lock covers it.</span></li></ul></li></ul></div></details></section>"),
+            html.contains("<article class=\"fcard\"><h3><strong>R1</strong><span class=\"badge\">🔴 high</span><a href=\"https://github.com/example/project/blob/c/src/deep/Chart.tsx#L102\" target=\"_blank\" rel=\"noopener noreferrer\">Chart.tsx:102</a></h3><dl><dt>Problem</dt><dd>A failed call is not tried again.</dd><dt>Why it matters</dt><dd>One network error stops the save.</dd><dt>Fix</dt><dd>Try the call once more.</dd><dt>Reason</dt><dd>needs-owner: The plan has no retry setting.</dd></dl><details><summary>Full reviewer text</summary>Retry the call.</details></article>"),
             "{html}"
         );
-        assert!(html.find("<h2>Follow-ups").unwrap() < html.find("<summary>Disputed").unwrap());
+        // A finding from before the short fields has a problem line and no other field.
+        assert!(!html.contains("<dt>Why it matters</dt><dd></dd>"), "{html}");
+        // Disputed findings never show.
+        assert!(!html.contains("Disputed"), "{html}");
+        assert!(!html.contains("Verifier reason"), "{html}");
         // The files are folded, and no section repeats the findings or lists signals or
         // caveats.
         assert!(

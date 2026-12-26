@@ -643,12 +643,8 @@ fn scenario_with_usage(
             ask(&mut serve, &mut judge, "done")["refusal"]["code"],
             "not-ready"
         );
-        // The verifier dismissed the review finding, so the description lists it as disputed.
-        server.open_with(
-            &git(&repo.0, &["rev-parse", "HEAD"]),
-            run,
-            "\n## Disputed\n\n- R1 (medium): the verifier found the boundary covered.\n",
-        );
+        // The verifier dismissed the review finding, so the description never lists it.
+        server.open_with(&git(&repo.0, &["rev-parse", "HEAD"]), run, "\n");
         // ADLC owns the footer block at the end of the description. It writes the body with
         // its block to the body file, and the agent edits the pull request with that file.
         let footer = ask(&mut serve, &mut judge, "done");
@@ -656,7 +652,7 @@ fn scenario_with_usage(
         let body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
         assert!(body.contains("<!-- adlc-next:footer -->"), "{body}");
         if pack == "rust" {
-            assert!(body.contains("- **R1** ("), "{body}");
+            assert!(!body.contains("- **R1** ("), "{body}");
         }
         let head = git(&repo.0, &["rev-parse", "HEAD"]);
         server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":"Synthetic change","body":body}]));

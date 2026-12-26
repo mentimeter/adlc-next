@@ -1556,12 +1556,12 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
             .contains("ADLC added the sections"),
         "{saved}"
     );
-    // Without a published run report, the disputed findings keep a folded list. The ADLC
+    // The disputed finding (R2) is in the records and never in the description. The ADLC
     // block comes last: the folded follow-ups, the duration and the version.
     assert_eq!(
         std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
         format!(
-            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high): src/lib.rs:3\n    - Name the &lt;limit&gt;. Verifier reason: Locked.\n\n</details>\n\n## ADLC\n\n<details><summary>ADLC follow-ups (suggestions: 🟡 1 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n- **R1** (🟡 low): src/lib.rs:3\n    - Name the &lt;limit&gt;.\n\n</details>\n\n- ⏱️ Duration: 2s machine + 0s waiting for you = 2s total\n\n<sub>ADLC [0123456](https://github.com/mentimeter/adlc-next/commit/{sha}) (Dec 17, 2026)</sub>\n\n<!-- /adlc-next:footer -->\n",
+            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC\n\n<details><summary>ADLC follow-ups (suggestions: 🟡 1 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n- **R1** (🟡 low): src/lib.rs:3\n    - **Problem:** Name the &lt;limit&gt;.\n    <details><summary>Full reviewer text</summary>Name the &lt;limit&gt;.</details>\n\n</details>\n\n- ⏱️ Duration: 2s machine + 0s waiting for you = 2s total\n\n<sub>ADLC [0123456](https://github.com/mentimeter/adlc-next/commit/{sha}) (Dec 17, 2026)</sub>\n\n<!-- /adlc-next:footer -->\n",
             text.trim_end(),
         )
     );
@@ -1601,11 +1601,13 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     assert!(saved_body.starts_with(text));
     assert!(saved_body.contains("- **R1** (🟡 low): src/lib.rs:3\n\nLow finding text is omitted."));
     assert!(saved_body.contains("Low finding text is omitted."));
-    assert!(saved_body.contains("Verifier reason: Locked."));
+    assert!(!saved_body.contains("Locked."));
     assert!(!saved_body.contains("Long finding."));
 
-    // Without a summary-capable harness, refuse rather than overwrite the saved body.
+    // Without a summary-capable harness, refuse rather than overwrite the saved body. A card
+    // is short whatever the finding's text, so a long reason makes the footer too long.
     review["unfixed"][0]["finding"]["severity"] = json!("high");
+    review["unfixed"][0]["reason"] = json!("Long reason. ".repeat(6000));
     std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
     let oversized = done(text);
     assert_eq!(
@@ -1645,8 +1647,8 @@ fn an_oversized_footer_takes_one_checked_cheap_summary_and_reuses_it() {
         "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
         "evidence": [], "last_id": 2,
         "unfixed": [
-            {"id": "R1", "group": "follow-up", "finding": finding("F-1")},
-            {"id": "R2", "group": "disputed", "finding": finding("F-2"), "reason": "Locked."},
+            {"id": "R1", "group": "follow-up", "finding": finding("F-1"), "reason": long},
+            {"id": "R2", "group": "not-fixed", "finding": finding("F-2"), "reason": long},
         ],
     });
     std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
@@ -1667,7 +1669,7 @@ fn an_oversized_footer_takes_one_checked_cheap_summary_and_reuses_it() {
     assert!(packet.contains("Long finding."), "{packet}");
     let id = path.file_stem().unwrap().to_str().unwrap().to_owned();
     let reply = json!({"findings": {
-        "R1": {"text": "Name the limit."},
+        "R1": {"text": "Name the limit.", "reason": "Needs a plan."},
         "R2": {"text": "Keep the lock.", "reason": "Locked."},
     }})
     .to_string();

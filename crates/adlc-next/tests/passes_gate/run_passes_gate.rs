@@ -8597,25 +8597,32 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     );
     assert_eq!(certificates(&run), 1, "a refused reopen writes nothing");
 
-    // The review records hold a disputed and a follow-up finding that the run did not fix.
+    // The review records hold a not-fixed, a follow-up and a disputed finding. The disputed
+    // one is never an item: the owner cannot pick it.
     let review_file = run.dir().join("review.json");
     let mut review: Value = serde_json::from_slice(&std::fs::read(&review_file).unwrap()).unwrap();
     let last = review["last_id"].as_u64().unwrap_or(0);
     let (disputed, follow_up) = (format!("R{}", last + 1), format!("R{}", last + 2));
+    let hidden = format!("R{}", last + 3);
     let finding = |id: &str, severity: &str, text: &str| json!({"id":id,"reviewer":"security","severity":severity,"path":"src/lib.rs","line":1,"text":text});
     let mut entries = review["unfixed"].as_array().cloned().unwrap_or_default();
-    entries.push(json!({"id":disputed,"group":"disputed","finding":finding("F-disputed","high","ANSWER is a magic number."),"reason":"The constant is named."}));
+    entries.push(json!({"id":disputed,"group":"not-fixed","finding":finding("F-disputed","high","ANSWER is a magic number."),"reason":"The constant is named."}));
+    entries.push(json!({"id":hidden,"group":"disputed","finding":finding("F-hidden","high","The sum can overflow."),"reason":"The value is capped."}));
     entries.push(json!({"id":follow_up,"group":"follow-up","finding":finding("F-low","low","Document answer().")}));
     review["unfixed"] = json!(entries);
-    review["last_id"] = json!(last + 2);
+    review["last_id"] = json!(last + 3);
     std::fs::write(&review_file, review.to_string()).unwrap();
     let findings = |run: &Run| run.call(&["status"])["reviewFindings"].clone();
     let before = findings(&run);
-    assert_eq!(before["disputed"][0]["id"], disputed.as_str(), "{before}");
+    assert_eq!(before["notFixed"][0]["id"], disputed.as_str(), "{before}");
+    assert_eq!(before["disputed"][0]["id"], hidden.as_str(), "{before}");
     assert_eq!(before["followUps"][0]["id"], follow_up.as_str(), "{before}");
     // A finding id that the records do not hold is not an item.
     let unknown = reopen(&run, &certified, &[&format!("R{}", last + 9)], true).unwrap_err();
     assert_eq!(unknown.code, "unknown-feedback-item");
+    // A disputed finding stays in the records and is not an item either.
+    let hidden_pick = reopen(&run, &certified, &[&hidden], true).unwrap_err();
+    assert_eq!(hidden_pick.code, "unknown-feedback-item");
 
     // A new run on the branch of the certified run is refused: the next action names the
     // feedback round that amends it (contract §7.2, "Amend a certified run").
@@ -8755,7 +8762,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     assert_eq!(record["untrusted"], true);
     assert_eq!(record["items"][2]["text"], INJECTION);
     assert_eq!(record["items"][1]["kind"], "finding");
-    assert_eq!(record["items"][1]["state"], "disputed");
+    assert_eq!(record["items"][1]["state"], "not-fixed");
     // The record keeps the host's draft state and the open design changes at the reopen.
     assert_eq!(record["draftAtReopen"], false, "{record}");
     assert_eq!(record["decisionsAtReopen"], json!([]), "{record}");
@@ -8822,7 +8829,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     );
     assert_eq!(seen, ["static-checks", "mutation", "review"], "{packet}");
     assert_eq!(certificates(&run), 2);
-    // The owner's pick was the verdict: no verifier judged the disputed finding again. It
+    // The owner's pick was the verdict: no verifier judged the picked finding again. It
     // left the groups at the round's certificate, and the other id is unchanged.
     let review: Value = serde_json::from_slice(&std::fs::read(&review_file).unwrap()).unwrap();
     assert!(
@@ -8834,7 +8841,8 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         "{review}"
     );
     let after = findings(&run);
-    assert!(after.get("disputed").is_none(), "{after}");
+    assert!(after.get("notFixed").is_none(), "{after}");
+    assert_eq!(after["disputed"], before["disputed"], "{after}");
     assert_eq!(after["followUps"], before["followUps"], "{after}");
     let chain = run.chain();
     let (_, tip) = chain.last().unwrap();
@@ -8882,7 +8890,8 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         .iter()
         .map(|entry| entry["id"].as_str().unwrap())
         .collect();
-    assert_eq!(kept, [follow_up.as_str()], "{committed}");
+    // The record keeps the disputed finding for the statistics, and not the picked one.
+    assert_eq!(kept, [hidden.as_str(), follow_up.as_str()], "{committed}");
     let review = &chain
         .iter()
         .rfind(|(_, st)| st.predicate.step == "review")
