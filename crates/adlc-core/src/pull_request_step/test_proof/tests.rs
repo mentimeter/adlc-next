@@ -102,6 +102,7 @@ fn repo_with_proof(
 ) -> (crate::testutil::Scratch, std::path::PathBuf) {
     let repo = crate::testutil::temp_repo(label);
     std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+    // adlc-lint-ignore run-data-reference -- Builds a synthetic run folder whose spec sits at a commit.
     let folder = repo.join(format!(".adlc/changes/{RUN}"));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("spec.md"), spec).unwrap();
