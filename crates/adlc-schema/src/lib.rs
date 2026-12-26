@@ -916,7 +916,7 @@ pub const SPECS: &[Spec] = &[
                 check_fields(
                     action,
                     &[
-                        req("kind", Ty::OneOf(&["reply", "command"])),
+                        req("kind", Ty::OneOf(&["reply", "command", "plain"])),
                         req("value", Ty::NonEmptyStr),
                         req("sentence", Ty::NonEmptyStr),
                     ],

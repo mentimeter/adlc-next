@@ -4524,16 +4524,17 @@ The question `handover-build`:
   report as an unverified hypothesis rather than a proven cause;
 - says what the base test run and exact-base required CI show about the same tests, by the table of "The base test run"
   and "Required CI on the run base", and names any default-branch commit after the run base that changed the files of
-  the failed tests and whether `adlc-next move` is possible now;
+  the failed tests and whether a move onto a newer base is possible now;
 - recommends `stop` only when exact-base evidence shows that the same named tests failed before the change (a
   persistent base failure). The reason explains why a blind `retry` fails the same way until a fix reaches the run
-  and names `adlc-next move` when available. Otherwise it recommends nothing and names no made-up cause. The core
+  and says that the owner can ask the agent to move the run when available. Otherwise it recommends nothing and names
+  no made-up cause. The core
   asks only after such tests failed again on their rerun alone, when the pack could name them ("`build`: a failed
   test command");
 - recommends `fix` and shows the proof when the base verdict of the failed tests is `passes-on-base`;
 - says that no answer skips a check: `build` passes only when its test command and every done-when check pass;
 - offers `fix` (with an explicit scope naming the failing tests, files or command that replying `fix` approves),
-  `retry` (only when a fix reaches this run), or `stop` (to end the run; `adlc-next resume` can resume it later).
+  `retry` (only when a fix reaches this run), or `stop` (to end the run; the owner can resume the run later).
   The core never offers `continue` while a test suite is red, and does not recommend `fix` for untouched tests
   unless the base verdict is `passes-on-base`;
 - says that the owner can give their reason in their own words, and that the run record keeps them.
@@ -4648,7 +4649,7 @@ the change").
   targets and at most ten failed tests, or that the run stopped at its time limit. It tells the agent to tell the
   owner before build work.
 - The notice also names the source and scope of the evidence:
-  - the source: `doctor --run-base-tests` on this machine, and the commit that the record ran on;
+  - the source: this machine, and the commit that the record ran on;
   - the scope: a whole run of the test command, or a run of the test command for a change to the `paths` only. A
     scoped notice says that the record does not show whether other tests fail on the base.
 - The `build` handover of "A test outside the change fails" reads the run folder's copy. Without one, it reads the
@@ -4664,7 +4665,7 @@ the change").
   | The base test run passed | The tests did not fail there, and the change can cause the failure. |
   | The base test run named no target and no test, or stopped | The core cannot tell. |
   | The shared record ran on another commit | It names that commit and the run base, and that the core cannot tell. |
-  | No record | No base test run is recorded, and the doctor flag. |
+  | No record | No base test run is recorded, and a base test run records one. |
 
 - A failed unit test has no target. For such tests, the names alone decide.
 - The handover never names a cause, such as this machine, that the record does not show.
@@ -4999,7 +5000,7 @@ When a build failure remains and reaches `handover-build` (on an unchanged repea
   - The gate stays red because the `build` (and any incomplete `mutation`) statement has result `fail` (§10, "Continued
     build failures").
 - **`retry` and `stop`.** `retry` gives fresh tries and runs the checks again; `stop` ends the run while preserving its
-  commits and run folder so `adlc-next resume --run <id>` can resume it later.
+  commits and run folder so the owner can resume the run later.
 - **While the owner answers.** In a signal-driven run with later safe steps, `handover-build` does not stop the run.
   When the core opens the question for a failed `build` check, it records `build` as `fail` with
   `build-failure-continued` evidence, saves `built.json`, keeps the question, the saved refusal and the failed-test
@@ -5011,12 +5012,13 @@ When a build failure remains and reaches `handover-build` (on an unchanged repea
   certificate while the question is open, and `pull-request` refuses with `waiting-for-owner`. The pinning test is
   `a_build_handover_stays_open_while_the_later_steps_run` in [`engine.rs`](../crates/adlc-core/src/engine.rs).
 - **The move.** `retry` runs the checks again on the same run base, so a fix on the default branch does not reach the
-  run. When the blocker asks for a fix on the default branch, the owner's choice also names the move onto the newer
-  base: `confirm` kind `move` on the core's page, or `adlc-next move --run <id>` ("Move an approved run onto a newer
-  base"). The run then goes back to `plan-approval`.
-  - The `retry` choice names it when the move checks pass now.
+  run. When the blocker asks for a fix on the default branch, the owner's choice says to ask the agent to move the run
+  onto the newer base. The run then goes back to plan approval.
+  - The `retry` choice names it when the move checks pass now: "You can move the run onto the newer base `<sha>` now.
+    Ask the agent to move it."
   - The handover of a builder's `--test-report` names it in its `retry` choice.
-  - The handover of tests that failed before the change names it in its fix. The
+  - The handover of tests that failed before the change names it in its fix: "When the fix is on the default branch,
+    ask the agent to move the run onto the newer base. The run goes back to plan approval." The
     `handover-text.build-failed-before-change` vector in
     [`handover-text.jsonl`](../conformance/vectors/run-state/handover-text.jsonl) pins it.
 
@@ -5057,8 +5059,8 @@ Then the core does what the owner's `continue` does ("Build failure: fix or cont
 - It clears the step's tries and opens the next step. The step is not a pass and gets no certificate from the gate.
 - The refusal keeps the code and the message of the last check. Its next action tells the agent to show the owner one
   message word for word, to wait for no reply, and to call `next`.
-- The message names the failed tests or the reached limit, says that the gate stays red and CI decides, and names the
-  move for a fix that reaches the default branch: `adlc-next move --run <id>`. It asks nothing. Only the first
+- The message names the failed tests or the reached limit, says that the gate stays red and CI decides, and says to
+  ask the agent to move the run for a fix that reaches the default branch. It asks nothing. Only the first
   flagged failure of the run adds the one notice line that says ADLC flagged it and will not ask about failed checks
   again in this run. A later flagged failure adds no such line.
 - The pull request does not become a draft because of a flagged failure in this slice. Its body lists each flagged
@@ -19324,7 +19326,7 @@ with private fields:
 | --- | --- |
 | Headline | One line, at most 8 words and 60 characters. No code spans and no paths. |
 | Lines | At most 2 lines, at most 15 words each. They answer what happened, whether the work is safe, and whether anything changes for the owner. |
-| Action | Zero or one action: a reply word of the open question, or one command. A notice that needs nothing from the owner has no action. Questions keep their clickable options, but the action line repeats only the recommended option. |
+| Action | Zero or one action: a reply word of the open question, one command, or a plain next step with no reply word and no command. A notice that needs nothing from the owner has no action. Questions keep their clickable options, but the action line repeats only the recommended option. |
 | Details | Failed tests, output, logs, setting keys, limits, mechanics and alternative routes. Details sit in a folded `<details>` block or on the run page. They never enter the chat part. |
 
 The chat part is the headline, the lines and the action. It is the only owner text that goes into `Question.text`,
@@ -19332,12 +19334,16 @@ The chat part is the headline, the lines and the action. It is the only owner te
 tool names and recovery routes for other harnesses stay in the refusal's `next` and the packet's `instruction`, never
 in the owner's chat part.
 
+Text that the owner reads names no CLI command and no agent term. The approval, re-pin and grant routes keep their
+terminal command, and terminal refusals and dashboard fallback text do too, because there the terminal is the last
+route.
+
 - The core validates a note when it builds it. On failure it logs an `owner-note-invalid` event with the builder and
   uses a short generic note. So a person never sees a broken shape.
 - The vocabulary check is shared with the ticket crate. It uses the internal-word list of
   [`owner_words.rs`](../crates/adlc-ticket/src/owner_words.rs), extended with setting keys such as `rounds.perCause`,
   step ids, `certificate`, `gate`, `warn mode`, `run base`, `known base failure`, `packet`, `handover`, and bare file
-  paths. It checks the chat part only, never the details. One command is allowed only in the action line.
+  paths. It checks the chat part only, never the details. One code span is allowed, only in the action line.
 - The [owner-note vectors](../conformance/vectors/run-state/owner-note.jsonl) hold one row per builder that writes
   owner text. Each row checks the limits, the words, the single action, and the absence of logs and agent
   instructions from the chat part. The old long stop report and the old static-check handover are failing rows; their
@@ -19366,10 +19372,10 @@ For a handover question, the chat part names the cause in plain words. The detai
    one and how long it ran: "Retry runs `<command>` again. It took 23 min last time." The action line repeats only
    the recommended reply.
 
-The `stop` choice of every handover says that the commits stay on the branch, and that
-`adlc-next resume --run <run>` brings the run back ("Resume a stopped run: `adlc-next resume`" in §7.1). The core
-adds this sentence to each `stop` choice of a new handover that does not name the resumption yet. A handover without
-a `stop` option stays as it is.
+The `stop` choice of every handover says that the commits stay on the branch, and that the owner can resume the run
+later: "The commits stay on the branch, and you can resume the run later." The report of a failing test outside the
+change says "or resume this run later" instead. The sentence appears once. The core adds it to each `stop` choice of a
+new handover that does not name the resumption yet. A handover without a `stop` option stays as it is.
 
 [`handover.rs`](../crates/adlc-core/src/engine/handover.rs) holds the cause table. The
 [handover-text vectors](../conformance/vectors/run-state/handover-text.jsonl) pin which causes hand over at once and
@@ -19511,10 +19517,11 @@ recognized blocker (§6, "Mutation: continue after a blocker").
   to the main agent. The next packet of the main agent holds the report.
 - Later `done` calls refuse `run-stopped`, as for any stopped run.
 
-The report is an owner note ("the handover text" above), with no question and one recommended action:
+The report is an owner note ("the handover text" above), with no question and one plain next step:
 
-- The chat part has one headline, at most 2 short lines and one command action: run `adlc-next resume --run <id>` in a
-  terminal. A resume gives the agent new tries at the step and new automatic rounds (§7.1, "Resume a stopped run").
+- The chat part has one headline, at most 2 short lines and one plain next step with no command: "Next: resume the run
+  to give the agent new tries at step `<step>`." A resume gives the agent new tries at the step and new automatic
+  rounds (§7.1, "Resume a stopped run").
 - The folded details hold the cause and tries, the reached limit with its config key and value, a sentence when a
   dollar limit was set and the cost was not known, the failure as the handover details show it (failed tests, the
   excerpt and the logs, or the problems of the message), the steps that did not run, that no check passed and the

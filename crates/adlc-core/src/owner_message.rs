@@ -49,6 +49,8 @@ pub(crate) enum ActionKind {
     Reply,
     /// One command that the owner runs.
     Command,
+    /// A plain next-step sentence with no reply word and no command.
+    Plain,
 }
 
 /// The zero-or-one action of an owner note.
@@ -72,11 +74,22 @@ impl OwnerAction {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn command(command: impl Into<String>, sentence: impl Into<String>) -> Self {
         Self {
             kind: ActionKind::Command,
             value: command.into(),
             sentence: sentence.into(),
+        }
+    }
+
+    pub(crate) fn plain(sentence: impl Into<String>) -> Self {
+        let sentence = sentence.into();
+        let value = sentence.replace('`', "");
+        Self {
+            kind: ActionKind::Plain,
+            value,
+            sentence,
         }
     }
 }
@@ -332,8 +345,10 @@ pub(crate) fn validate_rendered(text: &str) -> Vec<String> {
         if let Some(sentence) = line.strip_prefix("**Next:** ") {
             let kind = if sentence.starts_with("reply ") {
                 ActionKind::Reply
-            } else {
+            } else if sentence.contains("`adlc-next ") {
                 ActionKind::Command
+            } else {
+                ActionKind::Plain
             };
             action = Some(OwnerAction {
                 kind,
@@ -354,6 +369,7 @@ pub(crate) fn validate_rendered(text: &str) -> Vec<String> {
                 .into_iter()
                 .next()
                 .unwrap_or_default(),
+            ActionKind::Plain => action.sentence.replace('`', ""),
         };
     }
     OwnerNote {
@@ -644,6 +660,7 @@ mod tests {
                     let kind = match value["kind"].as_str().unwrap() {
                         "reply" => ActionKind::Reply,
                         "command" => ActionKind::Command,
+                        "plain" => ActionKind::Plain,
                         other => panic!("{id}: unknown action kind {other}"),
                     };
                     OwnerAction {

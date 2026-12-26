@@ -2450,7 +2450,7 @@ impl Engine {
             )),
             "build" if noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) => Some(immediate(
                 "The test command of step `build` failed only in tests that already failed at test-first, before the change. The agent did not write or change them, so it has nothing to fix.",
-                "- Fix the tests on the base branch in a separate pull request.\n- If this machine or its setup is the cause, fix it.\n- When the fix is on the default branch, move the run onto the newer base: on the core's page in a chat (`confirm` kind `move`), or with `adlc-next move`. The run goes back to plan-approval.",
+                "- Fix the tests on the base branch in a separate pull request.\n- If this machine or its setup is the cause, fix it.\n- When the fix is on the default branch, ask the agent to move the run onto the newer base. The run goes back to plan approval.",
                 "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "build" if noted(adlc_packs::steps::UNCHANGED_FAILURE_CAUSE) => Some(immediate(

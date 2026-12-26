@@ -674,7 +674,7 @@ pub(crate) fn adopt(repo: &Repo, run_dir: &Path) -> Option<String> {
 /// scope (the whole test command, or only the command for a change to the `--scope` paths).
 fn start_notice(run: &BaseRun) -> Option<String> {
     let intro = format!(
-        "A base test run on this machine (`adlc-next doctor {FLAG}` on {}, {}) ran `{}` on the tree of this run's base",
+        "A base test run on this machine (on {}, {}) ran `{}` on the tree of this run's base",
         run.short_commit(),
         took(run.seconds),
         run.command
@@ -781,16 +781,14 @@ fn evidence_run(run_dir: &Path) -> Result<BaseRun, (BaseDiagnosisKind, String)> 
             Err((
                 BaseDiagnosisKind::StaleOrDifferentBase,
                 format!(
-                    "The recorded base test run ran on {}, not on this run's base{base}, so the core cannot say whether these tests failed before the change. `adlc-next doctor {FLAG}` on the base branch records one for the next run.",
+                    "The recorded base test run ran on {}, not on this run's base{base}, so the core cannot say whether these tests failed before the change. A base test run on the base branch records one for the next run.",
                     run.short_commit()
                 ),
             ))
         }
         (None, _) => Err((
             BaseDiagnosisKind::MissingOrUnavailable,
-            format!(
-                "No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. `adlc-next doctor {FLAG}` records one before the next run starts."
-            ),
+            "No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. A base test run before the next run starts records one.".to_string(),
         )),
     }
 }
@@ -802,7 +800,7 @@ fn local_handover_evidence(run_dir: &Path, targets: &[String], tests: &[String])
         Err((kind, text)) => return BaseEvidence::of(kind, text),
     };
     let ran = format!(
-        "The base test run before this run (`adlc-next doctor {FLAG}`, on {}, {})",
+        "The base test run before this run (on {}, {})",
         run.short_commit(),
         took(run.seconds)
     );

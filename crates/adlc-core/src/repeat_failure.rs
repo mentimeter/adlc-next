@@ -248,7 +248,7 @@ pub(crate) fn commit_sentence(
 pub(crate) fn move_sentence(check: Result<String, String>) -> String {
     match check {
         Ok(to) => format!(
-            "A move onto the newer base `{}` is possible now: run `adlc-next move`.",
+            "You can move the run onto the newer base `{}` now. Ask the agent to move it.",
             short(&to)
         ),
         Err(message) => {
@@ -268,10 +268,9 @@ pub(crate) fn move_sentence(check: Result<String, String>) -> String {
 /// The sentence of a `build` blocker that asks for a fix on the default branch: the fix
 /// reaches the run only by a move onto the newer base (contract §6, "Build failure: fix or
 /// continue").
-pub(crate) fn move_choice(run: &str) -> String {
-    format!(
-        "A fix on the default branch reaches this run only by a move onto the newer base: on the core's page in a chat (`confirm` kind `move`), or with `adlc-next move --run {run}`. The run then goes back to plan-approval."
-    )
+pub(crate) fn move_choice(_run: &str) -> String {
+    "A fix on the default branch reaches this run only when you move the run onto the newer base. Ask the agent to move it. The run then goes back to plan approval."
+        .to_string()
 }
 
 /// The next action of a repeat after a retry while the default branch is ahead of the run base
