@@ -7234,10 +7234,10 @@ mod planted_tests {
             // A policy with invalid signal rules, or none, loosens nothing.
             (
                 Some(r#"{"signals":{"levels":{"cap":{"light":{"lines":0}}}}}"#),
-                50,
+                75,
                 false,
             ),
-            (None, 50, false),
+            (None, 75, false),
         ];
         for (policy, lines, ceiling) in rows {
             let repo = fixture::Repo::new();

@@ -134,7 +134,7 @@ These changes raise no `behavior-change`, so they also take the `minimal` path:
 The exact rules are in [the contract](contract.md#paths-that-change-no-behavior).
 
 A **light change** changes behavior without an owner-gated signal or `sensitive-code`, and has a qualifying planned
-scope. The built diff must confirm at most 50 counted lines in one module. Its ticket records that a failing test is not
+scope. The built diff must confirm at most 75 counted lines in one module. Its ticket records that a failing test is not
 required, with the reason `light change`. Light and higher levels always get a security review. Full and deep runs also
 need a person's plan approval.
 
