@@ -1,0 +1,98 @@
+{
+  "decisions": [
+    {
+      "answer": "Setting and new default: ship the setting with all four choices, the proposed names, and the new default that shows only the approval prompt",
+      "answeredAt": 1798298909021,
+      "askedAt": 1798298740220,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Setting and new default",
+        "Setting, keep today's default",
+        "New default only"
+      ],
+      "question": "Your request has several parts: the new setting with four choices, the names I propose for it, and the new default that shows only the approval prompt. Which parts must this first version ship?",
+      "reply": "Everything I said",
+      "source": "owner"
+    },
+    {
+      "answer": "Keep notices in chat",
+      "answeredAt": 1798298909071,
+      "askedAt": 1798298740220,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Keep notices in chat",
+        "Move notices into prompt",
+        "Hide notices too"
+      ],
+      "question": "Today the plan text in the chat also holds the notices, such as the test command the core asked for, or answers taken while you were away. The approval prompt does not show them. Example: you were away for 10 minutes, a question took its recommended answer, and you approve with \"Prompt only\". You would not see that notice. What should \"Prompt only\" and \"Open file\" do with the notices?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798299099257,
+      "id": "approval-d1aceaff3310",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "final": "full",
+    "start": "light"
+  },
+  "run": "T-01MASF2FKMKTH8JG6VT7BD552Z",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "Ships the setting with all four choices and makes \"Prompt only\" the default. Everyone sees less at plan approval until they pick another choice.",
+            "label": "Setting and new default"
+          },
+          {
+            "effect": "Ships the setting with all four choices, but the default is \"Chat and file\", so nobody sees a change until they pick one.",
+            "label": "Setting, keep today's default"
+          },
+          {
+            "effect": "Shows only the approval prompt for everyone, with no setting to bring back the chat text or the file opening.",
+            "label": "New default only"
+          }
+        ],
+        "reason": "This is what you asked for, and each owner can still choose the chat text or the file.",
+        "recommended": "Setting and new default",
+        "text": "Your request has several parts: the new setting with four choices, the names I propose for it, and the new default that shows only the approval prompt. Which parts must this first version ship?"
+      },
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "When a notice exists, the agent posts only the notices in the chat, without the plan. With no notice, the chat stays empty.",
+            "label": "Keep notices in chat"
+          },
+          {
+            "effect": "The approval prompt shows the notices under the plan summary for every choice, and the chat stays empty.",
+            "label": "Move notices into prompt"
+          },
+          {
+            "effect": "Nothing shows in the chat. You see the notices only when you pick \"Chat\" or \"Chat and file\".",
+            "label": "Hide notices too"
+          }
+        ],
+        "reason": "Notices warn about things you did not choose, so they still show, and the chat stays empty in most runs.",
+        "recommended": "Keep notices in chat",
+        "text": "Today the plan text in the chat also holds the notices, such as the test command the core asked for, or answers taken while you were away. The approval prompt does not show them. Example: you were away for 10 minutes, a question took its recommended answer, and you approve with \"Prompt only\". You would not see that notice. What should \"Prompt only\" and \"Open file\" do with the notices?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
