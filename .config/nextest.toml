@@ -66,12 +66,12 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 
 [[profile.default.overrides]]
 platform = "cfg(windows)"
-filter = "binary_id(adlc-next::it) & test(=run_passes_gate::a_moved_run_proves_again_on_the_newer_base_and_passes_gate)"
+filter = "binary_id(adlc-next::passes_gate) & test(=run_passes_gate::a_moved_run_proves_again_on_the_newer_base_and_passes_gate)"
 slow-timeout = { period = "60s", terminate-after = 12 }
 
 [[profile.default.overrides]]
 platform = "cfg(windows)"
-filter = "binary_id(adlc-next::it) & test(=run_passes_gate::review_without_a_fix_reruns_only_the_checks_it_needs)"
+filter = "binary_id(adlc-next::passes_gate) & test(=run_passes_gate::review_without_a_fix_reruns_only_the_checks_it_needs)"
 slow-timeout = { period = "60s", terminate-after = 12 }
 
 [profile.ci]
@@ -111,12 +111,12 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 
 [[profile.ci.overrides]]
 platform = "cfg(windows)"
-filter = "binary_id(adlc-next::it) & test(=run_passes_gate::a_moved_run_proves_again_on_the_newer_base_and_passes_gate)"
+filter = "binary_id(adlc-next::passes_gate) & test(=run_passes_gate::a_moved_run_proves_again_on_the_newer_base_and_passes_gate)"
 slow-timeout = { period = "60s", terminate-after = 12 }
 
 [[profile.ci.overrides]]
 platform = "cfg(windows)"
-filter = "binary_id(adlc-next::it) & test(=run_passes_gate::review_without_a_fix_reruns_only_the_checks_it_needs)"
+filter = "binary_id(adlc-next::passes_gate) & test(=run_passes_gate::review_without_a_fix_reruns_only_the_checks_it_needs)"
 slow-timeout = { period = "60s", terminate-after = 12 }
 
 # CI splits the tests across shards by their time on main (.github/scripts/shard-plan.ts), so the
@@ -127,7 +127,7 @@ filter = "binary_id(adlc-packs::it) & test(=mutation_coverage::rust_coverage_run
 priority = 90
 
 # These tests copy one review state, which the first of them builds into a template
-# (scoped_review_fixed in crates/adlc-next/tests/it/run_passes_gate.rs). TOGETHER in
+# (scoped_review_fixed in crates/adlc-next/tests/passes_gate/run_passes_gate.rs). TOGETHER in
 # .github/scripts/shard-plan.ts puts them in one shard, so each run builds the template once. The
 # group runs them one at a time, so only the first one waits for the build. Priority starts the
 # group first, so it does not run alone at the end of its shard.
@@ -135,7 +135,7 @@ priority = 90
 max-threads = 1
 
 [[profile.ci.overrides]]
-filter = "binary_id(adlc-next::it) & test(/^run_passes_gate::(chat_reopen_by_the_owners_relayed_words|chat_reopen_needs_the_requesting_chats_page_and_binds_the_round|feedback_round_plan_revision_runs_the_planner_before_the_build|feedback_round_reopens_a_certified_run_and_passes_gate|reopen_recover_vectors_pass)$/)"
+filter = "binary_id(adlc-next::passes_gate) & test(/^run_passes_gate::(chat_reopen_by_the_owners_relayed_words|chat_reopen_needs_the_requesting_chats_page_and_binds_the_round|feedback_round_plan_revision_runs_the_planner_before_the_build|feedback_round_reopens_a_certified_run_and_passes_gate|reopen_recover_vectors_pass)$/)"
 test-group = "review-fixed-template"
 priority = 50
 
@@ -143,7 +143,7 @@ priority = 50
 max-threads = 1
 
 [[profile.ci.overrides]]
-filter = "binary_id(adlc-next::it) & test(/^run_passes_gate::(a_late_signal_keeps_the_plan_approval_and_run_passes_verify|certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs|checked_done_reads_once_and_runs_the_check_without_live_batches|evidence_failures_keep_the_step_open_until_a_retry_records_it_once|real_run_passes_verify_in_enforce_mode|retry_after_base_changes_appends_new_full_digest|sparse_checkout_run_finishes_with_an_absent_index_entry|uncommitted_changes_refuse_done_and_write_no_statement|unresolved_base_refuses_done_with_its_recovery)$/)"
+filter = "binary_id(adlc-next::passes_gate) & test(/^run_passes_gate::(a_late_signal_keeps_the_plan_approval_and_run_passes_verify|certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs|checked_done_reads_once_and_runs_the_check_without_live_batches|evidence_failures_keep_the_step_open_until_a_retry_records_it_once|real_run_passes_verify_in_enforce_mode|retry_after_base_changes_appends_new_full_digest|sparse_checkout_run_finishes_with_an_absent_index_entry|uncommitted_changes_refuse_done_and_write_no_statement|unresolved_base_refuses_done_with_its_recovery)$/)"
 platform = "cfg(unix)"
 test-group = "build-open-template"
 priority = 50
@@ -152,7 +152,7 @@ priority = 50
 max-threads = 1
 
 [[profile.ci.overrides]]
-filter = "binary_id(adlc-next::it) & test(/^run_passes_gate::(a_move_from_the_core_page_moves_the_run_once|a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing|a_moved_run_proves_again_on_the_newer_base_and_passes_gate|a_run_follows_the_newer_config_of_the_default_branch)$/)"
+filter = "binary_id(adlc-next::passes_gate) & test(/^run_passes_gate::(a_move_from_the_core_page_moves_the_run_once|a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing|a_moved_run_proves_again_on_the_newer_base_and_passes_gate|a_run_follows_the_newer_config_of_the_default_branch)$/)"
 platform = "cfg(unix)"
 test-group = "move-template"
 priority = 50

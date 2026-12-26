@@ -53,7 +53,7 @@ fn ask_with(serve: &mut Serve, op: &str, extra: Value) -> Value {
 fn done_reviewed(serve: &mut Serve, judge: &mut HarnessJudge, top: &Path, gateway: &str) -> Value {
     loop {
         let reply = ask(serve, judge, "done");
-        if !support::review_harness::answer(top, &reply, gateway) {
+        if !crate::review_harness::answer(top, &reply, gateway) {
             return reply;
         }
     }
@@ -237,7 +237,7 @@ fn scenario_with_usage(
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     // The scenario's harness has subagents, as the shipped adapters report.
-    support::review_harness::report_subagents(&repo.0.join(format!(".git/adlc-next/runs/{run}")));
+    crate::review_harness::report_subagents(&repo.0.join(format!(".git/adlc-next/runs/{run}")));
     support::planning::write_plan(&repo.0, run);
     let changes = repo.0.join(format!(".adlc/changes/{run_folder}"));
     if unclear {
@@ -332,7 +332,7 @@ fn scenario_with_usage(
     // The harness has subagents, so premortem dispatches; the stand-in subagent raises no item.
     assert_eq!(planned["dispatch"]["role"], "premortem", "{planned}");
     assert!(
-        support::review_harness::answer(&repo.0, &planned, &model_url),
+        crate::review_harness::answer(&repo.0, &planned, &model_url),
         "{planned}"
     );
     let planned = ask(&mut serve, &mut judge, "done");

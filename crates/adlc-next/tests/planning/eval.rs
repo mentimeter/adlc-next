@@ -89,7 +89,7 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
     let mut model = support::model::Model::builtin("eval-personal-prefs").with_personal_settings();
     let (_, path, _eval) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
     #[cfg(unix)]
-    let stub = support::notifier::Stub::new(&model.repo, true, "");
+    let stub = crate::notifier::Stub::new(&model.repo, true, "");
     #[cfg(unix)]
     let env = vec![
         ("ADLC_NEXT_EVAL", path.to_str().unwrap().into()),
@@ -138,10 +138,8 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
 #[cfg(unix)]
 #[test]
 fn notification_eval_finish_is_silent_even_with_personal_opt_in() {
-    use support::{
-        model::{Call, Model, note_path},
-        notifier::{Stub, events},
-    };
+    use crate::notifier::{Stub, events};
+    use crate::support::model::{Call, Model, note_path};
     let mut model = Model::new("notify-eval").with_personal_settings();
     let (_, path, _eval) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
     let stub = Stub::new(&model.repo, true, "");

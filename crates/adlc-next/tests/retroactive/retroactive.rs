@@ -1116,10 +1116,10 @@ fn no_intent_asks_one_question_and_records_d1() {
 #[cfg(unix)]
 #[test]
 fn notification_intent_wait_sends_no_notification() {
-    use support::notifier::Stub;
+    use crate::notifier::Stub;
     let mut f = Fixture::new("notify-intent", "wip");
     let stub = Stub::new(&f.repo, true, "");
-    let settings = f.repo.join(support::notifier::SETTINGS);
+    let settings = f.repo.join(crate::notifier::SETTINGS);
     f.serve = Serve::start_with_env(
         Path::new(support::BIN),
         &f.repo,
@@ -1138,7 +1138,7 @@ fn notification_intent_wait_sends_no_notification() {
     stub.expect(&f.repo, &[]);
     let log = std::fs::read_to_string(f.dir(&run).join("log.jsonl")).unwrap();
     assert!(
-        support::notifier::events(
+        crate::notifier::events(
             log.lines()
                 .map(|line| serde_json::from_str(line).unwrap())
                 .collect()

@@ -1,4 +1,5 @@
 //! Isolated processes for the run-document ignore regression tests only.
+#![allow(dead_code)]
 use crate::support::BIN;
 use adlc_conformance::core::Serve;
 use serde_json::Value;

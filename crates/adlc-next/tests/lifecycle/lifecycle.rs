@@ -1079,7 +1079,7 @@ fn every_logged_request_has_ms() {
 #[test]
 fn done_line_has_phases_and_commands() {
     let mut s =
-        support::scenario::Scenario::new("timing-build", false, "Synthetic metadata-only change");
+        crate::scenario::Scenario::new("timing-build", false, "Synthetic metadata-only change");
     s.spec(
         &support::file_check("Cargo.toml"),
         &support::file_check("Cargo.lock"),
@@ -1185,7 +1185,7 @@ fn refusal_before_state_is_saved_is_logged() {
 #[test]
 fn status_reports_step_timing_and_old_logs_are_unknown() {
     let mut s =
-        support::scenario::Scenario::new("timing-status", false, "Synthetic metadata-only change");
+        crate::scenario::Scenario::new("timing-status", false, "Synthetic metadata-only change");
     s.spec(
         &support::file_check("Cargo.toml"),
         &support::file_check("Cargo.lock"),
@@ -1250,7 +1250,7 @@ fn finish(model: &mut Model, run: &str, step: &str) -> Value {
 #[cfg(unix)]
 #[test]
 fn notification_finish_is_sent_once_after_state_is_saved() {
-    use support::notifier::{Stub, events};
+    use crate::notifier::{Stub, events};
     let mut model = Model::new("notify-finish").with_personal_settings();
     let stub = Stub::new(
         &model.repo,
@@ -1271,7 +1271,7 @@ fn notification_finish_is_sent_once_after_state_is_saved() {
 #[cfg(unix)]
 #[test]
 fn notification_handover_is_scrubbed_and_stop_notifies() {
-    use support::notifier::{Stub, events};
+    use crate::notifier::{Stub, events};
     let mut model = Model::new("notify-handover").with_personal_settings();
     let stub = Stub::new(&model.repo, true, "");
     model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
@@ -1309,8 +1309,8 @@ fn notification_hanging_program_does_not_fail_finish() {
 
 #[cfg(unix)]
 fn notification_unsuccessful_program(action: &str, hangs: bool) {
+    use crate::notifier::{Stub, events};
     use std::time::{Duration, Instant};
-    use support::notifier::{Stub, events};
     let mut model = Model::new("notify-failure").with_personal_settings();
     let stub = Stub::new(&model.repo, true, action);
     model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);

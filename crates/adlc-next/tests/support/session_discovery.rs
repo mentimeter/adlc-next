@@ -1,4 +1,5 @@
 //! Engine-level checks for planning session discovery.
+#![allow(dead_code)]
 use serde_json::{Value, json};
 
 /// Send only guard checks; no session action is executed. Code Mode and every session action

@@ -1481,7 +1481,7 @@ fn rendered_page_approval_does_not_govern_an_unrelated_session() {
 #[test]
 fn approval_session_discovery_keeps_the_engine_guards() {
     let (engine, _repo, _, _) = setup_chat();
-    support::session_discovery::check(|session, parent, tool, args| {
+    crate::session_discovery::check(|session, parent, tool, args| {
         let session = if session == "s-1" {
             "synthetic"
         } else {
@@ -1500,7 +1500,7 @@ fn approval_session_discovery_keeps_the_engine_guards() {
 fn approval_guard_guidance_follows_packet_before_and_after_approval() {
     let (engine, repo, _, packet) = setup_chat();
     assert!(packet["approvalPrompt"].is_object(), "{packet}");
-    support::session_discovery::check_session_calls_pass(|tool, args| {
+    crate::session_discovery::check_session_calls_pass(|tool, args| {
         ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
     });
     let answer = forwarded_chat(
@@ -1509,7 +1509,7 @@ fn approval_guard_guidance_follows_packet_before_and_after_approval() {
     );
     assert_eq!(answer["ok"], true, "{answer}");
     // Signed, with `plan-approval` still open until the next `next`.
-    support::session_discovery::check_session_calls_pass(|tool, args| {
+    crate::session_discovery::check_session_calls_pass(|tool, args| {
         ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
     });
     // The signed approval closes `plan-approval` at `next` (contract §7.1, "After the
@@ -1546,7 +1546,7 @@ fn approval_session_calls_pass_for_all_governed_callers() {
         ("child", Some("synthetic")),
         ("sibling", Some("root")),
     ] {
-        support::session_discovery::check_session_calls_pass(|tool, args| {
+        crate::session_discovery::check_session_calls_pass(|tool, args| {
             ask(
                 &engine,
                 "tool-before",

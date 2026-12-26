@@ -8795,7 +8795,7 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
                         }),
                     ));
                 }
-                support::review_harness::answer(&r.repo, &packet, &r.stub.url());
+                crate::review_harness::answer(&r.repo, &packet, &r.stub.url());
                 packet = r.call(&["done"]);
             }
             assert!(packet["step"].is_null(), "{label}: {packet}");

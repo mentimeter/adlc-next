@@ -1,12 +1,12 @@
 # Test support and disk use
 
-This folder holds the helpers that the core's integration tests share. This page explains why those tests can use a
-lot of disk on Linux, and how the workspace keeps that in check.
+This folder holds the helpers that the integration tests of `adlc-next` share. This page explains why those tests can
+use a lot of disk on Linux, and how the workspace keeps that in check.
 
 ## Why the tests are large
 
-- Each integration test binary links the whole crate graph again. The core's tests build as one binary, `it`, from
-  [`tests/it/main.rs`](../it/main.rs).
+- Each integration test binary links the whole crate graph again. The `adlc-next` integration tests build as the nine
+  test targets in [docs/testing.md](../../../../docs/testing.md#test-targets), and the CLI tests build as `cli`.
 - Linux normally copies debug info into each executable. With many binaries, those copies take a lot of disk.
 - The disk goes to linked binaries, not to running tests. The Serve process and scratch folders add little.
 
@@ -28,9 +28,13 @@ Facts about the Linux flag:
 
 ## Rules for new tests
 
-- Put a new test file in `tests/it/` and add one `mod` line for it to [`main.rs`](../it/main.rs). Cargo does not find
-  test files on its own, because `autotests = false`.
-- Load a shared fixture once, in `main.rs`. A test module uses it as `crate::<name>`.
+- Put a new test file in an existing target under `tests/<target>/` and add one `mod` line for it to that target's
+  `main.rs`. Choose the target with the table in [docs/testing.md](../../../../docs/testing.md#test-targets). Cargo
+  finds each `tests/<target>/main.rs` by itself, but not a module file inside a target.
+- Load a shared fixture in a target's `main.rs` with a `#[path]` line when one of its modules uses it. A test module
+  uses it as `crate::<name>`. Keep `main.rs` to comments, `mod` lines and `#[path]` lines.
+- Keep a narrow helper out of [`mod.rs`](mod.rs). Declare it with `#[path]` in the target `main.rs` files that use it,
+  so a change to the helper runs only those targets.
 - Do not remove Serve coverage to save disk.
 - [`Serve`](../../../adlc-conformance/src/core.rs) kills and waits for its child process when dropped.
 - Make every test folder with [`Scratch`](../../../adlc-conformance/src/fixture.rs). It removes the folder when the test

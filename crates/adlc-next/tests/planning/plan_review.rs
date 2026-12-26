@@ -976,7 +976,7 @@ fn approval_packet(model: &mut Model) -> Value {
 #[cfg(unix)]
 #[test]
 fn notification_team_review_and_plan_approval_waits_are_silent() {
-    use support::notifier::{Stub, events};
+    use crate::notifier::{Stub, events};
     let host = pull_server::Server::new();
     let (model, _) = setup(true, &host);
     let stub = Stub::new(&model.repo, true, "");

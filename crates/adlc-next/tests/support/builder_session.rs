@@ -147,7 +147,7 @@ impl BuilderRun {
         let stub = Stub::start(replies);
         let token = ["synthetic", "fixture", "key"].join("-");
         let stub_url = stub.url();
-        let path_env = support::fake_cargo::path_env();
+        let path_env = crate::fake_cargo::path_env();
         let serve = Serve::start_with_env(
             Path::new(support::BIN),
             &top,
@@ -174,7 +174,7 @@ impl BuilderRun {
         }));
         fixture.run = started["run"].as_str().unwrap().into();
         // The scenario's harness has subagents, as the shipped adapters report.
-        support::review_harness::report_subagents(
+        crate::review_harness::report_subagents(
             &fixture.top.join(".git/adlc-next/runs").join(&fixture.run),
         );
         while let Some(question) = started["questions"].as_array().and_then(|q| q.first()) {
@@ -203,7 +203,7 @@ impl BuilderRun {
                 .ask(&extra.to_string(), Duration::from_secs(90))
                 .unwrap()
         };
-        if op == "done" && support::review_harness::answer(&self.top, &reply, &self._stub.url()) {
+        if op == "done" && crate::review_harness::answer(&self.top, &reply, &self._stub.url()) {
             return self.ask(session, op, extra);
         }
         reply

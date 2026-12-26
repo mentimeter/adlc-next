@@ -1,3 +1,4 @@
+use crate::scenario::Scenario;
 use crate::support;
 use adlc_core::{
     engine::FLAIL_LIMIT,
@@ -5,7 +6,6 @@ use adlc_core::{
 };
 use serde_json::{Value, json};
 use support::model::assert_refusal;
-use support::scenario::Scenario;
 fn building(label: &str) -> Scenario {
     building_with_files(label, &[])
 }
