@@ -450,9 +450,9 @@ pub(crate) fn for_run(top: &Path, dir: &Path, run: &str, commit: &str) -> Option
     }
     let proof = proof?;
     let folder = crate::state::folder_in_dir(dir, run);
-    // adlc-lint-ignore run-data-reference -- Reads the run's committed spec for the summary at a commit.
     let spec = crate::pull_request_step::run_report::git(
         top,
+        // adlc-lint-ignore run-data-reference -- Reads the run's committed spec for the summary at a commit.
         &["show", &format!("{commit}:.adlc/changes/{folder}/spec.md")],
     )
     .and_then(|bytes| String::from_utf8(bytes).ok())
