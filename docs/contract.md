@@ -53,13 +53,23 @@ never renames it.
 | The request names | Handle | Folder |
 |---|---|---|
 | A Linear issue ([§7.2](#a-named-linear-issue)) | `ABC-12` | `ABC-12-k7q2mp` |
-| A GitHub issue (the first `#N` or issue link) | `#242` | `242-k7q2mp` |
+| A GitHub issue (the issue the request names) | `#242` | `242-k7q2mp` |
 | No issue | `t-k7q2mp` | `t-k7q2mp` |
 
 - A Linear issue wins over a GitHub issue.
-- A `#N` names no issue when a word for a pull request comes before it, such as `PR #12`, `pull request #12` or
-  `MR #12`. A `#N` in the request's out-of-scope parts names no issue either (§5, "Rules for the request scan"). The
-  session title follows the same rules.
+- A GitHub issue reference is a bare `#N`, an `owner/repo#N` reference or a GitHub issue URL.
+- A reference names no issue when a word for a pull request comes before it, such as `PR #12`, `pull request #12` or
+  `MR #12`.
+- A bare or repository reference names no issue when a cross-reference word comes before it in the sentence, such as
+  `related`, `refs`, `references`, `see`, `fixes`, `closes` or `follows`. The exception is a request that opens with
+  the reference, or with an issue verb before it, such as `Fixes #242: ...`.
+- A reference in a `Related`, `References` or `Out of scope` section names no issue. A section starts at a Markdown
+  heading with that name, or at a line that starts with that word, such as `Related: #243`.
+- When the request names more than one different issue and does not open with one, it names no issue. The folder
+  uses the run's code alone. For example, a pasted issue body with several issue numbers names no issue.
+- A `#N` in the request's out-of-scope parts names no issue either (§5, "Rules for the request scan"). The session
+  title follows the same rules.
+- The cases are in [issue-naming.jsonl](../conformance/vectors/planning/issue-naming.jsonl).
 - `start` skips a new id whose code a folder in the working tree or an existing run in the local run store already
   has.
 - `state.json` records the folder as `folder`. Run packets show `folder` and `handle`.
@@ -21729,8 +21739,10 @@ A reply can schedule a wake:
 
 #### Guarded sessions
 
-On resume, ADLC adopts the new session. Every holder, its recorded ancestors and their subagents stay guarded
-until the run finishes or stops (§7.1). Ancestors learned later count too.
+On resume, ADLC adopts the new session. Every holder, its root session, the parent ancestors between them and their
+subagents stay guarded until the run finishes or stops (§7.1). A leader link learned later counts too. A lead chat
+is the session that the harness records as the holder's leader link (§12, "Leader answers"). The lead chat obeys
+that child run only for writes inside the child's worktree.
 
 A `start` from outside the run's session tree can be refused because that branch has an open run. If its nonblank request
 differs from the run's request after trimming, ADLC records a block for that session. This is an exact text
@@ -21752,13 +21764,19 @@ comparison, not a judgment of the requests' meaning.
 - Eval runs block the same resume. They cannot use chat confirmation; continue in the holder session or stop the eval.
 - A call admitted before the block was saved can still finish. Later calls see the saved policy.
 
-- The guard checks every distinct open run that any session in the caller's whole parent chain belongs to.
-- All those runs must allow the call. The first denial supplies the reason and the next action.
+- A run guards its own session tree: the holder, sessions that belong to it, its root session and the parent
+  ancestors between the holder and that root session, their subagents, and sessions that `next` adopted.
+- A session in a run's tree obeys only the runs it belongs to. A sibling run under the same lead does not govern it.
+- A lead chat is the session that the run holder or root session records as its leader link. The lead obeys each
+  child run only for writes inside that child's worktree. Elsewhere no child run governs the lead. A subagent of the
+  lead whose parent chain includes the lead obeys the same rule. It does so only when it has no run of its own.
+- For a write inside the child's worktree, the child run's step rules apply at that worktree. A read-only command, an
+  opaque tool call or a GitHub command that writes no path inside that worktree is not governed by the child run.
+- All runs that govern the call must allow it. The first denial supplies the reason and the next action.
 - With several runs, a denial names the run that denied it.
 - A loop, or more than 32 parent links, denies the call.
 
-A run guards only its own session tree: the holder, the recorded ancestors, their subagents, and sessions that `next`
-adopted. A session outside that tree is not guarded by the run. It can read and write. It can also change branches and
+A session outside every run's tree is not guarded by any run. It can read and write. It can also change branches and
 run `git pull`, whatever step the run has open. Examples of such a session are a Claude Code session after `/clear` or
 in a second terminal, and a new OpenCode chat in the same folder.
 
@@ -21771,8 +21789,9 @@ in a second terminal, and a new OpenCode chat in the same folder.
   step's normal rules then apply.
 
 The `claude-code.other-session-passes` and `claude-code.unknown-step-guards-only-the-run-tree`
-[vectors](../conformance/vectors/adapter/claude-code.jsonl) and the `serve.unrelated-session-passes`
-[vector](../conformance/vectors/adapter/serve.jsonl) pin this rule.
+[vectors](../conformance/vectors/adapter/claude-code.jsonl), and the `serve.unrelated-session-passes` and
+`serve.lead-obeys-a-child-run-only-inside-its-worktree` [vectors](../conformance/vectors/adapter/serve.jsonl) pin
+these rules.
 
 #### When ADLC cannot start
 
