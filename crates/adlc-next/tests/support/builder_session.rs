@@ -288,6 +288,7 @@ fn existing_assertion_rewrite_passes_test_first_and_records_the_signal() {
 fn continues(packet: &Value, step: &str) {
     assert_eq!(packet["ok"], true, "{packet}");
     assert_eq!(packet["step"], step, "{packet}");
+    assert!(packet.get("phaseIntro").is_none(), "{packet}");
     assert!(packet["dispatch"].is_null(), "{packet}");
     assert!(
         packet["instruction"]
@@ -331,6 +332,7 @@ fn builder_handback_does_not_spend_a_try() {
 
 fn hand_back(packet: &Value) {
     assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet.get("phaseIntro").is_none(), "{packet}");
     assert!(packet["dispatch"].is_null(), "{packet}");
     assert!(
         packet["instruction"]
@@ -464,6 +466,10 @@ fn second_signal_keeps_two_builder_dispatches() {
     hand_back(&packet);
     let main = f.ask("s", "next", json!({}));
     assert_eq!(main["dispatch"]["role"], "builder", "{main}");
+    assert_eq!(
+        main["phaseIntro"], "**P4 Build:** implementing the plan, then running automated checks.",
+        "{main}"
+    );
     assert!(
         main["dispatch"]["brief"]
             .as_str()
@@ -472,7 +478,8 @@ fn second_signal_keeps_two_builder_dispatches() {
     );
     hand_back(&f.ask("b", "next", json!({})));
     assert_eq!(f.state()["builderStep"], "test-first");
-    f.ask("s", "next", json!({}));
+    let again = f.ask("s", "next", json!({}));
+    assert!(again.get("phaseIntro").is_none(), "{again}");
     f.ask(
         "c",
         "tool-before",
@@ -495,6 +502,10 @@ fn main_session_next_after_a_continue_gets_the_dispatch() {
     continues(&f.red("b"), "build");
     let main = f.ask("s", "next", json!({}));
     assert_eq!(main["step"], "build");
+    assert_eq!(
+        main["phaseIntro"], "**P4 Build:** implementing the plan, then running automated checks.",
+        "{main}"
+    );
     assert_eq!(main["dispatch"]["role"], "builder", "{main}");
     assert!(
         main["instruction"]

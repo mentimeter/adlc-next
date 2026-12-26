@@ -152,6 +152,31 @@ mod tests {
                 Some("**P4 Build again:** re-checking the merge resolution."),
             ),
             (
+                Some(1),
+                4,
+                "static-checks",
+                Findings,
+                true,
+                Some("**P4 Build:** implementing the plan, then running automated checks."),
+            ),
+            (
+                Some(3),
+                4,
+                "mutation",
+                Findings,
+                true,
+                Some("**P4 Build:** implementing the plan, then running automated checks."),
+            ),
+            (Some(4), 4, "static-checks", Findings, true, None),
+            (
+                Some(5),
+                4,
+                "mutation",
+                Findings,
+                true,
+                Some("**P4 Build again:** fixing the flagged findings, then re-checking."),
+            ),
+            (
                 Some(4),
                 1,
                 "plan-approval",
@@ -209,7 +234,32 @@ mod tests {
                 serde_json::json!({"steps": ["build", step]}).to_string(),
             )
             .unwrap();
-            assert_eq!(super::for_step(&dir, 1), Some(expected), "{step}");
+            assert_eq!(super::for_step(&dir, 1, None), Some(expected), "{step}");
+        }
+
+        // The recorded phase is the previous phase, also at a later step of the
+        // current phase. Without a record, the schedule's previous step still decides.
+        let recorded = crate::testutil::temp_dir("phase-intro-recorded");
+        std::fs::write(
+            recorded.join("step-table.json"),
+            serde_json::json!({"steps":["plan","build","static-checks","mutation"]}).to_string(),
+        )
+        .unwrap();
+        let build = "**P4 Build:** implementing the plan, then running automated checks.";
+        let again = "**P4 Build again:** fixing the flagged findings, then re-checking.";
+        let rows: &[(usize, Option<u8>, Option<&str>)] = &[
+            (2, Some(1), Some(build)),
+            (3, Some(3), Some(build)),
+            (2, Some(4), None),
+            (3, Some(5), Some(again)),
+            (2, None, None),
+        ];
+        for (open, previous, want) in rows {
+            assert_eq!(
+                super::for_step(&recorded, *open, *previous),
+                *want,
+                "recorded {previous:?} at index {open}"
+            );
         }
     }
 }

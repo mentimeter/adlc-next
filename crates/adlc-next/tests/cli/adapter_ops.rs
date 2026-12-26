@@ -1890,6 +1890,10 @@ fn nudge_handover_opens_and_retries() {
             nudge_handover_opens_once_after_three_reminders,
         ),
         (
+            "two reminders in a row drop the second status line",
+            two_reminders_in_a_row_drop_the_second_status_line,
+        ),
+        (
             "retry clears spent nudges independently",
             nudge_handover_retry_clears_spent_nudges_independently,
         ),
@@ -2043,6 +2047,35 @@ fn turn_ended_concurrency_and_notifications() {
             notifications_ask_once_and_use_the_harness_tool,
         ),
     ]);
+}
+
+/// Two turn ends in a row with no change in the run: the first reminder is the plain
+/// instruction, and the second tells the agent to write no message to the owner.
+fn two_reminders_in_a_row_drop_the_second_status_line() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let first = turn(&e, "s-1");
+    let first_nudge = first["nudge"].as_str().unwrap_or_else(|| panic!("{first}"));
+    assert!(first_nudge.contains("`plan`"), "{first}");
+    assert!(
+        !first_nudge
+            .to_lowercase()
+            .contains("since the last reminder"),
+        "{first}"
+    );
+    let second = turn(&e, "s-1");
+    let second_nudge = second["nudge"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{second}"));
+    assert!(second_nudge.contains("`plan`"), "{second}");
+    let lower = second_nudge.to_lowercase();
+    assert!(
+        lower.contains("nothing changed since the last reminder"),
+        "{second}"
+    );
+    assert!(lower.contains("write no message to the owner"), "{second}");
+    let (_, state) = nudge_state(&repo, &run);
+    assert_eq!(state.nudges.get("plan"), Some(&2));
 }
 
 fn nudge_handover_opens_once_after_three_reminders() {
