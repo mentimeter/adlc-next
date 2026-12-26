@@ -15,6 +15,7 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+adlc-base = { path = "../adlc-base" }
 adlc-evidence = { path = "../adlc-evidence" }
 adlc-signals = { path = "../adlc-signals" }
 adlc-ticket = { path = "../adlc-ticket" }

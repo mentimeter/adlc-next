@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The environment variable that names the binary under test.
 pub const BIN_ENV: &str = "ADLC_NEXT_BIN";
@@ -463,11 +463,11 @@ fn run_jsonl_command(
 }
 
 fn wait(child: &mut Child, timeout: Duration) -> Result<std::process::ExitStatus, String> {
-    let deadline = Instant::now() + timeout;
+    let deadline = adlc_base::clock::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() >= deadline => {
+            Ok(None) if adlc_base::clock::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
@@ -475,7 +475,11 @@ fn wait(child: &mut Child, timeout: Duration) -> Result<std::process::ExitStatus
                     timeout.as_secs()
                 ));
             }
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                let pause = adlc_base::clock::poll_slice(Duration::from_millis(20).min(remaining));
+                thread::sleep(pause);
+            }
             Err(e) => return Err(format!("cannot wait for the binary: {e}")),
         }
     }

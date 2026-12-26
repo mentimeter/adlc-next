@@ -331,7 +331,8 @@ fn only_a_verified_failure_of_the_killing_file_is_a_recheck_kill() {
         ("passes", "exit 0".to_owned(), "related"),
         (
             "timeout",
-            "echo hit >> recheck-slow-started; exec sleep 5".to_owned(),
+            "echo hit >> recheck-slow-started; while [ ! -e recheck-slow-release ]; do sleep 0.02; done"
+                .to_owned(),
             "related",
         ),
     ];
@@ -389,7 +390,7 @@ fn only_a_verified_failure_of_the_killing_file_is_a_recheck_kill() {
 fn a_full_run_without_its_full_limit_stays_pending() {
     // The mutant starts with its full limit. The recheck times out and proves nothing, so the
     // full run gets less than its limit and is cut: the mutant stays pending, not `timeout`.
-    let script = "#!/bin/sh\ntouch started-$1; exec sleep 5\n";
+    let script = "#!/bin/sh\ntouch started-$1; while [ ! -e release-$1 ]; do sleep 0.02; done\n";
     let (scratch, mut mutants) = runner_fixture("recheck-runner-cut", script);
     let top = &scratch.path;
     let clock = adlc_base::clock::Manual::new();

@@ -456,10 +456,7 @@ pub fn create(
     expires: &str,
     standing: bool,
 ) -> Result<serde_json::Value, Refusal> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = adlc_base::clock::now_ms() / 1000;
     let planned = plan(top, scope_text, expires, standing, now)?;
     sign(planned, standing, adlc_evidence::ApprovalSource::Terminal)
 }

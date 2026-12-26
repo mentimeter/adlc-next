@@ -95,7 +95,7 @@ fn bounded_output(command: &mut Command, deadline: Instant) -> std::io::Result<O
     use std::sync::mpsc;
     const LIMIT: usize = 64 * 1024;
     let timed_out = || io::Error::from(io::ErrorKind::TimedOut);
-    if Instant::now() >= deadline {
+    if adlc_base::clock::now() >= deadline {
         return Err(timed_out());
     }
     let mut child = command.stdin(Stdio::null()).stderr(Stdio::null()).spawn()?;
@@ -107,9 +107,17 @@ fn bounded_output(command: &mut Command, deadline: Instant) -> std::io::Result<O
             let read = stdout.take((LIMIT + 1) as u64).read_to_end(&mut bytes);
             let _ = send.send(read.map(|_| bytes));
         })?;
-        let stdout = receive
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| timed_out())??;
+        let stdout = loop {
+            let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+            if remaining.is_zero() {
+                return Err(timed_out());
+            }
+            match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+                Ok(result) => break result?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(timed_out()),
+            }
+        };
         if stdout.len() > LIMIT {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -124,11 +132,12 @@ fn bounded_output(command: &mut Command, deadline: Instant) -> std::io::Result<O
                     stderr: vec![],
                 });
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
             if remaining.is_zero() {
                 return Err(timed_out());
             }
-            std::thread::sleep(Duration::from_millis(2).min(remaining));
+            let pause = adlc_base::clock::poll_slice(Duration::from_millis(2).min(remaining));
+            std::thread::sleep(pause);
         }
     })();
     if result.is_err() {

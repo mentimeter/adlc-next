@@ -176,7 +176,12 @@ pub(super) fn serve(listener: UnixListener, activity: &Activity) {
                         #[cfg(test)]
                         activity.evictions.fetch_add(1, Ordering::SeqCst);
                     }
-                    clients.push((stream, [0u8; MESSAGE], 0, Instant::now() + DEADLINE));
+                    clients.push((
+                        stream,
+                        [0u8; MESSAGE],
+                        0,
+                        adlc_base::clock::now() + DEADLINE,
+                    ));
                     if full {
                         break;
                     }
@@ -188,7 +193,7 @@ pub(super) fn serve(listener: UnixListener, activity: &Activity) {
             }
         }
         clients.retain_mut(|(stream, request, read, until)| {
-            if Instant::now() >= *until {
+            if adlc_base::clock::now() >= *until {
                 return false;
             }
             if *read == MESSAGE {
@@ -224,7 +229,7 @@ pub(super) fn serve(listener: UnixListener, activity: &Activity) {
             let _ = wait(
                 listener.as_raw_fd(),
                 libc::POLLIN,
-                Instant::now() + POLL_SLICE,
+                adlc_base::clock::now() + POLL_SLICE,
             );
         } else {
             // Revisit every pending client and newly queued connections on the next pass.
@@ -416,7 +421,7 @@ pub(super) fn reap(root: &Path, id: &str, pid: u32, start: u64, run_dir: &Path) 
     // A listener can outlive the named process, or belong to a different PID namespace.
     // Neither an error other than refusal nor a reachable listener allows cleanup.
     if let Some(identity) = identity
-        && (connect(&path, Instant::now())
+        && (connect(&path, adlc_base::clock::now())
             .err()
             .and_then(|e| e.raw_os_error())
             != Some(libc::ECONNREFUSED)
@@ -455,7 +460,7 @@ pub(super) fn challenge(
     if !valid_id(id) || !root.is_absolute() || owner_start(pid) != Some(start) {
         return Err(io::Error::other("The done process identity is uncertain"));
     }
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = adlc_base::clock::now() + DEADLINE;
     let path = path_at(root, id);
     let identity = socket_identity(&path)?;
     let mut stream = connect(&path, deadline)?;
@@ -474,7 +479,7 @@ pub(super) fn challenge(
     }
     if owner_start(pid) != Some(start)
         || socket_identity(&path)? != identity
-        || Instant::now() >= deadline
+        || adlc_base::clock::now() >= deadline
     {
         return Err(io::Error::other("The done challenge is uncertain"));
     }
@@ -483,7 +488,7 @@ pub(super) fn challenge(
 
 fn wait(fd: i32, events: i16, deadline: Instant) -> io::Result<()> {
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(adlc_base::clock::now());
         if left.is_zero() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -525,7 +530,7 @@ fn transfer_write(stream: &mut UnixStream, mut bytes: &[u8], deadline: Instant) 
             }
             Err(error) => return Err(error),
         }
-        if Instant::now() >= deadline {
+        if adlc_base::clock::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "Done liveness probe timed out",

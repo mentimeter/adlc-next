@@ -1,0 +1,699 @@
+{
+  "decisions": [
+    {
+      "answer": "Everything the issue lists",
+      "answeredAt": 1798309608374,
+      "askedAt": 1798309529893,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Two limits and stamps",
+        "All core and CLI reads",
+        "Everything the issue lists"
+      ],
+      "question": "The issue lists more work than one light change can hold, and part of it is already on main. Which part should this change ship?",
+      "source": "owner"
+    },
+    {
+      "answer": "Test-build limit setting",
+      "answeredAt": 1798310036022,
+      "askedAt": 1798309931288,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Test-build limit setting",
+        "Shared clock file",
+        "Keep the real waits"
+      ],
+      "question": "Some tests start the core as a separate process, so a manual clock in the test cannot reach it. Example: the stuck-git start test waits the real 15-second Git start limit. How should those tests get a short limit?",
+      "reply": "D2 1",
+      "source": "owner"
+    },
+    {
+      "answer": "Lint check in CI",
+      "answeredAt": 1798310036108,
+      "askedAt": 1798309931288,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Lint check in CI",
+        "Review list only"
+      ],
+      "question": "The issue accepts a source check or a review list for the clock reads that stay direct. Which should this change ship?",
+      "reply": "D3 1",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798310225598,
+      "id": "approval-7de283763d8c",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "group": "disputed",
+      "id": "R2",
+      "line": 19,
+      "path": "crates/adlc-next/Cargo.toml",
+      "reason": "In the current manifest, the [dependencies] header is on line 18, between quiet-host and adlc-base. Cargo metadata successfully parsed the workspace.",
+      "reviewer": "correctness",
+      "risk": "invalid-manifest",
+      "severity": "high",
+      "step": "review",
+      "text": "This dependency is inserted directly after `quiet-host` in the `[features]` table, where Cargo expects an array of feature names rather than a dependency table. Cargo cannot parse the workspace manifest, so builds and checks fail before compilation."
+    },
+    {
+      "group": "disputed",
+      "id": "R3",
+      "line": 18,
+      "path": "crates/adlc-signals/Cargo.toml",
+      "reason": "The [dependencies] header on line 17 ends the [lib] table before adlc-base is declared on line 18. The signals crate resolves the adlc_base::clock calls in diff.rs, and the focused file-settle test passed.",
+      "reviewer": "correctness",
+      "risk": "missing-dependency",
+      "severity": "high",
+      "step": "review",
+      "text": "This line follows `doctest = false` in the library table, not the dependencies table. It therefore does not declare the `adlc-base` dependency, and the new `adlc_base::clock` references in `src/diff.rs` fail to resolve when this crate is compiled."
+    },
+    {
+      "group": "disputed",
+      "id": "R4",
+      "line": 699,
+      "path": "crates/adlc-packs/src/mutation/coverage_tests.rs",
+      "reason": "The scripts write their start markers and wait for release files, as the spec says. In these timeout cases the marker advances the manual clock, and the command runner kills the process group and waits for the child before returning TimedOut. The full-command path then maps a shortened timeout to Cut, leaving the mutant pending, not the process. Both coverage cases passed. Writing the release file before the runner observes the deadline could let the shell exit normally and defeat the timeout being tested.",
+      "reviewer": "spec-diff",
+      "risk": "leaked-process",
+      "severity": "medium",
+      "step": "review",
+      "text": "The Behavior choice says a fake command that must wait writes a ready file and waits for a release file. This fake now loops until `release-$1` exists, but nothing in the diff writes `release-$1`. The test is `a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending`, and its name says the full run is still pending when the step returns. If that process is not killed, it used to end after 5 s and now loops forever on the test host. The release half of the chosen pattern is missing. The same gap is at `subset-slow-release` (line 592)."
+    },
+    {
+      "group": "disputed",
+      "id": "R5",
+      "line": 393,
+      "path": "crates/adlc-packs/src/mutation/recheck_tests.rs",
+      "reason": "The full and recheck scripts write their markers and wait for release files. The helpers move the manual clock to the respective deadlines. The runner kills the group and waits for the child before returning a timeout. The full run's shortened timeout leaves the mutant pending only after the command has stopped; the recheck timeout returns to the full command. Both recheck cases passed. Releasing a script before its timeout is observed could turn the intended timeout into a normal exit.",
+      "reviewer": "spec-diff",
+      "risk": "leaked-process",
+      "severity": "medium",
+      "step": "review",
+      "text": "The fake script in `a_full_run_without_its_full_limit_stays_pending` now waits for `release-$1`, and the diff never writes that file. A full run that the test leaves pending used to stop after `sleep 5`. Now it polls forever, which breaks the Behavior choice that a waiting fake is released by a release file. `recheck-slow-release` (line 334) is also never written in the diff."
+    },
+    {
+      "group": "followUps",
+      "id": "R1",
+      "line": 302,
+      "path": "crates/adlc-packs/src/mutation/command_runner_tests.rs",
+      "reviewer": "spec-diff",
+      "risk": "leaked-process",
+      "severity": "low",
+      "step": "review",
+      "text": "The 30 s sleep now waits for `syntax-release`, and the `full-hangs` branch (line 501) now waits for `full-release`. The diff writes neither file, and the fake writes no ready file. The Behavior choice wants a ready file plus a release file. A fake that the runner does not kill used to end on its own; now it never ends. `slow-build-release` and `hang-release` in `crates/adlc-packs/src/mutation/switched_tests.rs` (lines 86 and 165) have the same gap."
+    },
+    {
+      "group": "followUps",
+      "id": "R6",
+      "line": 71,
+      "path": ".github/workflows/platforms.yml",
+      "reviewer": "spec-diff",
+      "risk": "out-of-scope",
+      "severity": "low",
+      "step": "review",
+      "text": "The spec and the ticket scope put the new clock-read lint step in `.github/workflows/ci.yml` only (Done when 1, Appendix Changes: `clippy.toml`, `Cargo.toml`, `.github/workflows/ci.yml`). This diff also adds the `cargo clippy (clock reads)` step to two jobs in `.github/workflows/platforms.yml` (lines 71 and 121). That file is not in the ticket scope or in the spec's Changes list, and it is a workflow file. No Done when line or Behavior choice asks for the lint on the platform jobs. Remove the two steps, or add the file to the plan."
+    },
+    {
+      "group": "followUps",
+      "id": "S1",
+      "line": 519,
+      "path": "crates/adlc-core/src/engine.rs",
+      "reviewer": "second-opinion",
+      "risk": "fragile-match",
+      "severity": "low",
+      "step": "second-opinion",
+      "text": "The test limit reaches the Git preflight only when the stage name is `git` and its budget is exactly 20 s. This silently couples the override to a magic number. If the preflight budget changes, `ADLC_NEXT_TEST_LIMITS=git-start` stops working, and the stuck-git tests fall back to the real 15 s wait. If another `git` stage gets a 20 s budget, the override shortens it too. Production behaviour does not change, because 20 s minus the 5 s margin equals `GIT_START_LIMIT`."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan gate",
+        "to": "full"
+      },
+      {
+        "at": "questions",
+        "from": "full",
+        "origin": "scope rule",
+        "signal": "trust-root-change",
+        "to": "deep"
+      }
+    ],
+    "diff": {
+      "files": 78,
+      "lightLines": 50,
+      "lines": 923,
+      "modules": 9
+    },
+    "final": "deep",
+    "gates": {
+      "person": 4,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "run": "T-01MASSBK7P4D4ZZG6VQJ3FZ9VJ",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "crates/adlc-core/src/lib.rs and the limit accessors gate test_limits on both fixture-tables and debug_assertions, so a release build compiles no reader of ADLC_NEXT_TEST_LIMITS",
+          "item": 1,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The spec says a release build has no code that reads the test limit setting, but gates that code on the fixture-tables feature. A release build can enable that feature. Should release builds with fixture-tables ignore the setting, or is the guarantee limited to release builds without that feature?"
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "The token lookup and the file-settle age read the shared clock, and their two tests stop waiting. The core's and the CLI's millisecond stamps also read it. The rest waits for later changes.",
+            "label": "Two limits and stamps"
+          },
+          {
+            "effect": "Also moves every other direct clock read in the core, the diff reader and the CLI to the shared clock. Many more files, and still no change to the waits in separate-process tests.",
+            "label": "All core and CLI reads"
+          },
+          {
+            "effect": "Also adds a seam that tests in a separate process can use for the 15-second Git start check and the doctor limits, converts those tests, and adds the source check. Far larger than a light change.",
+            "label": "Everything the issue lists"
+          }
+        ],
+        "reason": "The issue allows several pull requests, and these two limits are the ones a test in the same process can move.",
+        "recommended": "Two limits and stamps",
+        "scopeOnly": true,
+        "text": "The issue lists more work than one light change can hold, and part of it is already on main. Which part should this change ship?"
+      },
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "Only a test build of the core reads a setting that shortens the Git start, doctor and zsh limits. A release build has no code that reads it, as with fixture step tables.",
+            "label": "Test-build limit setting"
+          },
+          {
+            "effect": "A test build of the core reads a time offset from a file that the test moves. More general, but every wait in the core must notice the file change.",
+            "label": "Shared clock file"
+          },
+          {
+            "effect": "These tests keep their real limits and are listed as kept real tests. Less code, but the 15-second waits stay.",
+            "label": "Keep the real waits"
+          }
+        ],
+        "reason": "It follows the existing test-only step table rule and keeps release builds unchanged.",
+        "recommended": "Test-build limit setting",
+        "text": "Some tests start the core as a separate process, so a manual clock in the test cannot reach it. Example: the stuck-git start test waits the real 15-second Git start limit. How should those tests get a short limit?"
+      },
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "A lint refuses a direct clock read in product code; each kept read names its reason in the code. It adds a step to the CI workflow file.",
+            "label": "Lint check in CI"
+          },
+          {
+            "effect": "The pull request lists the remaining direct reads with their reasons. Nothing stops a new direct read later.",
+            "label": "Review list only"
+          }
+        ],
+        "reason": "A check keeps new direct reads out; a list in one pull request goes stale.",
+        "recommended": "Lint check in CI",
+        "text": "The issue accepts a source check or a review list for the clock reads that stay direct. Which should this change ship?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 19,
+          "path": "crates/adlc-next/Cargo.toml",
+          "risk": "invalid-manifest",
+          "severity": "high",
+          "text": "This dependency is inserted directly after `quiet-host` in the `[features]` table, where Cargo expects an array of feature names rather than a dependency table. Cargo cannot parse the workspace manifest, so builds and checks fail before compilation."
+        },
+        {
+          "line": 18,
+          "path": "crates/adlc-signals/Cargo.toml",
+          "risk": "missing-dependency",
+          "severity": "high",
+          "text": "This line follows `doctest = false` in the library table, not the dependencies table. It therefore does not declare the `adlc-base` dependency, and the new `adlc_base::clock` references in `src/diff.rs` fail to resolve when this crate is compiled."
+        },
+        {
+          "line": 165,
+          "path": "crates/adlc-core/src/lib.rs",
+          "risk": "release-limit-override",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "The override is gated only by the `fixture-tables` feature, not by the build profile. For example, a release build of `adlc-core` with that feature still compiles `test_limits` and reads `ADLC_NEXT_TEST_LIMITS`, so the environment can change production timeouts despite the stated release-build guarantee."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-second-opinion-1",
+          "reason": "The cutoff argument holds if both fixture files are last modified before the clock is seeded, but the supplied diff does not show the writes or their order. A passing run does not rule out the timing failure.",
+          "upheld": false
+        },
+        {
+          "id": "R1-second-opinion-2",
+          "reason": "The diff confirms that the override applies to every helper invocation but does not show the callers or probe behavior. It cannot establish that no invocation depends on a working zsh.",
+          "upheld": false
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-second-opinion-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-second-opinion.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 2028,
+          "path": "crates/adlc-signals/src/diff.rs",
+          "risk": "flaky-test",
+          "severity": "medium",
+          "text": "The manual clock is created at line 1999 and seeded once from the system clock. File modification times still come from the real clock. The test then advances the clock by only SETTLE + 100 ms at line 2028. A file that the test writes after line 1999 is `SETTLE + 100 ms - δ` old in logical time, where δ is the real time between `Manual::new()` and the write. Under load, δ can exceed 100 ms, for example when a git child process is spawned between the two lines. Then the file does not count as settled, and the cache assertion fails at random. The old real sleep measured age from the write itself, so it did not have this margin."
+        },
+        {
+          "line": 277,
+          "path": "crates/adlc-next/tests/cli/completion.rs",
+          "risk": "flaky-test",
+          "severity": "medium",
+          "text": "`doctor_on_path` is a shared helper, and it now sets `zsh=200` for every doctor run that it starts. Any caller that expects a real or fast zsh to answer now has only 200 ms of real time. This time includes process start and the fpath query on a loaded CI host. A zsh that answers late is reported as slow, so the test that tells a slow zsh from a missing one and any test that expects a working zsh can fail at random. Only the slow-zsh case needs the short limit."
+        },
+        {
+          "line": 519,
+          "path": "crates/adlc-core/src/engine.rs",
+          "risk": "fragile-match",
+          "severity": "low",
+          "text": "The test limit reaches the Git preflight only when the stage name is `git` and its budget is exactly 20 s. This silently couples the override to a magic number. If the preflight budget changes, `ADLC_NEXT_TEST_LIMITS=git-start` stops working, and the stuck-git tests fall back to the real 15 s wait. If another `git` stage gets a 20 s budget, the override shortens it too. Production behaviour does not change, because 20 s minus the 5 s margin equals `GIT_START_LIMIT`."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 699,
+          "path": "crates/adlc-packs/src/mutation/coverage_tests.rs",
+          "risk": "leaked-process",
+          "severity": "medium",
+          "text": "The Behavior choice says a fake command that must wait writes a ready file and waits for a release file. This fake now loops until `release-$1` exists, but nothing in the diff writes `release-$1`. The test is `a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending`, and its name says the full run is still pending when the step returns. If that process is not killed, it used to end after 5 s and now loops forever on the test host. The release half of the chosen pattern is missing. The same gap is at `subset-slow-release` (line 592)."
+        },
+        {
+          "line": 393,
+          "path": "crates/adlc-packs/src/mutation/recheck_tests.rs",
+          "risk": "leaked-process",
+          "severity": "medium",
+          "text": "The fake script in `a_full_run_without_its_full_limit_stays_pending` now waits for `release-$1`, and the diff never writes that file. A full run that the test leaves pending used to stop after `sleep 5`. Now it polls forever, which breaks the Behavior choice that a waiting fake is released by a release file. `recheck-slow-release` (line 334) is also never written in the diff."
+        },
+        {
+          "line": 302,
+          "path": "crates/adlc-packs/src/mutation/command_runner_tests.rs",
+          "risk": "leaked-process",
+          "severity": "low",
+          "text": "The 30 s sleep now waits for `syntax-release`, and the `full-hangs` branch (line 501) now waits for `full-release`. The diff writes neither file, and the fake writes no ready file. The Behavior choice wants a ready file plus a release file. A fake that the runner does not kill used to end on its own; now it never ends. `slow-build-release` and `hang-release` in `crates/adlc-packs/src/mutation/switched_tests.rs` (lines 86 and 165) have the same gap."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-second-opinion.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 71,
+          "path": ".github/workflows/platforms.yml",
+          "risk": "out-of-scope",
+          "severity": "low",
+          "text": "The spec and the ticket scope put the new clock-read lint step in `.github/workflows/ci.yml` only (Done when 1, Appendix Changes: `clippy.toml`, `Cargo.toml`, `.github/workflows/ci.yml`). This diff also adds the `cargo clippy (clock reads)` step to two jobs in `.github/workflows/platforms.yml` (lines 71 and 121). That file is not in the ticket scope or in the spec's Changes list, and it is a workflow file. No Done when line or Behavior choice asks for the lint on the platform jobs. Remove the two steps, or add the file to the plan."
+        }
+      ]
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo metadata --no-deps --format-version 1 >/dev/null",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-next/Cargo.toml",
+              ".adlc/changes/2826-3fz9vj/spec.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "In the current manifest, the [dependencies] header is on line 18, between quiet-host and adlc-base. Cargo metadata successfully parsed the workspace.",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo metadata --no-deps --format-version 1 >/dev/null",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-signals stat_cache_skips_settled_files_and_never_hides_a_rewrite",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-signals/Cargo.toml",
+              "crates/adlc-signals/src/diff.rs",
+              ".adlc/changes/2826-3fz9vj/spec.md"
+            ]
+          },
+          "id": "R1-correctness-2",
+          "reason": "The [dependencies] header on line 17 ends the [lib] table before adlc-base is declared on line 18. The signals crate resolves the adlc_base::clock calls in diff.rs, and the focused file-settle test passed.",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo check --release --locked -p adlc-core --features fixture-tables -v",
+                "exit": 0
+              },
+              {
+                "command": "cargo tree --locked -p adlc-core --edges normal,build,features --features fixture-tables --invert adlc-core",
+                "exit": 0
+              },
+              {
+                "command": "cargo tree --locked -p adlc-next --edges normal,build,features --invert adlc-core",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/src/lib.rs",
+              "crates/adlc-core/src/test_limits.rs",
+              "crates/adlc-core/src/completion.rs",
+              "crates/adlc-core/src/doctor.rs",
+              "crates/adlc-core/src/engine.rs",
+              "crates/adlc-core/src/github_token.rs",
+              "crates/adlc-core/Cargo.toml",
+              "crates/adlc-next/Cargo.toml",
+              "Cargo.toml",
+              ".github/workflows/ci.yml",
+              ".github/workflows/platforms.yml",
+              ".github/workflows/release.yml",
+              "docs/contract.md",
+              ".adlc/changes/2826-3fz9vj/spec.md"
+            ]
+          },
+          "id": "R1-correctness-3",
+          "reason": "The release check succeeded and its rustc invocation for adlc-core included the fixture-tables cfg. The cfg alone admits test_limits and its std::env::var call, and a limit accessor such as zsh_limit selects that code under the same cfg. The feature trees and release workflow show that the standard CLI release does not enable fixtures, but the explicit feature build contradicts the approved guarantee. Enforcing that guarantee is within the existing plan.",
+          "tagVerdict": {
+            "reason": "The public contract says a release build has no code that reads the override, and explicitly enabling fixture-tables in the release profile breaks that guarantee.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo nextest run -p adlc-packs -E 'test(a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending) or test(a_full_run_without_its_full_limit_stays_pending) or test(only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests) or test(only_a_verified_failure_of_the_killing_file_is_a_recheck_kill)'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-packs/src/mutation/coverage_tests.rs",
+              "crates/adlc-packs/src/mutation.rs",
+              "crates/adlc-packs/src/command.rs",
+              "crates/adlc-packs/src/command/group.rs",
+              "crates/adlc-packs/src/lib.rs",
+              "crates/adlc-packs/tests/support/advance.rs",
+              "crates/adlc-mutator/src/run.rs",
+              ".adlc/changes/2826-3fz9vj/spec.md"
+            ]
+          },
+          "id": "R1-spec-diff-1",
+          "reason": "The scripts write their start markers and wait for release files, as the spec says. In these timeout cases the marker advances the manual clock, and the command runner kills the process group and waits for the child before returning TimedOut. The full-command path then maps a shortened timeout to Cut, leaving the mutant pending, not the process. Both coverage cases passed. Writing the release file before the runner observes the deadline could let the shell exit normally and defeat the timeout being tested.",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo nextest run -p adlc-packs -E 'test(a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending) or test(a_full_run_without_its_full_limit_stays_pending) or test(only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests) or test(only_a_verified_failure_of_the_killing_file_is_a_recheck_kill)'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-packs/src/mutation/recheck_tests.rs",
+              "crates/adlc-packs/src/mutation.rs",
+              "crates/adlc-packs/src/command.rs",
+              "crates/adlc-packs/src/command/group.rs",
+              "crates/adlc-packs/src/lib.rs",
+              "crates/adlc-packs/tests/support/advance.rs",
+              "crates/adlc-mutator/src/run.rs",
+              ".adlc/changes/2826-3fz9vj/spec.md"
+            ]
+          },
+          "id": "R1-spec-diff-2",
+          "reason": "The full and recheck scripts write their markers and wait for release files. The helpers move the manual clock to the respective deadlines. The runner kills the group and waits for the child before returning a timeout. The full run's shortened timeout leaves the mutant pending only after the command has stopped; the recheck timeout returns to the full command. Both recheck cases passed. Releasing a script before its timeout is observed could turn the intended timeout into a normal exit.",
+          "verdict": "dismissed"
+        }
+      ]
+    },
+    "second-opinion-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2826'",
+                "exit": 3
+              },
+              {
+                "command": "cargo nextest run -p adlc-signals --lib stat_cache_skips_settled_files_and_never_hides_a_rewrite",
+                "exit": 0
+              },
+              {
+                "command": "git log -5 --oneline",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-signals/src/diff.rs",
+              "crates/adlc-base/src/clock.rs",
+              ".adlc/changes/2826-3fz9vj/spec.md",
+              "docs/testing.md"
+            ]
+          },
+          "id": "R1-second-opinion-1",
+          "reason": "The targeted cache test passed. Both fixture files are written and committed before Manual::new() samples system time. Neither scan writes those files before the cache assertion. At the second scan the settle cutoff is the sampled time plus 100 ms, so delays after seeding cannot move the original mtime or ctime above it. The only later rewrite is after the cache assertion, where the test checks stamp invalidation.",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2826'",
+                "exit": 3
+              },
+              {
+                "command": "cargo nextest run -p adlc-next --test cli -E 'test(doctor_tells_a_slow_zsh_from_a_missing_zsh) or test(doctor_installs_the_script_and_rewrites_it_after_a_version_change)'",
+                "exit": 0
+              },
+              {
+                "command": "git log -5 --oneline",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-next/tests/cli/completion.rs",
+              "crates/adlc-core/src/completion.rs",
+              ".adlc/changes/2826-3fz9vj/spec.md",
+              "docs/testing.md"
+            ]
+          },
+          "id": "R1-second-opinion-2",
+          "reason": "Both targeted doctor tests passed. The shared helper sets the override, but its callers exercise fish, bash, tcsh, an absent zsh on a restricted PATH, and an intentionally stalled zsh fixture. No helper call requires a working zsh; the separate zsh script test does not call the helper. The zsh probe returns NotStarted on a failed spawn before it creates the deadline, and the other shells never enter the zsh probe. Applying the override only to the stalled fixture is feasible but would not fix the claimed flake in the current callers.",
+          "verdict": "dismissed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": ".github/workflows/ci.yml changes code or executable data",
+        "signal": "behavior-change"
+      },
+      {
+        "reason": "Cargo.lock changes only dependency versions",
+        "signal": "dependency-change"
+      },
+      {
+        "reason": "crates/adlc-base/src/clock.rs adds a comment that turns off a check.",
+        "signal": "lint-ignore"
+      },
+      {
+        "reason": "The change has 901 changed lines (limit 500), 77 files (limit 20), 9 modules (limit 3)",
+        "signal": "wide-change"
+      },
+      {
+        "reason": "The change has 77 files (limit 40)",
+        "signal": "wide-change-deep"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "cores": [
+      {
+        "build": "0.1.0-alpha.6+commit.c904f0a2201867f46d2a76b2d081b22542e5e773",
+        "commitTime": 1798309154,
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "build": "0.1.0-alpha.6+commit.9402c0ea5405dcbd6cbcc0398160353287a8912b",
+        "commitTime": 1798311290,
+        "step": "premortem",
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 1,
+            "dismissed": 2,
+            "disputed": 2,
+            "id": "correctness",
+            "raised": 3
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "id": "security"
+          },
+          {
+            "dismissed": 2,
+            "disputed": 2,
+            "followUps": 2,
+            "id": "spec-diff",
+            "raised": 4
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 2,
+        "step": "review"
+      },
+      {
+        "reviewers": [
+          {
+            "id": "fix"
+          },
+          {
+            "confirmed": 2,
+            "followUps": 1,
+            "id": "second-opinion",
+            "raised": 3
+          }
+        ],
+        "rounds": 2,
+        "step": "second-opinion"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 90,
+      "unplanned": 1,
+      "unplannedPaths": [
+        ".github/workflows/platforms.yml"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":1.0,"otherActive":0,"otherChecks":0}},"coreMs":15151,"phase":1,"refusals":{"plan-rules":3},"startedAt":1798309275548,"step":"plan","testMs":0,"usage":[{"costUsd":1.6380787100000005,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":3156744,"cacheWrite":109950,"input":3617,"output":15964,"reasoning":9535}}],"wallMs":254391},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":0,"otherChecks":0}},"coreMs":19503,"ownerWaitMs":190746,"phase":1,"refusals":{"existing-tests-hint":1,"plan-rules":1,"retraction":1},"startedAt":1798309529939,"step":"questions","testMs":0,"usage":[{"costUsd":2.2036674699999996,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":4704104,"cacheWrite":116501,"input":12399,"output":27936,"reasoning":14860}}],"wallMs":563759},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"coreMs":4287,"ownerWaitMs":133989,"phase":1,"startedAt":1798310093698,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.06622843999999999,"role":"main","tokens":{"cacheRead":238494,"cacheWrite":4934,"input":5754,"output":6176,"reasoning":118}}],"wallMs":133989},
+      {"buildMs":54746,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":0,"otherChecks":0}},"coreMs":1658316,"phase":4,"refusals":{"test-failed":1,"uncommitted-changes":1},"rounds":[{"startedAt":1798310227687,"wallMs":1708358},{"startedAt":1798311975523,"wallMs":304978},{"startedAt":1798313826521,"wallMs":469789},{"startedAt":1798315166478,"wallMs":436651}],"step":"build","testMs":1000437,"usage":[{"costUsd":0.40764163999999997,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":37942528,"input":345524,"output":131548}}],"wallMs":2919776},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":2.0,"otherActive":2,"otherChecks":0}},"coreMs":3987,"phase":1,"startedAt":1798311936045,"step":"premortem","testMs":0,"usage":[{"costUsd":0.0056127899999999994,"role":"main","tokens":{"cacheRead":811008,"input":2507,"output":931}},{"costUsd":0.0262349,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":8937,"tokens":473},"tokens":{"cacheRead":30418,"cacheWrite":17788,"input":9,"output":494}}],"wallMs":21622},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":1.5,"otherActive":2,"otherChecks":0}},"coreMs":13621,"phase":3,"startedAt":1798311957667,"step":"test-first","testMs":0,"usage":[{"costUsd":0.00178278,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":1,"ms":17811,"tokens":188},"tokens":{"cacheRead":57856,"input":5222,"output":188}}],"wallMs":17856},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":2,"otherChecks":0}},"coreMs":211047,"phase":4,"rounds":[{"startedAt":1798312280501,"wallMs":52642},{"startedAt":1798314296310,"wallMs":54077},{"startedAt":1798315603129,"wallMs":109395}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00789436,"role":"main","tokens":{"cacheRead":521472,"input":17768,"output":845}}],"wallMs":216114},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":2,"otherChecks":0}},"coreMs":7681,"phase":4,"rounds":[{"startedAt":1798312333143,"wallMs":7437},{"startedAt":1798314350387,"wallMs":1044},{"startedAt":1798315712524,"wallMs":3655}],"step":"advisory-check","testMs":0,"usage":[{"costUsd":0.0015330600000000002,"role":"main","tokens":{"cacheRead":218112,"input":1022,"output":187}}],"wallMs":12136},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":2,"otherChecks":0}},"coreMs":71860,"phase":4,"refusals":{"judge-dispatch":4},"rounds":[{"startedAt":1798312340580,"wallMs":37642},{"startedAt":1798314351431,"wallMs":33856},{"startedAt":1798315716179,"wallMs":36490}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.0047495,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":5,"ms":36745,"tokens":1772},"tokens":{"cacheRead":428800,"input":3334,"output":1772}},{"costUsd":0.0023898549999999998,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":4123,"tokens":328},"tokens":{"cacheRead":12988,"cacheWrite":16763,"input":6,"output":328}}],"wallMs":107988},
+      {"buildMs":22514,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":2,"otherChecks":0}},"coreMs":474579,"phase":5,"refusals":{"reviewer-not-answered":2,"test-failed":1,"unknown-step":1},"rounds":[{"startedAt":1798312378222,"wallMs":1448299},{"startedAt":1798315752669,"wallMs":325258}],"step":"review","testMs":377170,"usage":[{"costUsd":0.08300176000000001,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":6500352,"input":88036,"output":28491}},{"costUsd":0.17964190000000002,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":20,"ms":93059,"tokens":5350},"tokens":{"cacheRead":561553,"cacheWrite":99705,"input":63,"output":5374}},{"costUsd":0.0145885,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"reviewer.dismissal","speed":{"messages":2,"ms":5578,"tokens":388},"tokens":{"cacheRead":41055,"cacheWrite":2526,"input":9,"output":415}},{"costUsd":0.4723873,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":18,"ms":80652,"tokens":8985},"tokens":{"cacheRead":682483,"cacheWrite":125486,"input":42,"output":4071,"reasoning":4963}},{"costUsd":1.3317142000000002,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.spec-diff","speed":{"messages":20,"ms":194355,"tokens":17992},"tokens":{"cacheRead":857001,"cacheWrite":159890,"input":46,"output":5432,"reasoning":12602}},{"costUsd":3.1255656,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":115,"ms":541270,"tokens":10969},"tokens":{"cacheRead":7607368,"input":346053,"output":10994}},{"costUsd":0.01220771,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":8,"ms":20528,"tokens":3811},"tokens":{"cacheRead":180992,"input":29967,"output":3811}},{"costUsd":0.32877140000000005,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":21,"ms":75592,"tokens":5014},"tokens":{"cacheRead":1006484,"cacheWrite":70822,"input":69,"output":5093}}],"wallMs":1773557},
+      {"buildMs":31602,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":2,"otherChecks":1}},"coreMs":464423,"phase":5,"refusals":{"reviewer-not-answered":1,"unclassified":1},"rounds":[{"startedAt":1798314385287,"wallMs":781191},{"startedAt":1798316077927,"wallMs":70226}],"step":"second-opinion","testMs":359033,"usage":[{"costUsd":0.10523666,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":6962432,"input":146490,"output":33802}},{"costUsd":0.011359900000000001,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"reviewer.dismissal","speed":{"messages":2,"ms":4326,"tokens":266},"tokens":{"cacheRead":40769,"cacheWrite":1742,"input":9,"output":291}},{"costUsd":0.00315914,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":9287,"tokens":2073},"tokens":{"cacheRead":48128,"input":3270,"output":2101}},{"costUsd":0.8402324,"model":"vercel/vmc/adlc-frontier","role":"reviewer.second-opinion","speed":{"messages":11,"ms":130467,"tokens":12068},"tokens":{"cacheRead":398907,"cacheWrite":103799,"input":24,"output":2531,"reasoning":9537}},{"costUsd":0.053657,"model":"vercel/vmc/adlc-frontier","role":"unknown","speed":{"messages":2,"ms":6272,"tokens":443},"tokens":{"cacheRead":207815,"cacheWrite":642,"input":6,"output":251,"reasoning":192}},{"costUsd":0.1063243,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":9,"ms":30853,"tokens":2017},"tokens":{"cacheRead":228603,"cacheWrite":25296,"input":27,"output":2017}}],"wallMs":851417}
+    ]
+  }
+}

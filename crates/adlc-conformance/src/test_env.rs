@@ -21,7 +21,7 @@ use std::process::{Command, Output};
 /// its program. On Unix that copy keeps a released `flock` lock for that moment, so a test
 /// that drops a lock and checks it at once can see it still held under load.
 pub fn wait_until_lock_free(path: &std::path::Path) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = adlc_base::clock::now() + std::time::Duration::from_secs(5);
     loop {
         let file = match std::fs::OpenOptions::new()
             .read(true)
@@ -43,11 +43,14 @@ pub fn wait_until_lock_free(path: &std::path::Path) {
             }
         }
         assert!(
-            std::time::Instant::now() < deadline,
+            adlc_base::clock::now() < deadline,
             "the lock at {} must be free",
             path.display()
         );
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        let pause =
+            adlc_base::clock::poll_slice(std::time::Duration::from_millis(10).min(remaining));
+        std::thread::sleep(pause);
     }
 }
 

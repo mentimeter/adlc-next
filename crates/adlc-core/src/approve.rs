@@ -13,7 +13,7 @@ use adlc_ticket::{
 };
 use serde_json::{Value, json};
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// The header of the chat approval prompt. A `question` call with another
 /// header is not an approval prompt.
@@ -749,9 +749,7 @@ fn approve_person(
             "Make the run state writable, then call next.",
         )
     })?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
+    let ts = adlc_base::clock::now_ms();
     let origin = source.origin();
     let mut event = json!({"ts": ts, "event": "plan-approved", "source": origin.as_str(), "commit": commit, "planCommit": plan_commit, "digest": digest});
     match source {
@@ -838,14 +836,14 @@ pub(crate) fn lock_for_approval(dir: &Path) -> Result<state::RunLock, Refusal> {
     if state::nonblocking_run_locks() {
         return state::try_lock(dir);
     }
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(3);
     loop {
         match state::try_lock(dir) {
-            Err(error) if error.code == "run-busy" && Instant::now() < deadline => {
-                std::thread::sleep(
-                    Duration::from_millis(25)
-                        .min(deadline.saturating_duration_since(Instant::now())),
-                );
+            Err(error) if error.code == "run-busy" && adlc_base::clock::now() < deadline => {
+                let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                std::thread::sleep(adlc_base::clock::poll_slice(
+                    Duration::from_millis(25).min(remaining),
+                ));
             }
             result => return result,
         }

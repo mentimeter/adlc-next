@@ -3,7 +3,7 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const BODY_LEN: usize = 26;
@@ -13,7 +13,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 /// A new ticket id: 48 bits of time in milliseconds, then 80 random bits, so
 /// ids sort by creation time.
 pub fn new_ticket_id() -> String {
-    let now = SystemTime::now()
+    let now = adlc_base::clock::system_now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let millis = now.as_millis() as u64 & 0xFFFF_FFFF_FFFF;
@@ -72,6 +72,7 @@ pub fn created_at_secs(text: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    use std::time::SystemTime;
 
     const CROCKFORD: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 

@@ -1318,7 +1318,7 @@ fn write_file(
         return written.map_err(io_error);
     };
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = std::time::SystemTime::now()
+    let nonce = adlc_base::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();

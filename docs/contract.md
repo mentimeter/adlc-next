@@ -34894,6 +34894,17 @@ process tree of its own, and ends the whole tree.
 - This test pins the rules: `a_git_that_the_core_stops_waiting_for_leaves_no_process` in
   [`git_deadline_tests.rs`](../crates/adlc-evidence/src/git_deadline_tests.rs).
 
+#### Test-build limits
+
+A release build reads each time limit from its constant. A test build can shorten the Git start check, the doctor
+probes and the zsh check with `ADLC_NEXT_TEST_LIMITS`. The value is a comma-separated list of `name=milliseconds`
+entries: `git-start`, `github-token`, `github-read`, `version` and `zsh`. A missing or other entry keeps the limit.
+A release build has no code that reads the variable.
+
+CI refuses a direct read of the system clock in library and binary targets through a Clippy lint. A kept direct read
+carries an expectation with its reason. Test code may read the system clock. See
+[testing](testing.md#time-limits-in-tests).
+
 #### Step table
 
 A step table is the ordered list of steps that a binary runs. A release binary has one step table, `builtin`. A test
