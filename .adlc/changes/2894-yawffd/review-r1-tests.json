@@ -1,0 +1,19 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-next/tests/owner/remote_run.rs",
+      "line": 2900,
+      "risk": "missing-test",
+      "text": "The `\"judge-refusal\" | \"triage-retry\"` arm runs the same `HarnessJudge` (`judgeReplies`) flow for both vector lines and never triggers a triage refusal or sends `triageReplies`, so `start-origin.triage-retry` does not test a triage retry and runs a duplicate `Serve` subprocess."
+    },
+    {
+      "severity": "low",
+      "path": "crates/adlc-next/tests/owner/remote_run.rs",
+      "line": 2588,
+      "risk": "weak-assertion",
+      "text": "In the `\"delivery-failed\"` and `\"new-wait\"` arms (lines 2588, 2693 and 2727), `expect[\"notices\"]`, `expect[\"firstNotices\"]` and `expect[\"secondNotices\"]` are compared to hardcoded `json!(2)` and `json!(3)` literals instead of comparing a counted number of notices from the run against the vector fields."
+    }
+  ]
+}
