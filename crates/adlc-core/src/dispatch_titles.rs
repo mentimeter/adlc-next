@@ -102,8 +102,7 @@ mod tests {
 
     #[test]
     fn a_brief_that_the_core_gave_out_reads_back_its_title() {
-        let dir = std::env::temp_dir().join(format!("adlc-dispatch-titles-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testutil::Scratch::temp("dispatch-titles");
         remember(
             &dir,
             &json!({
@@ -124,6 +123,5 @@ mod tests {
         }
         std::fs::write(folder(&dir).join(key("Odd.")), "two\nlines").unwrap();
         assert_eq!(title_for(&dir, "Odd."), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
