@@ -972,6 +972,7 @@ fn baseline(
 /// files that the run wrote, changed or froze.
 pub(crate) struct BaselineRun<'a> {
     pub run_dir: &'a Path,
+    pub folder: Option<&'a str>,
     pub tests: Vec<String>,
     /// The run id of a run step, whose build statement can hold verified base failures. The
     /// one-off mutation of `conformance mutate` has none.
@@ -1125,13 +1126,19 @@ fn baseline_watched(
     match ran.exit {
         Exit::Code(0) => {}
         Exit::TimedOut => {
-            if let Some(run) = run {
-                crate::test_command_guard::record_timeout(
+            if let Some(run) = run
+                && let Some(folder) = run.folder
+                && let Ok(before) = changes::snapshot(top, run.run_dir)
+            {
+                crate::test_overlap::record_timeout_at(
                     top,
                     run.run_dir,
+                    folder,
                     "mutation",
                     command,
-                    ran.took,
+                    "baseline",
+                    u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
+                    &before,
                     budget,
                     left,
                 );
@@ -1246,45 +1253,21 @@ fn run_files(watched: &test_record::Frozen, before: &Value) -> Vec<String> {
     files
 }
 
-/// The totals of a mutation step whose classic baseline was left to CI: no mutants ran.
-fn left_to_ci_totals(ctx: &Ctx, started: Instant, command: &str) -> Result<Value, PackError> {
-    let mut totals = report(&Value::Null, 0);
-    totals["ms"] = json!(adlc_base::clock::since(started).as_millis());
-    save_totals(&ctx.run_dir.join("mutation"), &totals)?;
-    let mut totals = checked_totals(totals, ctx);
-    totals["notRun"] = json!(format!(
-        "Mutation did not run: the test command `{command}` was left to CI."
-    ));
-    Ok(totals)
+/// Refuses to start the classic baseline when it timed out on this tree earlier in this run,
+/// or when its recorded time does not fit the time left.
+fn guard_classic(ctx: &Ctx, command: &str) -> Result<(), PackError> {
+    let settled = crate::test_overlap::settle(ctx, "mutation", &[command.to_owned()]);
+    let remaining = time_left(ctx.deadline);
+    if let Some(error) =
+        crate::test_command_guard::before_command(ctx, &settled, command, remaining)
+    {
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Runs the selected baseline of the run path on the unmutated tree and checks that it
 /// changed no file. Its time is in whole milliseconds, the value that later calls read.
-enum ClassicGuard {
-    Run,
-    LeftToCi(Value),
-    Ask(PackError),
-}
-
-fn guard_classic(ctx: &Ctx, started: Instant, command: &str) -> Result<ClassicGuard, PackError> {
-    let remaining = time_left(ctx.deadline);
-    match crate::test_command_guard::before_test_command(
-        ctx.top,
-        ctx.run_dir,
-        "mutation",
-        command,
-        remaining,
-        crate::steps::step_budget(ctx.top, ctx.run_dir),
-        true,
-    )? {
-        crate::test_command_guard::Guard::Run => Ok(ClassicGuard::Run),
-        crate::test_command_guard::Guard::LeftToCi => Ok(ClassicGuard::LeftToCi(
-            left_to_ci_totals(ctx, started, command)?,
-        )),
-        crate::test_command_guard::Guard::Ask(error) => Ok(ClassicGuard::Ask(error)),
-    }
-}
-
 fn run_classic(
     ctx: &Ctx,
     command: &str,
@@ -1301,6 +1284,7 @@ fn run_classic(
         stop_at(packs, command),
         Some(&BaselineRun {
             run_dir: ctx.run_dir,
+            folder: Some(ctx.folder),
             tests: run_files(watched, before),
             run: Some(ctx.run),
         }),
@@ -1653,6 +1637,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             Value::Null => None,
             Value::String(dir) => Some(BaselineRun {
                 run_dir: Path::new(dir),
+                folder: input["folder"].as_str(),
                 tests: changed
                     .iter()
                     .filter_map(|entry| entry["file"].as_str().map(str::to_owned))
@@ -4186,11 +4171,7 @@ fn mutation_checked(
         let saved_baseline = saved_baseline.or(from_build);
         let mut classic = match saved_baseline {
             None if !may_switch && !generated.mutants.is_empty() => {
-                match guard_classic(ctx, started, &command)? {
-                    ClassicGuard::Run => {}
-                    ClassicGuard::LeftToCi(totals) => return Ok(Checked::Passed(totals)),
-                    ClassicGuard::Ask(error) => return Err(error),
-                }
+                guard_classic(ctx, &command)?;
                 let baseline = run_classic(ctx, &command, packs, &watched, &before)?;
                 // The result is saved only after the related baselines. Keep this one now,
                 // so a call that stops before then does not run it again.
@@ -4669,11 +4650,7 @@ fn mutation_checked(
             // In the call where the switched build gave up at its stage limit, the classic
             // baseline that replaces it is progress even when the budget cuts it.
             let fell_back = !was_unavailable && switched_record["status"] == "unavailable";
-            match guard_classic(ctx, started, &command)? {
-                ClassicGuard::Run => {}
-                ClassicGuard::LeftToCi(totals) => return Ok(Checked::Passed(totals)),
-                ClassicGuard::Ask(error) => return Err(error),
-            }
+            guard_classic(ctx, &command)?;
             let baseline =
                 run_classic(ctx, &command, packs, &watched, &before).map_err(|mut error| {
                     if fell_back && error.cause == Some("budget-exhausted") {

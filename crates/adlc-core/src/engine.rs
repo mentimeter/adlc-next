@@ -2430,19 +2430,19 @@ impl Engine {
             retry,
             continue_text: None,
         };
-        if noted(adlc_packs::test_command_guard::NOT_STARTED_CAUSE) {
-            return Some(immediate(
-                "The test command timed out on this tree earlier in this run, or its recorded time does not fit the time left in the step budget. The core did not start it again, and the agent has nothing to fix.",
-                "- Commit a change to the tree, or increase `test.budgetSeconds` in `.adlc/config.json` on the base branch.\n- Lower the load on the machine, or narrow the test command with `test.scopes` on the base branch.",
-                "the agent calls done again, and the core starts the test command only when the tree, budget or command changed.",
-            ));
-        }
         match step {
             "test-first" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The core stopped the test command of step `test-first` at its time limit. A stopped command proves no failing test. The agent cannot change the command or its time limit.",
                 "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
                 "the agent calls done again, and the core runs the test command again.",
             )),
+            "review" | "second-opinion" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => {
+                Some(immediate(
+                    "The core stopped a test command of the review rerun at its time limit, or did not start it again on the same tree. The agent has nothing to fix.",
+                    "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
+                    "the agent calls done again, and the core runs the review rerun again. Choose it only when a fix reaches this run, such as a fixed machine.",
+                ))
+            }
             "build" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
                 "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
@@ -6210,8 +6210,8 @@ mod tests {
         ))
     }
 
-    fn test_command_not_started(_: &CheckCtx) -> Outcome {
-        adlc_packs::trace::cause(adlc_packs::test_command_guard::NOT_STARTED_CAUSE);
+    fn review_times_out(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause(adlc_packs::steps::TIMED_OUT_CAUSE);
         Outcome::NotReady {
             message: "The test command `./cargo test` ran for 1497 s on this tree in this run, and the core stopped it at the step time limit (1500 s). The core did not start it again on the same tree with the same command and budget."
                 .into(),
@@ -6703,7 +6703,7 @@ mod tests {
     #[test]
     fn a_failed_check_after_plan_approval_is_flagged_and_the_next_step_opens() {
         type Check = fn(&CheckCtx) -> Outcome;
-        let rows: [(&str, &str, Check, &str); 5] = [
+        let rows: [(&str, &str, Check, &str); 7] = [
             (
                 "test-first",
                 "base-proof",
@@ -6733,6 +6733,18 @@ mod tests {
                 "review",
                 mutation_baseline_fails,
                 "baseline-failed",
+            ),
+            (
+                "review",
+                "second-opinion",
+                test_first_times_out_flag,
+                "test-command-timed-out",
+            ),
+            (
+                "second-opinion",
+                "measure",
+                test_first_times_out_flag,
+                "test-command-timed-out",
             ),
         ];
         for (step, next, check, cause) in rows {
@@ -7323,7 +7335,7 @@ mod tests {
             fn(&CheckCtx) -> Outcome,
             &'static str,
         );
-        let rows: [Row; 8] = [
+        let rows: [Row; 7] = [
             (
                 "build-test-timeout",
                 "build",
@@ -7331,16 +7343,10 @@ mod tests {
                 "stopped at its time limit",
             ),
             (
-                "build-test-command-not-started",
-                "build",
-                test_command_not_started,
-                "did not start it again",
-            ),
-            (
-                "review-test-command-not-started",
+                "review-test-timeout",
                 "review",
-                test_command_not_started,
-                "1497 s",
+                review_times_out,
+                "time limit",
             ),
             (
                 "test-first-test-timeout",

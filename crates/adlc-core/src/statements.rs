@@ -1694,160 +1694,6 @@ fn record_broad_tests(
     Ok(())
 }
 
-/// Record the test commands that a step left to CI (contract §6, "A test command that
-/// timed out on this tree"). The warning stays in the statement notice, the pull request and
-/// the gate notice.
-fn record_left_to_ci(
-    repo: &Repo,
-    st: &RunState,
-    step: &str,
-    tree: &str,
-    commit: &str,
-    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
-    notices: &mut Vec<String>,
-) -> Result<(), Refusal> {
-    let run_dir = state::run_dir(&repo.common_dir, &st.run);
-    let Some(record) =
-        adlc_packs::test_command_guard::statement_left_to_ci(&run_dir, step, tree, commit)
-            .map_err(|e| Refusal::new("evidence", e.message, e.next))?
-    else {
-        return Ok(());
-    };
-    let commands = adlc_packs::test_command_guard::left_to_ci_commands(&record)
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
-    evidence.push(structured_evidence(
-        &repo.top,
-        &st.run,
-        adlc_evidence::LEFT_TO_CI_EVIDENCE,
-        record.to_string().as_bytes(),
-    )?);
-    for command in commands {
-        notices.push(adlc_packs::test_command_guard::left_to_ci_line(&command));
-    }
-    Ok(())
-}
-
-/// The `left-to-ci` evidence of the closing certificate, when any step left a test command
-/// to CI on the checked tree.
-pub(crate) fn closing_left_to_ci_evidence(
-    repo: &Repo,
-    st: &RunState,
-    dir: &Path,
-) -> Result<Option<adlc_evidence::EvidenceRef>, Refusal> {
-    // The certificate may follow a run-record commit. Use the checked tree of the last
-    // statement in the chain, which is the tree that the commands ran on.
-    let checked = adlc_evidence::read_chain(&repo.top, &st.run)
-        .ok()
-        .and_then(|entries| {
-            entries.iter().rev().find_map(|(_, bytes)| {
-                let statement: Statement = serde_json::from_slice(bytes).ok()?;
-                statement
-                    .subject
-                    .iter()
-                    .find(|subject| subject.name == "change")
-                    .map(|subject| {
-                        (
-                            subject.digest.git_tree.clone(),
-                            subject.digest.git_commit.clone(),
-                        )
-                    })
-            })
-        })
-        .or_else(|| {
-            adlc_evidence::subject(&repo.top, "HEAD", None)
-                .ok()
-                .map(|subject| (subject.git_tree, subject.git_commit))
-        });
-    let Some((tree, commit)) = checked else {
-        return Ok(None);
-    };
-    let Some(record) =
-        adlc_packs::test_command_guard::statement_left_to_ci_all(dir, &tree, &commit)
-            .map_err(|e| Refusal::new("evidence", e.message, e.next))?
-    else {
-        return Ok(None);
-    };
-    adlc_packs::test_command_guard::left_to_ci_commands(&record)
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
-    Ok(Some(structured_evidence(
-        &repo.top,
-        &st.run,
-        adlc_evidence::LEFT_TO_CI_EVIDENCE,
-        record.to_string().as_bytes(),
-    )?))
-}
-
-/// The ADLC block lines and guide caveats for the test commands that steps left to CI on the
-/// current tree.
-pub(crate) fn left_to_ci_lines(top: &Path, run: &str) -> Vec<String> {
-    let Ok(entries) = adlc_evidence::read_chain(top, run) else {
-        return Vec::new();
-    };
-    let statements: Vec<adlc_evidence::Statement> = entries
-        .iter()
-        .filter_map(|(_, bytes)| serde_json::from_slice(bytes).ok())
-        .collect();
-    let tree = statements.iter().rev().find_map(|statement| {
-        statement
-            .subject
-            .iter()
-            .find(|subject| subject.name == "change")
-            .map(|subject| subject.digest.git_tree.clone())
-    });
-    let Some(tree) = tree else {
-        return Vec::new();
-    };
-    let start = adlc_evidence::after_base_move(
-        statements
-            .iter()
-            .map(|statement| statement.predicate.step.as_str()),
-    );
-    let mut seen = std::collections::BTreeSet::new();
-    let mut lines = Vec::new();
-    for statement in statements.iter().skip(start) {
-        let same_tree = statement
-            .subject
-            .iter()
-            .find(|subject| subject.name == "change")
-            .is_some_and(|subject| subject.digest.git_tree == tree);
-        if !same_tree {
-            continue;
-        }
-        for entry in &statement.predicate.evidence {
-            if entry.name != adlc_evidence::LEFT_TO_CI_EVIDENCE {
-                continue;
-            }
-            let Ok(Some(bytes)) = adlc_evidence::read_evidence(top, run, entry) else {
-                continue;
-            };
-            let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
-                continue;
-            };
-            let Ok(commands) = adlc_packs::test_command_guard::left_to_ci_commands(&record) else {
-                continue;
-            };
-            for command in commands {
-                let key = (
-                    command
-                        .get("step")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned(),
-                    command
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned(),
-                );
-                if seen.insert(key) {
-                    lines.push(adlc_packs::test_command_guard::left_to_ci_line(&command));
-                }
-            }
-        }
-    }
-    lines
-}
-
 /// Record exactly what the pack kept in memory for this checked tree. The run record
 /// receives the same value, not a file that a test command could have edited.
 fn record_related_tests(
@@ -2608,26 +2454,30 @@ fn record_inner(
     )
     .map_err(failure)?;
     let review = if crate::second_opinion_step::review_like(step) {
-        Some(
-            crate::second_opinion_step::terminal(&state::run_dir(&repo.common_dir, &st.run), step)
-                .map_err(|message| {
-                    Refusal::new(
-                        "evidence",
-                        message,
-                        format!("Restore {step}.json and retry done."),
-                    )
-                })?
-                .ok_or_else(|| {
-                    Refusal::new(
-                        "evidence",
-                        format!(
-                            "{} has no terminal result to record.",
-                            adlc_review::step::Kind::for_step(step).title()
-                        ),
-                        format!("Call next to see what {step} still needs. Do that work, then call done."),
-                    )
-                })?,
-        )
+        if continued.is_some() {
+            None
+        } else {
+            Some(
+                crate::second_opinion_step::terminal(&state::run_dir(&repo.common_dir, &st.run), step)
+                    .map_err(|message| {
+                        Refusal::new(
+                            "evidence",
+                            message,
+                            format!("Restore {step}.json and retry done."),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            "evidence",
+                            format!(
+                                "{} has no terminal result to record.",
+                                adlc_review::step::Kind::for_step(step).title()
+                            ),
+                            format!("Call next to see what {step} still needs. Do that work, then call done."),
+                        )
+                    })?,
+            )
+        }
     } else {
         None
     };
@@ -3131,15 +2981,6 @@ fn record_inner(
     if matches!(step, "build" | "static-checks" | "certificate") {
         record_broad_tests(repo, st, step, &mut evidence, &mut notices)?;
     }
-    record_left_to_ci(
-        repo,
-        st,
-        step,
-        &digest.git_tree,
-        &digest.git_commit,
-        &mut evidence,
-        &mut notices,
-    )?;
     // Invalid inventory items that no record names do not stop the step; say which they are.
     if matches!(step, "build" | "static-checks")
         && let Some(notice) = crate::file_reconcile::notice(

@@ -3734,16 +3734,16 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
     timeout_baseline_rows();
 }
 
-/// Rows for a mutation baseline whose test command timed out on this tree before: with
-/// `broadTests: "ci"` the baseline is left to CI and the step goes on; locally the owner is
-/// asked at once (contract §6, "A test command that timed out on this tree").
+/// Rows for a mutation baseline whose test command timed out on this tree before: it does
+/// not start again on the same tree or with the same budget, and the refusal carries the
+/// existing timeout cause for the settler (contract §6, "A test command that timed out on
+/// this tree").
 #[cfg(unix)]
 fn timeout_baseline_rows() {
-    use crate::test_command_guard::{LEFT_TO_CI_FILE, NOT_STARTED_CAUSE};
     const COMMAND: &str = "git diff --no-index --quiet -- .git/green .git/green";
-    for (name, ci, left_to_ci) in [
-        ("mutation-baseline-timeout-ci", true, true),
-        ("mutation-baseline-timeout-local", false, false),
+    for (name, ci) in [
+        ("mutation-baseline-timeout-ci", true),
+        ("mutation-baseline-timeout-local", false),
     ] {
         let mut test = json!({"command": COMMAND});
         if ci {
@@ -3752,43 +3752,32 @@ fn timeout_baseline_rows() {
         }
         let s = Scenario::with_test(true, Some(test));
         let _ = fs::remove_file(s.state.join("build-baseline.json"));
-        crate::test_command_guard::record_timeout(
-            &s.scratch.path,
-            &s.state,
+        assert!(crate::test_overlap::record_timeout(
+            &s.ctx(),
             "mutation",
             COMMAND,
-            Duration::from_secs(1500),
+            "baseline",
+            1500,
             crate::steps::STEP_BUDGET,
             crate::steps::STEP_BUDGET,
-        );
+        ));
         let (result, trace) =
             crate::trace::recording(|| crate::mutation::check_with_totals(&s.ctx()));
-        if left_to_ci {
-            let totals = result.unwrap_or_else(|verdict| panic!("{name}: {verdict:?}"));
-            assert!(
-                totals["notRun"]
-                    .as_str()
-                    .is_some_and(|reason| reason.contains("left to CI")),
-                "{name}: {totals}"
-            );
-            let record: Value =
-                serde_json::from_slice(&fs::read(s.state.join(LEFT_TO_CI_FILE)).unwrap()).unwrap();
-            let entries = record["entries"].as_array().unwrap();
-            assert_eq!(entries.len(), 1, "{name}: {record}");
-            assert_eq!(entries[0]["step"], "mutation", "{name}");
-            assert_eq!(entries[0]["reason"], "timeout", "{name}");
-        } else {
-            let verdict = result.expect_err(name);
-            assert!(
-                matches!(verdict, Verdict::NotReady { .. }),
-                "{name}: {verdict:?}"
-            );
-            assert!(
-                trace.causes.contains(&NOT_STARTED_CAUSE),
-                "{name}: {:?}",
-                trace.causes
-            );
-            assert!(!s.state.join(LEFT_TO_CI_FILE).exists(), "{name}");
-        }
+        let verdict = result.expect_err(name);
+        assert!(
+            matches!(verdict, Verdict::NotReady { .. }),
+            "{name}: {verdict:?}"
+        );
+        assert!(
+            trace.causes.contains(&crate::steps::TIMED_OUT_CAUSE),
+            "{name}: {:?}",
+            trace.causes
+        );
+        let ledger: Value =
+            serde_json::from_slice(&fs::read(s.state.join("test-overlap.json")).unwrap()).unwrap();
+        let entries = ledger["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{name}: {ledger}");
+        assert_eq!(entries[0]["result"], "timeout", "{name}");
+        assert_eq!(entries[0]["step"], "mutation", "{name}");
     }
 }

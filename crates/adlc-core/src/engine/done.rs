@@ -442,9 +442,6 @@ impl Engine {
         evidence.extend(crate::run_models::evidence(repo, st)?);
         evidence.extend(crate::run_signer::evidence(repo, st)?);
         evidence.extend(crate::learn::evidence(repo, st)?);
-        if let Some(entry) = crate::statements::closing_left_to_ci_evidence(repo, st, dir)? {
-            evidence.push(entry);
-        }
         if let Some(size) = crate::signals::closing_size(&repo.top, dir, st, &self.table)? {
             let record = json!({"schema": adlc_signals::steps::RUN_SIZE_SCHEMA, "size": size});
             evidence.push(crate::statements::structured_evidence(

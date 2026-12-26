@@ -1129,18 +1129,10 @@ fn run_test_first_at_head(
         let remaining = ctx
             .deadline
             .saturating_duration_since(adlc_base::clock::now());
-        match crate::test_command_guard::before_test_command(
-            ctx.top,
-            ctx.run_dir,
-            "test-first",
-            command,
-            remaining,
-            step_budget(ctx.top, ctx.run_dir),
-            false,
-        )? {
-            crate::test_command_guard::Guard::Run => {}
-            crate::test_command_guard::Guard::LeftToCi => continue,
-            crate::test_command_guard::Guard::Ask(error) => return Err(error),
+        if let Some(error) =
+            crate::test_command_guard::before_command(ctx, &settled, command, remaining)
+        {
+            return Err(error);
         }
         let limits = limits(ctx, "test-first", &id)?;
         let before = changes::snapshot(ctx.top, ctx.run_dir).ok();
@@ -1202,12 +1194,12 @@ fn run_test_first_at_head(
             // at that limit goes to the owner at once (contract §6, "`test-first`: what
             // passes through and what refuses").
             Exit::TimedOut => {
-                crate::test_command_guard::record_timeout(
-                    ctx.top,
-                    ctx.run_dir,
+                crate::test_overlap::record_timeout(
+                    ctx,
                     "test-first",
                     command,
-                    ran.took,
+                    &id,
+                    u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
                     step_budget(ctx.top, ctx.run_dir),
                     limits.timeout,
                 );
@@ -4401,23 +4393,10 @@ fn run_checks_with(
             let remaining = ctx
                 .deadline
                 .saturating_duration_since(adlc_base::clock::now());
-            match crate::test_command_guard::before_test_command(
-                ctx.top,
-                ctx.run_dir,
-                step,
-                command,
-                remaining,
-                step_budget(ctx.top, ctx.run_dir),
-                true,
-            )? {
-                crate::test_command_guard::Guard::Run => {}
-                crate::test_command_guard::Guard::LeftToCi => {
-                    if let Ok(limits) = limits(ctx, step, &check.id) {
-                        crate::trace::command(&limits, Duration::ZERO, None);
-                    }
-                    continue;
-                }
-                crate::test_command_guard::Guard::Ask(error) => return Err(error),
+            if let Some(error) =
+                crate::test_command_guard::before_command(ctx, &settled, command, remaining)
+            {
+                return Err(error);
             }
         }
         let before_test = if matches!(check.source, CheckSource::Test { .. })
@@ -4580,12 +4559,12 @@ fn run_checks_with(
             }
             Ok(ran) => {
                 if matches!(check.source, CheckSource::Test { .. }) && ran.exit == Exit::TimedOut {
-                    crate::test_command_guard::record_timeout(
-                        ctx.top,
-                        ctx.run_dir,
+                    crate::test_overlap::record_timeout(
+                        ctx,
                         step,
                         command,
-                        ran.took,
+                        &check.id,
+                        u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
                         step_budget(ctx.top, ctx.run_dir),
                         command_available,
                     );
@@ -5668,18 +5647,11 @@ fn failed_tests_first(
         let remaining = ctx
             .deadline
             .saturating_duration_since(adlc_base::clock::now());
-        match crate::test_command_guard::before_test_command(
-            ctx.top,
-            ctx.run_dir,
-            step,
-            &check.command,
-            remaining,
-            step_budget(ctx.top, ctx.run_dir),
-            true,
-        )? {
-            crate::test_command_guard::Guard::Run => {}
-            crate::test_command_guard::Guard::LeftToCi => return Ok(None),
-            crate::test_command_guard::Guard::Ask(error) => return Err(error),
+        let settled = crate::test_overlap::settle(ctx, step, std::slice::from_ref(&check.command));
+        if let Some(error) =
+            crate::test_command_guard::before_command(ctx, &settled, &check.command, remaining)
+        {
+            return Err(error);
         }
         let ran = match crate::trace::command_rerun(|| {
             crate::trace::without_causes(|| check.run(ctx, step))
@@ -5691,12 +5663,12 @@ fn failed_tests_first(
             continue;
         }
         if ran.exit == Exit::TimedOut {
-            crate::test_command_guard::record_timeout(
-                ctx.top,
-                ctx.run_dir,
+            crate::test_overlap::record_timeout(
+                ctx,
                 step,
                 &check.command,
-                ran.took,
+                &check.id,
+                u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
                 step_budget(ctx.top, ctx.run_dir),
                 remaining,
             );

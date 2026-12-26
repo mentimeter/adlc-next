@@ -366,11 +366,6 @@ pub(crate) fn check_caveats(
             .iter()
             .map(|value| capability_line(value, mutation_incomplete, mention_mutation)),
     );
-    lines.extend(
-        crate::statements::left_to_ci_lines(top, run)
-            .into_iter()
-            .map(|line| line.trim_start_matches("Warning: ").to_owned()),
-    );
     // The one line of a run with mutation off (contract §6, "Mutation: preview").
     if mention_mutation {
         lines.extend(crate::statements::mutation_off_line(top, dir, run));
@@ -624,11 +619,6 @@ pub(crate) fn body_with_footer(
     // The pull request says nothing about mutation, so no mutation line goes here.
     let mut incomplete = crate::statements::base_failure_lines(top, run);
     incomplete.extend(crate::statements::continued_failure_lines(top, run));
-    incomplete.extend(
-        crate::statements::left_to_ci_lines(top, run)
-            .into_iter()
-            .map(|line| format!("- {line}")),
-    );
     // Each flagged failure is one short bullet item. The details stay in the run report.
     let flagged = crate::statements::flagged_failure_lines(top, run, report);
     if !flagged.is_empty() {
