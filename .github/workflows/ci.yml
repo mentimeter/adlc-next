@@ -137,6 +137,10 @@ jobs:
     env:
       PACKAGES: ${{ needs.changes.outputs.packages }}
       SELECT_FILTER: ${{ needs.changes.outputs.filter }}
+      # The test profile builds the test binaries and the helper binaries that they start. Strip their
+      # debug info only in this job, so the archive that every shard downloads is smaller. The shards
+      # run the archived binaries and compile nothing, so they do not need this variable.
+      CARGO_PROFILE_TEST_STRIP: debuginfo
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
