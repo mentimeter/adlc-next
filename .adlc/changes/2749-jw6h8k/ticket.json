@@ -1,0 +1,44 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [],
+  "id": "T-01MASPFP2WMFJAXG8HKDJW6H8K",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2749",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(dashboard): finish the live dashboard's terminal tab",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2749"
+    },
+    "text": "Run adlc-next on GitHub issue #2749 (Finish the live dashboard's terminal tab: status, spinner, title and Mentimeter icon) in mentimeter/adlc-next. Do not merge the pull request yourself. When the pull request is ready, report the pull request URL and the state of its checks. Work only in this run's worktree."
+  },
+  "scope": [
+    "crates/adlc-core/src/dashboard/render.rs",
+    "crates/adlc-core/src/dashboard/live.rs",
+    "crates/adlc-core/src/harness_setup.rs",
+    "crates/adlc-core/src/iterm_icon.rs",
+    "crates/adlc-core/src/lib.rs",
+    "crates/adlc-core/assets/graphic_mentimeter.png",
+    "crates/adlc-next/tests/dashboard/dashboard_render.rs",
+    "crates/adlc-next/tests/cli/claude_code_setup.rs",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Adds new runtime behavior: dashboard tab status/label reports, spinner via OSC 9;4, OSC 0 title changes, and setup/uninstall handling of iTerm2 icon files."
+    }
+  ],
+  "size": "light",
+  "steps": ["plan", "build", "static-checks", "mutation", "review"],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Finish the live dashboard's terminal tab"
+}

@@ -1,0 +1,14 @@
+[
+  {
+    "id": "D1",
+    "text": "The issue lists several parts: the tab status, the spinner, the new tab title, and the iTerm2 icon that setup and uninstall manage. Which parts must this change ship, and which can wait?",
+    "options": [
+      {"label": "Every part in the issue", "effect": "Status, spinner, title and the iTerm2 icon with setup and uninstall all ship in this change."},
+      {"label": "Tab first, icon later", "effect": "Status, spinner and title ship now. The iTerm2 icon and its setup and uninstall steps wait for a later change."},
+      {"label": "Title and spinner only", "effect": "Only the new tab title and the spinner ship now. The status reports and the icon wait."}
+    ],
+    "recommended": "Every part in the issue",
+    "reason": "The issue names each part with its own done-when checks, and the parts touch separate code.",
+    "scopeOnly": true
+  }
+]
