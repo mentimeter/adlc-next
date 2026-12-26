@@ -1644,8 +1644,8 @@ impl Engine {
         // §7.2, "Packet field: `nextStep`"). It goes last, so the instruction ends with it.
         // When the approval prompt hides the plan text, the chat shows only notices, so the
         // packet has no next step line.
-        let approval_notice_only = packet.get("approvalPrompt").is_some()
-            && !settings.plan_review_show_spec.shows_chat();
+        let approval_notice_only =
+            packet.get("approvalPrompt").is_some() && !settings.plan_review_show_spec.shows_chat();
         let outliving_build_handover = super::build_handover_outlives_step(&state_dir, st);
         if outliving_build_handover && !st.eval {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
@@ -1658,7 +1658,7 @@ impl Engine {
             && st.waiting_for == WaitingFor::Owner
             && !outliving_build_handover
             && !approval_notice_only
-            && !(blocker.is_some() && blocker_subagent)
+            && (blocker.is_none() || !blocker_subagent)
             && let Some(line) =
                 crate::next_step::line(&st.questions, |q| crate::agent_question::marked(st, q))
         {
