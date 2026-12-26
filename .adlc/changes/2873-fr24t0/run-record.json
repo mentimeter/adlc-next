@@ -1,0 +1,41 @@
+{
+  "decisions": [
+    {
+      "answer": "three PRs, grouped as A (draft hold: #2873, #2874, #2875), B (approval and finish messages: #2877, #2878), C (progress updates: #2876, #2879).",
+      "answeredAt": 1798294847634,
+      "id": "D1",
+      "kind": "planning",
+      "question": "How many pull requests for #2873–#2879?",
+      "source": "context"
+    },
+    {
+      "answer": "latest main.",
+      "answeredAt": 1798294847634,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Where do the PRs start from?",
+      "source": "context"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798295186718,
+      "id": "approval-f24c36b729bb",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan gate",
+        "to": "full"
+      }
+    ],
+    "final": "full",
+    "start": "light"
+  },
+  "run": "T-01MASBKEZSJ92XZ2CQ1MFR24T0",
+  "schema": "adlc.run-record/1"
+}
