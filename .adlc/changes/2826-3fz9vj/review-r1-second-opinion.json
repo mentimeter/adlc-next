@@ -18,7 +18,7 @@
     {
       "severity": "low",
       "path": "crates/adlc-core/src/engine.rs",
-      "line": 701,
+      "line": 519,
       "risk": "fragile-match",
       "text": "The test limit reaches the Git preflight only when the stage name is `git` and its budget is exactly 20 s. This silently couples the override to a magic number. If the preflight budget changes, `ADLC_NEXT_TEST_LIMITS=git-start` stops working, and the stuck-git tests fall back to the real 15 s wait. If another `git` stage gets a 20 s budget, the override shortens it too. Production behaviour does not change, because 20 s minus the 5 s margin equals `GIT_START_LIMIT`."
     }
