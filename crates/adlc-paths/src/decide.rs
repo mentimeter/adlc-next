@@ -3231,11 +3231,280 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
     deny(reason, next)
 }
 
+/// Adjust a tool call so that a guard rooted at `worktree` judges it, or `None` when the call
+/// does not write inside `worktree`. Relative paths are read from `caller_root`, as the caller's
+/// own guard reads them.
+pub fn args_for_worktree(
+    harness: &str,
+    tool: &str,
+    args: &Value,
+    caller_root: &std::path::Path,
+    worktree: &std::path::Path,
+) -> Option<Value> {
+    let root = canonical_path(caller_root);
+    let wt = canonical_path(worktree);
+    let mut replacements: Vec<(String, String)> = Vec::new();
+    let mut touches = false;
+    let workdir_abs = args.get("workdir").and_then(Value::as_str).and_then(|dir| {
+        let abs = absolute_path(&root, None, dir)?;
+        let canon = canonical_path(&abs);
+        let text = canon.to_str()?.to_string();
+        if canon.starts_with(&wt) {
+            touches = true;
+            replacements.push((dir.to_string(), text));
+        }
+        Some(canon)
+    });
+    match crate::tools::classify_at(harness, tool, args, caller_root) {
+        Access::Read => return None,
+        Access::Write(targets) => {
+            for target in targets {
+                let Some(abs) = absolute_path(&root, target.cwd.as_deref(), &target.raw) else {
+                    continue;
+                };
+                let canon = canonical_path(&abs);
+                if canon.starts_with(&wt) {
+                    touches = true;
+                    if let Some(text) = canon.to_str()
+                        && !target.raw.is_empty()
+                    {
+                        replacements.push((target.raw.clone(), text.to_string()));
+                    }
+                }
+            }
+        }
+        Access::Unknown { .. } | Access::Unreadable { .. } => {
+            // Only shell commands have path tokens the guard can compare with a worktree.
+            // Opaque tools such as Code Mode's `execute` carry code, not file paths.
+            if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+                return None;
+            }
+            let mut tokens = Vec::new();
+            path_tokens(args, &mut tokens);
+            for token in tokens {
+                let base_cwd = workdir_abs.as_deref().and_then(|dir| dir.to_str());
+                let Some(abs) = absolute_path(&root, base_cwd, &token) else {
+                    continue;
+                };
+                let canon = canonical_path(&abs);
+                if canon.starts_with(&wt) {
+                    touches = true;
+                    if let Some(text) = canon.to_str() {
+                        replacements.push((token, text.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    if !touches {
+        return None;
+    }
+    replacements.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
+    replacements.dedup_by(|a, b| a.0 == b.0);
+    let mut adjusted = args.clone();
+    replace_strings(&mut adjusted, &replacements);
+    Some(adjusted)
+}
+
+fn canonical_path(path: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(canon) = path.canonicalize() {
+        return canon;
+    }
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut missing = Vec::new();
+    let mut current = abs.as_path();
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            missing.push(name.to_os_string());
+        }
+        if let Ok(canon) = parent.canonicalize() {
+            let mut result = canon;
+            for part in missing.iter().rev() {
+                result.push(part);
+            }
+            return result;
+        }
+        current = parent;
+    }
+    clean_path(&abs)
+}
+
+fn clean_path(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn absolute_path(
+    root: &std::path::Path,
+    cwd: Option<&str>,
+    raw: &str,
+) -> Option<std::path::PathBuf> {
+    if raw.is_empty() || raw.starts_with('~') {
+        return None;
+    }
+    let raw_path = std::path::Path::new(raw);
+    let joined = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        let mut base = match cwd.filter(|cwd| !cwd.is_empty()) {
+            Some(cwd) if std::path::Path::new(cwd).is_absolute() => std::path::PathBuf::from(cwd),
+            Some(cwd) => root.join(cwd),
+            None => root.to_path_buf(),
+        };
+        base.push(raw_path);
+        base
+    };
+    std::path::absolute(&joined)
+        .ok()
+        .map(|path| clean_path(&path))
+}
+
+fn path_tokens(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) => {
+            let mut force = false;
+            for token in text.split_whitespace() {
+                let token = token.trim_matches(|c: char| {
+                    matches!(
+                        c,
+                        '\'' | '"'
+                            | '`'
+                            | '('
+                            | ')'
+                            | '['
+                            | ']'
+                            | '{'
+                            | '}'
+                            | ';'
+                            | '|'
+                            | '&'
+                            | '<'
+                            | '>'
+                            | ','
+                            | ':'
+                    )
+                });
+                if token.is_empty() {
+                    continue;
+                }
+                let code_punctuation = token.chars().any(|c| {
+                    matches!(
+                        c,
+                        '\'' | '"'
+                            | '`'
+                            | '('
+                            | ')'
+                            | '['
+                            | ']'
+                            | '{'
+                            | '}'
+                            | ';'
+                            | '|'
+                            | '&'
+                            | '<'
+                            | '>'
+                            | '='
+                    )
+                });
+                let looks_path = !code_punctuation
+                    && (force
+                        || token.contains('/')
+                        || token.contains('\\')
+                        || token.starts_with('.')
+                        || token.starts_with('~'));
+                if looks_path {
+                    out.push(token.to_string());
+                }
+                force = matches!(
+                    token.to_ascii_lowercase().as_str(),
+                    "cd" | "pushd" | "--directory"
+                ) || token.ends_with('=');
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                path_tokens(value, out);
+            }
+        }
+        Value::Object(map) => {
+            for (key, value) in map {
+                let lower = key.replace('_', "").to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "content" | "contents" | "oldstring" | "newstring"
+                ) {
+                    continue;
+                }
+                path_tokens(value, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn replace_strings(value: &mut Value, replacements: &[(String, String)]) {
+    match value {
+        Value::String(text) => {
+            for (raw, abs) in replacements {
+                if !raw.is_empty() && raw != abs && text.contains(raw.as_str()) {
+                    *text = text.replace(raw.as_str(), abs);
+                }
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                replace_strings(value, replacements);
+            }
+        }
+        Value::Object(map) => {
+            for (key, value) in map {
+                let lower = key.replace('_', "").to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "content" | "contents" | "oldstring" | "newstring"
+                ) {
+                    continue;
+                }
+                replace_strings(value, replacements);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A run that governs a call only when the call writes inside a worktree. The call's path
+/// arguments are rewritten against that worktree, so its step rules are read at that root.
+pub struct ScopedStep {
+    pub guarded: GuardedStep,
+    pub args: Value,
+}
+
 /// Finds each distinct open run anywhere in a caller's parent chain.
 pub trait RunLookup {
     /// Run ids and their open steps, in decision order, without duplicate ids.
     /// Refuses a loop or an overlong caller chain, even if a run was found earlier.
     fn runs_for_session(&self, session: &str) -> Result<Vec<(String, StepContext)>, Decision>;
+
+    /// Runs that govern only calls that write inside their worktree, with the call's arguments
+    /// adjusted to that worktree. Empty for a lookup with no such runs.
+    fn scoped_runs_for_call(
+        &self,
+        _session: &str,
+        _tool: &str,
+        _args: &Value,
+    ) -> Result<Vec<(String, ScopedStep)>, Decision> {
+        Ok(Vec::new())
+    }
 
     /// Per-run options for the guard, captured with its step context.
     fn guarded_runs_for_session(
@@ -3302,7 +3571,11 @@ pub fn decide_for_session(
         Ok(steps) => steps,
         Err(denial) => return denial,
     };
-    let multiple = steps.len() > 1;
+    let scoped = match runs.scoped_runs_for_call(session, tool, args) {
+        Ok(scoped) => scoped,
+        Err(denial) => return denial,
+    };
+    let multiple = steps.len() + scoped.len() > 1;
     let shell = matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell");
     let mut warning: Option<String> = None;
     for (
@@ -3313,7 +3586,29 @@ pub fn decide_for_session(
             restore,
             broad_test,
         },
+        call_args,
     ) in steps
+        .into_iter()
+        .map(|(run, step)| (run, step, args.clone()))
+        .chain(scoped.into_iter().map(|(run, step)| {
+            let ScopedStep { guarded, args } = step;
+            let GuardedStep {
+                context,
+                test_config_repair,
+                restore,
+                broad_test,
+            } = guarded;
+            (
+                run,
+                GuardedStep {
+                    context,
+                    test_config_repair,
+                    restore,
+                    broad_test,
+                },
+                args,
+            )
+        }))
     {
         let listed = if shell {
             runs.listed_commands(&run)
@@ -3321,13 +3616,13 @@ pub fn decide_for_session(
             Vec::new()
         };
         // The pending review restore is an exact line.
-        let decision = crate::restore::check(&context, restore.as_ref(), tool, args)
+        let decision = crate::restore::check(&context, restore.as_ref(), tool, &call_args)
             .unwrap_or_else(|| {
                 decide_guarded_broad(
                     &context,
                     &listed,
                     tool,
-                    args,
+                    &call_args,
                     test_config_repair,
                     broad_test.as_ref(),
                 )

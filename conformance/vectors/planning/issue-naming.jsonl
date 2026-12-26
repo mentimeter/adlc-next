@@ -1,0 +1,17 @@
+{"id":"issue-naming.related-section","section":"2","issue":2901,"note":"A number in a Related section names no run issue.","request":"Export rows in every format.\n\nRelated: #243","number":null}
+{"id":"issue-naming.references-section","section":"2","issue":2901,"note":"A number in a References heading and its list names no run issue.","request":"Export rows.\n\n## References\n\n- #243\n- #244","number":null}
+{"id":"issue-naming.related-block","section":"2","issue":2901,"note":"A Related block with a colon keeps its list out of naming.","request":"Export rows.\n\nRelated:\n\n- #243\n- #244\n\nDone.","number":null}
+{"id":"issue-naming.cross-word-related","section":"2","issue":2901,"note":"A number after a cross-reference word names no run issue.","request":"Export rows in every format. Related #243","number":null}
+{"id":"issue-naming.cross-word-refs","section":"2","issue":2901,"note":"A number after a cross-reference word names no run issue.","request":"Export rows in every format. Refs #243","number":null}
+{"id":"issue-naming.cross-word-references","section":"2","issue":2901,"note":"A number after a cross-reference word names no run issue.","request":"Export rows in every format. References #243","number":null}
+{"id":"issue-naming.cross-word-see","section":"2","issue":2901,"note":"A number after a cross-reference word names no run issue.","request":"Export rows in every format. See #243","number":null}
+{"id":"issue-naming.cross-word-fixes","section":"2","issue":2901,"note":"A number after a cross-reference word names no run issue.","request":"Export rows in every format. Fixes #243","number":null}
+{"id":"issue-naming.cross-word-closes","section":"2","issue":2901,"note":"A number after a cross-reference word names no run issue.","request":"Export rows in every format. Closes #243","number":null}
+{"id":"issue-naming.cross-word-follows","section":"2","issue":2901,"note":"A number after a cross-reference word names no run issue.","request":"Export rows in every format. Follows #243","number":null}
+{"id":"issue-naming.several-references-in-one-clause","section":"2","issue":2901,"note":"A cross-reference word covers each number that follows it in the clause.","request":"Export rows. See #242 and #243","number":null}
+{"id":"issue-naming.multiple-candidates","section":"2","issue":2901,"note":"A long request with several issue numbers takes none for the run name.","request":"The working tree needs both #242 and #243 checked before the export lands.\n\nBoth exports need work.","number":null}
+{"id":"issue-naming.explicit-start-fixes","section":"2","issue":2901,"note":"An explicit issue reference at the start still names the run.","request":"Fixes #242: export rows","number":242}
+{"id":"issue-naming.explicit-start-bare","section":"2","issue":2901,"note":"A bare issue reference at the start still names the run.","request":"#242 export rows","number":242}
+{"id":"issue-naming.multiple-explicit-start","section":"2","issue":2901,"note":"When the request opens with one issue, later issue numbers do not make it ambiguous.","request":"Do #17 then #18. The export still needs work in both places.","number":17}
+{"id":"issue-naming.issue-url","section":"2","issue":2901,"note":"A GitHub issue URL names the run issue.","request":"Fix https://github.com/example/widgets/issues/77 now","number":77}
+{"id":"issue-naming.explicit-repo","section":"2","issue":2901,"note":"An owner/repo#N reference names the run issue.","request":"Fix example/widgets#17","number":17}

@@ -99,6 +99,15 @@ const TEST_REPO_FILE: &str = "mutator/<pack>-test-repo.jsonl";
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
     Spec {
+        file: "planning/issue-naming.jsonl",
+        id_prefix: "issue-naming.",
+        fields: &[
+            req("request", Ty::NonEmptyStr),
+            req("number", Ty::CountOrNull),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "planning/run-folder.jsonl",
         id_prefix: "run-folder.",
         fields: &[

@@ -5,6 +5,7 @@ use crate::git::Repo;
 use crate::state::{NamedIssue, Question};
 use serde::Deserialize;
 use std::{
+    collections::BTreeSet,
     io::{self, Read},
     process::Stdio,
     sync::mpsc,
@@ -231,11 +232,233 @@ pub(crate) fn linear(request: &str) -> Option<NamedIssue> {
 
 /// The GitHub issue number that names a run, session title or worktree: a bare `#N`,
 /// `owner/repo#N`, or a GitHub issue URL. Used for naming (not issue fetching). A number after
-/// a word for a pull request, such as `PR #12`, and a number in the request's out-of-scope text
-/// name nothing.
+/// a word for a pull request, such as `PR #12`, a number in the request's out-of-scope text, a
+/// number after a cross-reference word or in a cross-reference section, and a number in a
+/// request that names several candidates without one at its start name nothing (contract §2,
+/// "Run folders").
 pub(crate) fn github_number(request: &str) -> Option<u64> {
-    let request = adlc_signals::in_scope_text(request);
-    crate::session_title::issue_number(&request).or_else(|| first(&request).map(|r| r.number))
+    let text = naming_text(request);
+    let candidates = naming_candidates(&text);
+    let distinct: BTreeSet<u64> = candidates
+        .iter()
+        .map(|candidate| candidate.number)
+        .collect();
+    if distinct.len() > 1 {
+        return candidates
+            .iter()
+            .find(|candidate| candidate.opening)
+            .map(|candidate| candidate.number);
+    }
+    candidates.first().map(|candidate| candidate.number)
+}
+
+/// Drop the request's out-of-scope parts and its `Related` and `References` sections before
+/// naming a run.
+fn naming_text(request: &str) -> String {
+    without_reference_sections(&adlc_signals::in_scope_text(request))
+}
+
+fn starts_word(text: &str, word: &str) -> bool {
+    text.get(..word.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(word))
+        && text[word.len()..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+}
+
+fn starts_reference_section(line: &str) -> bool {
+    let trimmed = line.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '#' | '*' | '_' | '-' | '+' | '>')
+    });
+    ["related", "references"]
+        .iter()
+        .any(|word| starts_word(trimmed, word))
+}
+
+/// Remove sections whose heading starts with `Related` or `References`, and lines that start a
+/// cross-reference block such as `Related:` with its list.
+fn without_reference_sections(text: &str) -> String {
+    enum Skip {
+        No,
+        Heading,
+        Block { colon: bool, body: bool },
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut skip = Skip::No;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        let heading = trimmed.starts_with('#');
+        match skip {
+            Skip::Heading if !heading => continue,
+            Skip::Block { colon, .. } if !trimmed.is_empty() => {
+                skip = Skip::Block { colon, body: true };
+                continue;
+            }
+            Skip::Block {
+                colon: true,
+                body: false,
+            } => continue,
+            _ => skip = Skip::No,
+        }
+        if starts_reference_section(trimmed) {
+            skip = if heading {
+                Skip::Heading
+            } else {
+                Skip::Block {
+                    colon: trimmed.ends_with(':'),
+                    body: false,
+                }
+            };
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+struct NamingCandidate {
+    number: u64,
+    opening: bool,
+}
+
+fn cross_reference_before(before: &str) -> bool {
+    const CROSS: &[&str] = &[
+        "related",
+        "refs",
+        "references",
+        "see",
+        "fixes",
+        "closes",
+        "follows",
+    ];
+    const PRIMARY: &[&str] = &[
+        "do",
+        "fix",
+        "fixed",
+        "close",
+        "closed",
+        "resolve",
+        "resolves",
+        "resolved",
+        "issue",
+        "implement",
+    ];
+    let tail = before
+        .rsplit(['\n', '.', '!', '?', ';'])
+        .next()
+        .unwrap_or(before);
+    for word in tail
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .rev()
+    {
+        if word.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let word = word.to_ascii_lowercase();
+        if CROSS.contains(&word.as_str()) {
+            return true;
+        }
+        if PRIMARY.contains(&word.as_str()) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether the words before a reference make it the issue that the request opens with, such
+/// as `#242`, `Fix #242`, `Fixes #242: ...` or `GitHub issue #242`.
+fn opening_reference_before(before: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "do",
+        "fix",
+        "fixes",
+        "fixed",
+        "close",
+        "closes",
+        "closed",
+        "resolve",
+        "resolves",
+        "resolved",
+        "issue",
+        "implement",
+    ];
+    let trimmed = before.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains('\n') {
+        return false;
+    }
+    let words: Vec<String> = trimmed
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    !words.is_empty()
+        && words.iter().all(|word| {
+            VERBS.contains(&word.as_str()) || matches!(word.as_str(), "please" | "github")
+        })
+        && words.iter().any(|word| VERBS.contains(&word.as_str()))
+}
+
+fn naming_candidates(text: &str) -> Vec<NamingCandidate> {
+    let mut candidates = Vec::new();
+    let mut boundary = true;
+    for (index, ch) in text.char_indices() {
+        if boundary
+            && let Some((reference, tail)) = at(&text[index..])
+            && reference.number > 0
+        {
+            let matches = if reference.repo.is_none() {
+                !tail.starts_with(word)
+            } else {
+                !tail.starts_with(reference_char)
+                    && !tail
+                        .strip_prefix('.')
+                        .is_some_and(|rest| rest.starts_with(reference_char))
+                    && (reference.from_url || !tail.starts_with('#'))
+            };
+            let before = &text[..index];
+            let opening = opening_reference_before(before);
+            if matches
+                && !names_a_pull_request(before)
+                && (opening || !cross_reference_before(before))
+            {
+                candidates.push(NamingCandidate {
+                    number: reference.number,
+                    opening,
+                });
+            }
+        }
+        boundary = !ch.is_alphanumeric() && !matches!(ch, '_' | '/' | '.' | '#');
+    }
+    candidates
+}
+
+fn names_a_pull_request(before: &str) -> bool {
+    let words = before
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | ':'))
+        .to_ascii_lowercase();
+    [
+        "pr",
+        "prs",
+        "pull request",
+        "pull requests",
+        "pull",
+        "merge request",
+        "mr",
+    ]
+    .iter()
+    .any(|word| {
+        words
+            .strip_suffix(word)
+            .is_some_and(|start| !start.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    })
 }
 
 /// The folder name of a new run (contract §2, "Run folders"). A named Linear issue comes
@@ -776,7 +999,10 @@ fn write_context(markdown: &mut String, issue: Issue) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Author, Comment, Issue, alone, first, linear, title, write_context};
+    use super::{
+        Author, Comment, Issue, alone, first, folder_name, github_number, linear, title,
+        write_context,
+    };
 
     #[test]
     fn only_comments_from_inside_the_repository_reach_issue_md() {
@@ -828,6 +1054,23 @@ mod tests {
             // The body stays, with its author and association, whoever opened the issue.
             assert!(markdown.contains("A body.") && markdown.contains("a-stranger (NONE)"));
             assert_eq!(title(&markdown).as_deref(), Some("A synthetic title"));
+        }
+    }
+
+    #[test]
+    fn naming_vectors_name_runs_by_the_issue_the_request_names() {
+        let run = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
+        for case in adlc_conformance::vectors::load("planning/issue-naming.jsonl").unwrap() {
+            adlc_conformance::schema::check_vector("planning/issue-naming.jsonl", &case.value)
+                .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+            let request = case.str("request");
+            let number = case.get("number").as_u64();
+            let expected = adlc_evidence::run_folder::name(
+                run,
+                number.map(adlc_evidence::run_folder::Issue::GitHub),
+            );
+            assert_eq!(folder_name(run, request), expected, "{}", case.at());
+            assert_eq!(github_number(request), number, "{}", case.at());
         }
     }
 

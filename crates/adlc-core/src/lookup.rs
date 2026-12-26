@@ -31,6 +31,8 @@ pub struct StoreLookup<'a> {
     table: &'a StepTable,
     session: &'a str,
     runs: Result<Vec<state::RunState>, Decision>,
+    /// Child runs that govern this caller only for writes inside their worktree.
+    scoped: Vec<(state::RunState, Repo)>,
     /// The eval mode of the process, which decides how approvals verify.
     eval: Option<&'a crate::eval::EvalMode>,
     /// The harness that sent the call. It picks the harness's message tools and the tool
@@ -38,6 +40,22 @@ pub struct StoreLookup<'a> {
     harness: &'a str,
     /// The harness's per-session notes folder, as its hook input names it.
     scratchpad: Option<&'a str>,
+}
+
+#[derive(Clone, Default)]
+struct LinkInfo {
+    parent: Option<String>,
+    leader: Option<String>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RunRelation {
+    /// The session holds the run, belongs to it, or is a subagent of one.
+    direct: bool,
+    /// The session is a subagent of the run's root session, without a run of its own.
+    inherited: bool,
+    /// The session is a lead chat, or a subagent of one, for this child run.
+    scoped: bool,
 }
 
 impl<'a> StoreLookup<'a> {
@@ -59,42 +77,62 @@ impl<'a> StoreLookup<'a> {
         allow_stale: bool,
     ) -> (Self, Option<Refusal>) {
         // Cache both links so binding and decision use the same ancestry snapshot.
-        let mut cached: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut links = |current: &str| -> std::io::Result<Vec<String>> {
-            if let Some(found) = cached.get(current) {
+        let cache = std::cell::RefCell::new(BTreeMap::<String, LinkInfo>::new());
+        let get = |current: &str| -> std::io::Result<LinkInfo> {
+            if let Some(found) = cache.borrow().get(current) {
                 return Ok(found.clone());
             }
-            let found = if let Some(parent) = parent.filter(|_| current == session) {
-                let mut found = vec![parent.to_string()];
-                if let Some(leader) = state::leader_checked(&repo.common_dir, current)?
-                    && !found.contains(&leader)
-                {
-                    found.push(leader);
+            let parent_link = if current == session {
+                match parent {
+                    Some(parent) => Some(parent.to_string()),
+                    None => state::parent_checked(&repo.common_dir, current)?,
                 }
-                found
             } else {
-                state::ancestor_links(&repo.common_dir, current)?
+                state::parent_checked(&repo.common_dir, current)?
             };
-            cached.insert(current.to_string(), found.clone());
+            let leader = state::leader_checked(&repo.common_dir, current)?;
+            let info = LinkInfo {
+                parent: parent_link,
+                leader,
+            };
+            cache.borrow_mut().insert(current.to_string(), info.clone());
+            Ok(info)
+        };
+        let mut links = |current: &str| -> std::io::Result<Vec<String>> {
+            let info = get(current)?;
+            let mut found: Vec<String> = info.parent.into_iter().collect();
+            if let Some(leader) = info.leader
+                && !found.contains(&leader)
+            {
+                found.push(leader);
+            }
             Ok(found)
+        };
+        let mut parent_links = |current: &str| -> std::io::Result<Vec<String>> {
+            Ok(get(current)?.parent.into_iter().collect())
         };
         let denial = |error: std::io::Error| Decision::Deny {
             reason: format!("Cannot read the session's parent chain: {error}."),
             next: "Repair the session ancestry, then retry.".into(),
         };
-        let runs = state::checked_ancestors(session, &mut links)
+        let evaluated = state::checked_ancestors(session, &mut links)
             .map_err(denial)
             .and_then(|ordered| {
-                let chain: BTreeSet<_> = ordered.iter().cloned().collect();
+                let chain: BTreeSet<_> = ordered.into_iter().collect();
+                let session_parent_chain: BTreeSet<_> =
+                    state::checked_ancestors(session, &mut parent_links)
+                        .map_err(denial)?
+                        .into_iter()
+                        .collect();
                 let mut seen = BTreeSet::new();
-                let mut runs = Vec::new();
+                let mut evaluated = Vec::new();
                 for run in state::open_runs(&repo.common_dir) {
                     let seeds = run
                         .sessions
                         .iter()
                         .cloned()
                         .chain(std::iter::once(run.session.clone()))
-                        .collect();
+                        .collect::<BTreeSet<_>>();
                     let members = expand_members(seeds, &mut links).map_err(denial)?;
                     let dir = state::run_dir(&repo.common_dir, &run.run);
                     if chain.is_disjoint(&members) {
@@ -124,16 +162,49 @@ impl<'a> StoreLookup<'a> {
                             reason: error.message,
                             next: error.next,
                         })?;
-                    if covered_by_paths(session, &run, &policy, &members, &mut links)
-                        .map_err(denial)?
-                    {
-                        runs.push(run);
+                    let mut relation =
+                        run_relation(&run, session, &session_parent_chain, &mut |id| get(id))
+                            .map_err(denial)?;
+                    if !relation.direct && !relation.inherited && !relation.scoped {
+                        let blocked_reachable =
+                            policy.blocked.keys().any(|key| chain.contains(key));
+                        if blocked_reachable
+                            && covered_by_paths(session, &run, &policy, &members, &mut links)
+                                .map_err(denial)?
+                        {
+                            relation.direct = true;
+                        }
+                    }
+                    evaluated.push((run, relation));
+                }
+                let direct: Vec<state::RunState> = evaluated
+                    .iter()
+                    .filter(|(_, relation)| relation.direct)
+                    .map(|(run, _)| run.clone())
+                    .collect();
+                let inherited: Vec<state::RunState> = evaluated
+                    .iter()
+                    .filter(|(_, relation)| !relation.direct && relation.inherited)
+                    .map(|(run, _)| run.clone())
+                    .collect();
+                let mut runs = if !direct.is_empty() {
+                    direct
+                } else {
+                    inherited
+                };
+                let mut scoped = Vec::new();
+                if runs.is_empty() {
+                    for (run, relation) in &evaluated {
+                        if relation.scoped {
+                            scoped.push(run.clone());
+                        }
                     }
                 }
                 runs.sort_by_key(|run| {
                     std::cmp::Reverse((run.session == session, run.run.clone()))
                 });
-                Ok(runs)
+                scoped.sort_by_key(|run| run.run.clone());
+                Ok((runs, scoped))
             });
         // A run that does not load may govern this caller. Deny, as for a damaged policy.
         let mut warning = None;
@@ -145,19 +216,30 @@ impl<'a> StoreLookup<'a> {
                 true
             }
         });
-        let runs = match damaged {
-            Some(refusal) => Err(Decision::Deny {
-                reason: refusal.message,
-                next: refusal.next,
-            }),
-            None => runs,
+        let (runs, scoped_runs) = match damaged {
+            Some(refusal) => (
+                Err(Decision::Deny {
+                    reason: refusal.message,
+                    next: refusal.next,
+                }),
+                Vec::new(),
+            ),
+            None => match evaluated {
+                Ok((runs, scoped)) => (Ok(runs), scoped),
+                Err(denial) => (Err(denial), Vec::new()),
+            },
         };
+        let scoped = scoped_runs
+            .into_iter()
+            .filter_map(|run| run_worktree(repo, &run).map(|worktree| (run, worktree)))
+            .collect();
         (
             Self {
                 repo,
                 table,
                 session,
                 runs,
+                scoped,
                 eval: None,
                 harness: DEFAULT_HARNESS,
                 scratchpad: None,
@@ -349,6 +431,122 @@ fn expand_members(
     Ok(members)
 }
 
+fn collect_combined(
+    start: &str,
+    link: &mut impl FnMut(&str) -> std::io::Result<LinkInfo>,
+    out: &mut BTreeSet<String>,
+) -> std::io::Result<()> {
+    let mut pending = vec![(start.to_string(), 0usize)];
+    while let Some((current, depth)) = pending.pop() {
+        if depth > adlc_paths::decide::MAX_SESSION_DEPTH {
+            return Err(std::io::Error::other("session ancestry exceeds the limit"));
+        }
+        if !out.insert(current.clone()) {
+            continue;
+        }
+        let info = link(&current)?;
+        if let Some(parent) = info.parent {
+            pending.push((parent, depth + 1));
+        }
+        if let Some(leader) = info.leader {
+            pending.push((leader, depth + 1));
+        }
+    }
+    Ok(())
+}
+
+fn run_relation(
+    run: &state::RunState,
+    session: &str,
+    session_parent_chain: &BTreeSet<String>,
+    link: &mut impl FnMut(&str) -> std::io::Result<LinkInfo>,
+) -> std::io::Result<RunRelation> {
+    let mut holder_ancestors = BTreeSet::new();
+    collect_combined(&run.session, link, &mut holder_ancestors)?;
+    let mut seeds: BTreeSet<String> = run
+        .sessions
+        .iter()
+        .filter(|member| !holder_ancestors.contains(*member))
+        .cloned()
+        .collect();
+    seeds.insert(run.session.clone());
+    let root_session = run
+        .root_session
+        .clone()
+        .unwrap_or_else(|| run.session.clone());
+    let mut owners: BTreeSet<String> = seeds.iter().cloned().collect();
+    owners.insert(root_session.clone());
+    for seed in &seeds {
+        let mut current = seed.clone();
+        for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
+            if current == root_session {
+                break;
+            }
+            let info = link(&current)?;
+            let Some(parent) = info.parent else {
+                break;
+            };
+            owners.insert(parent.clone());
+            if parent == root_session {
+                break;
+            }
+            current = parent;
+        }
+    }
+    let direct = session == root_session
+        || seeds.contains(session)
+        || session_parent_chain.iter().any(|id| seeds.contains(id));
+    let inherited = !direct && session_parent_chain.iter().any(|id| owners.contains(id));
+    let mut leaders = BTreeSet::new();
+    for id in [run.session.as_str(), root_session.as_str()] {
+        if let Some(leader) = link(id)?.leader {
+            leaders.insert(leader);
+        }
+    }
+    let scoped =
+        !direct && !inherited && session_parent_chain.iter().any(|id| leaders.contains(id));
+    Ok(RunRelation {
+        direct,
+        inherited,
+        scoped,
+    })
+}
+
+fn same_common(left: &Repo, right: &Repo) -> bool {
+    match (
+        left.common_dir.canonicalize(),
+        right.common_dir.canonicalize(),
+    ) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// The worktree that checks out `run`'s branch. Falls back to the caller's checkout when no
+/// other worktree holds the branch, so an older run without a separate worktree keeps its guard.
+fn run_worktree(repo: &Repo, run: &state::RunState) -> Option<Repo> {
+    if let Some(branch) = run.branch.as_deref() {
+        let found: Vec<_> = crate::dashboard::worktrees(&repo.common_dir)
+            .into_iter()
+            .filter(|(_, checked_out)| checked_out.as_deref() == Some(branch))
+            .map(|(path, _)| path)
+            .collect();
+        if let [path] = found.as_slice()
+            && let Ok(worktree) = crate::git::discover(path)
+            && same_common(&worktree, repo)
+        {
+            return Some(worktree);
+        }
+    }
+    if let Some(folder) = state::session_folder(&repo.common_dir, &run.session)
+        && let Ok(worktree) = crate::git::discover(&folder)
+        && same_common(&worktree, repo)
+    {
+        return Some(worktree);
+    }
+    Some(repo.clone())
+}
+
 impl RunLookup for StoreLookup<'_> {
     fn runs_for_session(&self, session: &str) -> Result<Vec<(String, StepContext)>, Decision> {
         self.guarded_runs_for_session(session).map(|runs| {
@@ -380,6 +578,63 @@ impl RunLookup for StoreLookup<'_> {
             .collect()
     }
 
+    fn scoped_runs_for_call(
+        &self,
+        session: &str,
+        tool: &str,
+        args: &serde_json::Value,
+    ) -> Result<Vec<(String, adlc_paths::decide::ScopedStep)>, Decision> {
+        if session != self.session {
+            return StoreLookup::new(self.repo, self.table, session, None)
+                .with_eval(self.eval)
+                .with_harness(self.harness)
+                .with_scratchpad(self.scratchpad)
+                .scoped_runs_for_call(session, tool, args);
+        }
+        let mut touching = Vec::new();
+        for (run, child_repo) in &self.scoped {
+            if let Some(adjusted) = adlc_paths::decide::args_for_worktree(
+                self.harness,
+                tool,
+                args,
+                &self.repo.top,
+                &child_repo.top,
+            ) {
+                touching.push((run, child_repo, adjusted));
+            }
+        }
+        let multiple = touching.len() > 1;
+        let mut out = Vec::new();
+        for (run, child_repo, adjusted) in touching {
+            let dir = state::run_dir(&self.repo.common_dir, &run.run);
+            if let Err(refusal) = self.table.check_binding(&dir) {
+                return Err(Decision::Deny {
+                    reason: if multiple {
+                        format!("Run {}: {}", run.run, refusal.message)
+                    } else {
+                        refusal.message
+                    },
+                    next: refusal.next,
+                });
+            }
+            let Some(guarded) = self.context_for(child_repo, run) else {
+                return Err(Decision::Deny {
+                    reason: format!("Cannot find the open step of run {}.", run.run),
+                    next: "Restore the run state and its original step table, then repeat the request."
+                        .into(),
+                });
+            };
+            out.push((
+                run.run.clone(),
+                adlc_paths::decide::ScopedStep {
+                    guarded,
+                    args: adjusted,
+                },
+            ));
+        }
+        Ok(out)
+    }
+
     fn listed_commands(&self, run: &str) -> Vec<Listed> {
         let open = self
             .governing_runs()
@@ -401,7 +656,12 @@ impl RunLookup for StoreLookup<'_> {
         if !review_like && !wrapped_test_step {
             return Vec::new();
         }
-        read_listed_commands(&self.repo.top, &dir, review_like).unwrap_or_default()
+        let top = self
+            .scoped
+            .iter()
+            .find(|(scoped, _)| scoped.run == run)
+            .map_or(self.repo.top.as_path(), |(_, repo)| repo.top.as_path());
+        read_listed_commands(top, &dir, review_like).unwrap_or_default()
     }
 }
 
@@ -601,23 +861,27 @@ pub(crate) fn test_config_repair_mode(
 
 impl StoreLookup<'_> {
     fn context(&self, run: &state::RunState) -> Option<GuardedStep> {
+        self.context_for(self.repo, run)
+    }
+
+    fn context_for(&self, repo: &Repo, run: &state::RunState) -> Option<GuardedStep> {
         let step = crate::signals::step_at(
-            &state::run_dir(&self.repo.common_dir, &run.run),
+            &state::run_dir(&repo.common_dir, &run.run),
             self.table,
             run.open,
         )?;
         // An unreadable config holds no patterns, so fewer paths are allowed.
-        let test_config_repair = test_config_repair_mode(self.repo, run, step.id);
+        let test_config_repair = test_config_repair_mode(repo, run, step.id);
         let test_repair = test_config_repair != TestConfigRepair::Inactive;
         let harness_owned = if test_repair {
             Vec::new()
         } else {
-            base_harness_owned(self.repo, run)
+            base_harness_owned(repo, run)
         };
-        let state_dir = state::run_dir(&self.repo.common_dir, &run.run);
+        let state_dir = state::run_dir(&repo.common_dir, &run.run);
         let ctx = crate::steps::CheckCtx {
             eval: None,
-            top: &self.repo.top,
+            top: &repo.top,
             run: &run.run,
             folder: run.folder(),
             state_dir: &state_dir,
@@ -628,13 +892,13 @@ impl StoreLookup<'_> {
             step.id,
             "test-first" | "build" | "static-checks" | "mutation"
         ) {
-            broad_test_commands(&self.repo.top, &state_dir)
+            broad_test_commands(&repo.top, &state_dir)
         } else {
             None
         };
         let context = StepContext {
             harness: self.harness.to_string(),
-            root: self.repo.top.to_string_lossy().into_owned(),
+            root: repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
             // Reviewers and the fixer may write any file (contract section 8, "Review
             // steps"). `done` checks what the round wrote.
@@ -647,8 +911,8 @@ impl StoreLookup<'_> {
             } else if matches!(step.id, "test-first" | "mutation") {
                 crate::steps::test_step_may_write(
                     step,
-                    &self.repo.top,
-                    &state::run_dir(&self.repo.common_dir, &run.run),
+                    &repo.top,
+                    &state::run_dir(&repo.common_dir, &run.run),
                     &run.run,
                     run.folder(),
                 )
@@ -779,7 +1043,7 @@ mod tests {
                 &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
             )
             .unwrap();
-            let linked = engine.handle(&json!({"session":holder, "parentSession":"root", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
+            let linked = engine.handle(&json!({"session":holder, "parentSession":"root", "leaderSession":"root", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
             assert_eq!(linked["decision"], "allow", "{linked}");
             let started =
                 engine.handle(&json!({"session":holder, "op":"start", "request":"Add a check"}));
@@ -1002,30 +1266,270 @@ mod tests {
         assert_eq!(write("holder")["decision"], "deny");
     }
 
-    #[test]
-    fn a_shared_root_and_its_sibling_obey_every_open_run() {
-        let (_scratch, engine, repo, runs) = shared_root_runs("shared-root-guards");
-        assert!(runs[0] < runs[1], "the first run must be older");
-        // The first run is at test-first, which writes only tests.
-        let mut state = crate::state::load(&repo.common_dir, &runs[0]).unwrap();
-        state.open = 0;
-        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, &runs[0]), &state)
+    struct ChildRuns {
+        _scratch: Scratch,
+        lead: Engine,
+        child_a: Engine,
+        child_b: Engine,
+        main: std::path::PathBuf,
+        worktree_a: std::path::PathBuf,
+        worktree_b: std::path::PathBuf,
+        folder_a: String,
+        folder_b: String,
+    }
+
+    fn two_child_runs_at_plan(label: &str) -> ChildRuns {
+        let scratch = crate::testutil::temp_dir(label);
+        let main = scratch.path.join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        crate::testutil::init_repo(&main);
+        std::fs::write(main.join("README.md"), "synthetic\n").unwrap();
+        crate::testutil::git(&main, &["add", "README.md"]).unwrap();
+        crate::testutil::git(&main, &["commit", "-q", "--no-gpg-sign", "-m", "Base"]).unwrap();
+        let worktree_a = scratch.path.join("wt-a");
+        let worktree_b = scratch.path.join("wt-b");
+        for (branch, worktree) in [("run-a", &worktree_a), ("run-b", &worktree_b)] {
+            crate::testutil::git(
+                &main,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    branch,
+                    worktree.to_str().unwrap(),
+                ],
+            )
             .unwrap();
-        for session in ["root", "sibling", "h1", "h2"] {
-            for path in ["tests/first.rs", "src/lib.rs"] {
-                let reply = engine.handle(&json!({"session":session, "parentSession":(session == "sibling").then_some("root"), "op":"tool-before", "tool":"write", "args":{"filePath":path, "content":"x"}}));
-                let denied = path == "src/lib.rs";
+        }
+        let child_a = Engine::new(worktree_a.clone(), crate::steps::planning());
+        let child_b = Engine::new(worktree_b.clone(), crate::steps::planning());
+        let lead = Engine::new(main.clone(), crate::steps::planning());
+        let mut folders = Vec::new();
+        for (engine, holder) in [(&child_a, "h1"), (&child_b, "h2")] {
+            let linked = engine.handle(&json!({
+                "session": holder,
+                "op": "tool-before",
+                "tool": "read",
+                "args": {"filePath": "README.md"},
+                "leaderSession": "lead"
+            }));
+            assert_eq!(linked["decision"], "allow", "{linked}");
+            let started =
+                engine.handle(&json!({"session": holder, "op": "start", "request": "Add a check"}));
+            assert_eq!(started["ok"], true, "{holder}: {started}");
+            assert_eq!(started["step"], "plan", "{holder}: {started}");
+            folders.push(started["folder"].as_str().unwrap().to_string());
+        }
+        ChildRuns {
+            _scratch: scratch,
+            lead,
+            child_a,
+            child_b,
+            main,
+            worktree_a,
+            worktree_b,
+            folder_a: folders.remove(0),
+            folder_b: folders.remove(0),
+        }
+    }
+
+    #[test]
+    fn two_child_runs_under_one_lead_obey_only_their_own_run() {
+        let fx = two_child_runs_at_plan("two-child-guards");
+        for (engine, holder, own_folder, other_folder, sibling_worktree) in [
+            (
+                &fx.child_a,
+                "h1",
+                &fx.folder_a,
+                &fx.folder_b,
+                &fx.worktree_b,
+            ),
+            (
+                &fx.child_b,
+                "h2",
+                &fx.folder_b,
+                &fx.folder_a,
+                &fx.worktree_a,
+            ),
+        ] {
+            for (label, path, allowed) in [
+                (
+                    "own folder",
+                    format!(".adlc/changes/{own_folder}/spec.md"),
+                    true,
+                ),
+                (
+                    "sibling folder",
+                    format!(".adlc/changes/{other_folder}/spec.md"),
+                    false,
+                ),
+                ("source", "src/lib.rs".into(), false),
+                (
+                    "sibling worktree",
+                    sibling_worktree
+                        .join("src/lib.rs")
+                        .to_string_lossy()
+                        .into_owned(),
+                    true,
+                ),
+            ] {
+                let reply = engine.handle(&json!({
+                    "session": holder,
+                    "op": "tool-before",
+                    "tool": "write",
+                    "args": {"filePath": path, "content": "x"}
+                }));
                 assert_eq!(
                     reply["decision"],
-                    if denied { "deny" } else { "allow" },
-                    "{session}, {path}: {reply}"
+                    if allowed { "allow" } else { "deny" },
+                    "{holder}, {label}, {path}: {reply}"
                 );
             }
         }
-        for (run, holder) in runs.into_iter().zip(["h1", "h2"]) {
-            let state = crate::state::load(&repo.common_dir, &run).unwrap();
-            assert_eq!(state.session, holder);
+    }
+
+    #[test]
+    fn the_lead_obeys_a_child_run_only_inside_its_worktree() {
+        let fx = two_child_runs_at_plan("lead-scoped-guards");
+        for (label, tool, args, allowed) in [
+            (
+                "write in child A plan folder",
+                "write",
+                json!({"filePath": fx.worktree_a.join(format!(".adlc/changes/{}/spec.md", fx.folder_a)), "content": "x"}),
+                true,
+            ),
+            (
+                "write in child A other folder",
+                "write",
+                json!({"filePath": fx.worktree_a.join(format!(".adlc/changes/{}/spec.md", fx.folder_b)), "content": "x"}),
+                false,
+            ),
+            (
+                "write in child A source",
+                "write",
+                json!({"filePath": fx.worktree_a.join("src/lib.rs"), "content": "x"}),
+                false,
+            ),
+            (
+                "relative write in child A source",
+                "write",
+                json!({"filePath": "../wt-a/src/lib.rs", "content": "x"}),
+                false,
+            ),
+            (
+                "relative write in child A plan folder",
+                "write",
+                json!({"filePath": format!("../wt-a/.adlc/changes/{}/spec.md", fx.folder_a), "content": "x"}),
+                true,
+            ),
+            (
+                "write in child B plan folder",
+                "write",
+                json!({"filePath": fx.worktree_b.join(format!(".adlc/changes/{}/spec.md", fx.folder_b)), "content": "x"}),
+                true,
+            ),
+            (
+                "write in child B source",
+                "write",
+                json!({"filePath": fx.worktree_b.join("src/lib.rs"), "content": "x"}),
+                false,
+            ),
+            (
+                "write in the lead worktree",
+                "write",
+                json!({"filePath": fx.main.join("notes.txt"), "content": "x"}),
+                true,
+            ),
+            (
+                "write outside every worktree",
+                "write",
+                json!({"filePath": fx.main.join("../outside.txt"), "content": "x"}),
+                true,
+            ),
+            (
+                "GitHub command",
+                "bash",
+                json!({"command": "gh issue create --title Synthetic --body Synthetic"}),
+                true,
+            ),
+            (
+                "opaque code tool",
+                "execute",
+                json!({"code": "fetch('/x')"}),
+                true,
+            ),
+            (
+                "opaque session tool",
+                "openchamber",
+                json!({"action": "session.create"}),
+                true,
+            ),
+            ("git fetch", "bash", json!({"command": "git fetch"}), true),
+            (
+                "command substitution",
+                "bash",
+                json!({"command": "printf '%s\\n' \"$(date +%s)\""}),
+                true,
+            ),
+            (
+                "read-only tool in child A",
+                "read",
+                json!({"filePath": fx.worktree_a.join("README.md")}),
+                true,
+            ),
+            (
+                "read-only shell in child A",
+                "bash",
+                json!({"command": format!("ls {}", fx.worktree_a.display())}),
+                true,
+            ),
+            (
+                "shell write in child A source",
+                "bash",
+                json!({"command": format!("echo x > {}", fx.worktree_a.join("src/lib.rs").display())}),
+                false,
+            ),
+            (
+                "shell write in child A plan folder",
+                "bash",
+                json!({"command": format!("echo x > {}", fx.worktree_a.join(format!(".adlc/changes/{}/spec.md", fx.folder_a)).display())}),
+                true,
+            ),
+            (
+                "relative shell write in child A source",
+                "bash",
+                json!({"command": "echo x > ../wt-a/src/lib.rs"}),
+                false,
+            ),
+            (
+                "relative shell write in child A plan folder",
+                "bash",
+                json!({"command": format!("echo x > ../wt-a/.adlc/changes/{}/spec.md", fx.folder_a)}),
+                true,
+            ),
+        ] {
+            let reply = fx.lead.handle(&json!({
+                "session": "lead",
+                "op": "tool-before",
+                "tool": tool,
+                "args": args
+            }));
+            assert_eq!(
+                reply["decision"],
+                if allowed { "allow" } else { "deny" },
+                "{label}: {reply}"
+            );
         }
+        // A parent or sibling session with no recorded leader link is not a lead chat.
+        let reply = fx.lead.handle(&json!({
+            "session": "stranger",
+            "parentSession": "other-root",
+            "op": "tool-before",
+            "tool": "write",
+            "args": {"filePath": fx.worktree_a.join("src/lib.rs"), "content": "x"}
+        }));
+        assert_eq!(reply["decision"], "allow", "{reply}");
     }
 
     #[test]
