@@ -731,6 +731,17 @@ fn test_edited_after_base_proof_shows_in_the_comment() {
         "{}",
         r.text
     );
+    let blob = git(
+        &f.repo.0,
+        &["rev-parse", &format!("{}:tests/behavior.rs", f.recorded)],
+    );
+    assert!(
+        r.text
+            .contains("Tests changed after the recorded head: `tests/behavior.rs`.")
+            && r.text.contains(&format!("`{blob}`")),
+        "{}",
+        r.text
+    );
 }
 
 #[test]

@@ -1089,3 +1089,82 @@ fn base_proof_handover_shows_the_uncommitted_refusal() {
     );
     run.prove();
 }
+
+#[test]
+fn a_branch_test_gutted_after_the_recorded_head_raises_the_signal_and_lists_its_blob() {
+    if fixture::isolated(
+        "retroactive_steps::a_branch_test_gutted_after_the_recorded_head_raises_the_signal_and_lists_its_blob",
+    ) {
+        return;
+    }
+    let mut run = Run::open(true, false, false, false);
+    let recorded = run.state()["retroactive"]["head"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let blob = git(
+        &run.repo.0,
+        &["rev-parse", &format!("{recorded}:tests/expected.rs")],
+    );
+    let proved = run.prove();
+    assert_eq!(proved["step"], "build", "{proved}");
+    run.repo
+        .commit("tests/expected.rs", "#[test]\nfn expected() {}\n");
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("signals.json")).unwrap()).unwrap();
+    assert!(
+        saved["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|signal| signal["id"] == "existing-test-change"),
+        "{saved}"
+    );
+    run.tail = true;
+    let mut reply = run.call(&["done"]);
+    assert_eq!(reply["step"], "mutation", "{reply}");
+    reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("mutation/result.json")).unwrap())
+            .unwrap();
+    let explanations: Vec<Value> = report["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|mutant| mutant["outcome"] == "survived")
+        .map(|mutant| json!({"mutant":mutant["id"],"reason":"The branch test now covers no assertion."}))
+        .collect();
+    assert!(!explanations.is_empty(), "{report}");
+    run.repo.commit(
+        &format!(
+            ".adlc/changes/{}/mutation.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
+        &json!({"schema":"adlc.mutation-notes/1","explanations":explanations}).to_string(),
+    );
+    reply = run.call(&["done"]);
+    assert_eq!(reply["step"], "review", "{reply}");
+    reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "pull-request", "{reply}");
+    run.pull_request();
+    let body = std::fs::read_to_string(run.dir().join("pull-request-body.md")).unwrap();
+    assert!(
+        body.contains("tests/expected.rs") && body.contains(&blob),
+        "the pull request lists the changed branch test with its blob at the recorded head: {body}"
+    );
+    assert!(
+        run.chain().iter().any(|statement| {
+            statement.predicate.step == "review"
+                && statement
+                    .predicate
+                    .reviewers
+                    .iter()
+                    .any(|reviewer| reviewer.id == "tests")
+        }),
+        "the tests reviewer reads the change"
+    );
+}

@@ -628,6 +628,19 @@ pub(crate) fn body_with_footer(
     if let Ok(state) = crate::state::load_from_dir(dir, run) {
         incomplete.extend(crate::run_record::flaky_lines(&state));
         incomplete.extend(crate::run_record::head_failure_lines(&state));
+        // Each test at the recorded head that the change after it changed or removed,
+        // with its blob id at the recorded head so that it can be restored (contract §6,
+        // "Retroactive mode").
+        if let Ok((recorded, changes)) =
+            crate::signals::retroactive_test_changes(top, dir, &state, certified.unwrap_or("HEAD"))
+        {
+            for (path, blob) in changes {
+                let path = path.replace('`', "'");
+                incomplete.push(format!(
+                    "- ⚠️ The run changed branch test `{path}` after the recorded head `{recorded}`: restore blob `{blob}`."
+                ));
+            }
+        }
     }
     // Each leader answer, in the core's own block, so no author text can drop it (contract
     // §12, "Leader answers"). The line stays when the footer compacts.

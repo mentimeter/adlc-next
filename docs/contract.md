@@ -2094,7 +2094,8 @@ without a request.
 #### `existing-test-change`
 
 Only the core raises `existing-test-change`. It checks committed changes from the run's starting commit. For existing
-work, it checks from `B`.
+work, it checks `B..H` with the test files at `B` as the existing tests, and `H..HEAD` with the test files at `H` as the
+existing tests (§6, "Retroactive mode").
 
 - Only files that match a pack's `testFiles` globs count. This rule does not check tests outside those globs.
 - An existing test file counts when it is deleted, renamed away, or changes to or from a symlink.
@@ -3408,6 +3409,12 @@ In a retroactive run, the first `done` of `plan` reads owner and intent once (§
 dispatches the planner. The planner may change only this run's plan files. Plan approval is always required. The
 author of the pull request on GitHub settles it automatically, without a question. When the author cannot settle it, a
 person approves the plan (§6, "`plan-approval`: GitHub approval of a retroactive run").
+
+The tests that exist at the recorded head `H` follow the prefix rule of `existing-test-change` (§5) for commits in
+`H..HEAD`. Deleting, renaming or gutting such a test, including a deleted assertion in a surviving file, or adding a
+focus or skip marker raises `existing-test-change` and adds the `tests` reviewer. An appended repair test and a new test
+file raise nothing. The pull request description lists each changed path with its blob id at `H`, so the test can be
+restored.
 
 When the request asks for extra work, the agent adds and commits its tests during `base-proof`, after approval. These
 tests join the changed tests that the core proves against the base. `build` then makes them pass. The planner also
@@ -27795,6 +27802,8 @@ tests of test-first"). At `test-first`, a file whose inline test modules `F` cha
   [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 - A chain from an older run can hold a second passing `test-first`, with or without the evidence entry that an older
   version wrote for it. It still passes, and the gate adds no line for that evidence.
+- For a retroactive run, the status comment also lists each test at the recorded head that a later commit changed, with
+  its blob id at the recorded head.
 
 The pinning tests are `a_test_edit_after_test_first_passes_and_the_comment_names_it`,
 `a_restored_test_edit_still_shows_in_the_comment`, `a_restored_mode_change_shows_in_the_comment`,

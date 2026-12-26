@@ -209,6 +209,7 @@ fn verify_scoped(
         express_approved,
         config_only_no_test,
         changed_tests,
+        changed_branch_tests,
         no_test_proof,
         changed_checks,
         flaky,
@@ -419,6 +420,14 @@ fn verify_scoped(
                 .map(|path| report::name(&input.secret.scrub(path)))
                 .collect::<Vec<_>>()
                 .join(", ")
+        ));
+    }
+    for (path, blob, head) in &changed_branch_tests {
+        text.push_str(&format!(
+            "Tests changed after the recorded head: {}. Restore it from blob {} at {}.\n",
+            report::name(&input.secret.scrub(path)),
+            report::name(&input.secret.scrub(blob)),
+            report::name(&input.secret.scrub(head)),
         ));
     }
     if let Some(reason) = &no_test_proof {

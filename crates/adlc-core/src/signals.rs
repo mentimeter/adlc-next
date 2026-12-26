@@ -9,6 +9,7 @@ use crate::{
     state::{self, Question, RunState, SignalBase, WaitingFor},
     steps::{CheckCtx, Outcome, Step, StepTable},
 };
+use adlc_packs::existing_test_change::ExistingTestChange;
 use adlc_signals::{
     Diff, PracticeJudgment, RepoRules, RuleOutcome, Signal, SignalId, SignalSet, Source,
     practice::{self, Judged},
@@ -354,12 +355,6 @@ impl TestFiles {
     pub(crate) fn is_test(&self, path: &str) -> bool {
         adlc_packs::test_data::is_test_or_data(self.packs, &self.data, path)
     }
-
-    /// Whether `path` is test data and not a pack test file. Any change to existing test
-    /// data needs an entry under `## Changed tests`, an append too.
-    fn is_data(&self, path: &str) -> bool {
-        !self.packs.iter().any(|pack| pack.is_test(path)) && self.data.covers(path)
-    }
 }
 
 /// Whether a path is production code for a review tag (contract §5, "Review findings that raise
@@ -377,11 +372,6 @@ pub(crate) fn production_check(
     Ok(move |path: &str| adlc_signals::production_path(path, &rules, &|p| tests.is_test(p)))
 }
 
-struct ExistingTestChange<'a> {
-    path: &'a str,
-    marker_line: Option<(&'a str, &'a str)>,
-}
-
 #[cfg(test)]
 fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
     Ok(existing_test_change_details(diff, &TestFiles::packs_only())
@@ -394,60 +384,63 @@ fn existing_test_change_details<'a>(
     diff: &'a Diff,
     tests: &TestFiles,
 ) -> Vec<ExistingTestChange<'a>> {
-    use adlc_signals::Status;
-    let packs = tests.packs;
-    let mut changes = Vec::new();
-    for file in &diff.files {
-        let path = file.status.renamed_from().unwrap_or(&file.path);
-        if !tests.is_test(path) {
-            continue;
-        }
-        let mut matching_packs = packs.iter().filter(|pack| pack.is_test(path));
-        let mut marker_line = None;
-        let changed = match file.status {
-            Status::Added => false,
-            Status::Deleted | Status::Renamed { .. } => true,
-            _ if file.symlink_changed => true,
-            Status::ModeOnly => false,
-            Status::Modified if file.binary => true,
-            Status::Modified => {
-                // Inserting anything inside existing tests can disable them.
-                // Keep the old lines intact through the last non-blank line.
-                let mut old: Vec<_> = file
-                    .old
-                    .as_deref()
-                    .unwrap_or_default()
-                    .split('\n')
-                    .collect();
-                while old.last().is_some_and(|line| line.trim().is_empty()) {
-                    old.pop();
-                }
-                let mut appended = file.new.as_deref().unwrap_or_default();
-                let keeps_old = old.into_iter().all(|line| {
-                    let (next, rest) = appended.split_once('\n').unwrap_or((appended, ""));
-                    appended = rest;
-                    next == line
-                });
-                if keeps_old
-                    && let Some((marker, offset)) =
-                        matching_packs.find_map(|pack| pack.find_test_focus_skip_marker(appended))
-                {
-                    let start = appended[..offset].rfind('\n').map_or(0, |pos| pos + 1);
-                    let end = appended[offset..]
-                        .find('\n')
-                        .map_or(appended.len(), |pos| offset + pos);
-                    marker_line = Some((marker, &appended[start..end]));
-                }
-                // An appended data line can override or disable an earlier case.
-                !keeps_old || marker_line.is_some() || (tests.is_data(path) && file.old != file.new)
-            }
-        };
-        if changed {
-            changes.push(ExistingTestChange { path, marker_line });
+    adlc_packs::existing_test_change::changes(diff, tests.packs, &tests.data)
+}
+
+/// The existing test changes across every comparison range. For a retroactive run that
+/// includes the prefix rule from the recorded head to `head`, so a test that the branch
+/// added before the recorded head is protected too (contract §5, "`existing-test-change`").
+fn existing_test_changes_in<'a>(
+    diffs: &'a [Diff],
+    tests: &TestFiles,
+) -> Vec<ExistingTestChange<'a>> {
+    let mut changes: std::collections::BTreeMap<&'a str, ExistingTestChange<'a>> =
+        std::collections::BTreeMap::new();
+    for diff in diffs {
+        for change in existing_test_change_details(diff, tests) {
+            changes
+                .entry(change.path)
+                .and_modify(|known| {
+                    if known.marker_line.is_none() {
+                        known.marker_line = change.marker_line;
+                    }
+                })
+                .or_insert(change);
         }
     }
-    changes.sort_unstable_by_key(|change| change.path);
-    changes
+    changes.into_values().collect()
+}
+
+/// The test files at a retroactive run's recorded head that the committed change after it
+/// changed, each with its blob id at the recorded head (contract §6, "Retroactive mode").
+pub(crate) fn retroactive_test_changes(
+    top: &Path,
+    dir: &Path,
+    st: &RunState,
+    head: &str,
+) -> Result<(String, Vec<(String, String)>), Refusal> {
+    let Some(recorded) = st
+        .retroactive
+        .as_ref()
+        .and_then(|work| work["head"].as_str())
+        .map(str::to_owned)
+    else {
+        return Ok((String::new(), Vec::new()));
+    };
+    if recorded == head {
+        return Ok((recorded, Vec::new()));
+    }
+    let tests = TestFiles::of_run(top, dir)?;
+    let diff =
+        adlc_signals::diff_between_matching(top, &recorded, head, |path: &str| tests.is_test(path))
+            .map_err(diff_failure)?;
+    let mut changes = Vec::new();
+    for change in existing_test_change_details(&diff, &tests) {
+        let blob =
+            crate::git::git_read(top, &["rev-parse", &format!("{recorded}:{}", change.path)])?;
+        changes.push((change.path.to_owned(), blob.trim().to_owned()));
+    }
+    Ok((recorded, changes))
 }
 
 fn existing_test_signal() -> Signal {
@@ -483,6 +476,40 @@ fn committed_test_diff(
                 .map_err(diff_failure)
         },
     )
+}
+
+/// The committed test diffs that `existing-test-change` reads. A normal run reads from its
+/// start to `head`. A retroactive run reads from `B` to the recorded head `H`, with the tests
+/// at `B`, and from `H` to `head`, with the tests at `H` (contract §5,
+/// "`existing-test-change`").
+fn committed_test_diffs(
+    top: &Path,
+    st: &RunState,
+    head: &str,
+    tests: &TestFiles,
+) -> Result<Vec<Diff>, Refusal> {
+    let diff = |from: &str| {
+        adlc_signals::diff_between_matching(top, from, head, |path: &str| tests.is_test(path))
+            .map_err(diff_failure)
+    };
+    if let Some(work) = &st.retroactive
+        && let (Some(base), Some(recorded)) = (work["base"].as_str(), work["head"].as_str())
+    {
+        let mut diffs = Vec::new();
+        if base != recorded {
+            diffs.push(diff(base)?);
+        }
+        if recorded != head {
+            diffs.push(diff(recorded)?);
+        }
+        return Ok(diffs);
+    }
+    Ok(test_base(st)
+        .filter(|base| *base != head)
+        .map(diff)
+        .transpose()?
+        .into_iter()
+        .collect())
 }
 
 fn mentioned_tests(covered: &adlc_ticket::approval::Covered) -> std::collections::BTreeSet<&str> {
@@ -544,17 +571,12 @@ pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal
         return Ok(());
     }
     let st = state::load_from_dir(ctx.state_dir, ctx.run)?;
-    let planned_head = if let Some(work) = &st.retroactive {
-        work["head"].as_str().map(str::to_owned)
-    } else {
-        head(ctx.top)?
-    };
-    let Some(head) = planned_head else {
+    let Some(head) = head(ctx.top)? else {
         return Ok(());
     };
     let tests = TestFiles::of_run(ctx.top, ctx.state_dir)?;
-    let diff = committed_test_diff(ctx.top, &st, &head, &tests)?;
-    let mut missing = existing_test_change_details(&diff, &tests);
+    let diffs = committed_test_diffs(ctx.top, &st, &head, &tests)?;
+    let mut missing = existing_test_changes_in(&diffs, &tests);
     if missing.is_empty() {
         return Ok(());
     }
@@ -587,8 +609,8 @@ pub(crate) fn check_existing_tests(
 ) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let tests = TestFiles::of_run(&repo.top, &dir)?;
-    let diff = committed_test_diff(&repo.top, st, head, &tests)?;
-    if existing_test_change_details(&diff, &tests).is_empty() {
+    let diffs = committed_test_diffs(&repo.top, st, head, &tests)?;
+    if existing_test_changes_in(&diffs, &tests).is_empty() {
         return Ok(());
     }
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
@@ -4600,11 +4622,8 @@ pub(crate) fn after_with_eval(
     if (step == "minimal" || (last && !run.derived.steps.iter().any(|step| step == "build")))
         && let Some(head) = head(&repo.top)?
         && let tests = TestFiles::of_run(&repo.top, &state::run_dir(&repo.common_dir, &st.run))?
-        && !existing_test_change_details(
-            &committed_test_diff(&repo.top, st, &head, &tests)?,
-            &tests,
-        )
-        .is_empty()
+        && let diffs = committed_test_diffs(&repo.top, st, &head, &tests)?
+        && !existing_test_changes_in(&diffs, &tests).is_empty()
     {
         let signal = existing_test_signal();
         origins.push(SignalOrigin::new(
@@ -5631,6 +5650,101 @@ mod existing_test_change_tests {
     }
 
     #[test]
+    fn retroactive_branch_tests_are_existing_tests_at_the_recorded_head() {
+        let old = "#[test]\nfn branch_check() { assert_eq!(1, 2); }\n";
+        let gutted = "#[test]\nfn branch_check() {}\n";
+        let marker = "#[test]\nfn branch_check() { assert_eq!(1, 2); }\n#[ignore]\n";
+        let appended =
+            "#[test]\nfn branch_check() { assert_eq!(1, 2); }\n#[test]\nfn repair() {}\n";
+        let added_before = |new: &str| diff("tests/branch.rs", Status::Added, None, Some(new));
+        let changed_after = |status: Status, old: Option<&str>, new: Option<&str>| {
+            diff("tests/branch.rs", status, old, new)
+        };
+        let new_file = Diff {
+            files: vec![
+                diff(
+                    "tests/repair.rs",
+                    Status::Added,
+                    None,
+                    Some("#[test]\nfn repair() {}\n"),
+                )
+                .files[0]
+                    .clone(),
+            ],
+            ..Diff::default()
+        };
+        let tests = super::TestFiles::packs_only();
+        type Case<'a> = (&'a str, Diff, Diff, &'a [&'a str], bool);
+        let cases: [Case; 7] = [
+            (
+                "branch test deleted after the recorded head",
+                added_before(old),
+                changed_after(Status::Deleted, Some(old), None),
+                &["tests/branch.rs"],
+                false,
+            ),
+            (
+                "branch test renamed after the recorded head",
+                added_before(old),
+                changed_after(
+                    Status::Renamed {
+                        from: "tests/branch.rs".into(),
+                    },
+                    None,
+                    Some("#[test]\nfn renamed() {}\n"),
+                ),
+                &["tests/branch.rs"],
+                false,
+            ),
+            (
+                "branch test gutted after the recorded head",
+                added_before(old),
+                changed_after(Status::Modified, Some(old), Some(gutted)),
+                &["tests/branch.rs"],
+                false,
+            ),
+            (
+                "branch test given a skip marker after the recorded head",
+                added_before(old),
+                changed_after(Status::Modified, Some(old), Some(marker)),
+                &["tests/branch.rs"],
+                true,
+            ),
+            (
+                "appended repair test after the recorded head",
+                added_before(old),
+                changed_after(Status::Modified, Some(old), Some(appended)),
+                &[],
+                false,
+            ),
+            (
+                "new test file after the recorded head",
+                Diff::default(),
+                new_file,
+                &[],
+                false,
+            ),
+            (
+                "branch test unchanged after the recorded head",
+                added_before(old),
+                Diff::default(),
+                &[],
+                false,
+            ),
+        ];
+        for (name, before, after, expected, has_marker) in cases {
+            let diffs = [before, after];
+            let changes = super::existing_test_changes_in(&diffs, &tests);
+            let paths: Vec<&str> = changes.iter().map(|change| change.path).collect();
+            assert_eq!(paths, expected, "{name}");
+            if has_marker {
+                assert_eq!(changes.len(), 1, "{name}");
+                assert!(changes[0].marker_line.is_some(), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn appended_marker_spellings_count_as_an_existing_test_change() {
         for appended in [
             "it . only('focused', checkFocused);",
@@ -5744,8 +5858,10 @@ mod planted_tests {
         let (prefix, suffix) = blob.split_at(2);
         std::fs::remove_file(repo.0.join(".git/objects").join(prefix).join(suffix)).unwrap();
 
-        let diff = committed_test_diff(&repo.0, &st, &head, &TestFiles::packs_only()).unwrap();
-        assert_eq!(existing_test_changes(&diff).unwrap(), ["before.test.js"]);
+        let diffs = committed_test_diffs(&repo.0, &st, &head, &TestFiles::packs_only()).unwrap();
+        assert_eq!(diffs.len(), 1);
+        let diff = &diffs[0];
+        assert_eq!(existing_test_changes(diff).unwrap(), ["before.test.js"]);
         assert_eq!(diff.files.len(), 1, "{diff:?}");
     }
 

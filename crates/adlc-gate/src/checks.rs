@@ -169,6 +169,9 @@ pub(crate) struct Checked {
     pub config_only_no_test: bool,
     /// The tests of `test-first` that a later commit changed. A notice; it never fails.
     pub changed_tests: Vec<String>,
+    /// Each test at a retroactive run's recorded head that a later commit changed, with its
+    /// blob id at the recorded head. A notice; it never fails.
+    pub changed_branch_tests: Vec<(String, String, String)>,
     /// The reason of a `test-first` that passed without a failing test (contract §6,
     /// "`test-first` after `build`"). A notice; it never fails.
     pub no_test_proof: Option<String>,
@@ -1911,6 +1914,25 @@ pub(crate) fn check(
     } else {
         None
     };
+    let mut changed_branch_tests = Vec::new();
+    if let Some(summary) = &summary {
+        let test_data = &policy.test_data;
+        let is_test = |path: &str| adlc_packs::test_data::is_test_or_data(packs, test_data, path);
+        let diff = adlc_signals::diff_between_matching(top, &summary.head, head, is_test)
+            .map_err(|_| {
+                error(
+                    "Cannot read the committed test diff after the recorded head; fetch the commits and retry verify.",
+                    git::HISTORY_NEXT,
+                )
+            })?;
+        for change in adlc_packs::existing_test_change::changes(&diff, packs, test_data) {
+            let blob = git::text(
+                top,
+                &["rev-parse", &format!("{}:{}", summary.head, change.path)],
+            )?;
+            changed_branch_tests.push((change.path.to_owned(), blob, summary.head.clone()));
+        }
+    }
     let mut config_only_no_test = false;
     if let Some((subject, proof_statement)) = proof_subject {
         let mut frozen_subject = subject;
@@ -2000,6 +2022,7 @@ pub(crate) fn check(
         grant: grant.map(|(id, _)| id),
         config_only_no_test,
         changed_tests,
+        changed_branch_tests,
         no_test_proof,
         changed_checks,
         flaky,
