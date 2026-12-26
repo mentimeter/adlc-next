@@ -13325,7 +13325,7 @@ The personal setting `planReview.showSpec` chooses what shows beside the approva
 - With `approvalPrompt`, the spec opens, best effort (§7.2, "Packet field: `openSpec`"), only for `file` and `both`.
   For a repeat approval, the changes file opens.
 - For `off` and `file`, the chat shows only the notices (§7.2, "Packet field: `approvalNotices`"). With no notice, the
-  chat shows nothing before the prompt.
+  chat shows nothing before the prompt. Such a packet has no `nextStep` (§7.2, "Packet field: `nextStep`").
 - Without `approvalPrompt`, the plan text still shows in the chat for every choice.
 - The approval prompt itself: when the adapter reports `approvalPrompt` (§8), the packet carries the harness's
   question form (§7.2). The question explains itself, so the owner can decide when the agent did not post the reply
@@ -18565,7 +18565,9 @@ A step inside the same phase has no `phaseIntro`, and neither has a subagent's o
 `nextStep` is the core's one-line question to the owner. A packet has it when all of these hold:
 
 - the run is open, outside eval mode, and waits for the owner (`waitingFor: owner`);
-- at least one question is open.
+- at least one question is open;
+- the packet has no `approvalPrompt`, or `planReview.showSpec` is `chat` or `both` (§7.2, "Plan approval in the
+  chat").
 
 The line starts with `Next step` and names how the owner answers the first open question:
 
@@ -18579,8 +18581,9 @@ The line starts with `Next step` and names how the owner answers the first open 
 With more than one open question, `Next step` becomes `Next step for <id>`, and the line ends with
 `Then <n> more question.` or `Then <n> more questions.`. Each run of whitespace in an option label becomes one space.
 
-The instruction ends with the owner-text rule, then `End your turn with this line, word for word:` and the line. So
-a turn that waits on the owner ends with one next step that the owner can answer in a word. The owner-text rule says:
+When the packet has `nextStep`, the instruction ends with the owner-text rule, then `End your turn with this line,
+word for word:` and the line. So a turn that waits on the owner and writes a chat line ends with one next step that the
+owner can answer in a word. The owner-text rule says:
 every line that the agent writes in the chat reaches the owner, so it writes only what the packet asks it to tell them.
 It is `OWNER_TEXT_RULE` in [`next_step.rs`](../crates/adlc-core/src/next_step.rs), and both tool descriptions hold it
 (§8, "The `adlc_next` MCP tool").
