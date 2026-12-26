@@ -54,6 +54,9 @@ pub struct Retroactive {
     /// The existing test files that the approved plan adds a test to under `## Changed tests`,
     /// where `B..H` did not change them.
     pub repair_edits: Vec<String>,
+    /// The person approved a preserved-behaviour no-new-test plan. Run A alone records the
+    /// preserved-behaviour proof kind (contract §6, "`base-proof`").
+    pub preserved_behaviour: bool,
 }
 
 /// The run file of the passing check results of the last `build` or `static-checks` check.

@@ -19,8 +19,12 @@ pub(crate) fn check(
     table: Option<&adlc_signals::gates::Effective>,
     approval_gates: &[String],
     changed: &[String],
+    no_new_test_plan: bool,
     host: &Host<'_>,
 ) -> Result<(), String> {
+    if no_new_test_plan {
+        return Err("the plan uses `- No new test:`, so a person must approve it".into());
+    }
     if approval_gates != [adlc_signals::gates::RETROACTIVE] {
         return Err("the plan has other plan-approval gates than planApproval.retroactive".into());
     }

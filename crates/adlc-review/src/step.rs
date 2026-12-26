@@ -1057,6 +1057,11 @@ fn fresh(ctx: &StepContext) -> Result<State> {
                 plan,
             )?;
         }
+        if let Some(reader) = ctx.covered
+            && let Ok(Some(plan)) = reader()
+        {
+            crate::choose::include_kept_behaviours(&plan, &mut choices);
+        }
         crate::choose::include_mutation_explanations(ctx.top, ctx.run, &mut choices);
         choices
     } else {
@@ -1336,6 +1341,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 &|id| answer_path(ctx.folder, round, id),
                 crate::reviewers::TestsData {
                     outside_states: packet.has_outside_states(),
+                    kept_behaviours: !packet.kept_behaviours().is_empty(),
                     ..Default::default()
                 },
                 packet.has_lint_ignores(),
@@ -1823,7 +1829,6 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .transpose()?
         .map(|review| reviewer_families(ctx, review.as_ref()));
     for (id, answer) in answers {
-        let findings = answer.findings;
         let model = harness_model(ctx.run_dir, state.round, &id)?;
         let (same_family, assumed_family) = match &reviewer_families {
             Some(families) => {
@@ -1859,11 +1864,13 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             same_family,
             assumed_family,
             status: Status::Passed,
-            findings,
+            findings: answer.findings,
             error: None,
             harness: true,
             removal_confirmations: answer.confirmations,
             pass_on_base_classes: answer.pass_on_base_classes,
+            preserved_behaviours: answer.preserved_behaviours,
+            test_weakened: answer.test_weakened,
         });
     }
     // Answers from an earlier round state may have changed since they were taken. Bind
@@ -1873,6 +1880,8 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         result.findings = answer.findings;
         result.removal_confirmations = answer.confirmations;
         result.pass_on_base_classes = answer.pass_on_base_classes;
+        result.preserved_behaviours = answer.preserved_behaviours;
+        result.test_weakened = answer.test_weakened;
     }
     state.results.sort_by(|a, b| a.id.cmp(&b.id));
     state.to = after.clone();
@@ -1925,6 +1934,8 @@ struct Answer {
     findings: Vec<Finding>,
     confirmations: Vec<adlc_packs::test_removal::Confirmation>,
     pass_on_base_classes: Vec<crate::pass_on_base::ClassEntry>,
+    preserved_behaviours: Vec<adlc_evidence::PreservedBehaviour>,
+    test_weakened: Option<bool>,
 }
 fn read_answer_full(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Answer> {
     let path = answer_path(ctx.folder, round, id);
@@ -1993,10 +2004,18 @@ fn check_answer_full(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Res
         .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
     let pass_on_base_classes = crate::findings::parse_pass_classes(&value, packet, id)
         .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    let (preserved_behaviours, test_weakened) =
+        crate::findings::parse_preserved(&value, packet, id).map_err(|error| {
+            format!(
+                "reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."
+            )
+        })?;
     Ok(Answer {
         findings,
         confirmations,
         pass_on_base_classes,
+        preserved_behaviours,
+        test_weakened,
     })
 }
 fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -2021,6 +2040,7 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
         )
         .map_err(|e| e.to_string())?,
     );
+    record_tests_review(ctx, state)?;
     if state
         .results
         .iter()
@@ -2769,6 +2789,8 @@ fn start_fix_review(
             harness: false,
             removal_confirmations: vec![],
             pass_on_base_classes: vec![],
+            preserved_behaviours: vec![],
+            test_weakened: None,
         });
         state.fix_passes = pass;
         state.fix_check = None;
@@ -2843,8 +2865,13 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             "reviewer.fix answer cannot be read. Dispatch reviewer.fix again to rewrite {path}, commit it, then call done."
         )
     })?;
-    let findings = check_answer(&path, &the_packet, crate::fix_review::ROLE, &bytes)?;
-    let findings = crate::fix_review::name_findings(findings, state.round, check.pass);
+    let parsed = check_answer_full(&path, &the_packet, crate::fix_review::ROLE, &bytes)?;
+    if parsed.test_weakened.is_some() || !parsed.preserved_behaviours.is_empty() {
+        return Err(
+            "reviewer.fix must not report `preservedBehaviours` or `testWeakened`. Rewrite the answer without them.".into(),
+        );
+    }
+    let findings = crate::fix_review::name_findings(parsed.findings, state.round, check.pass);
     let model = harness_model(ctx.run_dir, state.round, &id)?.unwrap_or_else(|| "unknown".into());
     state.results.push(run::ReviewResult {
         id: crate::fix_review::ROLE.into(),
@@ -2857,6 +2884,8 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         harness: true,
         removal_confirmations: vec![],
         pass_on_base_classes: vec![],
+        preserved_behaviours: vec![],
+        test_weakened: None,
     });
     state.fix_passes = check.pass;
     state.fix_check = None;
@@ -3298,6 +3327,39 @@ fn write_removal_confirmations(ctx: &StepContext, state: &mut State) -> Result<(
     Ok(())
 }
 
+/// Keep the `tests` reviewer's preserved-behaviour result on the review statement when it
+/// reported one (contract §6, "`base-proof`").
+fn record_tests_review(ctx: &StepContext, state: &mut State) -> Result<()> {
+    let Some(result) = state
+        .history
+        .iter()
+        .chain(&state.results)
+        .rev()
+        .find(|result| result.id == "tests" && result.test_weakened.is_some())
+    else {
+        return Ok(());
+    };
+    let record = adlc_evidence::TestsReview {
+        schema: adlc_evidence::TESTS_REVIEW_SCHEMA.into(),
+        behaviours: result.preserved_behaviours.clone(),
+        test_weakened: result.test_weakened.unwrap_or(false),
+    };
+    let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+    let mut evidence = adlc_evidence::put_evidence(
+        ctx.top,
+        ctx.run,
+        adlc_evidence::EvidenceKind::TestOutput,
+        &bytes,
+    )
+    .map_err(|e| e.to_string())?;
+    evidence.name = adlc_evidence::TESTS_REVIEW_EVIDENCE.into();
+    state
+        .evidence
+        .retain(|entry| entry.name != adlc_evidence::TESTS_REVIEW_EVIDENCE);
+    add_evidence(state, evidence);
+    Ok(())
+}
+
 /// Keep the paths of the confirmed findings across rounds in one evidence record, so the
 /// gate can re-derive the carried risk of a later feedback round (contract §10, "Feedback
 /// round scope at the gate").
@@ -3515,4 +3577,183 @@ pub(crate) fn pin_tree(
     ]))?;
     state.snapshot_commit = Some(commit.clone());
     Ok(commit)
+}
+
+#[cfg(test)]
+mod preserved_behaviour_tests {
+    use super::*;
+    use adlc_models::ModelsConfig;
+    use adlc_review_fixtures::review_support::{RUN, Repo, finished, git};
+    use serde_json::json;
+
+    fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
+        Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            folder: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into(), "tests".into()],
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            changed_checks: vec![],
+            plan_warnings: vec![],
+            deferred_checks: vec![],
+            fix_size: None,
+            eval: false,
+            signals: vec!["behavior-change".into()],
+            config,
+            provider: None,
+            autofix: Default::default(),
+            covered: None,
+            production: None,
+        }
+    }
+
+    fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
+        repo.write(
+            &format!(".adlc/changes/{RUN}/review-r{round}-{id}.json"),
+            &finished(value).to_string(),
+        );
+    }
+
+    fn waits_for(result: Result<Action>, id: &str) {
+        match result {
+            Ok(Action::WaitingForReviewers { message, .. }) => assert!(
+                message.contains(&format!("reviewer.{id} has not answered")),
+                "{message}"
+            ),
+            other => panic!("a partial set must wait for reviewers: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tests_reviewer_reports_preserved_behaviours_on_the_signed_result() {
+        let config = ModelsConfig::builtin();
+        let spec = "# Refactor\n\n## Intent\nKeep the behavior.\n\n## Done when\nThe answer returns 42.\n\n## Behavior choices\n- No new test: Rename a helper.\n- Keeps: The answer returns 42.\n- Keeps: Bad input is rejected.\n\n## Out of scope\n- Other work.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+        let ticket = json!({
+            "schema": "adlc.ticket/1",
+            "decisions": [],
+            "retroactive": {"schema": "adlc.retroactive/1"},
+            "tests": {"required": true, "skipReason": null}
+        });
+        for (label, reply, passes, error) in [
+            (
+                "valid",
+                json!({
+                    "findings": [],
+                    "preservedBehaviours": [
+                        {"behaviour": "The answer returns 42.", "preserved": true},
+                        {"behaviour": "Bad input is rejected.", "preserved": true}
+                    ],
+                    "testWeakened": false
+                }),
+                true,
+                "",
+            ),
+            (
+                "missing fields",
+                json!({"findings": []}),
+                false,
+                "Set `testWeakened`",
+            ),
+            (
+                "wrong behaviour",
+                json!({
+                    "findings": [],
+                    "preservedBehaviours": [
+                        {"behaviour": "Another behavior.", "preserved": true},
+                        {"behaviour": "Bad input is rejected.", "preserved": true}
+                    ],
+                    "testWeakened": false
+                }),
+                false,
+                "Set one `preservedBehaviours` entry",
+            ),
+        ] {
+            let mut repo = Repo::default();
+            repo.write(&format!(".adlc/changes/{RUN}/spec.md"), spec);
+            repo.write(
+                &format!(".adlc/changes/{RUN}/ticket.json"),
+                &ticket.to_string(),
+            );
+            git(&repo.top, &["add", "."]);
+            git(
+                &repo.top,
+                &["commit", "--no-gpg-sign", "-qm", "Retroactive plan"],
+            );
+            repo.base = git(&repo.top, &["rev-parse", "HEAD"]);
+            repo.write("src/a.rs", "changed\n");
+            let approved = adlc_ticket::approval::covered_ticket(
+                &adlc_ticket::spec::parse(spec).unwrap(),
+                &ticket,
+            );
+            let mut ctx = context(&repo, &config);
+            ctx.reviewers = vec!["correctness".into()];
+            ctx.signals.clear();
+            let reader = || Ok(Some(approved.clone()));
+            ctx.covered = Some(&reader);
+            assert_eq!(
+                advance_with_approved_plan(&ctx, &approved).unwrap(),
+                Action::Continue,
+                "{label}"
+            );
+            let state = state::load(&repo.dir).unwrap().unwrap();
+            assert_eq!(state.reviewers, ["correctness", "tests"], "{label}");
+            let choice = state
+                .chosen
+                .iter()
+                .find(|choice| choice.reviewer == "tests")
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(&choice.reasons).unwrap(),
+                json!([{"by": "preserved-behaviour"}]),
+                "{label}"
+            );
+            let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+            assert!(packet.contains("keptBehaviours"), "{label}");
+            assert!(packet.contains("The answer returns 42."), "{label}");
+            assert!(packet.contains("Each entry in `keptBehaviours`"), "{label}");
+            let common =
+                std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
+            let (_, data) = common.split_once(crate::packet::DATA_HEADER).unwrap();
+            let data: serde_json::Value = serde_json::from_str(data).unwrap();
+            assert!(data.get("keptBehaviours").is_none(), "{label}");
+            answer(&repo, 1, "correctness", json!({"findings": []}));
+            waits_for(advance_with_approved_plan(&ctx, &approved), "tests");
+            answer(&repo, 1, "tests", reply);
+            let result = advance_with_approved_plan(&ctx, &approved);
+            if passes {
+                assert_eq!(result.unwrap(), Action::Pass, "{label}");
+                let state = state::load(&repo.dir).unwrap().unwrap();
+                let entry = state
+                    .evidence
+                    .iter()
+                    .find(|entry| entry.name == adlc_evidence::TESTS_REVIEW_EVIDENCE)
+                    .expect("tests-review evidence");
+                let bytes = adlc_evidence::read_evidence(&repo.top, RUN, entry)
+                    .unwrap()
+                    .unwrap();
+                let record: adlc_evidence::TestsReview = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(record.schema, adlc_evidence::TESTS_REVIEW_SCHEMA);
+                assert!(!record.test_weakened);
+                assert_eq!(
+                    record.behaviours,
+                    vec![
+                        adlc_evidence::PreservedBehaviour {
+                            behaviour: "The answer returns 42.".into(),
+                            preserved: true
+                        },
+                        adlc_evidence::PreservedBehaviour {
+                            behaviour: "Bad input is rejected.".into(),
+                            preserved: true
+                        }
+                    ]
+                );
+            } else {
+                let message = result.unwrap_err();
+                assert!(message.contains(error), "{label}: {message}");
+            }
+        }
+    }
 }

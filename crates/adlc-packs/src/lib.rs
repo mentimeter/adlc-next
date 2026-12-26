@@ -28,6 +28,7 @@ pub mod measure_verdict;
 mod module_paths;
 mod nextest;
 mod pack_files;
+pub mod plan_scope;
 pub mod practice_plan;
 pub mod practice_rules;
 mod pytest_outcome;

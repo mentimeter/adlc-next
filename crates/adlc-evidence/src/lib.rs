@@ -38,6 +38,7 @@ mod sign;
 mod signer;
 pub(crate) use adlc_base::sha;
 mod statement;
+mod tests_review;
 mod time;
 mod unproven;
 mod update_merge;
@@ -74,6 +75,9 @@ pub use mutation_tool_error::{
     MutationToolError, MutationToolErrorKind, MutationToolErrorStage,
 };
 pub use not_run::{NotRun, not_run};
+pub use tests_review::{
+    PreservedBehaviour, TESTS_REVIEW_EVIDENCE, TESTS_REVIEW_SCHEMA, TestsReview,
+};
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
 pub use chain::{

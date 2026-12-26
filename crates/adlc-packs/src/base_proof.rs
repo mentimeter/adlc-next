@@ -29,6 +29,9 @@ pub struct RunResult {
 /// The proof kind when Run A fails on a red base and Run B fails a test that Run A did not
 /// (contract §6, "`base-proof`: a red base").
 pub const RED_BASE_KIND: &str = "new-failure-on-red-base";
+/// The proof kind for a person-approved behaviour-preserving retroactive change
+/// (contract §6, "`base-proof`").
+pub const PRESERVED_BEHAVIOUR_KIND: &str = "preserved-behaviour";
 
 /// The failed tests that Run A and Run B name. `None` when a run does not name its failed
 /// tests in full, or when Run B stopped at another command than Run A.
@@ -1727,6 +1730,93 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     {
         steps::config_only(ctx, &proof.head)?;
         proof.kind = "config-only-no-test";
+        return Ok(proof);
+    }
+    if head_run.is_none()
+        && ctx.tests_required
+        && ctx
+            .retroactive
+            .as_ref()
+            .is_some_and(|work| work.preserved_behaviour)
+    {
+        let diff = adlc_signals::diff_between(ctx.top, &proof.base, &proof.head)
+            .map_err(|e| error(format!("Cannot read base-proof paths: {e}.")))?;
+        let mut paths = BTreeSet::new();
+        for file in diff.files {
+            if let adlc_signals::Status::Renamed { from } = file.status {
+                paths.insert(from);
+            }
+            paths.insert(file.path);
+        }
+        let paths: Vec<String> = paths.into_iter().collect();
+        steps::refuse_unsafe_test_data(packs, &data, &paths, false)?;
+        proof.tests = paths
+            .iter()
+            .filter(|p| crate::test_data::is_test_or_data(packs, &data, p))
+            .cloned()
+            .collect();
+        let selected = steps::selected_test(ctx.top, ctx.run_dir, &[])?;
+        proof.command = Some(selected.label());
+        proof.scope = scrubbed_scope(&selected);
+        let commands: Vec<String> = selected.commands().into_iter().map(str::to_owned).collect();
+        let export = adlc_base::clock::now();
+        let tree = tree::Tree::new(ctx.top, &proof.base, &proof.head, &[])?;
+        record_export_time(ctx, "base-proof", "run-a", adlc_base::clock::since(export));
+        let frozen = test_record::freeze_with_deletions(ctx.top, &[])?;
+        let resolved = run_a::resolve(
+            ctx.top,
+            &tree.path(),
+            &tree.base_files(),
+            &selected,
+            &[],
+            &proof.base,
+            &[],
+        )?;
+        let a_commands: Vec<&str> = resolved
+            .groups
+            .iter()
+            .map(|group| group.a.as_str())
+            .collect();
+        if a_commands.is_empty() && commands.is_empty() {
+            return Err(error(
+                "No test command was selected for the preserved-behaviour proof.",
+            ));
+        }
+        let (a, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-a", &a_commands)?;
+        match a.exit {
+            Exit::TimedOut => {
+                return Err(Decision::Refuse("base-proof-timeout")
+                    .accepted()
+                    .unwrap_err());
+            }
+            Exit::Signal => {
+                return Err(Decision::Refuse("base-proof-signal")
+                    .accepted()
+                    .unwrap_err());
+            }
+            Exit::Code(0) => {}
+            Exit::Code(_) if a.reported_test_failure => {
+                return Err(Decision::Refuse("base-proof-base-red")
+                    .accepted()
+                    .unwrap_err());
+            }
+            Exit::Code(_) if a.no_test_ran => {
+                return Err(Decision::Refuse("base-proof-no-test-ran")
+                    .accepted()
+                    .unwrap_err());
+            }
+            Exit::Code(_) => {
+                return Err(Decision::Refuse("base-proof-command-failed")
+                    .accepted()
+                    .unwrap_err());
+            }
+        }
+        frozen.unchanged(ctx.top, "base-proof")?;
+        test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
+        proof.kind = PRESERVED_BEHAVIOUR_KIND;
+        proof.run_a = exit_code(a.exit);
+        proof.run_a_tests = Some(a.ran_tests);
+        proof.run_a_control = Some(resolved.control.as_str());
         return Ok(proof);
     }
     if head_run.is_none() && !ctx.tests_required && ticket["tests"]["required"] == false {

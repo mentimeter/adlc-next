@@ -547,6 +547,45 @@ fn approved_config_only_retroactive_reaches_build_without_test_proof() {
     assert!(reply["refusal"].is_object(), "{reply}");
 }
 
+#[test]
+fn approved_preserved_behaviour_retroactive_records_run_a_proof() {
+    if fixture::isolated(
+        "retroactive_steps::approved_preserved_behaviour_retroactive_records_run_a_proof",
+    ) {
+        return;
+    }
+    let run = Run::open_refactor(true);
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["step"], "build", "{reply}");
+    assert!(
+        reply["questions"].as_array().is_none_or(Vec::is_empty),
+        "{reply}"
+    );
+    let proof = run.evidence("base-proof", "base-proof");
+    assert_eq!(proof["kind"], "preserved-behaviour", "{proof}");
+    assert_eq!(proof["runA"], 0, "{proof}");
+    assert!(
+        proof["runB"].is_null() && proof["runC"].is_null(),
+        "{proof}"
+    );
+    assert!(proof["command"].is_string(), "{proof}");
+    assert!(!run.dir().join("output/base-proof/run-b.log").exists());
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    let checked = run.call(&["done"]);
+    assert_eq!(checked["step"], "mutation", "{checked}");
+    let unapproved = Run::open_refactor(false);
+    let reply = unapproved.call(&["done"]);
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    assert!(
+        unapproved
+            .chain()
+            .iter()
+            .all(|s| s.predicate.step != "base-proof")
+    );
+}
+
 fn remove_raw_evidence(run: &Run) {
     for (reference, _) in adlc_evidence::local_refs(&run.repo.0, &run.id).unwrap() {
         if reference.starts_with("refs/adlc/evidence/") {

@@ -7,7 +7,9 @@
 use crate::manifest::Pack;
 use crate::test_data::{self, TestData};
 use adlc_signals::{Diff, Status};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
 
 /// One test file whose committed change raises `existing-test-change`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,4 +87,33 @@ pub fn changes<'a>(
             .or_insert(change);
     }
     changes.into_values().collect()
+}
+
+/// The tests that the preserved-behaviour route refuses to lose or weaken. A test file that
+/// exists at the run base `B` is checked in `B..H`; a test file that exists at the recorded
+/// head `H` is checked in `H..HEAD` with the same prefix rule. The result is sorted by path.
+pub fn preserved_changes(
+    top: &Path,
+    base: &str,
+    recorded: &str,
+    head: &str,
+    packs: &[Pack],
+    data: &TestData,
+) -> io::Result<Vec<String>> {
+    let is_test = |path: &str| test_data::is_test_or_data(packs, data, path);
+    let mut changed = BTreeSet::new();
+    for (from, to, renames) in [(base, recorded, false), (recorded, head, true)] {
+        if from == to {
+            continue;
+        }
+        let diff = if renames {
+            adlc_signals::diff_between_renames(top, from, to)?
+        } else {
+            adlc_signals::diff_between_matching(top, from, to, is_test)?
+        };
+        for change in changes(&diff, packs, data) {
+            changed.insert(change.path.to_owned());
+        }
+    }
+    Ok(changed.into_iter().collect())
 }

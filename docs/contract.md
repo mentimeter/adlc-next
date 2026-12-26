@@ -1530,8 +1530,9 @@ For a retroactive run, the planner writes an as-built spec from `B..H`.
 - A repair is never a decision. The planner never asks whether to add one, and `questions.level: every-choice` does not
   make it one. A repair is never a `## Known gaps` line. The planned repairs go in `## Quality repairs`.
 - At `plan`, `questions` and `plan-approval`, the core refuses `retro-repair-tests-missing` when the run is retroactive,
-  has `behavior-change`, `B..H` has no changed test that still exists at `H`, and the plan names no repair test. The
-  approved config-only reason (`- No new test: <reason>`) is the only exception. The refusal names the test globs and
+  has `behavior-change`, `B..H` has no changed test that still exists at `H`, and the plan names no repair test. An
+  approved config-only reason (`- No new test: <reason>`) or a preserved-behaviour reason (`- No new test: <reason>`
+  with at least one `- Keeps: <behaviour>`) is the only exception. The refusal names the test globs and
   the collecting command, and its next action is: "Name a repair test under ### Test plan as Test: `<path>`, then call
   done." It is a plan refusal that the planner fixes, never an owner question.
 
@@ -3009,7 +3010,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the builder | `behavior-change` except a light change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` |
-| `base-proof` | Calls `done`; writes the planned repair tests, then calls done | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; planned repair tests exist at HEAD and pass there; then the core locks the ticket | `retroactive`; replaces `test-first` |
+| `base-proof` | Calls `done`; writes the planned repair tests, then calls done | The base passes, then fails with the branch's changed tests, or the approved config-only or preserved-behaviour route applies; planned repair tests exist at HEAD and pass there; then the core locks the ticket | `retroactive`; replaces `test-first` |
 | `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1); the changed proof files match the approved records of each practice that has `files` and a `plan` section (§11.2, "Proof files and the inventory") | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the practices that measure `at` `static-checks` (§11.2, "The `measure` step"); a passing static check from an earlier step on the same tree is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
@@ -3354,6 +3355,7 @@ The core settles the approval this way only when all of these hold:
 
 - The owner read names an author as above. A bot author, several matching pull requests or a host that the core could
   not read leave the approval with a person.
+- The plan does not use the preserved-behaviour route: it has no `- No new test:` line in `## Behavior choices`.
 - `planApproval.retroactive` is the only plan-approval gate of the run's signals. Any other signal that adds
   `plan-approval`, such as `sensitive-code` or `unclear-request`, keeps a person's approval.
 - The base policy allows it for the paths that the run changes (§12, "GitHub approval of a retroactive run").
@@ -3411,8 +3413,9 @@ split signal. The builder still hands back before review.
 
 In a retroactive run, the first `done` of `plan` reads owner and intent once (§7.2). It does this before it
 dispatches the planner. The planner may change only this run's plan files. Plan approval is always required. The
-author of the pull request on GitHub settles it automatically, without a question. When the author cannot settle it, a
-person approves the plan (§6, "`plan-approval`: GitHub approval of a retroactive run").
+author of the pull request on GitHub settles it automatically, without a question, except when the plan uses
+`- No new test:`. Then a person approves the plan in the same `plan-approval` step, with no second approval. When the
+author cannot settle it, a person approves the plan (§6, "`plan-approval`: GitHub approval of a retroactive run").
 
 The tests that exist at the recorded head `H` follow the prefix rule of `existing-test-change` (§5) for commits in
 `H..HEAD`. Deleting, renaming or gutting such a test, including a deleted assertion in a surviving file, or adding a
@@ -3473,8 +3476,8 @@ Static checks, lint, test scopes and mutation measure from `B`, not from the sta
 `base-proof` runs only on `done`. Its tests are the changed paths in `B..HEAD` that match the packs' `testFiles`. These
 include deleted and renamed-away paths.
 
-A behavior change needs at least one changed test that still exists at HEAD, except for the config-only case below. Both
-the core and the gate check this.
+A behavior change needs at least one changed test that still exists at HEAD, except for the config-only case and the
+preserved-behaviour route below. Both the core and the gate check this.
 
 A config-only retroactive run may proceed without a new test when the owner approves a nonblank reason in the
 `## Behavior choices` section, written as `- No new test: <reason>`. The committed change must contain only supported
@@ -3486,6 +3489,32 @@ recognized data files may change; extra requested work does not qualify.
 The core and gate check the committed changes independently; a change to source code or a test does not qualify. This
 exception does not remove the behavior-change signal, mutation, review or other required steps. It makes no claim that a
 test failed on the base.
+
+A behaviour-preserving retroactive change, such as a refactor, can use the preserved-behaviour route instead. The plan
+uses `- No new test: <reason>` in `## Behavior choices` and names at least one behaviour that the change must keep as a
+separate `- Keeps: <behaviour>` line. The run must have `behavior-change`, must not be config-only, and must have no
+`Not built yet:` outcome. A person approves the plan explicitly; automatic approval by the pull request author does not
+apply (§6, "`plan-approval`: GitHub approval of a retroactive run"). The committed change in `B..HEAD` may touch only
+paths in the ticket's `scope` and this run's own folder. No test file that exists at `B` or `H` is deleted, renamed or
+changed beyond an append in `B..H` or `H..HEAD`; the core and gate recompute this from git with the prefix rule of
+`existing-test-change` (§5).
+
+The core runs Run A with the configured test command on the base alone. Run B and Run C do not run. When Run A passes
+and the checks above hold, `base-proof` records kind `preserved-behaviour`, with `runA` 0 and `runB` and `runC` null,
+then locks the ticket. A failed Run A refuses as for a normal proof. The route makes no claim that a test failed on the
+base. The core selects the `tests` reviewer for such a run.
+
+The gate checks the preserved-behaviour route on its own. It refuses when any of these fails:
+
+- a verified person's approval covers the plan text, its reason and its named behaviours, and comes before the proof.
+  Automatic approval by the pull request author does not count.
+- no test file that exists at `B` or `H` is deleted, renamed or changed beyond an append in `B..H` or `H..HEAD`.
+- a signed `tests` review result covers each named behaviour as preserved and reports that no test was weakened.
+- when the trusted base names required CI checks under the trusted-base CI rules (§10, "Broad tests in CI at the
+  gate"), each check passed on the certified commit.
+
+A changed approval digest, a changed path outside the approved scope, or missing evidence refuses. A passing mutation
+statement is not required; a row with mutation off passes.
 
 The core exports raw base objects through an isolated git folder. That folder shares only the object store. The export
 follows these rules:
@@ -3717,6 +3746,7 @@ proof. Other intent sources never use Run C.
 | Passes | Times out or receives a signal | Refused; no proof |
 | Tests are not required and no request test changed after H | Neither run executes | `no-tests-required`; lock the ticket, with no test claim |
 | The config-only exception applies | Neither run executes | `config-only-no-test`; lock the ticket, with no test claim |
+| The preserved-behaviour route applies and Run A passes | Not run | Proof, `preserved-behaviour`; lock the ticket, with no failing-test claim |
 | A planned repair test is missing at HEAD or unchanged in its range | Not run | Refused `base-proof-repair-missing`; list the missing paths and ask for the planned repair tests |
 | Run C does not apply, repair tests changed in `H..HEAD` fail at HEAD, and the pack names each failed test | As for the named rows | The failed tests are head failures of the run; the run goes on and `build` must make each pass |
 | Run C does not apply, repair tests changed in `H..HEAD` fail at HEAD, and the log names no failed test | Not run | Refused `base-proof-repair-red-at-head`; the repair tests must check the commits' behavior |
@@ -3944,7 +3974,7 @@ that it needs none. The plan says so in `## Behavior choices`, as a config-only 
 
 `test-first` then passes without a failing test when all of these hold:
 
-- the run is not retroactive, which has its own config-only rule (§6, "Retroactive mode");
+- the run is not retroactive, which has its own config-only and preserved-behaviour rules (§6, "`base-proof`");
 - the spec holds one nonblank `- No new test:` line;
 - the latest plan approval covers the current plan, and a person signed it.
 
@@ -8383,6 +8413,9 @@ The choice and the `why` preview name `approved-test` as a reason.
 The core also includes the `tests` reviewer when the last passing `mutation` statement records an explained survivor
 (§6, "Mutation: explained survivors"). The choice and the `why` preview name `mutation-explanation` as a reason.
 
+The core also includes the `tests` reviewer when the current approved retroactive plan uses the preserved-behaviour
+route. The choice and the `why` preview name `preserved-behaviour` as a reason.
+
 No reviewer round runs on a fix. A reopened round reviews the code that changed after the step passed, such as the
 diff of a feedback round (§6, "Review: fixes"). It runs the reviewers chosen at start, and adds:
 
@@ -8610,15 +8643,29 @@ The `tests` reviewer's packet lists in `passOnBaseFiles` the changed test files 
 #### `tests` reviewer: evidence and packet hashes
 
 When `testNeighbors`, `changedTests`, `flakyTests`, `mutationExplanations`, `buildOnlyTests`, `passOnBaseFiles`,
-`branchTestChanges` or `branchTestRemovals` is present, the round records a second `review-packet` evidence entry for
+`branchTestChanges`, `branchTestRemovals` or `keptBehaviours` is present, the round records a second `review-packet` evidence entry for
 the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their recorded
 packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`, `mutationTests`,
-`mutationExplanations`, `flakyTests`, `unprovenTests`, `buildOnlyTests`, `passOnBaseFiles`, `branchTestChanges` or
-`branchTestRemovals`.
+`mutationExplanations`, `flakyTests`, `unprovenTests`, `buildOnlyTests`, `passOnBaseFiles`, `branchTestChanges`,
+`branchTestRemovals` or `keptBehaviours`.
 
 `unprovenTests`, `buildOnlyTests` and `passOnBaseFiles` follow the same two rules. The round records the second entry
 when it is present, and no other reviewer's packet carries it. A tests reviewer answer for a packet with
 `branchTestRemovals` also carries `removalConfirmations`; the response schema allows the field only for that answer.
+
+#### `tests` reviewer: `keptBehaviours`
+
+For a retroactive plan that uses the preserved-behaviour route, the `tests` reviewer's packet adds `keptBehaviours`:
+the `- Keeps:` entries of the approved `## Behavior choices`, in order. The core scrubs each entry. The field is absent
+otherwise, and no other reviewer's packet carries it.
+
+- The reviewer sets `preservedBehaviours` to one `{behaviour, preserved}` entry for each exact string in
+  `keptBehaviours`, and sets `testWeakened` to true when it finds a weakened test or a test that passes without
+  checking the behavior, otherwise false.
+- A reviewer other than `tests`, and any reviewer when the packet lacks `keptBehaviours`, omits both fields. The core
+  refuses an answer that omits them when they are required or adds them when they are not.
+- The review statement records the result as one `tests-review` evidence entry with schema `adlc.tests-review/1`
+  (§9.2, "Tests review evidence"). The gate requires that evidence for the preserved-behaviour route.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -25853,8 +25900,8 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | `runATests` | Optional. Whether Run A ran at least one test, or null when Run A did not run |
 | `runAControl` | Optional. The Run A control tier: `narrowed`, `runnable-control`, `build-only` or `configured`; null when Run A did not run |
 | `runC` | Optional. `{"base":<C1 exit>,"withTests":<C2 exit>}`, or null when not run |
-| `baseResults` | Optional. One entry for each changed test file, in `testPaths` order, at most 200: `{"path":<path>,"result":<result>,"doneWhen":[<line>,…],"label":<label>,"runBFailure":<kind>}`. Omitted for `no-tests-required` and `config-only-no-test` |
-| `kind` | `test-report`, `no-test-report`, `new-failure-on-red-base`, `no-tests-required` or `config-only-no-test` |
+| `baseResults` | Optional. One entry for each changed test file, in `testPaths` order, at most 200: `{"path":<path>,"result":<result>,"doneWhen":[<line>,…],"label":<label>,"runBFailure":<kind>}`. Omitted for `no-tests-required`, `config-only-no-test` and `preserved-behaviour` |
+| `kind` | `test-report`, `no-test-report`, `new-failure-on-red-base`, `no-tests-required`, `config-only-no-test` or `preserved-behaviour` |
 | `baseFailures` | Only with kind `new-failure-on-red-base`. The failed tests of Run A, scrubbed ([a red base](#base-proof-a-red-base)) |
 | `headFailures` | Optional. The failed tests at the head that `build` must fix, scrubbed ([a red head](#base-proof-run-c)) |
 | `headFailureLog` | Optional. The log of the head failure |
@@ -25872,6 +25919,20 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
   base green (§6, "`base-proof`: a red base").
 - The statement records a selected `test-scope` entry and notice by the same rule as `test-first`, except for
   `config-only-no-test`, where no test command ran.
+- For `preserved-behaviour`, `command` is the configured test command, `runA` is 0, `runB` and `runC` are null,
+  `runATests` and `runAControl` record Run A, and `baseResults` is omitted.
+
+#### Tests review evidence
+
+A passing `review` statement of a run that uses the preserved-behaviour route has one evidence entry named
+`tests-review`. It holds one entry for each named kept behaviour:
+
+```json
+{"schema":"adlc.tests-review/1","behaviours":[{"behaviour":"…","preserved":true}],"testWeakened":false}
+```
+
+The bytes come from the run's evidence ref and match the digest in the signed statement. The gate reads this record
+(§10, "Retroactive mode at the gate").
 
 `base-proof` and `certificate` statements also carry matching `retroactive` evidence. It is the ticket's
 `retroactive` object plus `schema: "adlc.retroactive/1"`, scrubbed through the evidence writer. In a retroactive
@@ -28036,6 +28097,12 @@ The gate trusts the signed proof result. It does not execute the tests. It check
 - the approval digest.
 - that `base-proof` changed a test when the run needs one (see "Tests of test-first at the gate").
 - for a config-only exception, the person's approval, the committed change paths and the signed proof evidence (§6).
+- for the preserved-behaviour route, each check of that route (§6, "`base-proof`"): the verified person's approval
+  before the proof covering the reason and named behaviours, the test rule recomputed from git for `B..H` and
+  `H..HEAD`, the changed paths inside the approved scope, the signed `tests-review` result covering each named
+  behaviour as preserved with no test weakened, and each required CI check from the trusted base passing on the
+  certified commit when the base config names CI checks. A changed approval digest, a path outside the approval scope
+  or missing evidence refuses.
 
 Rebase rules:
 
@@ -28070,6 +28137,8 @@ Tests were not written first. The core proved them against the base (base-proof)
 - The intent line can instead name the commit messages or the owner's answer. With source `request`, the line is
   `Intent: from the request.`
 - For `config-only-no-test`, the tests line says the owner approved no new test and no base test proof was made.
+- For `preserved-behaviour`, the tests line says the owner approved no new test for a behaviour-preserving change and
+  that `base-proof` ran the base tests.
 - For other proofs, the tests line is fixed, even for a `no-tests-required` proof. That evidence makes no test claim.
 
 [Gate scenarios](../crates/adlc-gate/tests/it/retroactive.rs) pin the derived report and rebase checks.
@@ -28079,7 +28148,8 @@ A run whose broad tests CI runs records `broad-tests` evidence (§9, "Broad test
 proof from CI.
 
 - The gate reads the `broad-tests` entry of the last `certificate` statement only. A certificate without the entry
-  keeps the gate result unchanged.
+  keeps the gate result unchanged. The preserved-behaviour route also checks the base CI checks on the certified
+  commit from the trusted base config, even when the certificate has no `broad-tests` entry.
 - The CI check names come from `test.ciChecks` in `.adlc/config.json` of the trusted base, never from the head or the
   evidence.
 - The certified commit is the commit of the certificate's `change` subject.

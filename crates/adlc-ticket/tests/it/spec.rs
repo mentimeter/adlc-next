@@ -215,6 +215,47 @@ fn config_no_test_reason_requires_one_explicit_behavior_choice() {
         covered.hash(),
         adlc_ticket::approval::covered(&changed, &[]).hash()
     );
+
+    for (body, expected) in [
+        (
+            "- Keeps: The answer returns 42.",
+            vec!["The answer returns 42."],
+        ),
+        (
+            "- Keeps: The answer returns 42.\n- Keeps: Bad input is rejected.",
+            vec!["The answer returns 42.", "Bad input is rejected."],
+        ),
+        (
+            "- Keeps: The answer returns 42.\n- Keeps: The answer returns 42.",
+            vec!["The answer returns 42."],
+        ),
+        ("- Keeps:", vec![]),
+        ("- Keeps:   ", vec![]),
+        ("- Keeps:No space", vec![]),
+        ("  - Keeps: Nested.", vec![]),
+        ("* Keeps: Star.", vec![]),
+        ("- Keeps: One.\n- Keeps:", vec![]),
+        ("```md\n- Keeps: An example.\n```", vec![]),
+        ("<!--\n- Keeps: Hidden.\n-->", vec![]),
+        ("<div>\n- Keeps: HTML.\n</div>", vec![]),
+    ] {
+        let plan = with(&format!(
+            "- No new test: The change keeps behavior.\n{body}"
+        ));
+        assert_eq!(
+            spec::parse(&plan).unwrap().kept_behaviours(),
+            expected,
+            "{body:?}"
+        );
+    }
+    let route = with("- No new test: The change keeps behavior.\n- Keeps: The answer returns 42.");
+    let spec = spec::parse(&route).unwrap();
+    assert_eq!(
+        spec.no_new_test_route(),
+        Some(("The change keeps behavior.", vec!["The answer returns 42."]))
+    );
+    let reason_only = with("- No new test: The change keeps behavior.");
+    assert_eq!(spec::parse(&reason_only).unwrap().no_new_test_route(), None);
 }
 
 #[test]

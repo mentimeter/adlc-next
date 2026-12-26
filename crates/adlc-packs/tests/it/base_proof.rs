@@ -509,6 +509,7 @@ fn verified_config_only_proof_passes_without_claiming_a_test() {
         extra_work: true,
         repair_tests: Vec::new(),
         repair_edits: Vec::new(),
+        preserved_behaviour: false,
     });
     assert!(
         base_proof::check(&ctx, &s.base)
@@ -529,6 +530,31 @@ fn verified_config_only_proof_passes_without_claiming_a_test() {
     write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 3 }\n");
     support::commit(&s.top);
     support::refusal(steps::build(&ctx), "config-only base proof");
+
+    // The preserved-behaviour route records Run A alone and names the new proof kind.
+    let s = Scenario::new("git --version", true);
+    write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 2 }\n");
+    support::commit(&s.top);
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    ctx.retroactive = Some(steps::Retroactive {
+        head,
+        intent_source: "commits".into(),
+        extra_work: false,
+        repair_tests: Vec::new(),
+        repair_edits: Vec::new(),
+        preserved_behaviour: true,
+    });
+    let proof = base_proof::check(&ctx, &s.base).unwrap().evidence();
+    assert_eq!(proof["kind"], "preserved-behaviour");
+    assert_eq!(proof["runA"], 0);
+    assert!(proof["runB"].is_null() && proof["runC"].is_null());
+    assert!(proof["command"].is_string());
+    assert!(proof["runATests"].is_boolean() && proof["runAControl"].is_string());
+    assert!(proof.get("baseResults").is_none());
+    assert!(s.state.join("output/base-proof/run-a.log").exists());
+    assert!(!s.state.join("output/base-proof/run-b.log").exists());
 }
 
 #[test]
@@ -549,6 +575,7 @@ fn stale_config_flag_cannot_exempt_new_or_mixed_work() {
             extra_work: true,
             repair_tests: Vec::new(),
             repair_edits: Vec::new(),
+            preserved_behaviour: false,
         });
         assert!(
             base_proof::check(&ctx, &s.base)
@@ -583,6 +610,7 @@ fn config_only_proof_refuses_new_work_even_after_it_is_reverted() {
             extra_work: true,
             repair_tests: Vec::new(),
             repair_edits: Vec::new(),
+            preserved_behaviour: false,
         });
         assert!(
             base_proof::check(&ctx, &s.base)
@@ -631,6 +659,7 @@ fn config_only_proof_checks_reverted_work_on_merged_side_branches() {
         extra_work: true,
         repair_tests: Vec::new(),
         repair_edits: Vec::new(),
+        preserved_behaviour: false,
     });
     assert!(
         base_proof::check(&ctx, &s.base)
@@ -697,6 +726,7 @@ fn pre_head_side_branch_allows_metadata_but_not_reverted_source() {
             extra_work: true,
             repair_tests: Vec::new(),
             repair_edits: Vec::new(),
+            preserved_behaviour: false,
         });
         let proof = base_proof::check(&ctx, &s.base);
         if source_work {
@@ -723,6 +753,7 @@ fn verified_config_only_proof_refuses_symlinked_metadata() {
         extra_work: true,
         repair_tests: Vec::new(),
         repair_edits: Vec::new(),
+        preserved_behaviour: false,
     });
     std::fs::rename(
         s.top.join(".adlc/config.json"),
@@ -2537,6 +2568,7 @@ fn head_context<'a>(s: &'a Scenario, head: &str, source: &str) -> Ctx<'a> {
         extra_work: true,
         repair_tests: Vec::new(),
         repair_edits: Vec::new(),
+        preserved_behaviour: false,
     });
     ctx
 }

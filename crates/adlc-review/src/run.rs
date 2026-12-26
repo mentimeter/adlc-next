@@ -56,6 +56,20 @@ pub struct ReviewResult {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub pass_on_base_classes: Vec<crate::pass_on_base::ClassEntry>,
+    /// The tests reviewer's verdict on each behaviour that the approved plan must keep.
+    #[serde(
+        default,
+        rename = "preservedBehaviours",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub preserved_behaviours: Vec<adlc_evidence::PreservedBehaviour>,
+    /// Whether the tests reviewer reported that any test was weakened.
+    #[serde(
+        default,
+        rename = "testWeakened",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub test_weakened: Option<bool>,
 }
 pub(crate) struct PromptProvider<'a> {
     provider: &'a dyn Provider,
@@ -311,6 +325,8 @@ pub fn run_second_opinion(
         harness: false,
         removal_confirmations: vec![],
         pass_on_base_classes: vec![],
+        preserved_behaviours: vec![],
+        test_weakened: None,
     })
 }
 pub fn run_reviewers(
@@ -438,6 +454,8 @@ pub(crate) fn run_packet_variants(
                 harness: false,
                 removal_confirmations: vec![],
                 pass_on_base_classes: vec![],
+                preserved_behaviours: vec![],
+                test_weakened: None,
             });
         }
         Ok(results)

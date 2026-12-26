@@ -763,6 +763,106 @@ pub fn practice_section_problems(text: &str, declared: &[String]) -> Vec<Problem
     parse_partial(text).0.check_practice_sections(declared)
 }
 
+/// The single top-level `- No new test: <reason>` entry in a `## Behavior choices` section.
+/// Fenced examples are ignored. HTML and continued reasons are refused.
+pub fn no_new_test_reason_in_section(section: &str) -> Option<&str> {
+    let mut fence = None;
+    let mut found = None;
+    let mut after_reason = false;
+    let mut blank_after_reason = false;
+    for line in section.lines() {
+        let was_fenced = fence.is_some();
+        track_fence(line, &mut fence);
+        if was_fenced || fence.is_some() {
+            after_reason = false;
+            continue;
+        }
+        if has_html_markup(line) {
+            return None;
+        }
+        if after_reason {
+            if line.trim().is_empty() {
+                blank_after_reason = true;
+                continue;
+            }
+            if line.starts_with([' ', '\t'])
+                || (!blank_after_reason
+                    && !["- ", "* ", "+ ", "# ", "## ", "### "]
+                        .iter()
+                        .any(|prefix| line.starts_with(*prefix)))
+            {
+                return None;
+            }
+            after_reason = false;
+        }
+        let trimmed = line.trim_start();
+        if trimmed != line && trimmed.starts_with("- No new test:") {
+            return None;
+        }
+        if ["* No new test:", "+ No new test:"]
+            .iter()
+            .any(|prefix| line.starts_with(*prefix))
+        {
+            return None;
+        }
+        if let Some(reason) = line.strip_prefix("- No new test:") {
+            if found.is_some() || !reason.starts_with([' ', '\t']) || reason.trim().is_empty() {
+                return None;
+            }
+            found = Some(reason.trim());
+            after_reason = true;
+            blank_after_reason = false;
+        }
+    }
+    found
+}
+
+/// The `- Keeps: <behaviour>` entries of a `## Behavior choices` section, in order. Fenced
+/// and HTML text is ignored. A malformed entry refuses the whole list.
+pub fn kept_behaviour_lines_in_section(section: &str) -> Vec<&str> {
+    let mut fence = None;
+    let mut found = Vec::new();
+    for line in section.lines() {
+        let was_fenced = fence.is_some();
+        track_fence(line, &mut fence);
+        if was_fenced || fence.is_some() {
+            continue;
+        }
+        if has_html_markup(line) {
+            return Vec::new();
+        }
+        let trimmed = line.trim_start();
+        if trimmed != line && trimmed.starts_with("- Keeps:") {
+            return Vec::new();
+        }
+        if ["* Keeps:", "+ Keeps:"]
+            .iter()
+            .any(|prefix| line.starts_with(*prefix))
+        {
+            return Vec::new();
+        }
+        if let Some(behaviour) = line.strip_prefix("- Keeps:") {
+            if !behaviour.starts_with([' ', '\t']) || behaviour.trim().is_empty() {
+                return Vec::new();
+            }
+            let behaviour = behaviour.trim();
+            if !found.contains(&behaviour) {
+                found.push(behaviour);
+            }
+        }
+    }
+    found
+}
+
+/// Whether `line` holds an HTML-tag-like sequence that is not a Markdown item.
+fn has_html_markup(line: &str) -> bool {
+    line.match_indices('<').any(|(index, _)| {
+        let rest = &line[index + 1..];
+        rest.starts_with(['/', '!', '?'])
+            || rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+    })
+}
+
 impl Spec {
     /// Refuses each practice section whose heading is not in `declared` (contract §4, "Practice
     /// sections"). `declared` holds the headings of the active practices of the run, and the
@@ -823,59 +923,23 @@ impl Spec {
     /// Fenced examples are ignored. HTML and continued reasons are refused.
     /// The caller must separately verify that this spec has the owner's approval.
     pub fn config_no_test_reason(&self) -> Option<&str> {
-        let mut fence = None;
-        let mut found = None;
-        let mut after_reason = false;
-        let mut blank_after_reason = false;
-        for line in self.section(Section::BehaviorChoices)?.lines() {
-            let was_fenced = fence.is_some();
-            track_fence(line, &mut fence);
-            if was_fenced || fence.is_some() {
-                after_reason = false;
-                continue;
-            }
-            if line.match_indices('<').any(|(index, _)| {
-                let rest = &line[index + 1..];
-                rest.starts_with(['/', '!', '?'])
-                    || rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-            }) {
-                return None;
-            }
-            if after_reason {
-                if line.trim().is_empty() {
-                    blank_after_reason = true;
-                    continue;
-                }
-                if line.starts_with([' ', '\t'])
-                    || (!blank_after_reason
-                        && !["- ", "* ", "+ ", "# ", "## ", "### "]
-                            .iter()
-                            .any(|prefix| line.starts_with(*prefix)))
-                {
-                    return None;
-                }
-                after_reason = false;
-            }
-            let trimmed = line.trim_start();
-            if trimmed != line && trimmed.starts_with("- No new test:") {
-                return None;
-            }
-            if ["* No new test:", "+ No new test:"]
-                .iter()
-                .any(|prefix| line.starts_with(*prefix))
-            {
-                return None;
-            }
-            if let Some(reason) = line.strip_prefix("- No new test:") {
-                if found.is_some() || !reason.starts_with([' ', '\t']) || reason.trim().is_empty() {
-                    return None;
-                }
-                found = Some(reason.trim());
-                after_reason = true;
-                blank_after_reason = false;
-            }
-        }
-        found
+        no_new_test_reason_in_section(self.section(Section::BehaviorChoices)?)
+    }
+
+    /// Returns the top-level `- Keeps: <behaviour>` entries of Behavior choices, in order.
+    /// Fenced examples and HTML are ignored. A malformed entry refuses the whole list.
+    pub fn kept_behaviours(&self) -> Vec<&str> {
+        self.section(Section::BehaviorChoices)
+            .map(kept_behaviour_lines_in_section)
+            .unwrap_or_default()
+    }
+
+    /// The reason and named behaviours of the person-approved no-new-test route for a
+    /// retroactive refactor: both a nonblank reason and at least one kept behaviour.
+    pub fn no_new_test_route(&self) -> Option<(&str, Vec<&str>)> {
+        let reason = self.config_no_test_reason()?;
+        let behaviours = kept_behaviour_lines_in_section(self.section(Section::BehaviorChoices)?);
+        (!behaviours.is_empty()).then_some((reason, behaviours))
     }
 
     /// Lists states with neither a changed test file nor a reason they cannot happen.
