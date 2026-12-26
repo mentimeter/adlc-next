@@ -37,6 +37,14 @@
   },
   "run": "T-01MASKAGJVWA370V3VBRDX3QZC",
   "runFiles": {
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The contract is to state that owner text names no CLI command, but the spec keeps terminal commands for approval, re-pin, grant and terminal fallback routes. Should the contract rule explicitly exempt those routes?"
+        }
+      ]
+    },
     "questions.json": [
       {
         "id": "D1",
