@@ -1,0 +1,57 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-correctness-1",
+      "verdict": "confirmed",
+      "reason": "Spec check 3 and the public contract require the spinner while any run waits or works, independent of root priority. The live view passes all rows to tab_report; the report keeps the working child under an error root, but tab_escapes uses only the root to decide spinner state. The four existing targeted tests passed; they do not assert spinner bytes for that combination. The compiled probe reproduced spinner-off both on open and when a new failure or stall appeared beside continuing work. Deriving spinner state from blocked/working children before comparing reports can fix this without changing root priority or the output protocol.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/2749-jw6h8k/spec.md",
+          "crates/adlc-core/src/dashboard/render.rs",
+          "crates/adlc-core/src/dashboard/live.rs",
+          "crates/adlc-core/src/dashboard/mod.rs",
+          "crates/adlc-next/tests/dashboard/dashboard_render.rs",
+          "docs/contract.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo nextest run -p adlc-next --test dashboard --test cli -E 'test(tab_report_picks_the_first_group) | test(tab_escapes) | test(iterm_icon_install) | test(iterm_icon_uninstall)'",
+            "exit": 0
+          },
+          {
+            "command": "set -eu\nscratch=$(mktemp -d \"${TMPDIR%/}/opencode/2749-verify.XXXXXX\")\ntrap 'rm -rf \"$scratch\"' EXIT\nrustc --edition=2024 -L dependency=target/debug/deps --extern adlc_core=target/debug/deps/libadlc_core-56b3e216238bfb80.rlib -o \"$scratch/probe\" - <<'RS'\nuse adlc_core::{dashboard::{render::{tab_escapes, tab_report}, Progress, Row, State, Times}, iterm_icon::install, state::{RunStatus, WaitingFor}};\nfn row(state: State, id: &str) -> Row {\n    Row { eval: false, n: 1, group: state.group(), state, repo: String::new(), common_dir: Default::default(), run: id.into(), branch: None, request: id.into(), status: RunStatus::Open, waiting_for: WaitingFor::Agent, steps: vec![], step: None, progress: Progress { done: 0, total: 0 }, times: Times { started: 1, last_event: 2, step_since: 1, step_owner_wait: 0, waiting_since: None, finished: None, stopped: None }, questions: vec![], away_answers: vec![], plan_review: None, running_check: None, mutant_leftover: None, handover: None, harness: None, session: Default::default(), folder: None, open: None, branch_url: None, run_part: None, placeholder: None, health: Default::default() }\n}\nfn main() {\n    let work = row(State::Working, \"T-work\");\n    let prev = tab_report(&[work.clone()], 0);\n    assert!(tab_escapes(None, &prev).ends_with(\"\\x1b]9;4;3\\x07\"));\n    for state in [State::Failed, State::Stalled] {\n        let next = tab_report(&[work.clone(), row(state, \"T-other\")], 0);\n        assert_eq!(next.state, \"error\");\n        assert_eq!(next.children[0].state, \"working\");\n        for prior in [None, Some(&prev)] {\n            assert!(tab_escapes(prior, &next).ends_with(\"\\x1b]9;4;0\\x07\"));\n        }\n    }\n    println!(\"Observed spinner OFF for working+failed/stalled on open and on transition\");\n    let folder = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());\n    let icons = folder.join(\"graphic_icons.json\");\n    let colors = folder.join(\"graphic_colors.json\");\n    std::fs::write(&icons, \"not json\").unwrap();\n    assert!(install(&folder).unwrap().iter().any(|note| note.contains(\"not a JSON object\")));\n    assert!(std::fs::read_to_string(&colors).unwrap().contains(\"#5769E7\"));\n    std::fs::write(&icons, \"{}\").unwrap();\n    assert!(install(&folder).unwrap().is_empty());\n    assert_eq!(std::fs::read_to_string(icons).unwrap(), \"{}\");\n    println!(\"Observed valid icon JSON unchanged after retry; color entry remains installed\");\n}\nRS\n\"$scratch/probe\" \"$scratch\"",
+            "exit": 0
+          }
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "The bug violates the documented public terminal escape contract for the live dashboard."
+      }
+    },
+    {
+      "id": "R1-correctness-2",
+      "verdict": "confirmed",
+      "reason": "The compiled probe called the same installer as macOS setup: invalid icons JSON was reported and left alone, the color was installed, then retry after replacing the bad JSON with {} left the icon mapping absent. The existing tests pass but cover only the first install with malformed JSON, not repair and retry. Code inspection also confirms that if writing colors fails after writing icons, the first rename remains committed and the shared guard blocks both entries on retry. A narrower fix can prevent partial writes when either JSON file is skipped and restore the first file if the second write returns an error, without treating pre-existing user entries as setup-owned.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/2749-jw6h8k/spec.md",
+          "crates/adlc-core/src/iterm_icon.rs",
+          "crates/adlc-core/src/harness_setup.rs",
+          "crates/adlc-next/tests/cli/claude_code_setup.rs",
+          "docs/contract.md"
+        ],
+        "commands": [
+          {
+            "command": "cargo nextest run -p adlc-next --test dashboard --test cli -E 'test(tab_report_picks_the_first_group) | test(tab_escapes) | test(iterm_icon_install) | test(iterm_icon_uninstall)'",
+            "exit": 0
+          },
+          {
+            "command": "set -eu\nscratch=$(mktemp -d \"${TMPDIR%/}/opencode/2749-verify.XXXXXX\")\ntrap 'rm -rf \"$scratch\"' EXIT\nrustc --edition=2024 -L dependency=target/debug/deps --extern adlc_core=target/debug/deps/libadlc_core-56b3e216238bfb80.rlib -o \"$scratch/probe\" - <<'RS'\nuse adlc_core::{dashboard::{render::{tab_escapes, tab_report}, Progress, Row, State, Times}, iterm_icon::install, state::{RunStatus, WaitingFor}};\nfn row(state: State, id: &str) -> Row {\n    Row { eval: false, n: 1, group: state.group(), state, repo: String::new(), common_dir: Default::default(), run: id.into(), branch: None, request: id.into(), status: RunStatus::Open, waiting_for: WaitingFor::Agent, steps: vec![], step: None, progress: Progress { done: 0, total: 0 }, times: Times { started: 1, last_event: 2, step_since: 1, step_owner_wait: 0, waiting_since: None, finished: None, stopped: None }, questions: vec![], away_answers: vec![], plan_review: None, running_check: None, mutant_leftover: None, handover: None, harness: None, session: Default::default(), folder: None, open: None, branch_url: None, run_part: None, placeholder: None, health: Default::default() }\n}\nfn main() {\n    let work = row(State::Working, \"T-work\");\n    let prev = tab_report(&[work.clone()], 0);\n    assert!(tab_escapes(None, &prev).ends_with(\"\\x1b]9;4;3\\x07\"));\n    for state in [State::Failed, State::Stalled] {\n        let next = tab_report(&[work.clone(), row(state, \"T-other\")], 0);\n        assert_eq!(next.state, \"error\");\n        assert_eq!(next.children[0].state, \"working\");\n        for prior in [None, Some(&prev)] {\n            assert!(tab_escapes(prior, &next).ends_with(\"\\x1b]9;4;0\\x07\"));\n        }\n    }\n    println!(\"Observed spinner OFF for working+failed/stalled on open and on transition\");\n    let folder = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());\n    let icons = folder.join(\"graphic_icons.json\");\n    let colors = folder.join(\"graphic_colors.json\");\n    std::fs::write(&icons, \"not json\").unwrap();\n    assert!(install(&folder).unwrap().iter().any(|note| note.contains(\"not a JSON object\")));\n    assert!(std::fs::read_to_string(&colors).unwrap().contains(\"#5769E7\"));\n    std::fs::write(&icons, \"{}\").unwrap();\n    assert!(install(&folder).unwrap().is_empty());\n    assert_eq!(std::fs::read_to_string(icons).unwrap(), \"{}\");\n    println!(\"Observed valid icon JSON unchanged after retry; color entry remains installed\");\n}\nRS\n\"$scratch/probe\" \"$scratch\"",
+            "exit": 0
+          }
+        ]
+      }
+    }
+  ]
+}
