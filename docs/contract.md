@@ -22590,6 +22590,12 @@ or the current branch. So a learning shows from the first session start after it
 The server refuses to start when `ADLC_NEXT_HARNESS` is not `claude-code`. It prints the reason and exits 2. The next
 action is to run `adlc-next setup claude-code` and restart Claude Code.
 
+The server starts once, in the project folder. A session can move to another folder of the same repository, such as a
+linked worktree. The `pre-tool-use` hook names the folder of each `adlc_next` call, and the core records it for the
+session. Each call then acts in the last recorded folder of its session, when that folder still exists and is in the
+same repository. Otherwise it acts in the project folder. A call whose folder is in another repository is denied
+("The Claude Code adapter").
+
 A call for a run that this build cannot read goes to the kept copy of the build that started the run (§13, "Passing a
 request to the kept build"). The server runs `<copy> __forward mcp` for that one call and returns its reply with a
 `keptBuild` field.

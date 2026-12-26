@@ -845,6 +845,13 @@ impl Engine {
         if let Some(denial) = other_repo_verb_denial(repo, tool, args, harness) {
             return Ok(denial);
         }
+        // The folder passed the check, so it is in this repository. `adlc-next mcp` acts in
+        // the folder that the session last reported, not in the folder it started in.
+        if tool == "adlc_next"
+            && let Some(workdir) = args["workdir"].as_str()
+        {
+            let _ = state::record_folder(&repo.common_dir, session, Path::new(workdir));
+        }
         // The folder of an agent verb is checked. The rest of the guard judges the verb alone.
         let verb_args;
         let args = match args.as_object() {

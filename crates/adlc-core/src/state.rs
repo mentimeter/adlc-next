@@ -2195,6 +2195,42 @@ pub fn record_attended(common_dir: &Path, session: &str, attended: bool) -> io::
     written
 }
 
+/// `<git common dir>/adlc-next/sessions/<hex id>.folder`: the folder that the harness last
+/// reported as the working folder of the session.
+fn folder_file(common_dir: &Path, session: &str) -> PathBuf {
+    session_file(common_dir, session).with_extension("folder")
+}
+
+/// Remembers the working folder that the harness reported for `session`, so a server that
+/// started in another folder still acts where the session is. Writes only when it changes.
+pub fn record_folder(common_dir: &Path, session: &str, folder: &Path) -> io::Result<()> {
+    let Some(text) = folder
+        .to_str()
+        .filter(|text| folder.has_root() && !text.contains('\n'))
+    else {
+        return Ok(());
+    };
+    let path = folder_file(common_dir, session);
+    if std::fs::read_to_string(&path).is_ok_and(|known| known == text) {
+        return Ok(());
+    }
+    let written = std::fs::create_dir_all(sessions_dir(common_dir))
+        .and_then(|()| adlc_evidence::write_atomic(&path, text.as_bytes()));
+    if written.is_err() {
+        // A stale folder must not outlive a change it failed to note.
+        let _ = std::fs::remove_file(&path);
+    }
+    written
+}
+
+/// The working folder that the harness last reported for `session`, when it is still a
+/// folder. `None` when none was reported or the record cannot be read.
+pub fn session_folder(common_dir: &Path, session: &str) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(folder_file(common_dir, session)).ok()?;
+    let folder = PathBuf::from(text);
+    (folder.has_root() && folder.is_dir()).then_some(folder)
+}
+
 /// Whether `session`'s last known harness state lets a native question prompt wait for a
 /// person. A session with no record, or with an unreadable one, is not attended.
 pub fn attended(common_dir: &Path, session: &str) -> bool {
@@ -2312,6 +2348,23 @@ pub(crate) mod tests {
     use super::*;
     use crate::testutil::temp_dir;
     use serde_json::json;
+
+    #[test]
+    fn the_session_folder_follows_the_last_report_and_ignores_a_folder_that_is_gone() {
+        let common = temp_dir("session-folder-common");
+        let (first, second) = (temp_dir("session-folder-a"), temp_dir("session-folder-b"));
+        assert_eq!(session_folder(&common, "s-1"), None);
+        record_folder(&common, "s-1", &first).unwrap();
+        record_folder(&common, "s-2", &second).unwrap();
+        assert_eq!(session_folder(&common, "s-1").as_deref(), Some(&*first));
+        record_folder(&common, "s-1", &second).unwrap();
+        assert_eq!(session_folder(&common, "s-1").as_deref(), Some(&*second));
+        // A relative path is no report, and a removed folder is no folder.
+        record_folder(&common, "s-3", Path::new("relative")).unwrap();
+        assert_eq!(session_folder(&common, "s-3"), None);
+        std::fs::remove_dir_all(&second).unwrap();
+        assert_eq!(session_folder(&common, "s-1"), None);
+    }
 
     #[test]
     fn a_dropped_run_lock_frees_the_lock_while_another_handle_is_open() {
