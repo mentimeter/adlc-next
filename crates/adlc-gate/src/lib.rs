@@ -208,6 +208,7 @@ fn verify_scoped(
         retroactive: summary,
         express_approved,
         config_only_no_test,
+        preserved_behaviour_no_test,
         changed_tests,
         changed_branch_tests,
         removed_branch_tests,
@@ -460,7 +461,7 @@ fn verify_scoped(
         text.push('\n');
     }
     if let Some(summary) = &retroactive {
-        text.push_str(&summary.text(config_only_no_test));
+        text.push_str(&summary.text(config_only_no_test, preserved_behaviour_no_test));
     }
     text.push_str("Statement removal protection (9.5): not-checked.\n");
     text = input.secret.scrub(&text);

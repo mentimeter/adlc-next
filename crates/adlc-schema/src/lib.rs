@@ -2647,6 +2647,7 @@ pub const SPECS: &[Spec] = &[
             opt("changedFiles", Ty::StrList),
             opt("configOnlyReason", Ty::NonEmptyStr),
             opt("configOnlyDiff", Ty::Bool),
+            opt("keptBehaviours", Ty::StrList),
             opt("testPaths", Ty::StrList),
             opt("changedTestPaths", Ty::StrList),
             opt("repairTests", Ty::StrList),

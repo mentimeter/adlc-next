@@ -35,7 +35,11 @@ pub struct ExistingCommit {
 }
 
 impl Retroactive {
-    pub(crate) fn text(&self, config_only_no_test: bool) -> String {
+    pub(crate) fn text(
+        &self,
+        config_only_no_test: bool,
+        preserved_behaviour_no_test: bool,
+    ) -> String {
         let mut text = format!(
             "Retroactive run: {} commits on base {}, up to {}.\n",
             self.commit_count,
@@ -54,6 +58,8 @@ impl Retroactive {
         text.push_str(&format!("{}\nIntent: from {}.\n", self.owner, self.intent));
         if config_only_no_test {
             text.push_str("No new test was required for this approved config-only change; no base-test proof was made.\n");
+        } else if preserved_behaviour_no_test {
+            text.push_str("No new test was required for this approved behaviour-preserving change; base-proof ran the base tests.\n");
         } else {
             text.push_str("Tests were not written first. The core proved them against the base (base-proof).\n");
         }

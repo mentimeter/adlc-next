@@ -1858,3 +1858,133 @@ fn checks_changed_after_approval_reach_every_review_packet() {
         }
     }
 }
+
+#[test]
+fn tests_reviewer_reports_preserved_behaviours_on_the_signed_result() {
+    let config = ModelsConfig::builtin();
+    let spec = "# Refactor\n\n## Intent\nKeep the behavior.\n\n## Done when\nThe answer returns 42.\n\n## Behavior choices\n- No new test: Rename a helper.\n- Keeps: The answer returns 42.\n- Keeps: Bad input is rejected.\n\n## Out of scope\n- Other work.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    let ticket = json!({
+        "schema": "adlc.ticket/1",
+        "decisions": [],
+        "retroactive": {"schema": "adlc.retroactive/1"},
+        "tests": {"required": true, "skipReason": null}
+    });
+    for (label, reply, passes, error) in [
+        (
+            "valid",
+            json!({
+                "findings": [],
+                "preservedBehaviours": [
+                    {"behaviour": "The answer returns 42.", "preserved": true},
+                    {"behaviour": "Bad input is rejected.", "preserved": true}
+                ],
+                "testWeakened": false
+            }),
+            true,
+            "",
+        ),
+        (
+            "missing fields",
+            json!({"findings": []}),
+            false,
+            "Set `testWeakened`",
+        ),
+        (
+            "wrong behaviour",
+            json!({
+                "findings": [],
+                "preservedBehaviours": [
+                    {"behaviour": "Another behavior.", "preserved": true},
+                    {"behaviour": "Bad input is rejected.", "preserved": true}
+                ],
+                "testWeakened": false
+            }),
+            false,
+            "Set one `preservedBehaviours` entry",
+        ),
+    ] {
+        let mut repo = Repo::default();
+        repo.write(&format!(".adlc/changes/{RUN}/spec.md"), spec);
+        repo.write(
+            &format!(".adlc/changes/{RUN}/ticket.json"),
+            &ticket.to_string(),
+        );
+        support::git(&repo.top, &["add", "."]);
+        support::git(
+            &repo.top,
+            &["commit", "--no-gpg-sign", "-qm", "Retroactive plan"],
+        );
+        repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+        repo.write("src/a.rs", "changed\n");
+        let approved = adlc_ticket::approval::covered_ticket(
+            &adlc_ticket::spec::parse(spec).unwrap(),
+            &ticket,
+        );
+        let mut ctx = context(&repo, &config);
+        ctx.reviewers = vec!["correctness".into()];
+        ctx.signals.clear();
+        let reader = || Ok(Some(approved.clone()));
+        ctx.covered = Some(&reader);
+        assert_eq!(
+            step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+            Action::Continue,
+            "{label}"
+        );
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        assert_eq!(state.reviewers, ["correctness", "tests"], "{label}");
+        let choice = state
+            .chosen
+            .iter()
+            .find(|choice| choice.reviewer == "tests")
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&choice.reasons).unwrap(),
+            json!([{"by": "preserved-behaviour"}]),
+            "{label}"
+        );
+        let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+        assert!(packet.contains("keptBehaviours"), "{label}");
+        assert!(packet.contains("The answer returns 42."), "{label}");
+        assert!(packet.contains("Each entry in `keptBehaviours`"), "{label}");
+        let common =
+            std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
+        let (_, data) = common.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert!(data.get("keptBehaviours").is_none(), "{label}");
+        answer(&repo, 1, "correctness", json!({"findings": []}));
+        support::waits_for(step::advance_with_approved_plan(&ctx, &approved), "tests");
+        answer(&repo, 1, "tests", reply);
+        let result = step::advance_with_approved_plan(&ctx, &approved);
+        if passes {
+            assert_eq!(result.unwrap(), Action::Pass, "{label}");
+            let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+            let entry = state
+                .evidence
+                .iter()
+                .find(|entry| entry.name == adlc_evidence::TESTS_REVIEW_EVIDENCE)
+                .expect("tests-review evidence");
+            let bytes = adlc_evidence::read_evidence(&repo.top, RUN, entry)
+                .unwrap()
+                .unwrap();
+            let record: adlc_evidence::TestsReview = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(record.schema, adlc_evidence::TESTS_REVIEW_SCHEMA);
+            assert!(!record.test_weakened);
+            assert_eq!(
+                record.behaviours,
+                vec![
+                    adlc_evidence::PreservedBehaviour {
+                        behaviour: "The answer returns 42.".into(),
+                        preserved: true
+                    },
+                    adlc_evidence::PreservedBehaviour {
+                        behaviour: "Bad input is rejected.".into(),
+                        preserved: true
+                    }
+                ]
+            );
+        } else {
+            let message = result.unwrap_err();
+            assert!(message.contains(error), "{label}: {message}");
+        }
+    }
+}

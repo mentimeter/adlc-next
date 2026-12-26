@@ -167,6 +167,8 @@ pub(crate) struct Checked {
     pub retroactive: Option<crate::report::Retroactive>,
     pub express_approved: bool,
     pub config_only_no_test: bool,
+    /// The person-approved preserved-behaviour base proof passed the gate.
+    pub preserved_behaviour_no_test: bool,
     /// The tests of `test-first` that a later commit changed. A notice; it never fails.
     pub changed_tests: Vec<String>,
     /// Each test at a retroactive run's recorded head that a later commit changed, with its
@@ -1105,6 +1107,10 @@ pub(crate) fn check(
         .and_then(|text| adlc_ticket::spec::parse(&text).ok())
         .map(|spec| adlc_ticket::approval::covered_ticket(&spec, ticket));
     let plan_read = covered.is_some();
+    let plan_no_new_test = covered.as_ref().is_some_and(|covered| {
+        covered.retroactive.is_some()
+            && adlc_ticket::spec::no_new_test_reason_in_section(&covered.behavior_choices).is_some()
+    });
     let practice_plan = git::file(top, head, &format!(".adlc/changes/{folder}/practices.json"))
         .ok()
         .flatten()
@@ -1362,6 +1368,7 @@ pub(crate) fn check(
             policy.human_gates.as_ref(),
             &adlc_signals::gates::approval_gates(&ids, false, false),
             &changed,
+            plan_no_new_test,
             &clock.host(),
         )
     });
@@ -1891,6 +1898,7 @@ pub(crate) fn check(
     }
     let mut express_approved = false;
     let mut approved_config_reason = false;
+    let mut approved_preserved_reason = false;
     // A person approved `- No new test:` in a run that is not retroactive (contract §6, "No
     // new test"). The plan approval comes before `test-first` in `latest`, so it is set first.
     let mut approved_no_test = false;
@@ -2086,6 +2094,17 @@ pub(crate) fn check(
                 {
                     approved_config_reason = true;
                 }
+                if existing
+                    && spec.no_new_test_route().is_some()
+                    && let Some((_, entry)) = statements
+                        .iter()
+                        .zip(&report.signatures.commits)
+                        .rfind(|(s, _)| s.predicate.step == "plan-approval")
+                    && entry.outcome == adlc_evidence::Outcome::Certified
+                    && adlc_evidence::actor(top, &entry.sha)? == "person"
+                {
+                    approved_preserved_reason = true;
+                }
             }
         }
     }
@@ -2133,9 +2152,11 @@ pub(crate) fn check(
     let removed_branch_tests = branch_removals.removed.clone();
     findings.extend(branch_removals.findings);
     let mut config_only_no_test = false;
+    let mut preserved_behaviour_no_test = false;
     if let Some((subject, proof_statement)) = proof_subject {
-        let mut frozen_subject = subject;
+        let mut frozen_subject = subject.clone();
         let mut config_only = false;
+        let mut preserved_behaviour = false;
         if approved_config_reason
             && signals.contains(SignalId::BehaviorChange)
             && let Some(work) = &summary
@@ -2172,6 +2193,146 @@ pub(crate) fn check(
                 findings.push("Missing or invalid base-proof evidence for the config-only exemption; restore and publish the run's original evidence ref, then retry verify.".into());
             }
         }
+        let proof_spec = git::file(top, &subject, &format!(".adlc/changes/{folder}/spec.md"))?
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| adlc_ticket::spec::parse(&text).ok());
+        let proof_route = proof_spec
+            .as_ref()
+            .is_some_and(|spec| spec.no_new_test_route().is_some());
+        let head_route = covered.as_ref().is_some_and(|covered| {
+            covered.retroactive.is_some()
+                && adlc_ticket::spec::no_new_test_reason_in_section(&covered.behavior_choices)
+                    .is_some()
+                && !adlc_ticket::spec::kept_behaviour_lines_in_section(&covered.behavior_choices)
+                    .is_empty()
+        });
+        let proof_kind = evidence_blob(reader, top, id, proof_statement, "base-proof")
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|record| record["kind"].as_str().map(str::to_owned));
+        let requested = head_route
+            || proof_route
+            || proof_kind.as_deref() == Some(adlc_packs::base_proof::PRESERVED_BEHAVIOUR_KIND);
+        if requested && !config_only {
+            let mut ok = true;
+            if !preserved_proof_evidence(reader, top, id, ticket, proof_statement) {
+                ok = false;
+                findings.push("Missing or invalid base-proof evidence for the preserved-behaviour route; restore and publish the run's original evidence ref, then retry verify.".into());
+            }
+            let approval_ok = if !approved_preserved_reason {
+                findings.push("The preserved-behaviour route needs a verified person's approval of the plan with its reason and kept behaviours; automatic approval by the pull request author does not count.".into());
+                false
+            } else if proof_statement.subject.len() == 1 {
+                if approved_preserved_at_proof(
+                    top,
+                    change_context,
+                    head,
+                    &subject,
+                    &statements,
+                    &report.signatures.commits,
+                )? {
+                    true
+                } else {
+                    findings.push("The preserved-behaviour route needs a person's approval that covers the plan text with its reason and kept behaviours at the proof and comes before the proof; ask the owner to approve the changed plan.".into());
+                    false
+                }
+            } else {
+                false
+            };
+            ok &= approval_ok;
+            if !head_route {
+                ok = false;
+                findings.push("The preserved-behaviour route needs the current approved plan to keep the `- No new test:` reason and its `- Keeps:` behaviours; restore them or ask the owner to approve the plan again.".into());
+            }
+            let scope: Vec<String> = ticket["scope"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry.as_str().map(str::to_owned))
+                .collect();
+            let outside: Vec<String> = diff
+                .files
+                .iter()
+                .flat_map(|file| {
+                    std::iter::once(file.path.clone())
+                        .chain(file.status.renamed_from().map(str::to_owned))
+                })
+                .filter(|path| !adlc_packs::plan_scope::planned(path, &scope, folder))
+                .collect();
+            if !outside.is_empty() {
+                ok = false;
+                let paths = outside
+                    .iter()
+                    .map(|path| format!("`{path}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                findings.push(format!(
+                    "The preserved-behaviour route refuses changes outside the approved plan scope: {paths}."
+                ));
+            }
+            let changed_test_paths = if let Some(work) = &summary {
+                match adlc_packs::existing_test_change::preserved_changes(
+                    top,
+                    &work.base,
+                    &work.head,
+                    head,
+                    packs,
+                    &policy.test_data,
+                ) {
+                    Ok(paths) => Some(paths),
+                    Err(_) => {
+                        ok = false;
+                        findings.push(
+                            "Cannot read the tests of the preserved-behaviour route; fetch the base, recorded head and pull request history, then retry verify."
+                                .into(),
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(changed) = changed_test_paths
+                && !changed.is_empty()
+            {
+                ok = false;
+                let paths = changed
+                    .iter()
+                    .map(|path| format!("`{path}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                findings.push(format!(
+                    "The preserved-behaviour route refuses tests in B..HEAD that are deleted, renamed or changed beyond an append: {paths}."
+                ));
+            }
+            let mut expected: Vec<String> = covered
+                .as_ref()
+                .filter(|covered| covered.retroactive.is_some())
+                .map(|covered| {
+                    adlc_ticket::spec::kept_behaviour_lines_in_section(&covered.behavior_choices)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(spec) = &proof_spec {
+                for behaviour in spec.kept_behaviours() {
+                    if !expected.iter().any(|known| known == behaviour) {
+                        expected.push(behaviour.to_owned());
+                    }
+                }
+            }
+            match preserved_tests_review(reader, top, id, head, &statements, &expected)? {
+                Ok(()) => {}
+                Err(message) => {
+                    ok = false;
+                    findings.push(message);
+                }
+            }
+            if !preserved_required_ci(top, base, &latest, clock, secret, &mut findings) {
+                ok = false;
+            }
+            preserved_behaviour = ok;
+        }
         let (skipped, changed) = test_first_tests(
             top,
             change_context,
@@ -2179,12 +2340,13 @@ pub(crate) fn check(
             head,
             "base-proof",
             signals.contains(SignalId::BehaviorChange),
-            config_only,
+            config_only || preserved_behaviour,
             None,
             &policy.test_data,
             &mut findings,
         )?;
-        config_only_no_test = skipped;
+        config_only_no_test = skipped && config_only;
+        preserved_behaviour_no_test = preserved_behaviour;
         changed_tests.extend(changed);
     }
     // Name the trust-root opening in the comment whenever the policy decided after the
@@ -2220,6 +2382,7 @@ pub(crate) fn check(
         trust_root_opened,
         grant: grant.map(|(id, _)| id),
         config_only_no_test,
+        preserved_behaviour_no_test,
         changed_tests,
         changed_branch_tests,
         removed_branch_tests,
@@ -3707,6 +3870,32 @@ struct ConfigProofEvidence {
     kind: String,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreservedProofEvidence {
+    schema: String,
+    base: String,
+    head: String,
+    command: Value,
+    scope: Value,
+    test_paths: Vec<Value>,
+    test_path_count: u64,
+    run_a: Value,
+    run_b: Value,
+    run_c: Value,
+    kind: String,
+    #[serde(default)]
+    run_a_tests: Value,
+    #[serde(default)]
+    run_a_control: Value,
+    #[serde(default)]
+    base_results: Value,
+    #[serde(default)]
+    head_failures: Value,
+    #[serde(default)]
+    head_failure_log: Value,
+}
+
 /// The bytes of the statement's only evidence entry named `name`, read from the run's
 /// evidence ref. The signed statement binds the bytes, not the mutable ref.
 /// The paths that the `fix-paths` evidence of each passing `review` or `second-opinion`
@@ -4012,6 +4201,314 @@ fn approved_config_at_proof(
         Some(checks) => adlc_ticket::approval::checks_hash(&spec) == checks,
         None => approved_before_checks(approval),
     })
+}
+
+fn preserved_proof_evidence(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    ticket: &Value,
+    proof: &Statement,
+) -> bool {
+    let check = || -> Option<()> {
+        let bytes = evidence_blob(reader, top, run, proof, "base-proof")?;
+        let data: PreservedProofEvidence = serde_json::from_slice(&bytes).ok()?;
+        let [subject] = proof.subject.as_slice() else {
+            return None;
+        };
+        if data.schema != "adlc.base-proof/1"
+            || data.kind != adlc_packs::base_proof::PRESERVED_BEHAVIOUR_KIND
+            || ticket["retroactive"]["base"].as_str() != Some(data.base.as_str())
+            || data.head != subject.digest.git_commit
+            || data
+                .command
+                .as_str()
+                .is_none_or(|command| command.trim().is_empty())
+            || data.run_a != serde_json::json!(0)
+            || !data.run_b.is_null()
+            || !data.run_c.is_null()
+            || data.test_path_count < data.test_paths.len() as u64
+            || !(data.scope.is_object() || data.scope.is_null())
+            || !(data.run_a_tests.is_null() || data.run_a_tests.is_boolean())
+            || !(data.run_a_control.is_null() || data.run_a_control.is_string())
+            || !(data.base_results.is_null() || data.base_results.is_array())
+            || !(data.head_failures.is_null()
+                || data
+                    .head_failures
+                    .as_array()
+                    .is_some_and(|list| list.iter().all(Value::is_string)))
+            || !(data.head_failure_log.is_null() || data.head_failure_log.is_string())
+        {
+            return None;
+        }
+        Some(())
+    };
+    check().is_some()
+}
+
+fn approved_preserved_at_proof(
+    top: &Path,
+    change: adlc_evidence::Change<'_>,
+    head: &str,
+    proof: &str,
+    statements: &[Statement],
+    signatures: &[adlc_evidence::SignatureEntry],
+) -> Result<bool, Error> {
+    let Some(proof_index) = statements
+        .iter()
+        .rposition(|s| s.predicate.step == "base-proof")
+    else {
+        return Ok(false);
+    };
+    let Some((approval, entry)) = statements[..proof_index]
+        .iter()
+        .zip(&signatures[..proof_index])
+        .rfind(|(s, _)| s.predicate.step == "plan-approval")
+    else {
+        return Ok(false);
+    };
+    if approval.predicate.result != StepResult::Pass
+        || entry.outcome != adlc_evidence::Outcome::Certified
+        || adlc_evidence::actor(top, &entry.sha)? != "person"
+    {
+        return Ok(false);
+    }
+    let changes: Vec<_> = approval
+        .subject
+        .iter()
+        .filter(|s| s.name == "change")
+        .collect();
+    let [subject] = changes.as_slice() else {
+        return Ok(false);
+    };
+    let Some(approval_subject) = matching_subject(top, change, head, &subject.digest, true, None)?
+    else {
+        return Ok(false);
+    };
+    if !git::is_ancestor(top, &approval_subject, proof)? {
+        return Ok(false);
+    }
+    let Some(folder) = folder_at(top, proof, change.run)? else {
+        return Ok(false);
+    };
+    let Some(bytes) = git::file(top, proof, &format!(".adlc/changes/{folder}/spec.md"))? else {
+        return Ok(false);
+    };
+    let Some(spec) = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|s| adlc_ticket::spec::parse(s).ok())
+    else {
+        return Ok(false);
+    };
+    if spec.no_new_test_route().is_none() || spec.plans_extra_work() {
+        return Ok(false);
+    }
+    let Some(bytes) = git::file(top, proof, &format!(".adlc/changes/{folder}/ticket.json"))? else {
+        return Ok(false);
+    };
+    let Ok(ticket) = adlc_ticket::ticket::from_bytes(&bytes, change.run) else {
+        return Ok(false);
+    };
+    let covered = adlc_ticket::approval::covered_ticket(&spec, &ticket);
+    let Some(evidence) = adlc_evidence::approval_evidence(&approval.predicate.evidence) else {
+        return Ok(false);
+    };
+    Ok(approves_plan(
+        &evidence,
+        approved_before(approval, APPROVAL_V3_SINCE),
+        &covered,
+    ) && match evidence.checks {
+        Some(checks) => adlc_ticket::approval::checks_hash(&spec) == checks,
+        None => approved_before_checks(approval),
+    })
+}
+
+fn preserved_tests_review(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    head: &str,
+    statements: &[Statement],
+    expected: &[String],
+) -> Result<Result<(), String>, Error> {
+    let Some(review) = statements
+        .iter()
+        .rev()
+        .find(|s| s.predicate.step == "review")
+    else {
+        return Ok(Err(format!(
+            "The preserved-behaviour route needs a passing `review` with the `tests` reviewer and its signed result; the chain at {head} has no review."
+        )));
+    };
+    if review.predicate.result != StepResult::Pass {
+        return Ok(Err(
+            "The preserved-behaviour route needs a passing `review` statement with the `tests` reviewer and its signed result; publish a passing review."
+                .into(),
+        ));
+    }
+    if !review
+        .predicate
+        .reviewers
+        .iter()
+        .any(|reviewer| reviewer.id == "tests")
+    {
+        return Ok(Err(
+            "The preserved-behaviour route needs the `tests` reviewer; run review with the tests reviewer and publish its certificate."
+                .into(),
+        ));
+    }
+    let refs: Vec<_> = review
+        .predicate
+        .evidence
+        .iter()
+        .filter(|entry| entry.name == adlc_evidence::TESTS_REVIEW_EVIDENCE)
+        .collect();
+    if refs.len() != 1 {
+        return Ok(Err(
+            "The preserved-behaviour route needs the `tests` reviewer's signed `tests-review` result; publish the run's original evidence ref and rerun the review."
+                .into(),
+        ));
+    }
+    let Some(bytes) = evidence_blob(
+        reader,
+        top,
+        run,
+        review,
+        adlc_evidence::TESTS_REVIEW_EVIDENCE,
+    ) else {
+        return Ok(Err(
+            "The `tests` reviewer's `tests-review` evidence is missing or does not match its signed statement; publish the run's original evidence ref and rerun the review."
+                .into(),
+        ));
+    };
+    let Ok(record) = serde_json::from_slice::<adlc_evidence::TestsReview>(&bytes) else {
+        return Ok(Err(
+            "The `tests` reviewer's `tests-review` evidence is malformed; rerun the tests reviewer and publish its certificate."
+                .into(),
+        ));
+    };
+    if record.schema != adlc_evidence::TESTS_REVIEW_SCHEMA {
+        return Ok(Err(
+            "The `tests` reviewer's `tests-review` evidence has an unknown schema; rerun the tests reviewer with a current core."
+                .into(),
+        ));
+    }
+    if expected.is_empty() {
+        return Ok(Err(
+            "The preserved-behaviour route has no named kept behaviours in the approved plan; name at least one `- Keeps:` behaviour and approve the plan again."
+                .into(),
+        ));
+    }
+    if record.test_weakened {
+        return Ok(Err(
+            "The `tests` reviewer reported that a test was weakened or made to pass without checking the behavior; restore the test and rerun review."
+                .into(),
+        ));
+    }
+    let mut missing = Vec::new();
+    for want in expected {
+        let want = want.trim();
+        let entries: Vec<_> = record
+            .behaviours
+            .iter()
+            .filter(|entry| entry.behaviour.trim() == want)
+            .collect();
+        if entries.len() != 1 || !entries[0].preserved {
+            missing.push(want);
+        }
+    }
+    if !missing.is_empty() || record.behaviours.len() != expected.len() {
+        let names = missing
+            .iter()
+            .map(|want| format!("`{want}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let detail = if names.is_empty() {
+            "the result lists other behaviours".to_owned()
+        } else {
+            format!("the result does not preserve: {names}")
+        };
+        return Ok(Err(format!(
+            "The `tests` reviewer's signed result does not cover each kept behaviour as preserved ({detail}); fix the change or rerun review with the tests reviewer."
+        )));
+    }
+    Ok(Ok(()))
+}
+
+fn preserved_required_ci(
+    top: &Path,
+    base: &str,
+    latest: &BTreeMap<&str, &Statement>,
+    clock: &crate::times::Clock<'_>,
+    secret: &Secret,
+    findings: &mut Vec<String>,
+) -> bool {
+    let names = match crate::broad_tests::base_checks(top, base) {
+        Ok(Some(names)) if !names.is_empty() => names,
+        Ok(_) => return true,
+        Err(e) => {
+            findings.push(format!(
+                "The preserved-behaviour route cannot read the trusted base's required CI checks: {} {}",
+                secret.scrub(&e.message),
+                secret.scrub(&e.next)
+            ));
+            return false;
+        }
+    };
+    let Some(certificate) = latest.get("certificate") else {
+        findings.push(
+            "The preserved-behaviour route needs the trusted base's required CI checks on the certified commit, but the chain has no certificate."
+                .into(),
+        );
+        return false;
+    };
+    let Some(commit) = certificate
+        .subject
+        .iter()
+        .find(|subject| subject.name == "change")
+        .map(|subject| subject.digest.git_commit.as_str())
+    else {
+        findings.push(
+            "The preserved-behaviour route needs the trusted base's required CI checks on the certified commit, but the certificate names no change commit."
+                .into(),
+        );
+        return false;
+    };
+    let shown = crate::report::name(commit);
+    let reported = match clock.ci_checks(commit) {
+        Ok(reported) => reported,
+        Err(e) => {
+            findings.push(format!(
+                "The preserved-behaviour route needs the trusted base's required CI checks on the certified commit {shown}, but the host cannot report them: {} {}",
+                secret.scrub(e.message.trim_end_matches('.')),
+                secret.scrub(&e.next)
+            ));
+            return false;
+        }
+    };
+    let before = findings.len();
+    for name in &names {
+        let states: Vec<_> = reported
+            .iter()
+            .filter(|check| check.name == *name && check.commit == commit)
+            .map(|check| &check.state)
+            .collect();
+        let check = crate::report::name(&secret.scrub(name));
+        if states.is_empty() {
+            findings.push(format!(
+                "The preserved-behaviour route needs the trusted base's required CI check {check} on the certified commit {shown}, but it did not run there; run it on that commit, then rerun the gate."
+            ));
+        } else if states.contains(&&crate::CiState::Failed) {
+            findings.push(format!(
+                "The preserved-behaviour route needs the trusted base's required CI check {check} on the certified commit {shown}, but it failed there; fix it and certify again."
+            ));
+        } else if states.contains(&&crate::CiState::Pending) {
+            findings.push(format!(
+                "The preserved-behaviour route needs the trusted base's required CI check {check} on the certified commit {shown}, but it has not finished; wait for it, then rerun the gate."
+            ));
+        }
+    }
+    findings.len() == before
 }
 
 // Evaluate only committed objects, not the pack's base-proof evidence or the

@@ -832,6 +832,26 @@ fn repair_tests_pending(
     planned.all().any(|path| !changed.contains(path))
 }
 
+/// Whether the retroactive plan uses the person-approved preserved-behaviour no-new-test
+/// route: a nonblank `- No new test:` reason and at least one `- Keeps:` behaviour.
+fn preserved_route_planned(ctx: &CheckCtx) -> bool {
+    if retro_base_head(ctx).is_none() {
+        return false;
+    }
+    let path = ctx
+        .top
+        .join(".adlc")
+        .join("changes")
+        .join(ctx.folder)
+        .join("spec.md");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    adlc_ticket::spec::parse(&text)
+        .ok()
+        .is_some_and(|spec| spec.no_new_test_route().is_some())
+}
+
 fn config_only_approved(ctx: &CheckCtx) -> bool {
     let path = ctx
         .top
@@ -858,7 +878,7 @@ fn config_only_approved(ctx: &CheckCtx) -> bool {
 }
 
 fn needs_test_repair(ctx: &CheckCtx) -> bool {
-    if config_only_approved(ctx) {
+    if config_only_approved(ctx) || preserved_route_planned(ctx) {
         return false;
     }
     let Ok(required) = crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir) else {
@@ -1500,6 +1520,7 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
             extra_work: plans_extra_work(ctx),
             repair_tests: repairs.tests,
             repair_edits: repairs.edits,
+            preserved_behaviour: false,
         });
     }
     if matches!(step, "base-proof" | "build" | "static-checks" | "mutation") {
@@ -1519,7 +1540,20 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
                 };
             }
         }
+        if step == "base-proof" && !pack.config_only_no_test {
+            let preserved = match preserved_behaviour_eligible(ctx, &mut pack) {
+                Ok(eligible) => eligible,
+                Err(outcome) => return outcome,
+            };
+            if let Some(work) = pack.retroactive.as_mut() {
+                work.preserved_behaviour = preserved;
+            }
+        }
     }
+    let preserved = pack
+        .retroactive
+        .as_ref()
+        .is_some_and(|work| work.preserved_behaviour);
     let result = run(&pack);
     if pack.config_only_no_test {
         match config_only_eligible(ctx, &mut pack) {
@@ -1527,6 +1561,16 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
             Ok(false) => return Outcome::NotReady {
                 message: "The config-only proof's approval or committed change moved during the check.".into(),
                 next: "Restore the approved plan and config-only change, or ask the owner to start a new run.".into(),
+            },
+            Err(outcome) => return outcome,
+        }
+    }
+    if preserved {
+        match preserved_behaviour_eligible(ctx, &mut pack) {
+            Ok(true) => {}
+            Ok(false) => return Outcome::NotReady {
+                message: "The preserved-behaviour proof's approval, tests or change moved during the check.".into(),
+                next: "Restore the approved plan, tests and change, or ask the owner to start a new run.".into(),
             },
             Err(outcome) => return outcome,
         }
@@ -1954,6 +1998,209 @@ fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome>
                 extra_work: plan.spec.plans_extra_work(),
                 repair_tests: repairs.tests,
                 repair_edits: repairs.edits,
+                preserved_behaviour: false,
+            })
+        };
+        checked()
+    };
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    if let Some(work) = work {
+        pack.retroactive = Some(work);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+fn preserved_behaviour_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome> {
+    let mut failed = None;
+    let work = {
+        let mut checked = || -> Option<steps::Retroactive> {
+            if ctx.eval.is_some() || !pack.tests_required {
+                return None;
+            }
+            let spec_path = format!(".adlc/changes/{}/spec.md", ctx.folder);
+            let text = std::fs::read_to_string(ctx.top.join(&spec_path)).ok()?;
+            adlc_ticket::spec::parse(&text).ok()?.no_new_test_route()?;
+            let signals = crate::signals::load(ctx.state_dir).ok()??;
+            let behavior = signals
+                .signals
+                .contains(adlc_signals::SignalId::BehaviorChange)
+                || adlc_evidence::chain_signals(ctx.top, ctx.run)
+                    .ok()?
+                    .iter()
+                    .any(|id| id == "behavior-change");
+            if !behavior {
+                return None;
+            }
+            let state = crate::state::load_from_dir(ctx.state_dir, ctx.run).ok()?;
+            if state.eval {
+                return None;
+            }
+            crate::signals::check_retroactive_ticket(ctx.top, ctx.state_dir, &state).ok()?;
+            adlc_packs::test_record::verify_ticket(ctx.top, ctx.folder, ctx.state_dir).ok()?;
+            let work = state.retroactive.as_ref()?;
+            let base = crate::signals::frozen_base(ctx.top, ctx.run, ctx.state_dir).ok()??;
+            if work["base"].as_str()? != base {
+                return None;
+            }
+            let head = work["head"].as_str()?.to_owned();
+            let current = adlc_evidence::subject(ctx.top, "HEAD", None)
+                .ok()?
+                .git_commit;
+            let proof_head = pack.frozen_at.as_deref().unwrap_or(&current).to_owned();
+            let ancestor = |a: &str, b: &str| {
+                read_git(ctx.top, &["merge-base", "--is-ancestor", a, b]).is_some()
+            };
+            if !ancestor(&base, &head)
+                || !ancestor(&head, &proof_head)
+                || !ancestor(&proof_head, &current)
+            {
+                return None;
+            }
+            let plan = crate::planning::checked_plan(ctx.top, ctx.run).ok()?;
+            plan.spec.no_new_test_route()?;
+            if plan.spec.plans_extra_work() {
+                return None;
+            }
+            let current_digest =
+                adlc_ticket::approval::covered_ticket(&plan.spec, &plan.ticket).hash();
+            let proof_spec = read_git(
+                ctx.top,
+                &["cat-file", "blob", &format!("{proof_head}:{spec_path}")],
+            )?;
+            let proof_spec =
+                adlc_ticket::spec::parse(std::str::from_utf8(&proof_spec).ok()?).ok()?;
+            proof_spec.no_new_test_route()?;
+            if proof_spec.plans_extra_work() {
+                return None;
+            }
+            let proof_digest =
+                adlc_ticket::approval::covered_ticket(&proof_spec, &plan.ticket).hash();
+            let entries = adlc_evidence::read_chain(ctx.top, ctx.run).ok()?;
+            let person_approved = |digest: &str, before_proof: bool| -> Option<bool> {
+                if !crate::planning::has_approval_for_digest(ctx.top, ctx.run, None, digest).ok()? {
+                    return Some(false);
+                }
+                let signer = crate::signing::load_for_approval(ctx.top).ok()?.signer;
+                let mut last = None;
+                for (commit, bytes) in &entries {
+                    let statement: adlc_evidence::Statement = serde_json::from_slice(bytes).ok()?;
+                    if before_proof
+                        && statement.predicate.step == "base-proof"
+                        && statement.predicate.result == adlc_evidence::StepResult::Pass
+                    {
+                        break;
+                    }
+                    if statement.predicate.step == "plan-approval" {
+                        last = Some((commit, statement));
+                    }
+                }
+                let Some((commit, statement)) = last else {
+                    return Some(false);
+                };
+                Some(
+                    !statement.predicate.eval
+                        && statement.predicate.result == adlc_evidence::StepResult::Pass
+                        && adlc_evidence::approval_evidence(&statement.predicate.evidence)
+                            .is_some_and(|e| e.plan == digest)
+                        && adlc_evidence::actor(ctx.top, commit).ok()? == "person"
+                        && (matches!(signer, adlc_evidence::Signer::Unsigned)
+                            || adlc_evidence::signed_or_fell_back(ctx.top, commit).ok()?),
+                )
+            };
+            if !person_approved(&current_digest, false)?
+                || !person_approved(&proof_digest, pack.frozen_at.is_some())?
+            {
+                failed = Some(Outcome::NotReady {
+                    message: "The preserved-behaviour base proof needs a person's approval of the plan, its reason and its kept behaviours before the proof; automatic approval does not count.".into(),
+                    next: "Ask the owner to approve the plan, then call done.".into(),
+                });
+                return None;
+            }
+            let packs = adlc_packs::manifest::builtin().ok()?;
+            let data = adlc_packs::test_data::TestData::of_run(ctx.top, ctx.state_dir);
+            let changed_tests = match adlc_packs::existing_test_change::preserved_changes(
+                ctx.top, &base, &head, &current, packs, &data,
+            ) {
+                Ok(changed) => changed,
+                Err(error) => {
+                    failed = Some(Outcome::NotReady {
+                        message: format!(
+                            "Cannot read the tests of the preserved-behaviour proof: {error}."
+                        ),
+                        next:
+                            "Restore the base, recorded head and current history, then call done."
+                                .into(),
+                    });
+                    return None;
+                }
+            };
+            if !changed_tests.is_empty() {
+                let paths = changed_tests
+                    .iter()
+                    .map(|path| format!("`{path}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                failed = Some(Outcome::NotReady {
+                    message: format!(
+                        "The preserved-behaviour base proof refuses tests in B..HEAD that are deleted, renamed or changed beyond an append: {paths}."
+                    ),
+                    next: "Restore each test file and append only new tests, or ask the owner to start a new run.".into(),
+                });
+                return None;
+            }
+            let diff = match adlc_signals::diff_between(ctx.top, &base, &current) {
+                Ok(diff) => diff,
+                Err(error) => {
+                    failed = Some(Outcome::NotReady {
+                        message: format!(
+                            "Cannot read the change of the preserved-behaviour proof: {error}."
+                        ),
+                        next: "Restore the base and head history, then call done.".into(),
+                    });
+                    return None;
+                }
+            };
+            let scope: Vec<String> = plan.ticket["scope"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry.as_str().map(str::to_owned))
+                .collect();
+            let outside: Vec<String> = diff
+                .files
+                .iter()
+                .flat_map(|file| {
+                    std::iter::once(file.path.clone())
+                        .chain(file.status.renamed_from().map(str::to_owned))
+                })
+                .filter(|path| !adlc_packs::plan_scope::planned(path, &scope, ctx.folder))
+                .collect();
+            if !outside.is_empty() {
+                let paths = outside
+                    .iter()
+                    .map(|path| format!("`{path}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                failed = Some(Outcome::NotReady {
+                    message: format!(
+                        "The preserved-behaviour base proof refuses changes outside the approved plan scope: {paths}."
+                    ),
+                    next: "Restore the changed paths, or ask the owner to start a new run.".into(),
+                });
+                return None;
+            }
+            let repairs = planned_repairs(ctx);
+            Some(steps::Retroactive {
+                head,
+                intent_source: work["intent"]["source"].as_str()?.into(),
+                extra_work: false,
+                repair_tests: repairs.tests,
+                repair_edits: repairs.edits,
+                preserved_behaviour: true,
             })
         };
         checked()

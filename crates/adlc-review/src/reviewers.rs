@@ -46,6 +46,8 @@ pub(crate) struct TestsData {
     pub visual_changes: bool,
     /// `branchTestChanges` and `branchTestRemovals` of a retroactive run.
     pub branch_test_removals: bool,
+    /// `keptBehaviours`, for a retroactive plan with an approved no-new-test reason.
+    pub kept_behaviours: bool,
 }
 impl TestsData {
     pub(crate) const ALL: Self = Self {
@@ -61,6 +63,7 @@ impl TestsData {
         outside_states: true,
         visual_changes: true,
         branch_test_removals: true,
+        kept_behaviours: true,
     };
 }
 /// The instructions for a packet without tests data or lint ignores.
@@ -98,6 +101,9 @@ pub(crate) fn instructions_for(spec: &ReviewerSpec, data: TestsData, lint_ignore
             .filter(|line| data.outside_states || !line.starts_with("- Read `## Outside states` "))
             .filter(|line| {
                 data.branch_test_removals || !line.starts_with("- Only when `branchTestRemovals` ")
+            })
+            .filter(|line| {
+                data.kept_behaviours || !line.starts_with("- Each entry in `keptBehaviours` ")
             })
             .collect()
     } else {

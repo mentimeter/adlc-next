@@ -24,6 +24,8 @@ pub enum Reason {
     ApprovedTest,
     #[serde(rename = "mutation-explanation")]
     MutationExplanation,
+    #[serde(rename = "preserved-behaviour")]
+    PreservedBehaviour,
     Path {
         rule: String,
         source: String,
@@ -274,6 +276,32 @@ pub fn include_approved_tests(
         choices.sort_by(|a, b| a.reviewer.cmp(&b.reviewer));
     }
     Ok(())
+}
+
+/// Add the tests reviewer when a retroactive plan uses the preserved-behaviour no-new-test
+/// route: a nonblank `- No new test:` reason and at least one `- Keeps:` behaviour.
+pub fn include_kept_behaviours(plan: &adlc_ticket::approval::Covered, choices: &mut Vec<Choice>) {
+    if plan.retroactive.is_none()
+        || adlc_ticket::spec::no_new_test_reason_in_section(&plan.behavior_choices).is_none()
+        || adlc_ticket::spec::kept_behaviour_lines_in_section(&plan.behavior_choices).is_empty()
+    {
+        return;
+    }
+    if let Some(choice) = choices.iter_mut().find(|choice| choice.reviewer == "tests") {
+        if !choice
+            .reasons
+            .iter()
+            .any(|reason| matches!(reason, Reason::PreservedBehaviour))
+        {
+            choice.reasons.push(Reason::PreservedBehaviour);
+        }
+    } else {
+        choices.push(Choice {
+            reviewer: "tests".into(),
+            reasons: vec![Reason::PreservedBehaviour],
+        });
+        choices.sort_by(|a, b| a.reviewer.cmp(&b.reviewer));
+    }
 }
 
 /// Add the tests reviewer when the last passing mutation accepted a survivor on a written

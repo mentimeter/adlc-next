@@ -36,6 +36,14 @@ impl<'a> Clock<'a> {
         }
     }
 
+    /// The host's latest CI checks and commit statuses on `commit`.
+    pub(crate) fn ci_checks(
+        &self,
+        commit: &str,
+    ) -> Result<Vec<crate::CiCheck>, adlc_evidence::Error> {
+        self.comments.ci_checks(commit)
+    }
+
     /// A clock that reads `now` as the gate's time, `YYYY-MM-DDTHH:MM:SSZ`.
     pub(crate) fn at(now: String, comments: &'a dyn Comments, pr: u64) -> Self {
         Self {

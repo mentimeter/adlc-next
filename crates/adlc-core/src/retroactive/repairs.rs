@@ -25,6 +25,10 @@ pub struct PlanInput {
     pub config_only_reason: Option<String>,
     #[serde(default)]
     pub config_only_diff: bool,
+    /// The `- Keeps: <behaviour>` entries of the approved plan for the preserved-behaviour
+    /// no-new-test route.
+    #[serde(default)]
+    pub kept_behaviours: Vec<String>,
     #[serde(default)]
     pub test_paths: Vec<String>,
     #[serde(default)]
@@ -80,13 +84,14 @@ pub fn planned_from_spec(
 
 /// The repair test rule of a retroactive plan (contract §4, "The spec of a retroactive run").
 pub fn plan_outcome(input: &PlanInput) -> PlanOutcome {
-    let config_exception = input
+    let reason = input
         .config_only_reason
         .as_deref()
-        .is_some_and(|reason| !reason.trim().is_empty())
-        && input.config_only_diff;
-    let needs_repair =
-        input.behavior_change && input.live_changed_tests.is_empty() && !config_exception;
+        .is_some_and(|reason| !reason.trim().is_empty());
+    let config_exception = reason && input.config_only_diff;
+    let preserved_behaviour_exception = reason && !input.kept_behaviours.is_empty();
+    let no_new_test = config_exception || preserved_behaviour_exception;
+    let needs_repair = input.behavior_change && input.live_changed_tests.is_empty() && !no_new_test;
     let changed: BTreeSet<&str> = input.changed_files.iter().map(String::as_str).collect();
     let mut repairs = Vec::new();
     for path in &input.test_paths {
@@ -533,6 +538,7 @@ pub fn brief_text(repairs: &Repairs) -> String {
         "- A repair is never a question. Never ask whether to add one; `questions.level: every-choice` does not make it one.\n",
     );
     text.push_str("- A repair is never a `## Known gaps` line. Write the planned repairs under `## Quality repairs`, or `None.`\n");
+    text.push_str("- A behaviour-preserving refactor may instead use `- No new test: <reason>` and at least one `- Keeps: <behaviour>` under `## Behavior choices`; then plan no repair tests.\n");
     text.push_str("\n## Not repairs\n\n");
     text.push_str("- Lint, static checks and mutation survivors are fixed in their own steps; do not plan them.\n");
     text
@@ -596,6 +602,11 @@ pub fn check_plan(ctx: &crate::steps::CheckCtx) -> Result<(), Refusal> {
         config_only_reason: spec.config_no_test_reason().map(str::to_owned),
         config_only_diff: adlc_signals::config_only_between(ctx.top, base, head, ctx.folder)
             .unwrap_or(false),
+        kept_behaviours: spec
+            .kept_behaviours()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         test_paths: planned.tests,
         changed_test_paths: spec
             .changed_test_paths()

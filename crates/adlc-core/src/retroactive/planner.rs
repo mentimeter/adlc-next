@@ -8,7 +8,7 @@ as-built from B..H, intent.txt: ## Intent: why; ## Done when: diff behavior. Nev
 "#,
     crate::planning::request_check_plan!(),
     r#"
-Intent: outcome sentence+any issue link. {textLimits} Config-only: ## Behavior choices: `- No new test: <reason>`. Paths/commands below ---. One Check N/outcome; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not fixtures; may quote an argument; pipes/redirects/`;`/`&&`/`$`: scripts.
+Intent: outcome sentence+any issue link. {textLimits} No new test: ## Behavior choices: `- No new test: <reason>`; a refactor also names `- Keeps: <behaviour>`. Paths/commands below ---. One Check N/outcome; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not fixtures; may quote an argument; pipes/redirects/`;`/`&&`/`$`: scripts.
 "#,
     crate::planning::spec_order!(),
     r#"
@@ -27,7 +27,7 @@ as-built: ## Intent: request; ## Done when: existing behavior, explicitly reques
 "#,
     crate::planning::request_check_plan!(),
     r#"
-Intent: outcome sentence+any issue link. {textLimits} Config-only: ## Behavior choices: `- No new test: <reason>`. Paths/commands below ---. One Check N/outcome; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not fixtures; may quote an argument; pipes/redirects/`;`/`&&`/`$`: scripts.
+Intent: outcome sentence+any issue link. {textLimits} No new test: ## Behavior choices: `- No new test: <reason>`; a refactor also names `- Keeps: <behaviour>`. Paths/commands below ---. One Check N/outcome; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not fixtures; may quote an argument; pipes/redirects/`;`/`&&`/`$`: scripts.
 "#,
     crate::planning::spec_order!(),
     r#"

@@ -1057,6 +1057,11 @@ fn fresh(ctx: &StepContext) -> Result<State> {
                 plan,
             )?;
         }
+        if let Some(reader) = ctx.covered
+            && let Ok(Some(plan)) = reader()
+        {
+            crate::choose::include_kept_behaviours(&plan, &mut choices);
+        }
         crate::choose::include_mutation_explanations(ctx.top, ctx.run, &mut choices);
         choices
     } else {
@@ -1336,6 +1341,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 &|id| answer_path(ctx.folder, round, id),
                 crate::reviewers::TestsData {
                     outside_states: packet.has_outside_states(),
+                    kept_behaviours: !packet.kept_behaviours().is_empty(),
                     ..Default::default()
                 },
                 packet.has_lint_ignores(),
@@ -1823,7 +1829,6 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .transpose()?
         .map(|review| reviewer_families(ctx, review.as_ref()));
     for (id, answer) in answers {
-        let findings = answer.findings;
         let model = harness_model(ctx.run_dir, state.round, &id)?;
         let (same_family, assumed_family) = match &reviewer_families {
             Some(families) => {
@@ -1859,11 +1864,13 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             same_family,
             assumed_family,
             status: Status::Passed,
-            findings,
+            findings: answer.findings,
             error: None,
             harness: true,
             removal_confirmations: answer.confirmations,
             pass_on_base_classes: answer.pass_on_base_classes,
+            preserved_behaviours: answer.preserved_behaviours,
+            test_weakened: answer.test_weakened,
         });
     }
     // Answers from an earlier round state may have changed since they were taken. Bind
@@ -1873,6 +1880,8 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         result.findings = answer.findings;
         result.removal_confirmations = answer.confirmations;
         result.pass_on_base_classes = answer.pass_on_base_classes;
+        result.preserved_behaviours = answer.preserved_behaviours;
+        result.test_weakened = answer.test_weakened;
     }
     state.results.sort_by(|a, b| a.id.cmp(&b.id));
     state.to = after.clone();
@@ -1925,6 +1934,8 @@ struct Answer {
     findings: Vec<Finding>,
     confirmations: Vec<adlc_packs::test_removal::Confirmation>,
     pass_on_base_classes: Vec<crate::pass_on_base::ClassEntry>,
+    preserved_behaviours: Vec<adlc_evidence::PreservedBehaviour>,
+    test_weakened: Option<bool>,
 }
 fn read_answer_full(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Answer> {
     let path = answer_path(ctx.folder, round, id);
@@ -1993,10 +2004,18 @@ fn check_answer_full(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Res
         .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
     let pass_on_base_classes = crate::findings::parse_pass_classes(&value, packet, id)
         .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    let (preserved_behaviours, test_weakened) =
+        crate::findings::parse_preserved(&value, packet, id).map_err(|error| {
+            format!(
+                "reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."
+            )
+        })?;
     Ok(Answer {
         findings,
         confirmations,
         pass_on_base_classes,
+        preserved_behaviours,
+        test_weakened,
     })
 }
 fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -2021,6 +2040,7 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
         )
         .map_err(|e| e.to_string())?,
     );
+    record_tests_review(ctx, state)?;
     if state
         .results
         .iter()
@@ -2769,6 +2789,8 @@ fn start_fix_review(
             harness: false,
             removal_confirmations: vec![],
             pass_on_base_classes: vec![],
+            preserved_behaviours: vec![],
+            test_weakened: None,
         });
         state.fix_passes = pass;
         state.fix_check = None;
@@ -2843,8 +2865,13 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             "reviewer.fix answer cannot be read. Dispatch reviewer.fix again to rewrite {path}, commit it, then call done."
         )
     })?;
-    let findings = check_answer(&path, &the_packet, crate::fix_review::ROLE, &bytes)?;
-    let findings = crate::fix_review::name_findings(findings, state.round, check.pass);
+    let parsed = check_answer_full(&path, &the_packet, crate::fix_review::ROLE, &bytes)?;
+    if parsed.test_weakened.is_some() || !parsed.preserved_behaviours.is_empty() {
+        return Err(
+            "reviewer.fix must not report `preservedBehaviours` or `testWeakened`. Rewrite the answer without them.".into(),
+        );
+    }
+    let findings = crate::fix_review::name_findings(parsed.findings, state.round, check.pass);
     let model = harness_model(ctx.run_dir, state.round, &id)?.unwrap_or_else(|| "unknown".into());
     state.results.push(run::ReviewResult {
         id: crate::fix_review::ROLE.into(),
@@ -2857,6 +2884,8 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         harness: true,
         removal_confirmations: vec![],
         pass_on_base_classes: vec![],
+        preserved_behaviours: vec![],
+        test_weakened: None,
     });
     state.fix_passes = check.pass;
     state.fix_check = None;
@@ -3294,6 +3323,39 @@ fn write_removal_confirmations(ctx: &StepContext, state: &mut State) -> Result<(
     )
     .map_err(|e| e.to_string())?;
     evidence.name = CONFIRMATION_EVIDENCE.into();
+    add_evidence(state, evidence);
+    Ok(())
+}
+
+/// Keep the `tests` reviewer's preserved-behaviour result on the review statement when it
+/// reported one (contract §6, "`base-proof`").
+fn record_tests_review(ctx: &StepContext, state: &mut State) -> Result<()> {
+    let Some(result) = state
+        .history
+        .iter()
+        .chain(&state.results)
+        .rev()
+        .find(|result| result.id == "tests" && result.test_weakened.is_some())
+    else {
+        return Ok(());
+    };
+    let record = adlc_evidence::TestsReview {
+        schema: adlc_evidence::TESTS_REVIEW_SCHEMA.into(),
+        behaviours: result.preserved_behaviours.clone(),
+        test_weakened: result.test_weakened.unwrap_or(false),
+    };
+    let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+    let mut evidence = adlc_evidence::put_evidence(
+        ctx.top,
+        ctx.run,
+        adlc_evidence::EvidenceKind::TestOutput,
+        &bytes,
+    )
+    .map_err(|e| e.to_string())?;
+    evidence.name = adlc_evidence::TESTS_REVIEW_EVIDENCE.into();
+    state
+        .evidence
+        .retain(|entry| entry.name != adlc_evidence::TESTS_REVIEW_EVIDENCE);
     add_evidence(state, evidence);
     Ok(())
 }

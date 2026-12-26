@@ -146,7 +146,7 @@ fn full_sha(commit: &str) -> bool {
 }
 
 /// The CI check names of the trusted base, never of the head.
-fn base_checks(top: &Path, base: &str) -> Result<Option<Vec<String>>, Error> {
+pub(crate) fn base_checks(top: &Path, base: &str) -> Result<Option<Vec<String>>, Error> {
     let Some(bytes) = git::file(top, base, ".adlc/config.json")? else {
         return Ok(None);
     };

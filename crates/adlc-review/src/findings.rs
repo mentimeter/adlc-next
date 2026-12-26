@@ -41,6 +41,10 @@ struct Reply {
     removal_confirmations: Option<Vec<adlc_packs::test_removal::Confirmation>>,
     #[serde(default, rename = "passOnBaseClasses")]
     pass_on_base_classes: Option<Vec<crate::pass_on_base::ClassEntry>>,
+    #[serde(default, rename = "preservedBehaviours")]
+    preserved_behaviours: Option<Vec<adlc_evidence::PreservedBehaviour>>,
+    #[serde(default, rename = "testWeakened")]
+    test_weakened: Option<bool>,
 }
 /// A harness reviewer's answer. A subagent that the harness stops at its step limit can end
 /// with a valid findings list, so the answer must also state that the review finished.
@@ -57,6 +61,12 @@ struct HarnessReply {
     #[serde(default, rename = "passOnBaseClasses")]
     #[allow(dead_code)]
     pass_on_base_classes: Option<Vec<crate::pass_on_base::ClassEntry>>,
+    #[serde(default, rename = "preservedBehaviours")]
+    #[allow(dead_code)]
+    preserved_behaviours: Option<Vec<adlc_evidence::PreservedBehaviour>>,
+    #[serde(default, rename = "testWeakened")]
+    #[allow(dead_code)]
+    test_weakened: Option<bool>,
 }
 /// The text a harness reviewer's answer must carry to state that its review finished.
 pub const COMPLETE_RULE: &str = "Set `complete` to true only after you have reviewed the whole packet. An answer without `\"complete\": true` is refused, also with no findings.";
@@ -282,6 +292,70 @@ pub fn parse_pass_classes(
     crate::pass_on_base::validate_classes(&mut entries, packet.pass_on_base_files(), reviewer)?;
     Ok(entries)
 }
+/// The tests reviewer's verdict on the plan's named behaviours, when its packet carries
+/// `keptBehaviours`. Other reviewers and packets omit both fields.
+pub fn parse_preserved(
+    value: &Value,
+    packet: &Packet,
+    reviewer: &str,
+) -> Result<(Vec<adlc_evidence::PreservedBehaviour>, Option<bool>)> {
+    let reply: Reply = serde_json::from_value(value.clone()).map_err(|_| {
+        "Invalid reviewer reply. Retry this reviewer with the strict findings schema.".to_string()
+    })?;
+    let behaviours = reply.preserved_behaviours;
+    let weakened = reply.test_weakened;
+    let expected = packet.kept_behaviours();
+    if reviewer != "tests" {
+        if behaviours.as_ref().is_some_and(|list| !list.is_empty()) || weakened.is_some() {
+            return Err(
+                "Only the `tests` reviewer reports `preservedBehaviours` and `testWeakened`. Omit them."
+                    .into(),
+            );
+        }
+        return Ok((Vec::new(), None));
+    }
+    if expected.is_empty() {
+        if behaviours.as_ref().is_some_and(|list| !list.is_empty()) || weakened.is_some() {
+            return Err(
+                "This packet has no `keptBehaviours`, so omit `preservedBehaviours` and `testWeakened`."
+                    .into(),
+            );
+        }
+        return Ok((Vec::new(), None));
+    }
+    let Some(test_weakened) = weakened else {
+        return Err(
+            "Set `testWeakened` to true when any test was weakened, or false when none was.".into(),
+        );
+    };
+    let Some(mut behaviours) = behaviours else {
+        return Err(
+            "Set `preservedBehaviours` to one `{behaviour, preserved}` entry for each `keptBehaviours` string."
+                .into(),
+        );
+    };
+    for entry in &mut behaviours {
+        entry.behaviour = entry.behaviour.trim().to_owned();
+        if entry.behaviour.is_empty() {
+            return Err("Each `preservedBehaviours` entry needs a nonblank `behaviour`.".into());
+        }
+    }
+    if behaviours.len() != expected.len()
+        || expected.iter().any(|want| {
+            behaviours
+                .iter()
+                .filter(|entry| entry.behaviour == want.trim())
+                .count()
+                != 1
+        })
+    {
+        return Err(
+            "Set one `preservedBehaviours` entry for each exact `keptBehaviours` string, with no other entries."
+                .into(),
+        );
+    }
+    Ok((behaviours, Some(test_weakened)))
+}
 pub fn schema() -> Value {
     json!({
         "type": "object",
@@ -349,7 +423,8 @@ pub fn schema() -> Value {
                         }
                     }
                 }
-            }
+            },
+            "preservedBehaviours":{"type":"array","description":"The tests reviewer only, and only when `keptBehaviours` is present: one entry per named behaviour, stating whether the change keeps it.","items":{"type":"object","additionalProperties":false,"required":["behaviour","preserved"],"properties":{"behaviour":{"type":"string"},"preserved":{"type":"boolean"}}}},"testWeakened":{"type":["boolean","null"],"description":"The tests reviewer only, and only when `keptBehaviours` is present: true when any test was weakened or made to pass without checking the behavior, otherwise false."}
         }
     })
 }

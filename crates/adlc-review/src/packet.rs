@@ -245,6 +245,14 @@ pub struct Packet {
     mutation_explanations: Vec<MutationExplanation>,
     #[serde(default, rename = "flakyTests", skip_serializing_if = "Vec::is_empty")]
     flaky_tests: Vec<FlakyTest>,
+    /// The behaviours that an approved retroactive plan with `- No new test:` says the change
+    /// must keep (contract §6, "`base-proof`"). Only the `tests` reviewer reads them.
+    #[serde(
+        default,
+        rename = "keptBehaviours",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    kept_behaviours: Vec<String>,
     #[serde(
         default,
         rename = "unprovenTests",
@@ -635,6 +643,10 @@ impl Packet {
         !self.test_neighbors.is_empty()
     }
 
+    pub(crate) fn kept_behaviours(&self) -> &[String] {
+        &self.kept_behaviours
+    }
+
     pub(crate) fn tests_data(&self) -> crate::reviewers::TestsData {
         crate::reviewers::TestsData {
             new_tests: self.has_new_tests(),
@@ -649,6 +661,7 @@ impl Packet {
             outside_states: self.has_outside_states(),
             visual_changes: !self.visual_changes.is_empty(),
             branch_test_removals: self.has_branch_test_removals(),
+            kept_behaviours: !self.kept_behaviours.is_empty(),
         }
     }
 
@@ -1327,6 +1340,22 @@ impl Packet {
             adlc_packs::team_lint::for_paths(top, base, &guide_paths).map_err(|e| e.to_string())?;
         rules.notices.extend(team.notices);
         let lint = Lint::build(top, to, &lint_files, team.docs, &choice)?;
+        let retroactive = serde_json::from_str::<Value>(&ticket)
+            .is_ok_and(|ticket| ticket.get("retroactive").is_some());
+        let kept_behaviours = if retroactive {
+            adlc_ticket::spec::parse(&spec)
+                .ok()
+                .filter(|spec| spec.config_no_test_reason().is_some())
+                .map(|spec| {
+                    spec.kept_behaviours()
+                        .into_iter()
+                        .map(scrub)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         // Reviewers get the prose of a built-in pack only while the run base keeps it active.
         let inactive_packs = adlc_packs::rule_packs::builtin()
             .map_err(|e| e.to_string())?
@@ -1348,6 +1377,7 @@ impl Packet {
             mutation_tests: vec![],
             mutation_explanations: vec![],
             flaky_tests: vec![],
+            kept_behaviours,
             unproven_tests: vec![],
             build_only_tests: vec![],
             pass_on_base_files: vec![],
@@ -1396,6 +1426,7 @@ impl Packet {
             fields.remove("passOnBaseFiles");
             fields.remove("branchTestChanges");
             fields.remove("branchTestRemovals");
+            fields.remove("keptBehaviours");
         }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {

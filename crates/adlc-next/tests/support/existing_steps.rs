@@ -48,7 +48,7 @@ impl Run {
         };
         Self::open_options(
             behavior, base, hollow, scoped, request, false, true, false, false, false, false,
-            false, false, None,
+            false, false, None, false,
         )
     }
     pub fn open_config_only(approve: bool) -> Self {
@@ -67,6 +67,27 @@ impl Run {
             false,
             false,
             None,
+            false,
+        )
+    }
+    /// A retroactive behaviour-preserving refactor with no new test, with a person-approved plan.
+    pub fn open_refactor(approve: bool) -> Self {
+        Self::open_options(
+            true,
+            BaseTest::None,
+            false,
+            false,
+            None,
+            false,
+            approve,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            true,
         )
     }
     /// A retroactive run whose base has one test that fails once and then passes.
@@ -86,6 +107,7 @@ impl Run {
             false,
             false,
             None,
+            false,
         )
     }
     /// A behavior change with no test in `B..H`, and a plan that names a repair test.
@@ -105,6 +127,7 @@ impl Run {
             false,
             false,
             None,
+            false,
         )
     }
     /// A behavior change with no test in `B..H`, plan files committed without a repair test.
@@ -124,6 +147,7 @@ impl Run {
             false,
             false,
             None,
+            false,
         )
     }
     /// A retroactive run with an enforced practice that has a plan record.
@@ -143,6 +167,7 @@ impl Run {
             true,
             false,
             None,
+            false,
         )
     }
     /// A retroactive run at `plan`, before its first `done`: the enforced practice lists
@@ -163,6 +188,7 @@ impl Run {
             true,
             false,
             Some(require_new),
+            false,
         )
     }
     /// Commits break one existing test that passes on the base, so build sees `passes-on-base`.
@@ -182,6 +208,7 @@ impl Run {
             false,
             false,
             None,
+            false,
         )
     }
     /// Extra work at base-proof, with the commits' own test failing at the recorded head.
@@ -201,6 +228,7 @@ impl Run {
             false,
             true,
             None,
+            false,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -219,6 +247,7 @@ impl Run {
         practice: bool,
         red_head: bool,
         require_new: Option<&str>,
+        preserved: bool,
     ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
@@ -445,7 +474,9 @@ impl Run {
                 with_test(support::planning::SPEC.replace("cargo test", "git version"))
             }
             .replace("\n---", "\n## Known gaps\nNone.\n\n## Quality repairs\nNone.\n\n---")
-            .replace("- Rows export as plain text.", if config_only {
+            .replace("- Rows export as plain text.", if preserved {
+                "- Rows export as plain text.\n- No new test: The change renames a private helper and keeps every behavior.\n- Keeps: Exported rows remain plain text."
+            } else if config_only {
                 "- Rows export as plain text.\n- No new test: The existing checks cover the configuration."
             } else {
                 "- Rows export as plain text."

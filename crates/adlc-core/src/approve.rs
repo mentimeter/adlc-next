@@ -1961,6 +1961,13 @@ fn leader_approvable(repo: &Repo, st: &state::RunState) -> Result<(), Refusal> {
         }
     }
     let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
+    if st.retroactive.is_some()
+        && adlc_ticket::spec::no_new_test_reason_in_section(&covered.behavior_choices).is_some()
+    {
+        return Err(crate::leader_answer::not_allowed(
+            "approve this plan: a retroactive plan that uses `- No new test:` needs a person to approve it",
+        ));
+    }
     let gates = approval_gates(&signals, &covered).ok_or_else(|| {
         crate::leader_answer::not_allowed("approve a plan whose signals cannot be read")
     })?;
@@ -2139,10 +2146,13 @@ pub(crate) fn github_approvable(
     };
     // The retroactive approval compares the signal gates only, not the plan's section gates.
     let gates = approval_gates_of(&signals, false, false);
+    let no_new_test =
+        adlc_ticket::spec::no_new_test_reason_in_section(&covered.behavior_choices).is_some();
     Ok(
         (gates.as_deref() == Some(&[adlc_signals::gates::RETROACTIVE.to_string()][..])
-            && covered.retroactive.is_some())
-        .then_some(covered),
+            && covered.retroactive.is_some()
+            && !no_new_test)
+            .then_some(covered),
     )
 }
 

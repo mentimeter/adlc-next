@@ -645,6 +645,9 @@ pub(crate) fn why(
                 )
                 .map_err(failure)?;
             }
+            if let Ok(Some(plan)) = covered_approved(top, run, mode) {
+                adlc_review::choose::include_kept_behaviours(&plan, &mut choices);
+            }
             adlc_review::choose::include_mutation_explanations(top, run, &mut choices);
             (choices, "would-run")
         }
@@ -680,6 +683,8 @@ mod tests {
             harness: false,
             removal_confirmations: vec![],
             pass_on_base_classes: vec![],
+            preserved_behaviours: vec![],
+            test_weakened: None,
         }
     }
 

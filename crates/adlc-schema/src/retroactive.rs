@@ -244,6 +244,7 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                     "no-tests-required",
                     "config-only-no-test",
                     "new-failure-on-red-base",
+                    "preserved-behaviour",
                 ]),
             ),
         ],
