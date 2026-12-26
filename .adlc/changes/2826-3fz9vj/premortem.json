@@ -1,1 +1,0 @@
-{"items":[{"kind":"ambiguity","text":"The spec says a release build has no code that reads the test limit setting, but gates that code on the fixture-tables feature. A release build can enable that feature. Should release builds with fixture-tables ignore the setting, or is the guarantee limited to release builds without that feature?"}]}
