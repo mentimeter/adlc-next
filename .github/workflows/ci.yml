@@ -364,6 +364,16 @@ jobs:
           pattern: nextest-shard-*
           path: shard-artifacts
 
+      # The test times of the latest main run. The key of this run never exists, so restore-keys picks the
+      # newest entry. A missing baseline makes the delta check print a notice and pass.
+      - name: Restore the test timings
+        if: steps.result.outputs.ran == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/shard-plan/timings.json
+          key: test-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-timings-
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.result.outputs.ran == 'true'
         with:
@@ -374,6 +384,19 @@ jobs:
         env:
           SHARDS: ${{ needs.rust-tests.outputs.shards }}
         run: node .github/scripts/shard-coverage.ts shard-artifacts "$SHARDS"
+
+      # Warns only; it exits 0 over the limit. The step condition keeps the result job's required
+      # form, so the script gates the pull request event inside the shell.
+      - name: Warn on added test time
+        if: steps.result.outputs.ran == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TESTS: ${{ needs.rust-tests.result }}
+          SHARDS: ${{ needs.rust-tests.outputs.shards }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ] && [ "$TESTS" = success ]; then
+            node .github/scripts/test-delta.ts shard-artifacts "$SHARDS" "$RUNNER_TEMP/shard-plan/timings.json"
+          fi
 
   # The tests of the Python pack on a second system, when the plan tests adlc-packs or the
   # whole workspace. It is not a required check. A failure on main makes main red.

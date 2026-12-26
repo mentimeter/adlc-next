@@ -8,6 +8,14 @@ use adlc_paths::conformance::{glob_reply, tool_before_reply};
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
 
+const FULL_ENV: &str = "ADLC_EXHAUSTIVE_FULL";
+
+/// Whether the run uses the full exhaustive glob bound. Every other value, including no value,
+/// is the small one.
+fn full_bound() -> bool {
+    std::env::var(FULL_ENV).is_ok_and(|value| value == "1")
+}
+
 fn cases(file: &str) -> Vec<Case> {
     vectors::load(file).unwrap_or_else(|e| panic!("{e}"))
 }
@@ -48,8 +56,9 @@ fn glob_vectors_pass() {
         }
     }
     let exhaustive = self::cases("path-rules/glob-exhaustive.jsonl");
+    let full = full_bound();
     for case in &exhaustive {
-        failures.extend(exhaustive_glob_failures(case));
+        failures.extend(exhaustive_glob_failures(case, full));
     }
     report(failures, cases.len() + exhaustive.len());
 }
@@ -71,12 +80,18 @@ fn strings_up_to(alphabet: &str, max: usize) -> Vec<String> {
 /// Runs one exhaustive glob vector: the core matcher, the reference matcher and the naive
 /// matcher must agree on every pattern and path of the space, and the counts must be the pinned
 /// ones. A count catches a change that makes all three matchers wrong in the same way.
-fn exhaustive_glob_failures(case: &Case) -> Vec<String> {
+///
+/// The full bound runs in the nightly job (`ADLC_EXHAUSTIVE_FULL=1`). The small bound uses
+/// `smallMaxPattern`, `smallMaxPath` and `expectSmall`, and runs on every push.
+fn exhaustive_glob_failures(case: &Case, full: bool) -> Vec<String> {
     const MAX_SHOWN: usize = 20;
     let alphabet = case.str("alphabet");
-    let length = |key: &str| case.get(key).as_u64().unwrap_or(0) as usize;
-    let patterns = strings_up_to(alphabet, length("maxPattern"));
-    let paths = strings_up_to(alphabet, length("maxPath"));
+    let length = |full_key: &str, small_key: &str| {
+        let key = if full { full_key } else { small_key };
+        case.get(key).as_u64().unwrap_or(0) as usize
+    };
+    let patterns = strings_up_to(alphabet, length("maxPattern", "smallMaxPattern"));
+    let paths = strings_up_to(alphabet, length("maxPath", "smallMaxPath"));
     let mut failures = Vec::new();
     let mut mismatches = 0;
     let (mut pairs, mut matched) = (0u64, 0u64);
@@ -105,12 +120,17 @@ fn exhaustive_glob_failures(case: &Case) -> Vec<String> {
             mismatches - MAX_SHOWN
         ));
     }
-    let expect = case.get("expect");
+    let expect = if full {
+        case.get("expect")
+    } else {
+        case.get("expectSmall")
+    };
     for (key, got) in [("pairs", pairs), ("matches", matched)] {
         if expect[key].as_u64() != Some(got) {
             failures.push(format!(
-                "{}: expect.{key} is {}, but the space gives {got}",
+                "{}: {}.{key} is {}, but the space gives {got}",
                 case.at(),
+                if full { "expect" } else { "expectSmall" },
                 expect[key]
             ));
         }

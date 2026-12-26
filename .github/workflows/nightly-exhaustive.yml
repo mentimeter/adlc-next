@@ -1,0 +1,80 @@
+# Runs the full exhaustive checks on main once a day. Push CI runs the same tests at a small bound.
+# A failure opens or updates one marked issue, like main-watch does for a red main.
+name: Nightly exhaustive
+
+on:
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly-exhaustive
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  exhaustive:
+    name: exhaustive full
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      levels: ${{ steps.levels.outcome }}
+      glob: ${{ steps.glob.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-key: rust-exhaustive
+
+      - name: Full exhaustive levels
+        id: levels
+        env:
+          ADLC_EXHAUSTIVE_FULL: "1"
+        run: cargo nextest run --locked -p adlc-signals --test it step_vectors_pass
+
+      - name: Full exhaustive globs
+        id: glob
+        if: ${{ !cancelled() }}
+        env:
+          ADLC_EXHAUSTIVE_FULL: "1"
+        run: cargo nextest run --locked -p adlc-paths --test it glob_vectors_pass
+
+  report:
+    name: report exhaustive result
+    needs: exhaustive
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Watch exhaustive result
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          RESULT: ${{ needs.exhaustive.result }}
+          LEVELS_OUTCOME: ${{ needs.exhaustive.outputs.levels }}
+          GLOB_OUTCOME: ${{ needs.exhaustive.outputs.glob }}
+        run: node .github/scripts/exhaustive-watch.ts
