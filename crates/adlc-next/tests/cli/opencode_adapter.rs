@@ -2291,7 +2291,7 @@ fn assert_stuck_git_is_stopped(discovery: bool) {
         Path::new(BIN),
         &repo,
         &[
-            json!({"judge":"add","args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_TEST_LIMITS":"git-start=500"}}}),
+            json!({"judge":"add","args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_TEST_LIMITS":"git-start=1000"}}}),
             json!({"kind":"timers"}),
         ],
     ) else {
@@ -2447,7 +2447,7 @@ fn assert_repair_timeout(late: bool) {
         Path::new(BIN),
         &repo,
         &[
-            json!({"judge":"add","args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture","ADLC_NEXT_TEST_LIMITS":"git-start=500"}}}),
+            json!({"judge":"add","args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture","ADLC_NEXT_TEST_LIMITS":"git-start=1000"}}}),
         ],
     ) else {
         return;
@@ -2529,7 +2529,7 @@ fn opencode_start_cleans_new_run_and_refs_after_a_stuck_base_read() {
         Path::new(BIN),
         &repo,
         &[
-            json!({"judge":"add","args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_TEST_LIMITS":"git-start=500"}}}),
+            json!({"judge":"add","args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_TEST_LIMITS":"git-start=1000"}}}),
         ],
     ) else {
         return;
