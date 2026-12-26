@@ -1,0 +1,136 @@
+{
+  "decisions": [
+    {
+      "answer": "Everything the issue lists",
+      "answeredAt": 1798309608374,
+      "askedAt": 1798309529893,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Two limits and stamps",
+        "All core and CLI reads",
+        "Everything the issue lists"
+      ],
+      "question": "The issue lists more work than one light change can hold, and part of it is already on main. Which part should this change ship?",
+      "source": "owner"
+    },
+    {
+      "answer": "Test-build limit setting",
+      "answeredAt": 1798310036022,
+      "askedAt": 1798309931288,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Test-build limit setting",
+        "Shared clock file",
+        "Keep the real waits"
+      ],
+      "question": "Some tests start the core as a separate process, so a manual clock in the test cannot reach it. Example: the stuck-git start test waits the real 15-second Git start limit. How should those tests get a short limit?",
+      "reply": "D2 1",
+      "source": "owner"
+    },
+    {
+      "answer": "Lint check in CI",
+      "answeredAt": 1798310036108,
+      "askedAt": 1798309931288,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Lint check in CI",
+        "Review list only"
+      ],
+      "question": "The issue accepts a source check or a review list for the clock reads that stay direct. Which should this change ship?",
+      "reply": "D3 1",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798310225598,
+      "id": "approval-7de283763d8c",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan gate",
+        "to": "full"
+      },
+      {
+        "at": "questions",
+        "from": "full",
+        "origin": "scope rule",
+        "signal": "trust-root-change",
+        "to": "deep"
+      }
+    ],
+    "final": "deep",
+    "start": "light"
+  },
+  "run": "T-01MASSBK7P4D4ZZG6VQJ3FZ9VJ",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "The token lookup and the file-settle age read the shared clock, and their two tests stop waiting. The core's and the CLI's millisecond stamps also read it. The rest waits for later changes.",
+            "label": "Two limits and stamps"
+          },
+          {
+            "effect": "Also moves every other direct clock read in the core, the diff reader and the CLI to the shared clock. Many more files, and still no change to the waits in separate-process tests.",
+            "label": "All core and CLI reads"
+          },
+          {
+            "effect": "Also adds a seam that tests in a separate process can use for the 15-second Git start check and the doctor limits, converts those tests, and adds the source check. Far larger than a light change.",
+            "label": "Everything the issue lists"
+          }
+        ],
+        "reason": "The issue allows several pull requests, and these two limits are the ones a test in the same process can move.",
+        "recommended": "Two limits and stamps",
+        "scopeOnly": true,
+        "text": "The issue lists more work than one light change can hold, and part of it is already on main. Which part should this change ship?"
+      },
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "Only a test build of the core reads a setting that shortens the Git start, doctor and zsh limits. A release build has no code that reads it, as with fixture step tables.",
+            "label": "Test-build limit setting"
+          },
+          {
+            "effect": "A test build of the core reads a time offset from a file that the test moves. More general, but every wait in the core must notice the file change.",
+            "label": "Shared clock file"
+          },
+          {
+            "effect": "These tests keep their real limits and are listed as kept real tests. Less code, but the 15-second waits stay.",
+            "label": "Keep the real waits"
+          }
+        ],
+        "reason": "It follows the existing test-only step table rule and keeps release builds unchanged.",
+        "recommended": "Test-build limit setting",
+        "text": "Some tests start the core as a separate process, so a manual clock in the test cannot reach it. Example: the stuck-git start test waits the real 15-second Git start limit. How should those tests get a short limit?"
+      },
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "A lint refuses a direct clock read in product code; each kept read names its reason in the code. It adds a step to the CI workflow file.",
+            "label": "Lint check in CI"
+          },
+          {
+            "effect": "The pull request lists the remaining direct reads with their reasons. Nothing stops a new direct read later.",
+            "label": "Review list only"
+          }
+        ],
+        "reason": "A check keeps new direct reads out; a list in one pull request goes stale.",
+        "recommended": "Lint check in CI",
+        "text": "The issue accepts a source check or a review list for the clock reads that stay direct. Which should this change ship?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
