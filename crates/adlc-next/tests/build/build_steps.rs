@@ -835,12 +835,13 @@ fn a_held_old_lock_file_does_not_delay_a_heavy_step() {
     use std::time::Duration;
 
     let temp = adlc_conformance::fixture::Scratch::temp("held-old-lock");
-    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
-    assert!(uid.status.success(), "{uid:?}");
-    let uid = String::from_utf8(uid.stdout).unwrap();
-    let lock =
-        std::fs::File::create(temp.join(format!("adlc-next-heavy-step-{}.lock", uid.trim())))
-            .unwrap();
+    let user_number = std::process::Command::new("id").arg("-u").output().unwrap();
+    assert!(user_number.status.success(), "{user_number:?}");
+    let user_number = String::from_utf8(user_number.stdout).unwrap();
+    let lock = std::fs::File::create(
+        temp.join(format!("adlc-next-heavy-step-{}.lock", user_number.trim())),
+    )
+    .unwrap();
     lock.lock().unwrap();
 
     for (step, required, reason) in [

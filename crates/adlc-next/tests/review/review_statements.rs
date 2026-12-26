@@ -1299,14 +1299,14 @@ fn assert_gate_passes(run: &Run) {
         }
     }
     let host = Host(Default::default());
-    let secret = adlc_evidence::Secret::new(["synthetic", "key"].join("-"));
+    let redactor = adlc_evidence::Secret::new(["synthetic", "key"].join("-"));
     let report = adlc_gate::verify(
         adlc_gate::Input {
             base: &run.base,
             head: "HEAD",
             pr: 7,
             mode: Some(adlc_gate::Mode::Enforce),
-            secret: &secret,
+            redactor: &redactor,
         },
         &adlc_gate::SafeGit(run.repo.top.clone()),
         &host,

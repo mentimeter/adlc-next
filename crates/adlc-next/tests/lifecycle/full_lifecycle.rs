@@ -807,18 +807,18 @@ fn scenario_with_usage(
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    let certificates: Vec<_> = log.iter().filter(|e| e["event"] == "certificate").collect();
-    assert_eq!(certificates.len(), 1);
-    assert_eq!(certificates[0]["pushed"], true);
+    let events: Vec<_> = log.iter().filter(|e| e["event"] == "certificate").collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["pushed"], true);
     assert_eq!(
-        certificates[0]["next"],
+        events[0]["next"],
         if held {
             "The pull request is on hold, so the run finishes without one. Tell the owner the run is finished."
         } else {
             "Continue to the pull request."
         },
         "{}",
-        certificates[0]
+        events[0]
     );
     assert_eq!(
         log.iter()

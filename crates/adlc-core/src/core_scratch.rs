@@ -68,10 +68,12 @@ fn folder_in(
         return None;
     }
 
-    let uid = euid();
+    let user_number = euid();
     let private = |path: &std::path::Path| -> Option<()> {
         let metadata = std::fs::symlink_metadata(path).ok()?;
-        (metadata.is_dir() && metadata.uid() == uid && metadata.permissions().mode() & 0o077 == 0)
+        (metadata.is_dir()
+            && metadata.uid() == user_number
+            && metadata.permissions().mode() & 0o077 == 0)
             .then_some(())
     };
     let make = |path: &std::path::Path| -> Option<()> {
@@ -81,7 +83,7 @@ fn folder_in(
             Err(_) => None,
         }
     };
-    let parent = temp.join(format!("adlc-next-scratch-{uid}"));
+    let parent = temp.join(format!("adlc-next-scratch-{user_number}"));
     make(&parent)?;
     private(&parent)?;
     let folder = parent.join(session_name(session));
@@ -124,9 +126,12 @@ mod tests {
         let other = adlc_conformance::fixture::Scratch::temp("core-scratch-link");
         let target = other.join("target");
         std::fs::create_dir_all(&target).unwrap();
-        let uid = euid();
-        std::os::unix::fs::symlink(&target, other.join(format!("adlc-next-scratch-{uid}")))
-            .unwrap();
+        let user_number = euid();
+        std::os::unix::fs::symlink(
+            &target,
+            other.join(format!("adlc-next-scratch-{user_number}")),
+        )
+        .unwrap();
         assert_eq!(folder_in(&other, "ses_3", &[]), None);
     }
 

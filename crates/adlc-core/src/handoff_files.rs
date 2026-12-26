@@ -368,8 +368,11 @@ fn make_private(path: &Path) -> Result<(), String> {
     }
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let uid = euid();
-    if !metadata.is_dir() || metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
+    let user_number = euid();
+    if !metadata.is_dir()
+        || metadata.uid() != user_number
+        || metadata.permissions().mode() & 0o077 != 0
+    {
         return Err(format!(
             "{} is a link, belongs to another user or is open to others",
             path.display()

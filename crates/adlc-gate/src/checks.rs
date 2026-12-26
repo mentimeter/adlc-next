@@ -903,13 +903,13 @@ pub(crate) fn check(
     policy: &BasePolicy,
     host: &dyn HostVerifier,
     diff: &adlc_signals::Diff,
-    secret: &Secret,
+    redactor: &Secret,
     reader: &dyn git::GitRead,
     clock: &crate::times::Clock<'_>,
 ) -> Result<Checked, Error> {
     // Scrub before truncating or escaping names, so a long token cannot become
     // an unrecognizable partial token in the public comment.
-    let report_name = |value: &str| crate::report::name(&secret.scrub(value));
+    let report_name = |value: &str| crate::report::name(&redactor.scrub(value));
     let top = view.path.as_path();
     let base = view.base.as_str();
     let head = view.head.as_str();
@@ -1056,7 +1056,7 @@ pub(crate) fn check(
     let existing = signals.contains(SignalId::Retroactive);
     let mut retroactive_findings = Vec::new();
     let summary = if existing {
-        crate::retroactive::check(view, id, ticket, &mut retroactive_findings, secret)?
+        crate::retroactive::check(view, id, ticket, &mut retroactive_findings, redactor)?
     } else {
         None
     };
@@ -2130,11 +2130,12 @@ pub(crate) fn check(
         moved,
         &mut findings,
     )?;
-    let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
+    let flaky = crate::flaky::check(reader, top, id, &statements, redactor, &mut findings);
     crate::capabilities::base_failures(reader, top, id, &statements, &mut findings);
     crate::deferred::check(reader, top, id, &statements, &mut findings);
-    let unproven = crate::unproven::check(reader, top, id, &statements, secret, &mut findings);
-    let known_base = crate::known_base::check(reader, top, id, &statements, secret, &mut findings);
+    let unproven = crate::unproven::check(reader, top, id, &statements, redactor, &mut findings);
+    let known_base =
+        crate::known_base::check(reader, top, id, &statements, redactor, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
     let practices =
         crate::practices::check(reader, view, id, folder, diff, &statements, &mut findings);
@@ -2143,7 +2144,7 @@ pub(crate) fn check(
         top,
         id,
         &statements,
-        secret,
+        redactor,
         mutation_error_valid == Some(true),
         mutation_off_valid == Some(true),
     );
@@ -2157,7 +2158,7 @@ pub(crate) fn check(
         &report.signatures,
         policy,
         &is_test,
-        secret,
+        redactor,
         &mut findings,
     );
     findings.extend(retroactive_findings);
@@ -2341,7 +2342,7 @@ pub(crate) fn check(
                     findings.push(message);
                 }
             }
-            if !preserved_required_ci(top, base, &latest, clock, secret, &mut findings) {
+            if !preserved_required_ci(top, base, &latest, clock, redactor, &mut findings) {
                 ok = false;
             }
             preserved_behaviour = ok;
@@ -4453,7 +4454,7 @@ fn preserved_required_ci(
     base: &str,
     latest: &BTreeMap<&str, &Statement>,
     clock: &crate::times::Clock<'_>,
-    secret: &Secret,
+    redactor: &Secret,
     findings: &mut Vec<String>,
 ) -> bool {
     let names = match crate::broad_tests::base_checks(top, base) {
@@ -4462,8 +4463,8 @@ fn preserved_required_ci(
         Err(e) => {
             findings.push(format!(
                 "The preserved-behaviour route cannot read the trusted base's required CI checks: {} {}",
-                secret.scrub(&e.message),
-                secret.scrub(&e.next)
+                redactor.scrub(&e.message),
+                redactor.scrub(&e.next)
             ));
             return false;
         }
@@ -4493,8 +4494,8 @@ fn preserved_required_ci(
         Err(e) => {
             findings.push(format!(
                 "The preserved-behaviour route needs the trusted base's required CI checks on the certified commit {shown}, but the host cannot report them: {} {}",
-                secret.scrub(e.message.trim_end_matches('.')),
-                secret.scrub(&e.next)
+                redactor.scrub(e.message.trim_end_matches('.')),
+                redactor.scrub(&e.next)
             ));
             return false;
         }
@@ -4506,7 +4507,7 @@ fn preserved_required_ci(
             .filter(|check| check.name == *name && check.commit == commit)
             .map(|check| &check.state)
             .collect();
-        let check = crate::report::name(&secret.scrub(name));
+        let check = crate::report::name(&redactor.scrub(name));
         if states.is_empty() {
             findings.push(format!(
                 "The preserved-behaviour route needs the trusted base's required CI check {check} on the certified commit {shown}, but it did not run there; run it on that commit, then rerun the gate."

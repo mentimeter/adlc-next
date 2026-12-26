@@ -9,8 +9,8 @@ use std::{
 };
 
 #[cfg(unix)]
-fn owner_trusted(uid: u32, user: u32) -> bool {
-    uid == 0 || uid == user
+fn owner_trusted(user_number: u32, user: u32) -> bool {
+    user_number == 0 || user_number == user
 }
 
 /// The `admin` group on macOS. Its members can run sudo by default, so its write access is no wider
@@ -398,15 +398,17 @@ fn current_uid() -> Result<u32, Error> {
                 .open(&path)
             {
                 Ok(file) => {
-                    let uid = file.metadata().map(|metadata| metadata.uid());
+                    let user_number = file.metadata().map(|metadata| metadata.uid());
                     drop(file);
                     let removed = std::fs::remove_file(&path);
-                    return uid.and_then(|uid| removed.map(|()| uid)).map_err(|error| {
-                        format!(
-                            "Cannot determine the current user in {}: {error}.",
-                            temp.display()
-                        )
-                    });
+                    return user_number
+                        .and_then(|user_number| removed.map(|()| user_number))
+                        .map_err(|error| {
+                            format!(
+                                "Cannot determine the current user in {}: {error}.",
+                                temp.display()
+                            )
+                        });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => {

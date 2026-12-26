@@ -813,13 +813,13 @@ impl Fixture {
             }
         }
     }
-    fn run(&self, mode: Mode, host: &dyn HostVerifier, secret: &Secret) -> Report {
+    fn run(&self, mode: Mode, host: &dyn HostVerifier, redactor: &Secret) -> Report {
         let input = Input {
             base: &self.base,
             head: &self.head,
             pr: 7,
             mode: Some(mode),
-            secret,
+            redactor,
         };
         let git = SafeGit(self.repo.0.clone());
         let now = HOST_TIMES
@@ -1188,7 +1188,7 @@ fn usage_entry_does_not_change_eval_gate() {
             head: &f.head,
             pr: 7,
             mode: Some(Mode::Enforce),
-            secret: &Secret::new(String::new()),
+            redactor: &Secret::new(String::new()),
         },
         &SafeGit(f.repo.0.clone()),
         &Host("author@example.org"),
@@ -1235,7 +1235,7 @@ fn gate_allow_eval_reports_eval_and_checks_the_plan() {
             head: &f.head,
             pr: 7,
             mode: Some(Mode::Enforce),
-            secret: &Secret::new(String::new()),
+            redactor: &Secret::new(String::new()),
         },
         &SafeGit(f.repo.0.clone()),
         &Host("author@example.org"),
@@ -1275,7 +1275,7 @@ fn gate_allow_eval_reports_eval_and_checks_the_plan() {
             head: &f.head,
             pr: 7,
             mode: Some(Mode::Enforce),
-            secret: &Secret::new(String::new()),
+            redactor: &Secret::new(String::new()),
         },
         &SafeGit(f.repo.0.clone()),
         &Host("author@example.org"),
@@ -1306,7 +1306,7 @@ fn trusted_base_refuses_allow_eval_by_default_and_head_cannot_enable_it() {
                 head: &f.head,
                 pr: 7,
                 mode: Some(mode),
-                secret: &Secret::new(String::new()),
+                redactor: &Secret::new(String::new()),
             },
             &SafeGit(f.repo.0.clone()),
             &Host("author@example.org"),
@@ -1406,14 +1406,14 @@ fn check_failed_certificate_fetch(row: &str, token: Option<String>) {
             ),
         )
     };
-    let secret = Secret::new(token.clone().unwrap_or_default());
+    let redactor = Secret::new(token.clone().unwrap_or_default());
     let r = verify(
         Input {
             base: &f.base,
             head: &f.head,
             pr: 7,
             mode: Some(Mode::Enforce),
-            secret: &secret,
+            redactor: &redactor,
         },
         &FailedFetch(adlc_gate::git::FetchingGit {
             top: f.repo.0.clone(),
@@ -1473,7 +1473,7 @@ fn verify_refuses_non_https_certificate_remote() {
             head: &f.head,
             pr: 7,
             mode: Some(Mode::Enforce),
-            secret: &Secret::new(String::new()),
+            redactor: &Secret::new(String::new()),
         },
         &adlc_gate::git::FetchingGit {
             top: f.repo.0.clone(),
@@ -1796,14 +1796,14 @@ fn organisation_mode_overrides_repository_and_cli() {
     );
     let head = repo.commit("source.rs", "fn changed() {}\n");
     let comments = FakeComments::default();
-    let secret = Secret::new(String::new());
+    let redactor = Secret::new(String::new());
     let r = verify(
         Input {
             base: &base,
             head: &head,
             pr: 7,
             mode: Some(Mode::Off),
-            secret: &secret,
+            redactor: &redactor,
         },
         &SafeGit(repo.0.clone()),
         &Host("author@example.org"),
@@ -1862,14 +1862,14 @@ fn the_base_config_mode_overrides_the_cli_and_the_head_config() {
         repo.commit("source.rs", "fn changed() {}\n");
         let head = repo.commit(".adlc/config.json", head_config);
         let comments = FakeComments::default();
-        let secret = Secret::new(String::new());
+        let redactor = Secret::new(String::new());
         let r = verify(
             Input {
                 base: &base,
                 head: &head,
                 pr: 7,
                 mode: cli,
-                secret: &secret,
+                redactor: &redactor,
             },
             &SafeGit(repo.0.clone()),
             &Host("author@example.org"),
@@ -3687,14 +3687,14 @@ fn superseded_statement_identity_is_still_checked() {
         bad: entries[1].0.clone(),
         calls: RefCell::new(vec![]),
     };
-    let secret = Secret::new(String::new());
+    let redactor = Secret::new(String::new());
     let r = verify(
         Input {
             base: &f.base,
             head: &f.head,
             pr: 7,
             mode: Some(Mode::Enforce),
-            secret: &secret,
+            redactor: &redactor,
         },
         &SafeGit(f.repo.0.clone()),
         &host,
@@ -4158,12 +4158,12 @@ fn hidden_author_skips_user_named_like_bot() {
 fn comment_failure_keeps_enforce_pass_and_scrubs_error() {
     let mut f = Fixture::standard();
     f.chain(None, None, true);
-    let secret = ["synthetic", "-private-value"].concat();
-    f.comments.failure = Some(format!("Comment request failed: {secret}"));
+    let redactor = ["synthetic", "-private-value"].concat();
+    f.comments.failure = Some(format!("Comment request failed: {redactor}"));
     let r = f.run(
         Mode::Enforce,
         &Host("author@example.org"),
-        &Secret::new(secret.clone()),
+        &Secret::new(redactor.clone()),
     );
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert_eq!(r.exit_code(), 0);
@@ -4173,7 +4173,7 @@ fn comment_failure_keeps_enforce_pass_and_scrubs_error() {
         r.text
     );
     assert!(r.text.ends_with("Retry the comment request."), "{}", r.text);
-    assert!(!r.text.contains(&secret));
+    assert!(!r.text.contains(&redactor));
 }
 
 #[test]
@@ -5579,7 +5579,7 @@ fn an_eval_waiver_passes_only_an_eval_gate() {
                 head: &f.head,
                 pr: 7,
                 mode: Some(Mode::Enforce),
-                secret: &Secret::new(String::new()),
+                redactor: &Secret::new(String::new()),
             },
             &SafeGit(f.repo.0.clone()),
             &Host("author@example.org"),
@@ -6560,7 +6560,7 @@ fn reviews_chain(
     listed: bool,
     selected: Option<u64>,
     autofix: Option<&str>,
-    secret: &Secret,
+    redactor: &Secret,
 ) -> Report {
     let f = Fixture::standard();
     let autofix = autofix.map(|level| {
@@ -6618,7 +6618,7 @@ fn reviews_chain(
         "mutation" => st.predicate.evidence.extend(mutation.clone()),
         _ => {}
     });
-    f.run(Mode::Enforce, &Host("author@example.org"), secret)
+    f.run(Mode::Enforce, &Host("author@example.org"), redactor)
 }
 
 /// Contract §10, "Reviews and missing capabilities": the comment lists each review

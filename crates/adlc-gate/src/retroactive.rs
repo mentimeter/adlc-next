@@ -12,7 +12,7 @@ pub(crate) fn check(
     id: &str,
     ticket: &Value,
     findings: &mut Vec<String>,
-    secret: &Secret,
+    redactor: &Secret,
 ) -> Result<Option<Retroactive>, Error> {
     let Some(work) = ticket.get("retroactive") else {
         findings.push("Missing retroactive record for base-proof; restore the approved ticket and restart the run.".into());
@@ -87,7 +87,7 @@ pub(crate) fn check(
             let subject = git::text(top, &["show", "-s", "--format=%s", sha])?;
             Ok(ExistingCommit {
                 sha: sha.into(),
-                subject: name(&secret.scrub(&subject)),
+                subject: name(&redactor.scrub(&subject)),
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -96,7 +96,7 @@ pub(crate) fn check(
         head,
         commit_count: history.lines().count(),
         commits,
-        owner: owner(work, secret),
+        owner: owner(work, redactor),
         intent: match work["intent"]["source"].as_str().unwrap_or_default() {
             "request" => "the request",
             "pull-request" => "the pull request description",
@@ -108,7 +108,7 @@ pub(crate) fn check(
 }
 
 // Display only. No requirement or verdict depends on owner.kind.
-fn owner(work: &Value, secret: &Secret) -> String {
+fn owner(work: &Value, redactor: &Secret) -> String {
     let owner = &work["owner"];
     if owner["kind"] == "pr-approvers" {
         let mut logins: Vec<_> = owner["approvers"]
@@ -117,7 +117,7 @@ fn owner(work: &Value, secret: &Secret) -> String {
             .flatten()
             .filter_map(|v| v["login"].as_str())
             .filter(|login| valid_login(login))
-            .map(|login| name(&secret.scrub(login)))
+            .map(|login| name(&redactor.scrub(login)))
             .collect();
         logins.sort();
         logins.dedup();

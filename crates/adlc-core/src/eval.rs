@@ -200,7 +200,7 @@ fn pid_alive(pid: i32) -> bool {
 /// when its name matches the exact pattern, it is a regular file (never a symlink), the
 /// owner is `uid` (the current user) and its pid is no longer alive.
 #[cfg(unix)]
-fn remove_stale_signers(dir: &Path, uid: u32) {
+fn remove_stale_signers(dir: &Path, user_number: u32) {
     use std::os::unix::fs::MetadataExt;
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -212,7 +212,7 @@ fn remove_stale_signers(dir: &Path, uid: u32) {
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
             continue;
         };
-        if meta.file_type().is_file() && meta.uid() == uid && !pid_alive(pid) {
+        if meta.file_type().is_file() && meta.uid() == user_number && !pid_alive(pid) {
             let _ = std::fs::remove_file(entry.path());
         }
     }

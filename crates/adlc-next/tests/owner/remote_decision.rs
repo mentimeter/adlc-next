@@ -508,14 +508,14 @@ fn answer_command(packet: &Value, answer: &str) -> (String, Vec<String>) {
     (generation, words[1..].to_vec())
 }
 
-fn fresh_answer(run: &str, generation: &str, answers: u64, answer: &str, nonce: &str) -> Value {
+fn fresh_answer(run: &str, generation: &str, answers: u64, answer: &str, marker: &str) -> Value {
     let mut decision = fresh_stop(run);
     decision["action"] = json!("answer");
     decision["question"] = json!("handover-plan");
-    decision["nonce"] = json!(nonce);
+    decision["nonce"] = json!(marker);
     let object = decision.as_object_mut().unwrap();
     // The canonical order puts generation and answer before nonce.
-    let (nonce, issued, expires) = (
+    let (marker, issued, expires) = (
         object.remove("nonce").unwrap(),
         object.remove("issued").unwrap(),
         object.remove("expires").unwrap(),
@@ -523,7 +523,7 @@ fn fresh_answer(run: &str, generation: &str, answers: u64, answer: &str, nonce: 
     object.insert("generation".into(), json!(generation));
     object.insert("answers".into(), json!(answers));
     object.insert("answer".into(), json!(answer));
-    object.insert("nonce".into(), nonce);
+    object.insert("nonce".into(), marker);
     object.insert("issued".into(), issued);
     object.insert("expires".into(), expires);
     decision
@@ -1837,8 +1837,8 @@ esac
         }
     }
 
-    fn fresh_update(run: &str, target: &str, binary: &str, nonce: &str, lifetime: u64) -> Value {
-        signed_ago(run, target, binary, nonce, lifetime, 60)
+    fn fresh_update(run: &str, target: &str, binary: &str, marker: &str, lifetime: u64) -> Value {
+        signed_ago(run, target, binary, marker, lifetime, 60)
     }
 
     /// An update-core decision issued `age` seconds ago.
@@ -1846,7 +1846,7 @@ esac
         run: &str,
         target: &str,
         binary: &str,
-        nonce: &str,
+        marker: &str,
         lifetime: u64,
         age: u64,
     ) -> Value {
@@ -1862,7 +1862,7 @@ esac
         };
         json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"update-core",
             "question":"update-core","tag":format!("v{tag}"),"target":target,"binary":binary,
-            "nonce":nonce,"issued":adlc_evidence::timestamp_at(now - 60),
+            "nonce":marker,"issued":adlc_evidence::timestamp_at(now - 60),
             "expires":adlc_evidence::timestamp_at(now - 60 + lifetime)})
     }
 

@@ -2132,10 +2132,10 @@ fn doctor_reads_chat_approval_from_the_default_branch_as_the_core_does() {
 
 #[cfg(unix)]
 fn old_machine_lock_path(temp: &Path) -> std::path::PathBuf {
-    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
-    assert!(uid.status.success(), "{uid:?}");
-    let uid = String::from_utf8(uid.stdout).unwrap();
-    temp.join(format!("adlc-next-heavy-step-{}.lock", uid.trim()))
+    let user_number = std::process::Command::new("id").arg("-u").output().unwrap();
+    assert!(user_number.status.success(), "{user_number:?}");
+    let user_number = String::from_utf8(user_number.stdout).unwrap();
+    temp.join(format!("adlc-next-heavy-step-{}.lock", user_number.trim()))
 }
 
 #[cfg(unix)]

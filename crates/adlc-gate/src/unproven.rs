@@ -15,7 +15,7 @@ pub(crate) fn check(
     top: &Path,
     run: &str,
     statements: &[Statement],
-    secret: &Secret,
+    redactor: &Secret,
     findings: &mut Vec<String>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
@@ -32,7 +32,7 @@ pub(crate) fn check(
             continue;
         }
         match evidence(reader, top, run, statement) {
-            Ok(record) => lines.push(describe(&record, secret)),
+            Ok(record) => lines.push(describe(&record, redactor)),
             Err(why) => findings.push(format!(
                 "A passing {step} statement records tests of test-first that ADLC did not prove to run, but its unproven-tests evidence {why}; publish the run's original evidence ref, then retry verify."
             )),
@@ -63,12 +63,12 @@ fn evidence(
 }
 
 /// The comment line for one record. Paths and commands are untrusted text.
-fn describe(record: &UnprovenTests, secret: &Secret) -> String {
+fn describe(record: &UnprovenTests, redactor: &Secret) -> String {
     let files: Vec<String> = record
         .files
         .iter()
         .take(FILES)
-        .map(|file| report::name(&secret.scrub(file)))
+        .map(|file| report::name(&redactor.scrub(file)))
         .collect();
     let more = match record.files.len().saturating_sub(FILES) {
         0 => String::new(),
@@ -77,7 +77,7 @@ fn describe(record: &UnprovenTests, secret: &Secret) -> String {
     let commands: Vec<String> = record
         .commands
         .iter()
-        .map(|command| report::quoted(&secret.scrub(command), 200))
+        .map(|command| report::quoted(&redactor.scrub(command), 200))
         .collect();
     format!(
         "Tests of test-first not proven at {}: {} passed, but ADLC had no per-file results for {}{more}. Only the exit code shows that their tests ran.",

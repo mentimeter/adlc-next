@@ -40,7 +40,7 @@ pub(crate) fn check(
     run: &str,
     reader: &dyn git::GitRead,
     host: &dyn Comments,
-    secret: &Secret,
+    redactor: &Secret,
     findings: &mut Vec<String>,
 ) -> Option<String> {
     let top = view.path.as_path();
@@ -79,8 +79,8 @@ pub(crate) fn check(
         Err(e) => {
             findings.push(format!(
                 "{LEAVES}, but the base config cannot name its CI checks: {} {}",
-                secret.scrub(&e.message),
-                secret.scrub(&e.next)
+                redactor.scrub(&e.message),
+                redactor.scrub(&e.next)
             ));
             return None;
         }
@@ -93,7 +93,7 @@ pub(crate) fn check(
     let shown = report::name(commit);
     let listed = names
         .iter()
-        .map(|name| report::name(&secret.scrub(name)))
+        .map(|name| report::name(&redactor.scrub(name)))
         .collect::<Vec<_>>()
         .join(", ");
     let reported = match full_sha(commit) {
@@ -105,8 +105,8 @@ pub(crate) fn check(
         Err(e) => {
             findings.push(format!(
                 "{LEAVES}, but the gate cannot read the CI checks {listed} on the certified commit {shown}: {}. {}",
-                secret.scrub(e.message.trim_end_matches('.')),
-                secret.scrub(&e.next)
+                redactor.scrub(e.message.trim_end_matches('.')),
+                redactor.scrub(&e.next)
             ));
             return None;
         }
@@ -118,7 +118,7 @@ pub(crate) fn check(
             .filter(|check| check.name == *name && check.commit == commit)
             .map(|check| &check.state)
             .collect();
-        let check = report::name(&secret.scrub(name));
+        let check = report::name(&redactor.scrub(name));
         if states.is_empty() {
             findings.push(format!(
                 "{LEAVES}, but the CI check {check} did not run on the certified commit {shown}; run it on that commit, then rerun the gate."

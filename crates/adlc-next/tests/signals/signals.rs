@@ -1917,14 +1917,14 @@ fn gate_report(r: &Run, base: &str, mode: adlc_gate::Mode) -> adlc_gate::Report 
             Ok(())
         }
     }
-    let secret = adlc_evidence::Secret::new(["synthetic", "key"].join("-"));
+    let redactor = adlc_evidence::Secret::new(["synthetic", "key"].join("-"));
     adlc_gate::verify(
         adlc_gate::Input {
             base,
             head: "HEAD",
             pr: 7,
             mode: Some(mode),
-            secret: &secret,
+            redactor: &redactor,
         },
         &adlc_gate::SafeGit(r.repo.clone()),
         &Host,

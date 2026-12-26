@@ -211,7 +211,7 @@ impl Fixture {
                 head: &self.head,
                 pr: 7,
                 mode: Some(Mode::Enforce),
-                secret: &Secret::new(String::new()),
+                redactor: &Secret::new(String::new()),
             },
             &SafeGit(self.repo.0.clone()),
             &Host("author@example.org"),

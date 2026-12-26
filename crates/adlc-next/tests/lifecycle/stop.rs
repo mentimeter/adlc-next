@@ -344,7 +344,7 @@ fn last_log_event(dir: &Path) -> Value {
 /// only the steps and subjects of the chain, so an unsigned statement commit stands in for it.
 fn open_feedback_round(path: &Path, run: &str) {
     let chain = adlc_evidence::read_chain(path, run).unwrap();
-    let (certificate, bytes) = chain.last().unwrap();
+    let (previous, bytes) = chain.last().unwrap();
     let mut statement: Value = serde_json::from_slice(bytes).unwrap();
     statement["predicate"]["step"] = json!(adlc_evidence::FEEDBACK_ROUND_STEP);
     let file = path.join("statement.json");
@@ -358,7 +358,7 @@ fn open_feedback_round(path: &Path, run: &str) {
     );
     let round = git_out(
         path,
-        &["commit-tree", tree.trim(), "-p", certificate, "-m", "round"],
+        &["commit-tree", tree.trim(), "-p", previous, "-m", "round"],
     );
     git(
         path,
