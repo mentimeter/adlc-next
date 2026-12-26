@@ -1,0 +1,29 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-tests-1",
+      "verdict": "confirmed",
+      "reason": "The focused planner dispatch test passed. Model::asking_first uses the planning table and sends start and next as the same main session. The approved spec and packet contract put the P1 intro on the first eligible main-agent reply. Here start builds that packet at plan, then records phase 1 and persists it before returning; next at plan therefore omits the intro. The test's else arm nevertheless accepts a reply sequence where start omits the intro and next supplies it. The two proposed direct assertions match this order and would reject that regression without changing the approved behavior.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/2876-1gnts9/spec.md",
+          ".adlc/changes/2876-1gnts9/run-record.json",
+          "crates/adlc-next/tests/planning/planning.rs",
+          "crates/adlc-next/tests/support/model.rs",
+          "crates/adlc-next/tests/support/planning.rs",
+          "crates/adlc-conformance/src/core.rs",
+          "crates/adlc-core/src/engine/start.rs",
+          "crates/adlc-core/src/engine/dispatch.rs",
+          "crates/adlc-core/src/engine/packet.rs",
+          "crates/adlc-core/src/phase_intro.rs",
+          "docs/contract.md"
+        ],
+        "commands": [
+          { "command": "git status --short --branch", "exit": 0 },
+          { "command": "cargo nextest run -p adlc-next --test planning start_dispatches_the_planner", "exit": 0 },
+          { "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2876'", "exit": 3 }
+        ]
+      }
+    }
+  ]
+}
