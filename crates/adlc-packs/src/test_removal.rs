@@ -151,77 +151,302 @@ fn rx(pattern: &str) -> Regex {
     Regex::new(pattern).expect("test name pattern")
 }
 
-fn rust_tests(text: &str) -> Vec<String> {
+/// One test declaration in a file, with its normalised body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TestEntry {
+    name: String,
+    body: String,
+}
+
+/// The body inside the first `{...}` after `from`, skipping comments and strings.
+fn braced_body(text: &str, from: usize) -> Option<&str> {
+    let open = text[from..].find('{')? + from;
+    let mut depth = 0usize;
+    let mut chars = text[open..].char_indices().peekable();
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+    let mut line_comment = false;
+    let mut block_comment = false;
+    let mut previous = '\0';
+    while let Some((offset, ch)) = chars.next() {
+        let next = chars.peek().map(|(_, ch)| *ch);
+        if line_comment {
+            if ch == '\n' {
+                line_comment = false;
+            }
+            continue;
+        }
+        if block_comment {
+            if previous == '*' && ch == '/' {
+                block_comment = false;
+            }
+            previous = ch;
+            continue;
+        }
+        if let Some(end) = quote {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == end {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '/' && next == Some('/') {
+            line_comment = true;
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            block_comment = true;
+            continue;
+        }
+        if matches!(ch, '"' | '\'' | '`') {
+            quote = Some(ch);
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(&text[open + 1..open + offset]);
+            }
+        }
+    }
+    None
+}
+
+/// The text from `from` until the `)` that closes a call already open.
+fn call_tail(text: &str, from: usize) -> &str {
+    let mut depth = 1usize;
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+    for (offset, ch) in text[from..].char_indices() {
+        if let Some(end) = quote {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == end {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(ch, '"' | '\'' | '`') {
+            quote = Some(ch);
+            continue;
+        }
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth -= 1;
+            if depth == 0 {
+                return &text[from..from + offset];
+            }
+        }
+    }
+    &text[from..]
+}
+
+fn replace_name(text: &str, name: &str) -> String {
+    if name.trim().is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((at, found)) = rest.match_indices(name).next() {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + found.len()..].chars().next();
+        let edge =
+            |ch: Option<char>| ch.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'));
+        out.push_str(&rest[..at]);
+        if edge(before) && edge(after) {
+            out.push_str("<test>");
+        } else {
+            out.push_str(found);
+        }
+        rest = &rest[at + found.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn normalise_body(body: &str, name: &str) -> String {
+    replace_name(body, name)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn entry(name: &str, body: &str) -> TestEntry {
+    TestEntry {
+        name: name.to_owned(),
+        body: normalise_body(body, name),
+    }
+}
+
+fn rust_entries(text: &str) -> Vec<TestEntry> {
     static RX: OnceLock<Regex> = OnceLock::new();
     let rx = RX.get_or_init(|| {
         rx(r#"(?s)#\[\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)"#)
     });
     rx.captures_iter(text)
-        .filter_map(|capture| capture.get(1).map(|m| m.as_str().to_owned()))
+        .filter_map(|capture| {
+            let name = capture.get(1)?.as_str();
+            let body = braced_body(text, capture.get(0)?.end()).unwrap_or_default();
+            Some(entry(name, body))
+        })
         .collect()
 }
 
-fn python_tests(text: &str) -> Vec<String> {
+fn python_entries(text: &str) -> Vec<TestEntry> {
     static RX: OnceLock<Regex> = OnceLock::new();
     let rx = RX.get_or_init(|| rx(r"(?m)^\s*(?:async\s+)?def\s+(test[A-Za-z0-9_]*)\s*\("));
     rx.captures_iter(text)
-        .filter_map(|capture| capture.get(1).map(|m| m.as_str().to_owned()))
+        .filter_map(|capture| {
+            let name = capture.get(1)?.as_str();
+            let line_start = text[..capture.get(0)?.start()]
+                .rfind('\n')
+                .map_or(0, |at| at + 1);
+            let indent = text[line_start..]
+                .chars()
+                .take_while(|ch| *ch == ' ' || *ch == '\t')
+                .count();
+            let def_end = capture.get(0)?.end();
+            let body_start = text[def_end..]
+                .find('\n')
+                .map_or(text.len(), |at| def_end + at + 1);
+            let mut body_end = text.len();
+            let mut at = body_start;
+            while at < text.len() {
+                let line_end = text[at..].find('\n').map_or(text.len(), |pos| at + pos + 1);
+                let line = &text[at..line_end];
+                let trim = line.trim();
+                if !trim.is_empty() {
+                    let own = line
+                        .chars()
+                        .take_while(|ch| *ch == ' ' || *ch == '\t')
+                        .count();
+                    if own <= indent {
+                        body_end = at;
+                        break;
+                    }
+                }
+                at = line_end;
+            }
+            Some(entry(name, &text[body_start..body_end]))
+        })
         .collect()
 }
 
-fn go_tests(text: &str) -> Vec<String> {
+fn go_entries(text: &str) -> Vec<TestEntry> {
     static RX: OnceLock<Regex> = OnceLock::new();
     let rx = RX
         .get_or_init(|| rx(r"(?m)^\s*func\s+((?:Test|Benchmark|Example|Fuzz)[A-Za-z0-9_]*)\s*\("));
     rx.captures_iter(text)
-        .filter_map(|capture| capture.get(1).map(|m| m.as_str().to_owned()))
+        .filter_map(|capture| {
+            let name = capture.get(1)?.as_str();
+            let body = braced_body(text, capture.get(0)?.end()).unwrap_or_default();
+            Some(entry(name, body))
+        })
         .collect()
 }
 
-fn js_tests(text: &str) -> Vec<String> {
+fn js_entries(text: &str) -> Vec<TestEntry> {
     static RX: OnceLock<Regex> = OnceLock::new();
     let rx = RX.get_or_init(|| {
         rx(r#"(?m)\b(?:it|test|specify|fit|xit|xtest|xspecify)(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*\s*\(\s*(['"`])([^'"`\n]+)['"`]"#)
     });
     rx.captures_iter(text)
-        .filter_map(|capture| capture.get(2).map(|m| m.as_str().to_owned()))
+        .filter_map(|capture| {
+            let name = capture.get(2)?.as_str();
+            let body = call_tail(text, capture.get(0)?.end());
+            Some(entry(name, body))
+        })
         .collect()
 }
 
-fn ruby_tests(text: &str) -> Vec<String> {
+/// The matched text from `from` to the `end` that closes its block, by Ruby keywords.
+fn ruby_end_body(text: &str, from: usize) -> &str {
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let word = WORD.get_or_init(|| rx(r"\b(?:do|def|if|unless|case|begin|while|until|for|end)\b"));
+    let mut depth = 1usize;
+    for found in word.find_iter(&text[from..]) {
+        let keyword = found.as_str();
+        if keyword == "end" {
+            depth -= 1;
+            if depth == 0 {
+                return &text[from..from + found.start()];
+            }
+        } else {
+            depth += 1;
+        }
+    }
+    &text[from..]
+}
+
+fn ruby_entries(text: &str) -> Vec<TestEntry> {
     static STRING: OnceLock<Regex> = OnceLock::new();
     static METHOD: OnceLock<Regex> = OnceLock::new();
     let string = STRING.get_or_init(|| {
         rx(r#"(?m)\b(?:it|specify|scenario|example|test)\s*(?:\(?\s*)?(['"])([^'"\n]+)['"]"#)
     });
     let method = METHOD.get_or_init(|| rx(r"(?m)^\s*def\s+(test_[A-Za-z0-9_]+)\b"));
-    string
-        .captures_iter(text)
-        .filter_map(|capture| capture.get(2).map(|m| m.as_str().to_owned()))
-        .chain(
-            method
-                .captures_iter(text)
-                .filter_map(|capture| capture.get(1).map(|m| m.as_str().to_owned())),
-        )
-        .collect()
+    let mut entries = Vec::new();
+    for capture in string.captures_iter(text) {
+        let Some(name) = capture.get(2) else {
+            continue;
+        };
+        let after = capture.get(0).unwrap().end();
+        let trimmed = text[after..].trim_start();
+        let start = after + (text[after..].len() - trimmed.len());
+        let body = if trimmed.starts_with('{') {
+            braced_body(text, start).unwrap_or_default()
+        } else if trimmed.starts_with("do") {
+            ruby_end_body(text, start + 2)
+        } else {
+            ""
+        };
+        entries.push(entry(name.as_str(), body));
+    }
+    for capture in method.captures_iter(text) {
+        let Some(name) = capture.get(1) else {
+            continue;
+        };
+        let body = ruby_end_body(text, capture.get(0).unwrap().end());
+        entries.push(entry(name.as_str(), body));
+    }
+    entries
 }
 
-/// The test names in `text` for the pack that owns `path`, sorted and deduplicated.
-pub fn test_names(packs: &[Pack], path: &str, text: &str) -> Vec<String> {
-    let names = match packs
+fn test_entries(packs: &[Pack], path: &str, text: &str) -> Vec<TestEntry> {
+    match packs
         .iter()
         .find(|pack| pack.is_test(path))
         .map(|pack| pack.id.as_str())
     {
-        Some("rust") => rust_tests(text),
-        Some("python") => python_tests(text),
-        Some("go") => go_tests(text),
-        Some("typescript") => js_tests(text),
-        Some("ruby") => ruby_tests(text),
+        Some("rust") => rust_entries(text),
+        Some("python") => python_entries(text),
+        Some("go") => go_entries(text),
+        Some("typescript") => js_entries(text),
+        Some("ruby") => ruby_entries(text),
         _ => Vec::new(),
-    };
-    let names: BTreeSet<String> = names.into_iter().collect();
+    }
+}
+
+/// The test names in `text` for the pack that owns `path`, sorted and deduplicated.
+pub fn test_names(packs: &[Pack], path: &str, text: &str) -> Vec<String> {
+    let names: BTreeSet<String> = test_entries(packs, path, text)
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
     names.into_iter().collect()
+}
+
+/// Whether a test body is the same as another, after normalising the test name.
+fn same_body(old: &TestEntry, new: &TestEntry) -> bool {
+    old.body == new.body
 }
 
 /// Whether `wanted` names `name`, also when `name` has a module prefix.
@@ -239,41 +464,58 @@ fn name_parts(name: &str) -> bool {
     !name.trim().is_empty()
 }
 
-/// The tests that `diff` removes from test files that exist at its base commit.
+/// The tests that `diff` removes from test files that exist at its base commit. A test that
+/// is renamed with the same body, in the same file or in a git rename, is an edit.
 pub fn removed_tests(diff: &Diff, packs: &[Pack], data: &TestData) -> Vec<RemovedTest> {
     let is_test = |path: &str| test_data::is_test_or_data(packs, data, path);
     let mut removed = Vec::new();
     for file in &diff.files {
-        let path = file.status.renamed_from().unwrap_or(&file.path);
-        if !is_test(path) {
+        let old_path = file.status.renamed_from().unwrap_or(&file.path);
+        if !is_test(old_path) && !is_test(&file.path) {
             continue;
         }
-        let Some(old) = file.old.as_deref() else {
+        let Some(old_text) = file.old.as_deref() else {
             continue;
         };
-        let old_names = test_names(packs, path, old);
-        if old_names.is_empty() {
+        let old_entries = test_entries(packs, old_path, old_text);
+        if old_entries.is_empty() {
             continue;
         }
-        let new_names = match file.status {
-            Status::Deleted | Status::Renamed { .. } => Vec::new(),
+        let new_entries = match file.status {
+            Status::Deleted => Vec::new(),
             _ => file
                 .new
                 .as_deref()
-                .map(|new| test_names(packs, path, new))
+                .map(|new_text| test_entries(packs, &file.path, new_text))
                 .unwrap_or_default(),
         };
-        // A rename or rewrite that keeps the same number of tests is an edit, not a removal.
-        if new_names.len() >= old_names.len() {
-            continue;
-        }
-        for name in old_names {
-            if !new_names.iter().any(|kept| kept == &name) {
-                removed.push(RemovedTest {
-                    path: path.to_owned(),
-                    test: name,
-                });
+        let kept_names: BTreeSet<&str> = new_entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        let mut new_unmatched: Vec<&TestEntry> = new_entries
+            .iter()
+            .filter(|new_entry| {
+                !old_entries
+                    .iter()
+                    .any(|old_entry| old_entry.name == new_entry.name)
+            })
+            .collect();
+        for old_entry in &old_entries {
+            if kept_names.contains(old_entry.name.as_str()) {
+                continue;
             }
+            if let Some(index) = new_unmatched
+                .iter()
+                .position(|new_entry| same_body(old_entry, new_entry))
+            {
+                new_unmatched.remove(index);
+                continue;
+            }
+            removed.push(RemovedTest {
+                path: old_path.to_owned(),
+                test: old_entry.name.clone(),
+            });
         }
     }
     removed.sort();
@@ -567,7 +809,7 @@ mod tests {
             Option<&'a str>,
             &'a [&'a str],
         );
-        let cases: [Case; 7] = [
+        let cases: [Case; 14] = [
             (
                 "rust function removed",
                 "tests/a.rs",
@@ -611,10 +853,59 @@ mod tests {
                 &["lost"],
             ),
             (
-                "renamed test keeps the test count",
+                "pure rename keeps the test body",
                 "tests/a.rs",
-                Some("#[test]\nfn old_name() {}\n"),
-                Some("#[test]\nfn new_name() {}\n"),
+                Some("#[test]\nfn old_name() { assert_eq!(answer(), 42); }\n"),
+                Some("#[test]\nfn new_name() { assert_eq!(answer(), 42); }\n"),
+                &[],
+            ),
+            (
+                "swap deletes one test and adds an unrelated one",
+                "tests/a.rs",
+                Some("#[test]\nfn a() { assert_eq!(answer(), 42); }\n"),
+                Some("#[test]\nfn b() { assert_eq!(other(), 7); }\n"),
+                &["a"],
+            ),
+            (
+                "rename with a changed body is a removal",
+                "tests/a.rs",
+                Some("#[test]\nfn a() { assert_eq!(answer(), 42); }\n"),
+                Some("#[test]\nfn b() { assert_eq!(answer(), 7); }\n"),
+                &["a"],
+            ),
+            (
+                "body edit keeps the test name",
+                "tests/a.rs",
+                Some("#[test]\nfn a() { assert_eq!(answer(), 42); }\n"),
+                Some("#[test]\nfn a() { assert_eq!(answer(), 7); }\n"),
+                &[],
+            ),
+            (
+                "python pure rename keeps the body",
+                "tests/test_a.py",
+                Some("def test_old():\n    assert answer() == 42\n"),
+                Some("def test_new():\n    assert answer() == 42\n"),
+                &[],
+            ),
+            (
+                "go pure rename keeps the body",
+                "tests/a_test.go",
+                Some("func TestOld(t *testing.T) { if answer() != 42 { t.Fatal() } }\n"),
+                Some("func TestNew(t *testing.T) { if answer() != 42 { t.Fatal() } }\n"),
+                &[],
+            ),
+            (
+                "typescript pure rename keeps the body",
+                "tests/a.test.ts",
+                Some("it('old', () => { expect(answer()).toBe(42); });\n"),
+                Some("it('new', () => { expect(answer()).toBe(42); });\n"),
+                &[],
+            ),
+            (
+                "ruby pure rename keeps the body",
+                "spec/a_spec.rb",
+                Some("it 'old' do\n  expect(answer).to eq(42)\nend\n"),
+                Some("it 'new' do\n  expect(answer).to eq(42)\nend\n"),
                 &[],
             ),
         ];
@@ -628,6 +919,21 @@ mod tests {
             let names: Vec<&str> = removed.iter().map(|entry| entry.test.as_str()).collect();
             assert_eq!(names, expected, "{name}");
         }
+        let old = "#[test]\nfn old_name() { assert_eq!(answer(), 42); }\n";
+        let new = "#[test]\nfn new_name() { assert_eq!(answer(), 42); }\n";
+        let renamed = removed_tests(
+            &diff(
+                "tests/b.rs",
+                Status::Renamed {
+                    from: "tests/a.rs".into(),
+                },
+                Some(old),
+                Some(new),
+            ),
+            &packs,
+            &data,
+        );
+        assert!(renamed.is_empty(), "{renamed:?}");
     }
 
     fn record(path: &str, test: &str, kind: ReasonKind, replacement: Option<TestRef>) -> Removal {

@@ -726,14 +726,12 @@ fn branch_test_removals(
 ) -> Result<BranchTestRemovals, Error> {
     let mut changed_branch_tests = Vec::new();
     let mut removed_branch_tests = Vec::new();
-    let is_test = |path: &str| adlc_packs::test_data::is_test_or_data(packs, test_data, path);
-    let diff = adlc_signals::diff_between_matching(top, recorded, head, is_test)
-            .map_err(|_| {
-                error(
-                    "Cannot read the committed test diff after the recorded head; fetch the commits and retry verify.",
-                    git::HISTORY_NEXT,
-                )
-            })?;
+    let diff = adlc_signals::diff_between_renames(top, recorded, head).map_err(|_| {
+        error(
+            "Cannot read the committed test diff after the recorded head; fetch the commits and retry verify.",
+            git::HISTORY_NEXT,
+        )
+    })?;
     for change in adlc_packs::existing_test_change::changes(&diff, packs, test_data) {
         let blob = git::text(top, &["rev-parse", &format!("{recorded}:{}", change.path)])?;
         changed_branch_tests.push((change.path.to_owned(), blob, recorded.to_owned()));

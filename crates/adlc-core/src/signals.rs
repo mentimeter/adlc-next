@@ -492,9 +492,7 @@ pub(crate) fn retroactive_removals(
     if recorded == head {
         return Ok(None);
     }
-    let diff =
-        adlc_signals::diff_between_matching(top, &recorded, head, |path: &str| tests.is_test(path))
-            .map_err(diff_failure)?;
+    let diff = adlc_signals::diff_between_renames(top, &recorded, head).map_err(diff_failure)?;
     let removed = test_removal::removed_tests(&diff, tests.packs, &tests.data);
     let records = removal_records(top, st.folder())
         .map_err(|message| {
