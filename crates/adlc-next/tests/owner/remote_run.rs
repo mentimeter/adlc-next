@@ -2864,6 +2864,103 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     assert!(text.contains(part), "{}: {part}: {text}", case.at());
                 }
             }
+            "pending-wake" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                model.replay(vec![Call::write(
+                    ".git/personal/settings.json",
+                    support::planning::asking_first(json!({"owner":{"away":"5m"}})),
+                )]);
+                let first = child_turn_ended(&mut model, "holder", "turn-pending-1", "opencode");
+                let wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
+                let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let away_wake = first["wakeAfterMs"].as_u64().unwrap();
+                assert!(
+                    away_wake > wake_ms,
+                    "{}: the away wake starts after the leader resend: {first}",
+                    case.at()
+                );
+                let delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert_eq!(
+                    delivery["wakeAfterMs"],
+                    wake_ms,
+                    "{}: the leader resend is armed before the away wake: {delivery}",
+                    case.at()
+                );
+                let mut armed = delivery;
+                let mut notices = 1u64;
+                let mut last_resent = Value::Null;
+                for index in 2..=3u64 {
+                    let resent = run_scheduled_wake(&mut model, "holder", &armed);
+                    assert_eq!(
+                        resent["leaderNotice"]["wait"],
+                        wait.as_str(),
+                        "{}: {resent}",
+                        case.at()
+                    );
+                    assert!(
+                        resent.get("wakeAfterMs").is_some(),
+                        "{}: the away wake is still armed after a leader resend: {resent}",
+                        case.at()
+                    );
+                    last_resent = resent;
+                    notices += 1;
+                    let next_delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                    if index < 3 {
+                        assert_eq!(
+                            next_delivery["wakeAfterMs"],
+                            wake_ms,
+                            "{}: {next_delivery}",
+                            case.at()
+                        );
+                        armed = next_delivery;
+                    } else {
+                        assert!(
+                            next_delivery.get("wakeAfterMs").is_none(),
+                            "{}: the third notice arms no leader wake: {next_delivery}",
+                            case.at()
+                        );
+                    }
+                }
+                assert_eq!(
+                    notices,
+                    expect["notices"].as_u64().unwrap(),
+                    "{}",
+                    case.at()
+                );
+                let exhausted = expect["exhaustedEvent"].as_str().unwrap();
+                assert!(
+                    has_log_event(&model.log(&run), exhausted, &wait),
+                    "{}: no {exhausted} log entry for {wait}",
+                    case.at()
+                );
+                let extra = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert!(
+                    extra.get("wakeAfterMs").is_none(),
+                    "{}: no fourth notice is armed: {extra}",
+                    case.at()
+                );
+                // The owner-away wake survived all three leader notices and fires on its
+                // own deadline.
+                edit_state(&model.repo, &run, |st| {
+                    st["asked"]["D1"] = json!(1);
+                });
+                let away = run_scheduled_wake(&mut model, "holder", &last_resent);
+                assert!(
+                    away["nudge"]
+                        .as_str()
+                        .is_some_and(|nudge| nudge.contains("D1: CSV")),
+                    "{}: the away wake records the owner's answer: {away}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                assert_eq!(
+                    saved["answers"][0]["by"],
+                    json!("away"),
+                    "{}: {saved}",
+                    case.at()
+                );
+            }
             other => panic!("{}: unknown scenario {other}", case.at()),
         }
     }

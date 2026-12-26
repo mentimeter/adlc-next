@@ -318,6 +318,7 @@ struct WakeCommit {
     /// The session's wake before this turn end.
     prior_wake: Option<state::TurnWake>,
     identity: Option<(String, Option<u64>)>,
+    scheduled: bool,
     request: Value,
     staged: bool,
     persisted: bool,
@@ -326,27 +327,142 @@ struct WakeCommit {
 /// The reply key that marks a wake that counts as a turn end. It never reaches the adapter.
 const WAKE_KIND: &str = "wakeKind";
 
-fn prepare_turn_wake(st: &mut RunState, session: &str, plan: Option<&WakePlan>, reply: &mut Value) {
+fn wake_remaining(wake: &state::TurnWake, now: u64) -> u64 {
+    wake.deadline.saturating_sub(now).min(wake.delay)
+}
+
+fn set_reply_wake(reply: &mut Value, wake: &state::TurnWake, now: u64) {
+    reply["wakeAfterMs"] = json!(wake_remaining(wake, now));
+    reply["wakeId"] = json!(wake.turn_id);
+    reply["wakeGeneration"] = json!(wake.generation);
+}
+
+fn clear_reply_wake(reply: &mut Value) {
+    if let Some(fields) = reply.as_object_mut() {
+        fields.remove("wakeAfterMs");
+        fields.remove("wakeId");
+        fields.remove("wakeGeneration");
+    }
+}
+
+fn push_queued_wakes(wake: &state::TurnWake, out: &mut Vec<state::TurnWake>) {
+    let mut next = wake.queued.as_deref();
+    while let Some(queued) = next {
+        out.push(queued.clone());
+        next = queued.queued.as_deref();
+    }
+}
+
+fn take_turn_wakes(st: &mut RunState, session: &str) -> Vec<state::TurnWake> {
+    let Some(mut wake) = st.turn_wakes.remove(session) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut next = wake.queued.take();
+    out.push(wake);
+    while let Some(mut queued) = next {
+        let more = queued.queued.take();
+        out.push(*queued);
+        next = more;
+    }
+    out
+}
+
+fn make_wake_identities_unique(wakes: &mut [state::TurnWake], reserved: Option<(&str, u64)>) {
+    let mut seen: Vec<(String, u64)> = Vec::new();
+    if let Some((id, generation)) = reserved {
+        seen.push((id.to_owned(), generation));
+    }
+    for wake in wakes {
+        while seen
+            .iter()
+            .any(|(id, generation)| *id == wake.turn_id && *generation == wake.generation)
+        {
+            wake.generation = wake.generation.saturating_add(1);
+        }
+        seen.push((wake.turn_id.clone(), wake.generation));
+    }
+}
+
+fn store_turn_wakes(st: &mut RunState, session: &str, mut wakes: Vec<state::TurnWake>) {
+    wakes.sort_by_key(|wake| {
+        (
+            wake.deadline,
+            u8::from(wake.kind.as_deref() != Some("leader-notice")),
+        )
+    });
+    let mut queued: Option<Box<state::TurnWake>> = None;
+    for mut wake in wakes.into_iter().rev() {
+        wake.queued = queued;
+        queued = Some(Box::new(wake));
+    }
+    if let Some(primary) = queued {
+        st.turn_wakes.insert(session.to_owned(), *primary);
+    } else {
+        st.turn_wakes.remove(session);
+    }
+}
+
+fn prepare_turn_wake(
+    st: &mut RunState,
+    session: &str,
+    plan: Option<&WakePlan>,
+    prior: Option<&state::TurnWake>,
+    reply: &mut Value,
+) {
     st.turn_wakes.remove(session);
     let kind = reply
         .as_object_mut()
         .and_then(|fields| fields.remove(WAKE_KIND))
         .and_then(|kind| kind.as_str().map(str::to_owned));
-    if let Some(plan) = plan
-        && let Some(ms) = reply.get("wakeAfterMs").and_then(Value::as_u64)
-    {
-        st.turn_wakes.insert(
-            session.to_owned(),
-            state::TurnWake {
-                turn_id: plan.turn_id.clone(),
-                generation: plan.generation,
-                deadline: now_millis().saturating_add(ms),
-                delay: ms,
-                kind,
-            },
-        );
-        reply["wakeId"] = json!(plan.turn_id);
-        reply["wakeGeneration"] = json!(plan.generation);
+    let Some(plan) = plan else {
+        return;
+    };
+    let now = now_millis();
+    let mut wakes = Vec::new();
+    let mut reserved = None;
+    let mut reply_wake_ms = reply.get("wakeAfterMs").and_then(Value::as_u64);
+    if let Some(prior) = prior {
+        reserved = Some((prior.turn_id.clone(), prior.generation));
+        push_queued_wakes(prior, &mut wakes);
+        // A leader-notice turn re-reads the owner-away wake from the run state. Keep the
+        // carried away wake with its identity, at its current deadline, while it is active.
+        if prior.kind.as_deref() == Some("leader-notice") && wakes.iter().any(|w| w.kind.is_none())
+        {
+            if let Some(ms) = reply_wake_ms {
+                for wake in wakes.iter_mut().filter(|wake| wake.kind.is_none()) {
+                    wake.deadline = now.saturating_add(ms);
+                    wake.delay = ms;
+                }
+                reply_wake_ms = None;
+            } else {
+                wakes.retain(|wake| wake.kind.is_some());
+            }
+        }
+    }
+    if let Some(ms) = reply_wake_ms {
+        wakes.push(state::TurnWake {
+            turn_id: plan.turn_id.clone(),
+            generation: plan.generation,
+            deadline: now.saturating_add(ms),
+            delay: ms,
+            kind,
+            queued: None,
+        });
+    }
+    if wakes.is_empty() {
+        clear_reply_wake(reply);
+        return;
+    }
+    make_wake_identities_unique(
+        &mut wakes,
+        reserved
+            .as_ref()
+            .map(|(id, generation)| (id.as_str(), *generation)),
+    );
+    store_turn_wakes(st, session, wakes);
+    if let Some(primary) = st.turn_wakes.get(session) {
+        set_reply_wake(reply, primary, now);
     }
 }
 
@@ -482,7 +598,11 @@ fn add_leader_notice(
 }
 
 fn stage_turn_reply(st: &mut RunState, session: &str, commit: &mut WakeCommit, reply: &mut Value) {
-    prepare_turn_wake(st, session, commit.plan.as_ref(), reply);
+    let prior = commit
+        .scheduled
+        .then_some(commit.prior_wake.as_ref())
+        .flatten();
+    prepare_turn_wake(st, session, commit.plan.as_ref(), prior, reply);
     if st.status == RunStatus::Open
         && let Some((id, generation)) = &commit.identity
         && reply.get("nudge").and_then(Value::as_str).is_some()
@@ -1478,20 +1598,24 @@ impl Engine {
             let notices = super::leader_wait::notice_count(&dir, &wait);
             if notices < 3 {
                 let delay = 60_000;
-                let generation = notices as u64;
-                current.turn_wakes.insert(
-                    session.to_owned(),
-                    state::TurnWake {
-                        turn_id: "leader-notice".into(),
-                        generation,
-                        deadline: now_millis().saturating_add(delay),
-                        delay,
-                        kind: Some("leader-notice".into()),
-                    },
-                );
-                reply["wakeAfterMs"] = json!(delay);
-                reply["wakeId"] = json!("leader-notice");
-                reply["wakeGeneration"] = json!(generation);
+                let now = now_millis();
+                let mut wakes = take_turn_wakes(&mut current, session);
+                // Replace an earlier leader resend wake with this report's wake, while any
+                // wake of another kind keeps its own deadline and identity.
+                wakes.retain(|wake| wake.kind.as_deref() != Some("leader-notice"));
+                wakes.push(state::TurnWake {
+                    turn_id: "leader-notice".into(),
+                    generation: notices as u64,
+                    deadline: now.saturating_add(delay),
+                    delay,
+                    kind: Some("leader-notice".into()),
+                    queued: None,
+                });
+                make_wake_identities_unique(&mut wakes, None);
+                store_turn_wakes(&mut current, session, wakes);
+                if let Some(primary) = current.turn_wakes.get(session) {
+                    set_reply_wake(&mut reply, primary, now);
+                }
             } else {
                 super::leader_wait::log_exhausted(&dir, &wait, session);
             }
@@ -1765,6 +1889,7 @@ impl Engine {
                         deadline: now_millis().saturating_add(ms),
                         delay: ms,
                         kind: None,
+                        queued: None,
                     },
                 );
             }
@@ -1783,6 +1908,7 @@ impl Engine {
             prior_wake: prior_wake.clone(),
             plan,
             identity,
+            scheduled,
             request,
             staged: false,
             persisted: false,
@@ -1795,7 +1921,11 @@ impl Engine {
             && !commit.persisted
             && (commit.plan.is_some() || prior_wake.is_some())
         {
-            prepare_turn_wake(&mut st, session, commit.plan.as_ref(), reply);
+            let prior = commit
+                .scheduled
+                .then_some(commit.prior_wake.as_ref())
+                .flatten();
+            prepare_turn_wake(&mut st, session, commit.plan.as_ref(), prior, reply);
             state::save_atomic(&dir, &st).map_err(|error| state_io(&dir, &error))?;
         }
         if let Ok(Value::Object(fields)) = &mut result {

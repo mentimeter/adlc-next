@@ -21666,10 +21666,11 @@ lists an idle event but never emits it.
   ignore the field and send no delivery report.
 - The core logs each `leader-notice` delivery result as event `leader-notice`, with `wait`, `session`, `delivered`
   and `harness`. While the same wait is open, the recorded leader has not acknowledged it, and fewer than three
-  notices went out for it, the `leader-notice` reply arms the holder's tracked wake with kind `leader-notice`,
-  `wakeAfterMs: 60000`, `wakeId` and `wakeGeneration`. A failed delivery keeps the same timing as a delivered wake
-  without an acknowledgement. After the third notice for a wait, the reply logs `leader-notice-exhausted` and arms no
-  wake.
+  notices went out for it, the `leader-notice` reply arms a wake with kind `leader-notice`, `wakeAfterMs: 60000`,
+  `wakeId` and `wakeGeneration`. A pending wake of another kind keeps its own deadline and identity: both wakes stay
+  tracked, and the reply returns the one that fires first with its remaining delay. A failed delivery keeps the same
+  timing as a delivered wake without an acknowledgement. After the third notice for a wait, the reply logs
+  `leader-notice-exhausted` and arms no wake.
 - A scheduled wake of kind `leader-notice` returns `leaderNotice` with the same `wait`, although it is a scheduled
   wake, while the wait is open and not acknowledged and fewer than three notices went out for it. Other scheduled
   wakes carry no `leaderNotice`. A new wait starts a new count of notices.

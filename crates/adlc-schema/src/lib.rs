@@ -444,6 +444,7 @@ pub const SPECS: &[Spec] = &[
                     "repeat-turn",
                     "claude-code",
                     "planner-handback",
+                    "pending-wake",
                 ]),
             ),
             req("expect", Ty::Obj),
@@ -493,7 +494,7 @@ pub const SPECS: &[Spec] = &[
                     ],
                     "expect",
                 ),
-                Some("resend-idle") => check_fields(
+                Some("resend-idle" | "pending-wake") => check_fields(
                     expect,
                     &[
                         req("wakeMs", Ty::Count),
