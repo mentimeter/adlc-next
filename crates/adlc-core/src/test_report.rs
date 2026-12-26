@@ -730,7 +730,11 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("adlc-next "), "{text}");
-        let base = BaseEvidence::of(BaseDiagnosisKind::SameNamedTests, String::new());
+        let base = BaseEvidence {
+            text: String::new(),
+            same_tests: true,
+            kind: BaseDiagnosisKind::SameNamedTests,
+        };
         let (word, reason) = recommendation_for(&base, true, true).expect("a recommendation");
         assert_eq!(word, "continue");
         assert!(
