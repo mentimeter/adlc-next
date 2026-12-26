@@ -11,8 +11,9 @@ prompts. Today leads create unlinked children, a lost wake is never sent again, 
 1. A test drives the real core through the plugin. A child with OpenChamber's lead-child metadata waits on a planner
    question. The lead chat gets the core's wake text, and the owner's form answer is recorded with source
    `leader-prompt`.
-2. When the lead does not call `status` for a wait, the core sends the wake again, also while the child stays idle.
-   The cases also show whether a planner hand-back leaves the lead without a wake.
+2. When the lead does not call `status` for a wait, the core sends the wake again 60 seconds after each earlier wake,
+   also while the child stays idle. A wait gets at most three wakes. A status call, a new wait or a repeated turn
+   stops the resend. The cases also show whether a planner hand-back leaves the lead without a wake.
 3. The plugin tells the core whether each wake reached the lead chat. Its wake test uses the core's wake text.
 4. The plugin sends the session that started the child, read from the starting message, and keeps it across judge and
    triage retries.
@@ -25,6 +26,10 @@ prompts. Today leads create unlinked children, a lost wake is never sent again, 
   The core never uses the starting session to find a lead, to allow an action or as the owner's consent.
 - Helper agent that holds the run: check first; fix only a real gap, with a test first showing whether normal planner
   hand-back leaves a lasting gap.
+- Wake received: Lead calls status. The wait counts as received only when the recorded lead calls `status` with the
+  run during that wait. A posted message alone does not stop the resend.
+- Resend: Twice, one minute apart. A wait gets the first wake and at most two more, each 60 seconds after the one
+  before. After the third, the core stops and logs it.
 - A child without the question tool still returns the ask block to its lead unchanged.
 - The core sends a wake again only after the plugin reported a delivery. Claude Code reports none, so its lead asks
   with `status`.
@@ -108,8 +113,9 @@ prompts. Today leads create unlinked children, a lost wake is never sent again, 
   `startOrigin` on `start` only. A judge or triage retry keeps the same starting message, so it sends the same value.
   Check 4.
 - `crates/adlc-core/src/engine/adapter.rs` and `leader_wait.rs`, resend: the `leader-notice` operation logs the
-  delivery result. While the same wait is open and not acknowledged, and fewer than the limit of notices went out,
-  the reply arms the holder's tracked wake with kind `leader-notice` (D3, D4). That scheduled wake returns
+  delivery result. While the same wait is open and not acknowledged, and fewer than three notices went out for it,
+  the reply arms the holder's tracked wake with kind `leader-notice` and `wakeAfterMs: 60000`. After the third notice
+  it logs `leader-notice-exhausted` and arms nothing. Only the lead's `status` acknowledges. That scheduled wake returns
   `leaderNotice` again with the same `wait`. Other scheduled wakes and repeated turn identities still carry none. The
   log counts notices per wait instead of `notice_shown`. Check 2.
 - `leader_wait.rs`, acknowledgement: a successful `leader_status_wait` logs `leader-wait-acknowledged` with the
@@ -149,8 +155,8 @@ Test: `conformance/vectors/planning/start-origin.jsonl`
 Test: `adapters/opencode/test/leader-route.test.mjs`
 Test: `crates/adlc-next/tests/owner/remote_run.rs`
 
-- Resend lines: no status call gives a second and third notice on the scheduled wakes and none after the limit; a
-  status call stops it; a new wait starts a new count; a repeated turn id gives none; no delivery report arms no
+- Resend lines: no status call gives a second and third notice on the scheduled wakes, each armed with
+  60000 ms, and no fourth; a delivered report without a status call still arms a resend; a status call stops it; a new wait starts a new count; a repeated turn id gives none; no delivery report arms no
   resend.
 - Start-origin lines: origin and no link gives the notice once; with a link, none; no origin, none; a judge refusal
   then a successful start gives it once; a later `next` gives none.

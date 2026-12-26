@@ -13,6 +13,20 @@
       "id": "D2",
       "question": "A subagent holder: check first, document now, or fix now?",
       "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Lead calls status",
+      "by": "owner",
+      "id": "D3",
+      "question": "A wake tells the lead chat that a child run waits for the owner. What should count as the lead having received it, so that the core stops sending it again?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Twice, one minute apart",
+      "by": "owner",
+      "id": "D4",
+      "question": "How often should the core send the wake again when the lead has not received it?",
+      "specSection": "Behavior choices"
     }
   ],
   "id": "T-01MASVKFEXJ38FJN3H81YAWFFD",
