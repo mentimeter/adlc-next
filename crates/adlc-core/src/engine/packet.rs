@@ -357,6 +357,11 @@ impl Engine {
             existing_build && crate::premortem_step::has_items(&state_dir),
             existing_build && crate::build_steps::build_repairs(&ctx),
         );
+        let existing_build_dispatch_brief = crate::build_steps::existing_build_dispatch_brief(
+            existing_request,
+            existing_build && crate::premortem_step::has_items(&state_dir),
+            existing_build && crate::build_steps::build_repairs(&ctx),
+        );
         if existing_build {
             let items = state_dir.join(crate::premortem_step::ITEMS_FILE);
             instruction = existing_build_brief
@@ -667,7 +672,7 @@ impl Engine {
             })
         } else if existing_build {
             dispatch.map(|mut dispatch| {
-                dispatch.brief = existing_build_brief;
+                dispatch.brief = existing_build_dispatch_brief;
                 dispatch
             })
         } else if !test_command_question
@@ -727,7 +732,7 @@ impl Engine {
         };
         let dispatch = if st.builder.as_deref() == Some(st.session.as_str()) {
             instruction = if st.questions.is_empty() && st.waiting_for == WaitingFor::Agent {
-                crate::build_steps::builder_packet(
+                let mut text = crate::build_steps::builder_packet(
                     &ctx,
                     step.as_str().unwrap_or_default(),
                     joined,
@@ -735,7 +740,13 @@ impl Engine {
                     st.retroactive.is_some(),
                     late_test_first,
                     &st.request,
-                )
+                );
+                if st.retroactive.is_some() && step.as_str() == Some("build") {
+                    text.push_str(
+                        &crate::build_steps::EXISTING_REMOVAL_RULE.replace("{folder}", st.folder()),
+                    );
+                }
+                text
             } else {
                 crate::build_steps::HAND_BACK.into()
             };

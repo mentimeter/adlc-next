@@ -131,9 +131,11 @@ pub(crate) fn test_first_brief(joined: bool, at_start: bool) -> &'static str {
 }
 macro_rules! existing_removal_rule {
     () => {
-        " You may remove a test that exists at the recorded head H only when it is a semantic duplicate of a test that stays, or independently shown incorrect against the approved spec; passing on the base, no assertion or no product call alone is not enough. Record each removal in .adlc/changes/{folder}/test-removals.json as {\"schema\":\"adlc.test-removals/1\",\"removals\":[{\"path\":\"<file>\",\"test\":\"<name>\",\"blob\":\"<blob at H>\",\"commit\":\"<removing commit>\",\"base\":{\"result\":\"<result>\",\"log\":\"<log>\"},\"head\":{\"result\":\"<result>\",\"log\":\"<log>\"},\"reason\":{\"kind\":\"<duplicate or incorrect>\",\"detail\":\"<why>\",\"spec\":\"<approved spec quote for incorrect>\"},\"replacement\":{\"path\":\"<file>\",\"test\":\"<test that stays>\"}}]}, with replacement for a duplicate. Commit the removal, then commit the record. "
+        " You may remove a test at the recorded head H only for a semantic duplicate of a test that stays, or an independently incorrect test against the approved spec; passing on the base, no assertion or no product call alone is not enough. Record it as docs/contract.md §6 says in .adlc/changes/{folder}/test-removals.json, and commit the removal, then the record. "
     };
 }
+/// The short removal rule for the builder dispatch of a retroactive run.
+pub(crate) const EXISTING_REMOVAL_RULE: &str = existing_removal_rule!();
 macro_rules! existing_build_brief {
     () => {
         concat!(
@@ -141,7 +143,6 @@ macro_rules! existing_build_brief {
             adlc_review::core_only!(),
             " ",
             run_checks_here!(),
-            existing_removal_rule!(),
             blocker_note!(full)
         )
     };
@@ -227,6 +228,67 @@ pub(crate) fn existing_build_brief(request: bool, cover: bool, repairs: bool) ->
         (true, false, true) => EXISTING_REQUEST_REPAIRS_BUILD_BRIEF,
         (false, true, true) => EXISTING_COVER_REPAIRS_BUILD_BRIEF,
         (true, true, true) => EXISTING_REQUEST_COVER_REPAIRS_BUILD_BRIEF,
+    }
+}
+
+const EXISTING_DISPATCH_BUILD_BRIEF: &str =
+    concat!(existing_build_brief!(), existing_removal_rule!());
+const EXISTING_DISPATCH_REQUEST_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_request_build!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_COVER_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_cover!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_REQUEST_COVER_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_cover!(),
+    existing_request_build!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_repairs!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_REQUEST_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_request_build!(),
+    existing_repairs!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_COVER_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_cover!(),
+    existing_repairs!(),
+    existing_removal_rule!()
+);
+const EXISTING_DISPATCH_REQUEST_COVER_REPAIRS_BUILD_BRIEF: &str = concat!(
+    existing_build_brief!(),
+    existing_cover!(),
+    existing_request_build!(),
+    existing_repairs!(),
+    existing_removal_rule!()
+);
+
+/// The builder dispatch brief of a retroactive run: the build brief plus the short removal rule.
+pub(crate) fn existing_build_dispatch_brief(
+    request: bool,
+    cover: bool,
+    repairs: bool,
+) -> &'static str {
+    match (request, cover, repairs) {
+        (false, false, false) => EXISTING_DISPATCH_BUILD_BRIEF,
+        (true, false, false) => EXISTING_DISPATCH_REQUEST_BUILD_BRIEF,
+        (false, true, false) => EXISTING_DISPATCH_COVER_BUILD_BRIEF,
+        (true, true, false) => EXISTING_DISPATCH_REQUEST_COVER_BUILD_BRIEF,
+        (false, false, true) => EXISTING_DISPATCH_REPAIRS_BUILD_BRIEF,
+        (true, false, true) => EXISTING_DISPATCH_REQUEST_REPAIRS_BUILD_BRIEF,
+        (false, true, true) => EXISTING_DISPATCH_COVER_REPAIRS_BUILD_BRIEF,
+        (true, true, true) => EXISTING_DISPATCH_REQUEST_COVER_REPAIRS_BUILD_BRIEF,
     }
 }
 

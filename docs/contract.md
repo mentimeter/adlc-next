@@ -3418,7 +3418,7 @@ The tests that exist at the recorded head `H` follow the prefix rule of `existin
 `H..HEAD`. Deleting, renaming or gutting such a test, including a deleted assertion in a surviving file, or adding a
 focus or skip marker raises `existing-test-change` and adds the `tests` reviewer. An appended repair test and a new test
 file raise nothing. The pull request description lists each changed path with its blob id at `H`, so the test can be
-restored.
+restored. A rename or rewrite that keeps the same number of tests in the file is an edit, not a removal.
 
 The builder may remove a branch test that exists at `H` only when one of these holds, and the record names it:
 
@@ -3433,7 +3433,7 @@ record has the schema `adlc.test-removals/1` and an array `removals`. Each entry
 
 | Field | Rule |
 |---|---|
-| `path`, `test` | A test file and a test name that exist at `H` and are gone at `HEAD` |
+| `path`, `test` | A test file and a test name that exist at `H`, where `HEAD` keeps fewer tests in the file |
 | `blob` | The blob id of `path` at `H` |
 | `commit` | A commit in `H..HEAD` that changes `path` |
 | `base`, `head` | Each `{result, log}` with nonblank text for the result of the removed test on the base and at `HEAD` |

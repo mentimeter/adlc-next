@@ -263,6 +263,10 @@ pub fn removed_tests(diff: &Diff, packs: &[Pack], data: &TestData) -> Vec<Remove
                 .map(|new| test_names(packs, path, new))
                 .unwrap_or_default(),
         };
+        // A rename or rewrite that keeps the same number of tests is an edit, not a removal.
+        if new_names.len() >= old_names.len() {
+            continue;
+        }
         for name in old_names {
             if !new_names.iter().any(|kept| kept == &name) {
                 removed.push(RemovedTest {
@@ -563,7 +567,7 @@ mod tests {
             Option<&'a str>,
             &'a [&'a str],
         );
-        let cases: [Case; 6] = [
+        let cases: [Case; 7] = [
             (
                 "rust function removed",
                 "tests/a.rs",
@@ -605,6 +609,13 @@ mod tests {
                 Some("#[test]\nfn lost() {}\n"),
                 None,
                 &["lost"],
+            ),
+            (
+                "renamed test keeps the test count",
+                "tests/a.rs",
+                Some("#[test]\nfn old_name() {}\n"),
+                Some("#[test]\nfn new_name() {}\n"),
+                &[],
             ),
         ];
         for (name, path, old, new, expected) in cases {
