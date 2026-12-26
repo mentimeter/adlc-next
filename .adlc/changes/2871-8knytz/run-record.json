@@ -1,0 +1,95 @@
+{
+  "decisions": [
+    {
+      "answer": "All listed commands",
+      "answeredAt": 1798306717928,
+      "askedAt": 1798306400535,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "All listed commands",
+        "Stop only",
+        "Stop and read-only commands"
+      ],
+      "question": "The issue names seven commands that should find a run by its id from any folder. Which of them must this change ship, and which can wait?",
+      "source": "owner"
+    },
+    {
+      "answer": "Leave archive as is",
+      "answeredAt": 1798306728491,
+      "askedAt": 1798306400535,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Leave archive as is",
+        "Add local archive"
+      ],
+      "question": "The issue lists archive --run, but archive has no local form today: without --remote it refuses and points to the chat confirm. What should this change do with archive?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798306815805,
+      "id": "approval-a3351ccea9d9",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "final": "full",
+    "start": "light"
+  },
+  "run": "T-01MASPDP12PMTE6A108R8KNYTZ",
+  "runFiles": {
+    "questions.json": [
+      {
+        "askedByAgent": true,
+        "id": "D1",
+        "options": [
+          {
+            "effect": "stop, status, why, report, resume, reopen and artifacts all find a run by its id from any folder. They share one lookup.",
+            "label": "All listed commands"
+          },
+          {
+            "effect": "Only stop finds a run from any folder. The other commands keep today's refusals and wait for a later change.",
+            "label": "Stop only"
+          },
+          {
+            "effect": "stop, status, why, report and artifacts find a run from any folder. resume and reopen wait, because they change the run's branch.",
+            "label": "Stop and read-only commands"
+          }
+        ],
+        "reason": "The issue's done-when needs every command, and one shared lookup covers them at little extra cost.",
+        "recommended": "All listed commands",
+        "scopeOnly": true,
+        "text": "The issue names seven commands that should find a run by its id from any folder. Which of them must this change ship, and which can wait?"
+      },
+      {
+        "askedByAgent": true,
+        "id": "D2",
+        "options": [
+          {
+            "effect": "archive keeps working only with --remote. The change adds no local archive command.",
+            "label": "Leave archive as is"
+          },
+          {
+            "effect": "A new local archive --run command archives a run from any folder. This adds a new owner command and its confirmation.",
+            "label": "Add local archive"
+          }
+        ],
+        "reason": "A local archive is a new command, not a lookup change; the --remote forms stay as they are.",
+        "recommended": "Leave archive as is",
+        "text": "The issue lists archive --run, but archive has no local form today: without --remote it refuses and points to the chat confirm. What should this change do with archive?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
