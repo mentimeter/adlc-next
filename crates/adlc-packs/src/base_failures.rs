@@ -20,11 +20,7 @@ use adlc_evidence::{
     KnownBaseFailures,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 /// The record of the last check whose failures the core verified on the run base.
 pub const FILE: &str = "base-test-failures.json";
@@ -1205,7 +1201,9 @@ impl Verifier {
         let Some(full) = completion_command(command, output) else {
             return (found, verdict, names, None);
         };
-        let remaining = ctx.deadline.saturating_duration_since(Instant::now());
+        let remaining = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
         if let Some((ms, _)) = crate::command::running::earlier(ctx.run_dir, &full) {
             let expected = Duration::from_millis(ms);
             if expected > remaining {

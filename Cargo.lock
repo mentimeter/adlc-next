@@ -101,6 +101,7 @@ dependencies = [
 name = "adlc-lint"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-base",
  "adlc-mutator",
  "adlc-paths",
  "adlc-ticket",
@@ -166,6 +167,7 @@ dependencies = [
 name = "adlc-packs"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-base",
  "adlc-conformance",
  "adlc-evidence",
  "adlc-lint",

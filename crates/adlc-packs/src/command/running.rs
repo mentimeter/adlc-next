@@ -113,7 +113,7 @@ pub(super) fn begin(command: &str, limits: &Limits, waited: Duration) -> Entry {
         id: limits.id.clone(),
         kind: limits.kind.as_str(),
         command: command.to_owned(),
-        started: Instant::now(),
+        started: adlc_base::clock::now(),
         waited,
     };
     if let Some(dir) = &entry.dir {
@@ -138,8 +138,11 @@ impl Entry {
     /// Records the result of the command and removes its running entry.
     pub(super) fn end(self, exit: Exit, took: Option<Duration>, build: Option<Duration>) {
         let Some(dir) = &self.dir else { return };
-        let ms = u64::try_from(took.unwrap_or_else(|| self.started.elapsed()).as_millis())
-            .unwrap_or(u64::MAX);
+        let ms = u64::try_from(
+            took.unwrap_or_else(|| adlc_base::clock::since(self.started))
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
         let exit = match exit {
             Exit::Code(code) => json!(code),
             Exit::Signal => json!("signal"),

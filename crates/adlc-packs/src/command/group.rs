@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 /// The folder in the run folder that holds one record for each living group.
@@ -188,7 +188,7 @@ fn write_record(dir: &Path, child: &Child, token: &str, started: u64) -> Option<
 
 fn new_token() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now()
+    let nanos = adlc_base::clock::system_now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!(
@@ -199,9 +199,7 @@ fn new_token() -> String {
 }
 
 pub(super) fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64)
+    adlc_base::clock::now_ms()
 }
 
 /// Ends each group recorded in `dir` that a core left behind, and removes its

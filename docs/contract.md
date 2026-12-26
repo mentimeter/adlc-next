@@ -7224,7 +7224,7 @@ The scenarios in [`mutation_recheck_steps.rs`](../crates/adlc-packs/tests/suppor
 tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules. The scenarios
 `after_a_test_edit_each_earlier_kill_runs_only_its_killing_test`,
 `a_kept_chain_saves_the_killing_test_with_its_own_command` and
-`a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time` pin the killing test.
+`a_one_line_test_edit_reruns_no_mutant_in_full` pin the killing test.
 
 Packs are data. The TypeScript, Rust and Python forms live in each pack's `pack.json`:
 

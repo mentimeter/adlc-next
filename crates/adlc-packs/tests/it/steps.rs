@@ -20,10 +20,7 @@ use adlc_packs::{
     steps::{self, Ctx, Verdict},
 };
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, time::Duration};
 
 const RUN: &str = "T-00000000000000000000000000";
 
@@ -71,7 +68,7 @@ fn build_records_the_test_and_each_check() {
             "a slow test command",
             "./check".into(),
             pass.clone(),
-            Some("exec sleep 30"),
+            Some("touch .git/build-slow-started\nexec sleep 30"),
             Duration::from_secs(3),
             vec![
                 ("check-1", json!(0)),
@@ -113,6 +110,11 @@ fn build_records_the_test_and_each_check() {
         if let Some(body) = slow {
             s.script(body);
         }
+        let clock = slow.is_some().then(adlc_base::clock::Manual::new);
+        let _clock = clock.as_ref().map(adlc_base::clock::Manual::install);
+        let _advance = clock.as_ref().map(|clock| {
+            support::AdvanceAfter::new(clock, s.top.join(".git/build-slow-started"), budget)
+        });
         let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.budget(budget)));
         let records: Vec<_> = trace
             .commands
@@ -270,7 +272,7 @@ impl Scenario {
             run: RUN,
             folder: RUN,
             run_dir: &self.state,
-            deadline: Instant::now() + budget,
+            deadline: adlc_base::clock::now() + budget,
             tests_required: self.required,
             config_only_no_test: false,
             frozen_at: None,
@@ -2059,7 +2061,7 @@ fn selected_build_cases() {
     std::fs::write(s.top.join("package.json"), &package).unwrap();
     evidence_repo::write_executable(
         &s.top.join("cargo"),
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/selected-runs\ncase $(cat .git/selected-mode) in\n  fail) rm .git/selected-mode; printf '%s\\n' 'failures:' '    missing' '' 'test result: FAILED. 0 passed; 1 failed' 'error: test failed, to rerun pass `-p shipping --test new`'; exit 101 ;;\n  zero) printf '%s\\n' 'running 0 tests' 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s'; exit 0 ;;\n  unknown) echo 'runner output is not recognized'; exit 0 ;;\n  slow) exec sleep 30 ;;\n  edit) echo change > src/side-effect.rs ;;\nesac\ncase \"$*\" in *'--test passing'*) printf '%s\\n' 'running 0 tests' 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s'; exit 0 ;; esac\nprintf '%s\\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\nexit 0\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/selected-runs\ncase $(cat .git/selected-mode) in\n  fail) rm .git/selected-mode; printf '%s\\n' 'failures:' '    missing' '' 'test result: FAILED. 0 passed; 1 failed' 'error: test failed, to rerun pass `-p shipping --test new`'; exit 101 ;;\n  zero) printf '%s\\n' 'running 0 tests' 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s'; exit 0 ;;\n  unknown) echo 'runner output is not recognized'; exit 0 ;;\n  slow) touch .git/selected-slow-started; exec sleep 30 ;;\n  edit) echo change > src/side-effect.rs ;;\nesac\ncase \"$*\" in *'--test passing'*) printf '%s\\n' 'running 0 tests' 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s'; exit 0 ;; esac\nprintf '%s\\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\nexit 0\n",
         0o755,
     );
     support::commit(&s.top);
@@ -2496,9 +2498,17 @@ fn selected_build_cases() {
     refusal(steps::build_selected(&ctx, &plan), "changed the code");
     std::fs::remove_file(s.top.join("src/side-effect.rs")).unwrap();
     mode("slow");
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = support::AdvanceAfter::new(
+        &clock,
+        s.top.join(".git/selected-slow-started"),
+        Duration::from_secs(3),
+    );
     let mut timeout = s.budget(Duration::from_secs(3));
     timeout.frozen_at = ctx.frozen_at.clone();
     refusal(steps::build_selected(&timeout, &plan), "timeout");
+    drop((_advance, _clock));
 
     // An agent-proposed custom command runs, but its exit does not prove that the frozen
     // tests ran. Another command may have no named test identities.
@@ -2812,7 +2822,7 @@ fn test_first_reads_format_paths_from_the_log_and_expands_only_tests() {
 #[test]
 fn test_first_refuses_an_exhausted_format_budget_without_freezing() {
     let s = Scenario::new("format-budget", true, "test -f missing");
-    s.script("sleep 2");
+    s.script("touch .git/format-started\nexec sleep 2");
     std::fs::write(
         s.top.join(".adlc/config.json"),
         json!({"test":{"command":"test -f missing"},"repositoryChecks":[{"name":"format","kind":"format","command":"./check"}]})
@@ -2821,6 +2831,14 @@ fn test_first_refuses_an_exhausted_format_budget_without_freezing() {
     .unwrap();
     support::commit_config(&s.top);
     std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+    // The budget starts at the command, so setup on a loaded host cannot spend it.
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = support::AdvanceAfter::new(
+        &clock,
+        s.top.join(".git/format-started"),
+        Duration::from_secs(1),
+    );
     refusal(
         steps::test_first(&s.budget(Duration::from_secs(1))),
         "The step time budget ran out while `repository/format` ran.",
@@ -3899,14 +3917,22 @@ fn a_step_budget_covers_all_commands_and_names_checks_not_run() {
     }
     let s = Scenario::new("budget", false, "test -f Cargo.toml");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    s.spec("sleep 30", "sleep 30");
-    let started = Instant::now();
+    s.script("touch .git/budget-started\nexec sleep 30");
+    s.spec("./check", "./check");
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = support::AdvanceAfter::new(
+        &clock,
+        s.top.join(".git/budget-started"),
+        Duration::from_secs(1),
+    );
+    let started = adlc_base::clock::now();
     let message = refusal(steps::build(&s.budget(Duration::from_secs(1))), "Check 1");
     // Each command sleeps 30 s. The bound leaves room for a loaded host.
     assert!(
-        started.elapsed() < Duration::from_secs(15),
+        adlc_base::clock::since(started) < Duration::from_secs(15),
         "the budget must cover the whole step: {:?}",
-        started.elapsed()
+        adlc_base::clock::since(started)
     );
     assert!(
         message.contains("Check 2") && message.contains("budget"),
@@ -3924,11 +3950,12 @@ fn test_first_refuses_a_step_level_timeout() {
     if !support::isolate_cargo("steps::test_first_refuses_a_step_level_timeout") {
         return;
     }
-    let s = Scenario::new("step-timeout", true, "sleep 5");
+    let s = Scenario::new("step-timeout", true, "test -f missing");
+    s.script("touch .git/step-started\nexec sleep 5");
     std::fs::write(
         s.top.join(".adlc/config.json"),
         json!({
-            "test": {"command": "sleep 5"},
+            "test": {"command": "./check"},
             "staticChecks": {
                 "rust/check": "true",
                 "rust/security-lint": "true"
@@ -3939,9 +3966,15 @@ fn test_first_refuses_a_step_level_timeout() {
     .unwrap();
     support::commit_config(&s.top);
     std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn synthetic() {}\n").unwrap();
+    // The budget starts at the command, so setup on a loaded host cannot spend it.
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = support::AdvanceAfter::new(
+        &clock,
+        s.top.join(".git/step-started"),
+        Duration::from_secs(3),
+    );
     let message = refusal(
-        // Leave room for Git/setup and test-file checks under parallel scenario load.
-        // The command must still start and time out, not be skipped for an expired budget.
         steps::test_first(&s.budget(Duration::from_secs(3))),
         "the core stopped it at the step time limit",
     );
@@ -4231,7 +4264,11 @@ fn a_failing_build_refusal_lists_each_static_check_result_and_failure() {
     script_at(&s, "pass-one", "echo 'synthetic pass'; exit 0");
     script_at(&s, "fail-one", "echo 'synthetic failure one'; exit 1");
     script_at(&s, "fail-two", "echo 'synthetic failure two'; exit 1");
-    script_at(&s, "slow-one", "sleep 60");
+    script_at(
+        &s,
+        "slow-one",
+        "touch .git/slow-check-started; exec sleep 60",
+    );
     script_at(&s, "after-slow", "echo 'synthetic after slow'; exit 0");
     std::fs::write(
         s.top.join(".adlc/config.json"),
@@ -4251,6 +4288,13 @@ fn a_failing_build_refusal_lists_each_static_check_result_and_failure() {
     .unwrap();
     support::commit_config(&s.top);
     s.red();
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = support::AdvanceAfter::new(
+        &clock,
+        s.top.join(".git/slow-check-started"),
+        Duration::from_secs(4),
+    );
     let message = refusal(
         steps::build(&s.budget(Duration::from_secs(4))),
         "Static checks on the same tree:",
@@ -5038,8 +5082,15 @@ fn a_test_command_stopped_at_its_time_limit_gets_no_rerun() {
     );
     evidence_repo::write_executable(
         &s.top.join("cargo"),
-        "#!/bin/sh\ncase \"$*\" in\n  *'--test passing'*) exit 0 ;;\nesac\nprintf '%s\\n' 'error: 1 target failed:' '    `--test passing`'\nexec sleep 30\n",
+        "#!/bin/sh\ncase \"$*\" in\n  *'--test passing'*) exit 0 ;;\nesac\nprintf '%s\\n' 'error: 1 target failed:' '    `--test passing`'\ntouch .git/flaky-timeout-started\nexec sleep 30\n",
         0o755,
+    );
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = support::AdvanceAfter::new(
+        &clock,
+        s.top.join(".git/flaky-timeout-started"),
+        Duration::from_secs(3),
     );
     let message = refusal(
         steps::build(&s.budget(Duration::from_secs(3))),
@@ -5109,7 +5160,16 @@ fn a_test_command_stopped_at_its_time_limit_goes_to_the_owner() {
             text.push_str("\n# Outside every test scope.\n");
             std::fs::write(path, text).unwrap();
         }
-        behave(&format!("{before}\nexec sleep 30"));
+        behave(&format!(
+            "{before}\ntouch .git/time-limit-started\nexec sleep 30"
+        ));
+        let clock = adlc_base::clock::Manual::new();
+        let _clock = clock.install();
+        let _advance = support::AdvanceAfter::new(
+            &clock,
+            s.top.join(".git/time-limit-started"),
+            Duration::from_secs(3),
+        );
         let (verdict, trace) =
             adlc_packs::trace::recording(|| steps::build(&s.budget(Duration::from_secs(3))));
         let Verdict::NotReady { message, next } = verdict else {

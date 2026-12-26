@@ -12,11 +12,7 @@ use adlc_evidence::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    cell::Cell,
-    fs,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, fs, time::Duration};
 
 /// The text of the synthetic asset failure.
 const MISSING: &str = "Synthetic pack asset is missing.";
@@ -1335,11 +1331,15 @@ pub(super) fn rows() {
         }
         for call in 0..row.calls {
             let name = format!("{name}, call {call}");
+            // A row that spends the time budget reads the manual clock, so setup time cannot
+            // spend it before the row reaches the failing asset.
+            let manual = (row.time != Time::Left).then(adlc_base::clock::Manual::new);
+            let _manual_guard = manual.as_ref().map(adlc_base::clock::Manual::install);
             let mut ctx = scenario.ctx();
             match row.time {
                 Time::Left => {}
-                Time::Gone => ctx.deadline = Instant::now(),
-                Time::EndsInRetry => ctx.deadline = Instant::now() + RETRY_WINDOW,
+                Time::Gone => ctx.deadline = adlc_base::clock::now(),
+                Time::EndsInRetry => ctx.deadline = adlc_base::clock::now() + RETRY_WINDOW,
             }
             ctx.tests_required = row.tests_required;
             if row.proven {
@@ -1367,9 +1367,13 @@ pub(super) fn rows() {
                             if n == 0 {
                                 (row.during)(scenario);
                             } else if row.time == Time::EndsInRetry {
-                                std::thread::sleep(
-                                    deadline.saturating_duration_since(Instant::now()),
-                                );
+                                let left =
+                                    deadline.saturating_duration_since(adlc_base::clock::now());
+                                if let Some(clock) = &manual {
+                                    clock.advance(left);
+                                } else {
+                                    std::thread::sleep(left);
+                                }
                             }
                             return Err(PackError::new(text, "Synthetic next action."));
                         }

@@ -29,7 +29,7 @@ pub(crate) struct BudgetGuard;
 impl BudgetGuard {
     pub(crate) fn start() -> Self {
         SELECTION_DEADLINE.with(|deadline| {
-            deadline.set(Some(std::time::Instant::now() + SELECTION_BUDGET));
+            deadline.set(Some(adlc_base::clock::now() + SELECTION_BUDGET));
         });
         Self
     }
@@ -46,7 +46,7 @@ pub(crate) fn budget_expired() -> bool {
     SELECTION_DEADLINE.with(|deadline| {
         deadline
             .get()
-            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            .is_some_and(|deadline| adlc_base::clock::now() >= deadline)
     })
 }
 

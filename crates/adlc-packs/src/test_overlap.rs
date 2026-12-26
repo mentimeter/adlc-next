@@ -890,7 +890,6 @@ mod tests {
     use super::*;
     use crate::steps::{Ctx, STEP_BUDGET};
     use adlc_conformance::fixture::Scratch;
-    use std::time::Instant;
 
     fn put(top: &Path, path: &str, text: &str) {
         let path = top.join(path);
@@ -961,7 +960,7 @@ mod tests {
             run: "run",
             folder: "run",
             run_dir: run,
-            deadline: Instant::now() + STEP_BUDGET,
+            deadline: adlc_base::clock::now() + STEP_BUDGET,
             tests_required: false,
             config_only_no_test: false,
             frozen_at: None,

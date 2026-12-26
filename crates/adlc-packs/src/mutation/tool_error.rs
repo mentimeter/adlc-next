@@ -105,12 +105,12 @@ pub(super) fn twice<T>(
         Ok(value) => return Ok(value),
         Err(failure) => failure,
     };
-    if !builtin || Instant::now() >= deadline {
+    if !builtin || adlc_base::clock::now() >= deadline {
         return Err(InitFailure::Plain(first.error));
     }
     match attempt() {
         Ok(value) => Ok(value),
-        Err(second) if second == first && Instant::now() < deadline => {
+        Err(second) if second == first && adlc_base::clock::now() < deadline => {
             Err(InitFailure::Repeated(second))
         }
         Err(second) => Err(InitFailure::Plain(second.error)),

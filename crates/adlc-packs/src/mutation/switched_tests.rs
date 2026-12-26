@@ -83,7 +83,7 @@ cleared() {
 }
 case " $* " in
   *" list "*)
-    if [ -f "$control/slow-build" ]; then sleep 4; fi
+    if [ -f "$control/slow-build" ]; then touch "$control/slow-build-started"; sleep 4; fi
     if [ -f "$control/broken" ]; then exit 1; fi
     printf '%s\n' 'not json' \
       '{"executable":"/bin/one","target":{"kind":["test"],"name":"one"},"profile":{"test":true}}' \
@@ -162,7 +162,7 @@ if [ "$others" = 1 ] && [ -z "$exact" ] && [ -f "$control/doc" ]; then
   if [ "$active" = 10 ]; then printf 'test doc ... FAILED\n'; failed=1; else printf 'test doc ... ok\n'; fi
 fi
 if [ "$active" = 7 ]; then printf 'test delta ... FAILED\n'; failed=1; fi
-if [ "$active" = 8 ]; then sleep 4; fi
+if [ "$active" = 8 ]; then touch "$control/hang-started"; sleep 4; fi
 if [ "$active" = 0 ]; then
   if [ "$one" = 1 ] && [ -f "$control/orphan" ]; then printf '9 /bin/child\n' >> "$dir/reach/none"; fi
   if [ "$two" = 1 ] && [ "$one" = 0 ] && [ -f "$control/broken-line" ]; then printf 'no number\n' >> "$dir/reach/$unit"; fi
@@ -293,7 +293,7 @@ impl World {
                 kept,
                 kept_fresh,
                 key,
-                deadline: Instant::now() + budget,
+                deadline: adlc_base::clock::now() + budget,
                 selected,
                 packs: std::slice::from_ref(&self.pack),
                 reuse_only,
@@ -348,7 +348,7 @@ impl World {
                 mutant.outcome = "invalid".into();
             }
         }
-        let deadline = Instant::now() + budget;
+        let deadline = adlc_base::clock::now() + budget;
         let dir = self.switched_dir();
         let mut runner = CommandRunner {
             switched: Build::new(&dir, prepared, SELECTED, &mutants, KEY, record),
@@ -412,7 +412,7 @@ impl World {
             }
         }
         let prepared = prepared();
-        let deadline = Instant::now() + budget;
+        let deadline = adlc_base::clock::now() + budget;
         let dir = self.switched_dir();
         let build = Build::new(&dir, &prepared, SELECTED, &mutants, KEY, record).unwrap();
         let packs = std::slice::from_ref(&self.pack);
@@ -705,6 +705,13 @@ fn the_stages_copy_build_measure_and_save_each_part() {
 fn a_call_cut_in_the_build_goes_on_from_the_saved_stage() {
     let world = World::new("switched-cut");
     world.set("slow-build");
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        world.control.join("slow-build-started"),
+        Duration::from_secs(2),
+    );
     let mut record = Value::Null;
     // The budget leaves room for the copy under load, and still cuts the build.
     let stages = world.prepare(KEY, &mut record, Duration::from_secs(2));
@@ -715,6 +722,7 @@ fn a_call_cut_in_the_build_goes_on_from_the_saved_stage() {
             advanced: true
         }
     );
+    drop(_advance);
     // The copy and the name are saved. The build is not.
     assert_eq!(record["status"], "building");
     assert_eq!(record["copied"], true);
@@ -769,13 +777,19 @@ fn a_call_cut_in_the_build_goes_on_from_the_saved_stage() {
 fn a_build_that_is_cut_too_often_runs_the_classic_way() {
     let world = World::new("switched-cut-often");
     world.set("slow-build");
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
     let mut record = Value::Null;
     for call in 1..=MAX_CUTS {
         // The first call also makes and checks the copy. On a loaded runner that can use up a
         // short budget before the build starts, and a cut before the build does not count.
-        // The build sleeps for 4 seconds, so a 2-second budget still cuts it.
+        // The build waits for a release, and the manual clock moves past the budget.
         let budget = Duration::from_millis(if call == 1 { 2000 } else { 300 });
+        let marker = world.control.join("slow-build-started");
+        let _ = fs::remove_file(&marker);
+        let _advance = crate::test_advance::AdvanceAfter::new(&clock, marker, budget);
         let stages = world.prepare(KEY, &mut record, budget);
+        drop(_advance);
         assert!(
             matches!(stages, Stages::Cut { .. }),
             "call {call}: {record}"
@@ -785,10 +799,15 @@ fn a_build_that_is_cut_too_often_runs_the_classic_way() {
             "call {call}: {record}"
         );
     }
+    let marker = world.control.join("slow-build-started");
+    let _ = fs::remove_file(&marker);
+    let _advance =
+        crate::test_advance::AdvanceAfter::new(&clock, marker, Duration::from_millis(300));
     assert_eq!(
         world.prepare(KEY, &mut record, Duration::from_millis(300)),
         Stages::Done
     );
+    drop(_advance);
     assert_eq!(record["status"], "unavailable");
     assert!(
         record["note"]
@@ -825,12 +844,19 @@ fn a_build_that_is_cut_too_often_runs_the_classic_way() {
     world.set("slow-build");
     world.cap.set(Some(Duration::from_secs(1)));
     let mut record = Value::Null;
-    let began = Instant::now();
+    let marker = world.control.join("slow-build-started");
+    let _ = fs::remove_file(&marker);
+    let _advance = crate::test_advance::AdvanceAfter::new(&clock, marker, Duration::from_secs(1));
+    let began = adlc_base::clock::now();
     assert_eq!(
         world.prepare(KEY, &mut record, Duration::from_secs(60)),
         Stages::Done
     );
-    assert!(began.elapsed() < Duration::from_secs(4), "{record}");
+    drop(_advance);
+    assert!(
+        adlc_base::clock::since(began) < Duration::from_secs(4),
+        "{record}"
+    );
     assert_eq!(record["status"], "unavailable", "{record}");
     assert_eq!(record["tried"], true, "{record}");
     assert!(
@@ -1550,14 +1576,20 @@ fn only_a_baseline_test_that_fails_alone_with_the_switch_on_and_passes_alone_wit
 fn a_run_that_proves_nothing_goes_the_classic_way() {
     let world = World::new("switched-unclear");
     let record = world.ready();
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let marker = world.control.join("hang-started");
     // Mutant 8 hangs on the copy. With its full limit, the classic run decides.
     let before = world.calls().len();
+    let _advance =
+        crate::test_advance::AdvanceAfter::new(&clock, marker.clone(), Duration::from_secs(1));
     let ran = world.run(
         &record,
         &[8],
         Duration::from_secs(1),
         Duration::from_secs(60),
     );
+    drop(_advance);
     assert_eq!(ran[0]["path"], "classic");
     assert_eq!(ran[0]["classicReason"], "verdict-undecided", "{}", ran[0]);
     assert_eq!(ran[0]["outcome"], "survived");
@@ -1566,6 +1598,8 @@ fn a_run_that_proves_nothing_goes_the_classic_way() {
         ["8|none|0|test --unit two --kept", "||0|test --kept"]
     );
     // With less than its full limit, it stays pending and nothing else runs.
+    let _ = fs::remove_file(&marker);
+    let _advance = crate::test_advance::AdvanceAfter::new(&clock, marker, Duration::from_secs(1));
     let before = world.calls().len();
     let ran = world.run(
         &record,
@@ -1573,6 +1607,7 @@ fn a_run_that_proves_nothing_goes_the_classic_way() {
         Duration::from_secs(60),
         Duration::from_secs(1),
     );
+    drop(_advance);
     assert_eq!(ran[0]["outcome"], "pending");
     assert!(ran[0].get("path").is_none());
     assert!(ran[0].get("classicReason").is_none(), "{}", ran[0]);

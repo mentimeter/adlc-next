@@ -224,6 +224,9 @@ mod mutation_step_tests;
 #[path = "../tests/support/snapshot_reads.rs"]
 mod snapshot_read_tests;
 #[cfg(test)]
+#[path = "../tests/support/advance.rs"]
+mod test_advance;
+#[cfg(test)]
 #[path = "../tests/support/test_runner_unit.rs"]
 mod test_runner_unit;
 
