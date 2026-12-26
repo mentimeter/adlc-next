@@ -1,0 +1,32 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-second-opinion-1",
+      "verdict": "dismissed",
+      "reason": "The targeted cache test passed. Both fixture files are written and committed before Manual::new() samples system time. Neither scan writes those files before the cache assertion. At the second scan the settle cutoff is the sampled time plus 100 ms, so delays after seeding cannot move the original mtime or ctime above it. The only later rewrite is after the cache assertion, where the test checks stamp invalidation.",
+      "checked": {
+        "paths": ["crates/adlc-signals/src/diff.rs", "crates/adlc-base/src/clock.rs", ".adlc/changes/2826-3fz9vj/spec.md", "docs/testing.md"],
+        "commands": [
+          {"command": "git status --short --branch", "exit": 0},
+          {"command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2826'", "exit": 3},
+          {"command": "cargo nextest run -p adlc-signals --lib stat_cache_skips_settled_files_and_never_hides_a_rewrite", "exit": 0},
+          {"command": "git log -5 --oneline", "exit": 0}
+        ]
+      }
+    },
+    {
+      "id": "R1-second-opinion-2",
+      "verdict": "dismissed",
+      "reason": "Both targeted doctor tests passed. The shared helper sets the override, but its callers exercise fish, bash, tcsh, an absent zsh on a restricted PATH, and an intentionally stalled zsh fixture. No helper call requires a working zsh; the separate zsh script test does not call the helper. The zsh probe returns NotStarted on a failed spawn before it creates the deadline, and the other shells never enter the zsh probe. Applying the override only to the stalled fixture is feasible but would not fix the claimed flake in the current callers.",
+      "checked": {
+        "paths": ["crates/adlc-next/tests/cli/completion.rs", "crates/adlc-core/src/completion.rs", ".adlc/changes/2826-3fz9vj/spec.md", "docs/testing.md"],
+        "commands": [
+          {"command": "git status --short --branch", "exit": 0},
+          {"command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2826'", "exit": 3},
+          {"command": "cargo nextest run -p adlc-next --test cli -E 'test(doctor_tells_a_slow_zsh_from_a_missing_zsh) or test(doctor_installs_the_script_and_rewrites_it_after_a_version_change)'", "exit": 0},
+          {"command": "git log -5 --oneline", "exit": 0}
+        ]
+      }
+    }
+  ]
+}
