@@ -2154,10 +2154,19 @@ impl Engine {
                         Some((message, _, at)) => {
                             early_refused_spent_nudges_text(step.id, &message, at, now)
                         }
-                        None => format!(
-                            "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
-                            step.id
-                        ),
+                        None => {
+                            let details = format!(
+                                "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
+                                step.id
+                            );
+                            crate::owner_message::OwnerNote::new("ADLC needs your decision.")
+                                .line(crate::owner_message::cause_line(None))
+                                .line(crate::owner_message::safe_line())
+                                .reply("retry")
+                                .detail(details)
+                                .finish("handover.nudge")
+                                .render()
+                        }
                     },
                 };
                 // After planning, spent reminders get a round, then an end (contract §7.2).

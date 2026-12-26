@@ -167,7 +167,7 @@ pub const ITEM_WORDS: (usize, usize) = (40, 52);
 /// The checks refuse only above a target plus its margin.
 pub fn text_limits() -> String {
     format!(
-        "Aim ≤{} words/sentence, ≤{}/paragraph, ≤{}/list-item, ≤{}/Intent, ≤{}/outcome, ≤{}/outcomes; above--- by size: quick ≤{}, light ≤{}, full ≤{}, deep ≤{}; tables/diagrams uncounted. Choices/exclusions: only likely misreadings; no nested lists; no 3+-item parentheticals. Excess refused. End an outcome the request didn't ask for with `{}`. {}",
+        "Aim ≤{} words/sentence, ≤{}/paragraph, ≤{}/list-item, ≤{}/Intent, ≤{}/outcome, ≤{}/outcomes; above---: quick ≤{}, light ≤{}, full ≤{}, deep ≤{}; tables/diagrams uncounted. Choices/exclusions: only likely misreadings; no nested lists; no 3+-item parentheticals. End unrequested outcomes with `{}`. {}",
         SENTENCE_WORDS.0,
         PARAGRAPH_WORDS.0,
         ITEM_WORDS.0,

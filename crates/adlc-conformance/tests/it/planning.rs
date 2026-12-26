@@ -86,7 +86,7 @@ fn nudge_handover_question_contract() {
     assert_eq!(
         packet["questions"][0]["text"],
         format!(
-            "The agent ended its turn at step `plan` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back."
+            "**ADLC needs your decision.**\n- The agent could not go on without you.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`.\n\n<details>\n<summary>Details</summary>\n\nThe agent ended its turn at step `plan` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back.\n\n</details>"
         )
     );
     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));

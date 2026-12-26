@@ -40,6 +40,12 @@ function num_of(s) {
   }
   if (s ~ /^[0-9]+$/) return s + 0
   if (s ~ /^-[0-9]+$/) return (substr(s, 2) + 0) * -1
+  if (s == "u8::MAX") return 255
+  if (s == "u16::MAX") return 65535
+  if (s == "u32::MAX") return 4294967295
+  if (s == "u32::MIN") return 0
+  if (s == "i32::MAX") return 2147483647
+  if (s == "i32::MIN") return -2147483648
   if (s in consts) return consts[s]
   if (s in fns) return fns[s]
   if (s ~ /^Default::default\(\)$/ || s ~ /default\(\)/) return 0
@@ -301,7 +307,7 @@ function parse_tests(path, basedir,   text, p, after, fnpos, prefix, ignored, re
     test_name[ntests] = name
     test_status[ntests] = status
     ntests++
-    idx = p + 7 + fnpos + q - 1 + b + end
+    idx = p + fnpos + q + end + 7
   }
 }
 function match_filter(name,   i) {

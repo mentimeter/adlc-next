@@ -2063,7 +2063,7 @@ fn nudge_handover_opens_once_after_three_reminders() {
     assert_eq!(
         state.questions[0].text,
         format!(
-            "The agent ended its turn at step `plan` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back."
+            "**ADLC needs your decision.**\n- The agent could not go on without you.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`.\n\n<details>\n<summary>Details</summary>\n\nThe agent ended its turn at step `plan` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back.\n\n</details>"
         )
     );
     assert_eq!(state.questions[0].options, ["retry", "stop"]);
@@ -2936,8 +2936,13 @@ fn ended_turns_after_one_counted_refusal_add_no_try() {
     assert_eq!(question["id"], "handover-plan", "{packet}");
     assert_eq!(question["options"], json!(["retry", "stop"]));
     let text = question["text"].as_str().unwrap();
+    let chat = text.split("<details>").next().unwrap();
     assert!(
-        text.starts_with("The agent called done at step `plan` and the core refused it. Then the agent ended its turn 3 times without another try."),
+        chat.starts_with("**ADLC needs your decision: the plan fails.**"),
+        "{text}"
+    );
+    assert!(
+        text.contains("The agent called done at step `plan` and the core refused it. Then the agent ended its turn 3 times without another try."),
         "{text}"
     );
     assert!(!text.contains("without calling done"), "{text}");
@@ -3590,7 +3595,12 @@ fn handover_names_a_done_refused_before_a_try() {
         );
         let (_, state) = nudge_state(&repo, &run);
         let text = &state.questions[0].text;
-        assert!(text.starts_with(intro), "{name}: {text}");
+        let chat = text.split("<details>").next().unwrap();
+        assert!(
+            chat.starts_with("**ADLC needs your decision"),
+            "{name}: {text}"
+        );
+        assert!(text.contains(intro), "{name}: {text}");
         if intro != NONE {
             assert!(
                 text.contains(message.lines().next().unwrap()),

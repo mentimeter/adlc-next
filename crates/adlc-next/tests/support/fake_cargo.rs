@@ -26,6 +26,7 @@ pub fn path_env() -> String {
 #[cfg(unix)]
 pub fn install() -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
+    // scratch: allow: all fixture processes share the stand-in cargo under Cargo's target tmp.
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fake-cargo");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("cargo");
