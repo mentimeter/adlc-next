@@ -341,14 +341,14 @@ mod tests {
                 json!([{"command": "cargo test --offline -p base --test it -- wire::", "paths": [wire]}]),
             ),
             (
-                "tests of two packages keep those two",
+                "tests of two packages with different filters need two commands",
                 &[flow, wire],
-                json!([{"command": "cargo test --offline -p demo -p base --test it -- flow:: wire::", "paths": [flow, wire]}]),
+                json!([]),
             ),
             (
-                "two packages with different targets",
+                "files that need two commands have no narrowed entry",
                 &[wire, plan],
-                json!([{"command": "cargo test --offline -p base -p demo --test it --test plan -- wire::", "paths": [wire, plan]}]),
+                json!([]),
             ),
             (
                 "a workspace command names the one owning package",
@@ -356,14 +356,14 @@ mod tests {
                 json!([{"command": "cargo test -p lint --offline --test it -- rules::", "paths": [rules]}]),
             ),
             (
-                "a workspace command that runs for every file names both owners",
+                "a workspace command with different filters needs two commands",
                 &[rules, flow],
-                json!([{"command": "cargo test -p lint -p demo --offline --test it -- rules:: flow::", "paths": [rules, flow]}]),
+                json!([]),
             ),
             (
-                "a whole target drops only its own filters",
+                "a whole target and a filtered target have no narrowed entry",
                 &[plan, flow],
-                json!([{"command": "cargo test --offline -p demo --test plan --test it -- flow::", "paths": [plan, flow]}]),
+                json!([]),
             ),
             ("a test data file has no narrowed form", &[data], json!([])),
             (

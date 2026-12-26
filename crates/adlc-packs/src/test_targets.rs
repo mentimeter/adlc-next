@@ -140,7 +140,7 @@ fn for_changed_tests_with(
 ) -> (SelectedTest, Vec<NarrowFallback>) {
     let runs = selected.runs();
     let mut reasons = Vec::new();
-    let mut narrowed = |command: &str| -> String {
+    let mut narrowed = |command: &str| -> Vec<String> {
         let paths = runs
             .iter()
             .find(|(run, _)| *run == command)
@@ -168,7 +168,7 @@ fn for_changed_tests_with(
             if !reasons.contains(&reason) {
                 reasons.push(reason);
             }
-            return command.to_string();
+            return vec![command.to_string()];
         }
         let covered: Vec<&str> = tests
             .iter()
@@ -176,21 +176,25 @@ fn for_changed_tests_with(
             .filter(|file| matches_paths(file))
             .collect();
         if covered.is_empty() {
-            return command.to_string();
+            return vec![command.to_string()];
         }
-        let attempt = cargo_test_targets_why(top, command, &covered, harness_before)
+        let attempt = cargo_commands_why(top, command, &covered, harness_before)
+            .map(|scopes| scopes.into_iter().map(|scope| scope.command).collect())
             .or_else(|first| {
                 if crate::nextest::is_nextest_run(command) {
-                    return nextest_test_targets_why(top, command, &covered, harness_before);
+                    return nextest_test_targets_why(top, command, &covered, harness_before)
+                        .map(|one| vec![one]);
                 }
                 Err(first)
             })
             .or_else(|first| {
                 js_test_targets_why(top, command, &covered)
+                    .map(|one| vec![one])
                     .map_err(|next| fallback_reason(first, next))
             })
             .or_else(|first| {
                 turbo_test_targets_why(top, command, &covered)
+                    .map(|one| vec![one])
                     .map_err(|next| fallback_reason(first, next))
             });
         match attempt {
@@ -205,25 +209,40 @@ fn for_changed_tests_with(
                 if !reasons.contains(&reason) {
                     reasons.push(reason);
                 }
-                command.to_string()
+                vec![command.to_string()]
             }
         }
     };
+    let mut entries: Vec<(String, Option<Vec<String>>, bool)> = Vec::new();
+    for command in narrowed(&selected.command) {
+        entries.push((command, selected.paths.clone(), selected.derived));
+    }
+    for scope in &selected.more {
+        for command in narrowed(&scope.command) {
+            entries.push((command, Some(scope.paths.clone()), scope.derived));
+        }
+    }
+    let mut entries = entries.into_iter();
+    let first = entries.next().unwrap_or_else(|| {
+        (
+            selected.command.clone(),
+            selected.paths.clone(),
+            selected.derived,
+        )
+    });
     let narrowed = SelectedTest {
-        command: narrowed(&selected.command),
-        paths: selected.paths.clone(),
-        more: selected
-            .more
-            .iter()
-            .map(|scope| SelectedScope {
-                command: narrowed(&scope.command),
-                paths: scope.paths.clone(),
-                derived: scope.derived,
+        command: first.0,
+        paths: first.1,
+        more: entries
+            .map(|(command, paths, derived)| SelectedScope {
+                command,
+                paths: paths.unwrap_or_default(),
+                derived,
             })
             .collect(),
         uncovered: selected.uncovered.clone(),
         partial: selected.partial.clone(),
-        derived: selected.derived,
+        derived: first.2,
     };
     (narrowed, reasons)
 }
@@ -781,208 +800,6 @@ fn script_js_test_targets(
     Some(narrowed)
 }
 
-/// `command` with one `--test <name>` per changed integration test file and one `--lib`
-/// for changed library test modules, or `None`.
-///
-/// Every condition must hold:
-/// - the command is `cargo test` with only package, feature, profile and network
-///   options, and no target, filter or `--` arguments;
-/// - each file is one of the forms that [`covered_targets`] names;
-/// - that crate's `Cargo.toml` is a plain package without `[[test]]` or `autotests`;
-/// - the command selects that package.
-///
-/// When the command also selects a package that owns no file, its package selection
-/// becomes one `-p <package>` per owner (see [`with_packages`]).
-///
-/// Each covered file narrows on its own. When a covered file is limited to a module
-/// filter, the command ends with `--` and its `<module>::` filter. libtest runs a test
-/// that matches any filter. A file that maps to a whole target drops only that target's
-/// filters, and a file that maps to no target widens to its own package when the core
-/// reads the package.
-pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
-    let before = |_: &str| None;
-    cargo_test_targets_why(top, command, files, &before).ok()
-}
-
-fn cargo_test_targets_why(
-    top: &Path,
-    command: &str,
-    files: &[&str],
-    harness_before: &dyn Fn(&str) -> Option<String>,
-) -> Result<String, NarrowFallback> {
-    let runner_form = || NarrowFallback::RunnerForm;
-    let file_category = || NarrowFallback::FileCategory;
-    if files.is_empty() {
-        return Err(file_category());
-    }
-    let words = crate::command::words(command);
-    let (program, args) = words.split_first().ok_or_else(runner_form)?;
-    let name = Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(runner_form)?;
-    if !matches!(name, "cargo" | "cargo.exe") {
-        return Err(runner_form());
-    }
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let args = match args.as_slice() {
-        [toolchain, "test", rest @ ..] if toolchain.starts_with('+') => rest,
-        ["test", rest @ ..] => rest,
-        _ => return Err(runner_form()),
-    };
-    let selection = packages(args).ok_or_else(runner_form)?;
-    let mut owners: Vec<String> = Vec::new();
-    let mut widened: BTreeSet<String> = BTreeSet::new();
-    let mut lib_filters: Vec<(String, String)> = Vec::new();
-    let mut integrations: Vec<IntegrationCoverage> = Vec::new();
-    let selected = |dir: &str, package: &str| match &selection {
-        Selection::Packages(names) => names.contains(&package),
-        Selection::Workspace => true,
-        Selection::Current => dir.is_empty(),
-    };
-    let add_owner = |package: &str, owners: &mut Vec<String>| {
-        if !owners.iter().any(|owner| owner == package) {
-            owners.push(package.to_string());
-        }
-    };
-    for file in files {
-        let covered = covered_targets(top, file, harness_before);
-        let Some(covered) = covered else {
-            let Some((dir, package)) = readable_package(top, file) else {
-                return Err(file_category());
-            };
-            if !selected(&dir, &package) {
-                return Err(NarrowFallback::PackageNotSelected);
-            }
-            add_owner(&package, &mut owners);
-            widened.insert(package);
-            continue;
-        };
-        for covered in covered {
-            let dir = covered.dir.as_str();
-            let manifest = top.join(dir).join("Cargo.toml");
-            let package = match package_name(&manifest) {
-                Some(package) => package,
-                None => {
-                    let Some(package) =
-                        manifest_package(&std::fs::read_to_string(&manifest).unwrap_or_default())
-                    else {
-                        return Err(file_category());
-                    };
-                    if !selected(dir, &package) {
-                        return Err(NarrowFallback::PackageNotSelected);
-                    }
-                    add_owner(&package, &mut owners);
-                    widened.insert(package);
-                    continue;
-                }
-            };
-            if !selected(dir, &package) {
-                return Err(NarrowFallback::PackageNotSelected);
-            }
-            add_owner(&package, &mut owners);
-            match covered.target {
-                NarrowTarget::Lib { filter } => {
-                    if !lib_filters
-                        .iter()
-                        .any(|(owner, kept)| owner == &package && kept == &filter)
-                    {
-                        lib_filters.push((package, filter));
-                    }
-                }
-                NarrowTarget::Integration { target, filter } => {
-                    let index = integrations
-                        .iter()
-                        .position(|group| group.package == package && group.target == target);
-                    let group = match index {
-                        Some(index) => &mut integrations[index],
-                        None => {
-                            integrations.push(IntegrationCoverage {
-                                package: package.clone(),
-                                target,
-                                whole: false,
-                                filters: Vec::new(),
-                            });
-                            integrations.last_mut().ok_or_else(runner_form)?
-                        }
-                    };
-                    match filter {
-                        Some(filter) => {
-                            if !group.whole && !group.filters.contains(&filter) {
-                                group.filters.push(filter);
-                            }
-                        }
-                        None => {
-                            group.whole = true;
-                            group.filters.clear();
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let only_owners = match &selection {
-        Selection::Packages(names) => names.iter().all(|name| owners.iter().any(|o| o == name)),
-        Selection::Workspace => false,
-        Selection::Current => true,
-    };
-    let mut narrowed = if only_owners {
-        command.trim_end().to_string()
-    } else {
-        with_packages(command, &owners).ok_or(NarrowFallback::RunnerForm)?
-    };
-    let mut filters: Vec<String> = Vec::new();
-    let push_filter = |filter: &str, filters: &mut Vec<String>| {
-        if !filters.iter().any(|kept| kept == filter) {
-            filters.push(filter.to_string());
-        }
-    };
-    for (package, filter) in &lib_filters {
-        if !widened.contains(package) {
-            push_filter(filter, &mut filters);
-        }
-    }
-    let lib = lib_filters
-        .iter()
-        .any(|(package, _)| !widened.contains(package));
-    if lib {
-        narrowed.push_str(" --lib");
-    }
-    let mut targets: Vec<String> = Vec::new();
-    for group in &integrations {
-        if widened.contains(&group.package) {
-            continue;
-        }
-        if !targets.contains(&group.target) {
-            targets.push(group.target.clone());
-        }
-        if !group.whole {
-            for filter in &group.filters {
-                push_filter(filter, &mut filters);
-            }
-        }
-    }
-    for target in targets {
-        narrowed.push_str(" --test ");
-        narrowed.push_str(&target);
-    }
-    if !filters.is_empty() {
-        narrowed.push_str(" --");
-        for filter in filters {
-            narrowed.push(' ');
-            narrowed.push_str(&filter);
-        }
-    }
-    Ok(narrowed)
-}
-
-struct IntegrationCoverage {
-    package: String,
-    target: String,
-    whole: bool,
-    filters: Vec<String>,
-}
-
 /// The crate folder and package name of an existing Rust file whose package manifest the
 /// core reads, for widening a file that maps to no test target to its package.
 fn readable_package(top: &Path, file: &str) -> Option<(String, String)> {
@@ -1007,6 +824,391 @@ pub(crate) fn library_test_file(top: &Path, file: &str) -> bool {
             .iter()
             .any(|covered| matches!(covered.target, NarrowTarget::Lib { .. }))
     })
+}
+
+/// One narrowed Cargo command and the files that it covers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CargoScope {
+    pub(crate) command: String,
+    pub(crate) files: Vec<String>,
+}
+
+/// `command` limited to the test targets or modules of `files`. A command splits when its
+/// targets need different filters, because libtest applies every filter after `--` to every
+/// test binary that the command builds.
+pub fn cargo_test_commands(top: &Path, command: &str, files: &[&str]) -> Option<Vec<String>> {
+    let before = |_: &str| None;
+    cargo_commands_why(top, command, files, &before)
+        .ok()
+        .map(|scopes| scopes.into_iter().map(|scope| scope.command).collect())
+}
+
+/// `command` narrowed to one command when all files fit one command. A mix that needs
+/// separate commands gives `None`; callers that run commands use [`cargo_test_commands`].
+pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
+    let before = |_: &str| None;
+    let mut scopes = cargo_commands_why(top, command, files, &before).ok()?;
+    (scopes.len() == 1).then(|| scopes.remove(0).command)
+}
+
+#[cfg(test)]
+fn cargo_test_targets_why(
+    top: &Path,
+    command: &str,
+    files: &[&str],
+    harness_before: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, NarrowFallback> {
+    let mut scopes = cargo_commands_why(top, command, files, harness_before)?;
+    (scopes.len() == 1)
+        .then(|| scopes.remove(0).command)
+        .ok_or(NarrowFallback::FileCategory)
+}
+
+pub(crate) fn cargo_commands_at(
+    top: &Path,
+    command: &str,
+    files: &[&str],
+    harness_before: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<CargoScope>> {
+    cargo_commands_why(top, command, files, harness_before).ok()
+}
+
+fn cargo_commands_why(
+    top: &Path,
+    command: &str,
+    files: &[&str],
+    harness_before: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<CargoScope>, NarrowFallback> {
+    let runner_form = || NarrowFallback::RunnerForm;
+    let file_category = || NarrowFallback::FileCategory;
+    if files.is_empty() {
+        return Err(file_category());
+    }
+    let words = crate::command::words(command);
+    let (program, args) = words.split_first().ok_or_else(runner_form)?;
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(runner_form)?;
+    if !matches!(name, "cargo" | "cargo.exe") {
+        return Err(runner_form());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args = match args.as_slice() {
+        [toolchain, "test", rest @ ..] if toolchain.starts_with('+') => rest,
+        ["test", rest @ ..] => rest,
+        _ => return Err(runner_form()),
+    };
+    let selection = packages(args).ok_or_else(runner_form)?;
+    let selected = |dir: &str, package: &str| match &selection {
+        Selection::Packages(names) => names.contains(&package),
+        Selection::Workspace => true,
+        Selection::Current => dir.is_empty(),
+    };
+    let mut contributions: Vec<Contribution> = Vec::new();
+    for file in files {
+        let covered = covered_targets(top, file, harness_before);
+        let Some(covered) = covered else {
+            let Some((dir, package)) = readable_package(top, file) else {
+                return Err(file_category());
+            };
+            if !selected(&dir, &package) {
+                return Err(NarrowFallback::PackageNotSelected);
+            }
+            contributions.push(Contribution::PackageWide {
+                package,
+                file: (*file).to_string(),
+            });
+            continue;
+        };
+        for covered in covered {
+            let dir = covered.dir.as_str();
+            let manifest = top.join(dir).join("Cargo.toml");
+            let package = match package_name(&manifest) {
+                Some(package) => package,
+                None => {
+                    let Some(package) =
+                        manifest_package(&std::fs::read_to_string(&manifest).unwrap_or_default())
+                    else {
+                        return Err(file_category());
+                    };
+                    if !selected(dir, &package) {
+                        return Err(NarrowFallback::PackageNotSelected);
+                    }
+                    contributions.push(Contribution::PackageWide {
+                        package,
+                        file: (*file).to_string(),
+                    });
+                    continue;
+                }
+            };
+            if !selected(dir, &package) {
+                return Err(NarrowFallback::PackageNotSelected);
+            }
+            let file = (*file).to_string();
+            match covered.target {
+                NarrowTarget::Lib { filter } => contributions.push(Contribution::Lib {
+                    package,
+                    filter,
+                    file,
+                }),
+                NarrowTarget::Integration { target, filter } => {
+                    contributions.push(Contribution::Integration {
+                        package,
+                        target,
+                        filter,
+                        file,
+                    })
+                }
+            }
+        }
+    }
+    // A file that widens to its package runs the whole package, so its other target
+    // restrictions add nothing. Other packages keep their own targets and filters.
+    let widened: BTreeSet<String> = contributions
+        .iter()
+        .filter_map(|contribution| match contribution {
+            Contribution::PackageWide { package, .. } => Some(package.clone()),
+            _ => None,
+        })
+        .collect();
+    contributions.retain(|contribution| match contribution {
+        Contribution::PackageWide { .. } => true,
+        Contribution::Lib { package, .. } | Contribution::Integration { package, .. } => {
+            !widened.contains(package)
+        }
+    });
+
+    let base = |packages: &[String]| -> Option<String> {
+        let only_owners = match &selection {
+            Selection::Packages(names) => names
+                .iter()
+                .all(|name| packages.iter().any(|owner| owner == name)),
+            Selection::Workspace => false,
+            Selection::Current => true,
+        };
+        if only_owners {
+            Some(command.trim_end().to_string())
+        } else {
+            with_packages(command, packages)
+        }
+    };
+    let mut scopes: Vec<CargoScope> = Vec::new();
+
+    // Whole packages first: one command can run several packages whole.
+    let mut packages: Vec<String> = Vec::new();
+    let mut scope_files: Vec<String> = Vec::new();
+    for contribution in &contributions {
+        if let Contribution::PackageWide { package, file } = contribution {
+            push_unique(&mut packages, package);
+            push_unique(&mut scope_files, file);
+        }
+    }
+    if !packages.is_empty() {
+        scopes.push(CargoScope {
+            command: base(&packages).ok_or_else(runner_form)?,
+            files: scope_files,
+        });
+    }
+
+    // Whole integration targets: no filter, so they can share one command.
+    let mut whole_packages: Vec<String> = Vec::new();
+    let mut whole_targets: Vec<String> = Vec::new();
+    let mut whole_files: Vec<String> = Vec::new();
+    let mut integrations: Vec<IntegrationCoverage> = Vec::new();
+    for contribution in &contributions {
+        let Contribution::Integration {
+            package,
+            target,
+            filter,
+            file,
+        } = contribution
+        else {
+            continue;
+        };
+        let index = integrations
+            .iter()
+            .position(|group| group.package == *package && group.target == *target);
+        let group = match index {
+            Some(index) => &mut integrations[index],
+            None => {
+                integrations.push(IntegrationCoverage {
+                    package: package.clone(),
+                    target: target.clone(),
+                    whole: false,
+                    filters: Vec::new(),
+                    files: Vec::new(),
+                });
+                integrations.last_mut().ok_or_else(runner_form)?
+            }
+        };
+        push_unique(&mut group.files, file);
+        match filter {
+            Some(filter) => {
+                if !group.whole && !group.filters.contains(filter) {
+                    group.filters.push(filter.clone());
+                }
+            }
+            None => {
+                group.whole = true;
+                group.filters.clear();
+            }
+        }
+    }
+    for group in integrations.iter().filter(|group| group.whole) {
+        push_unique(&mut whole_packages, &group.package);
+        push_unique(&mut whole_targets, &group.target);
+        for file in &group.files {
+            push_unique(&mut whole_files, file);
+        }
+    }
+    if !whole_targets.is_empty() {
+        let mut narrowed = base(&whole_packages).ok_or_else(runner_form)?;
+        for target in &whole_targets {
+            narrowed.push_str(" --test ");
+            narrowed.push_str(target);
+        }
+        scopes.push(CargoScope {
+            command: narrowed,
+            files: whole_files,
+        });
+    }
+
+    // Library filters: packages with the same filter set can share one command.
+    let mut libs: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    for contribution in &contributions {
+        let Contribution::Lib {
+            package,
+            filter,
+            file,
+        } = contribution
+        else {
+            continue;
+        };
+        let index = libs.iter().position(|(owner, ..)| owner == package);
+        let (_, filters, files) = match index {
+            Some(index) => &mut libs[index],
+            None => {
+                libs.push((package.clone(), Vec::new(), Vec::new()));
+                &mut libs.last_mut().ok_or_else(runner_form)?
+            }
+        };
+        push_unique(filters, filter);
+        push_unique(files, file);
+    }
+    let mut lib_groups: Vec<(Vec<String>, Vec<String>, Vec<String>)> = Vec::new();
+    for (package, filters, files) in libs {
+        let index = lib_groups.iter().position(|(kept, ..)| *kept == filters);
+        let (_, packages, group_files) = match index {
+            Some(index) => &mut lib_groups[index],
+            None => {
+                lib_groups.push((filters, Vec::new(), Vec::new()));
+                &mut lib_groups.last_mut().ok_or_else(runner_form)?
+            }
+        };
+        push_unique(packages, &package);
+        for file in files {
+            push_unique(group_files, &file);
+        }
+    }
+    for (filters, packages, files) in lib_groups {
+        let mut narrowed = base(&packages).ok_or_else(runner_form)?;
+        narrowed.push_str(" --lib");
+        push_filters(&mut narrowed, &filters);
+        scopes.push(CargoScope {
+            command: narrowed,
+            files,
+        });
+    }
+
+    // Filtered integration targets: a command carries one target name and one filter set,
+    // so its filters cannot apply to another target.
+    let mut integration_groups: Vec<FilteredIntegration> = Vec::new();
+    for group in integrations.into_iter().filter(|group| !group.whole) {
+        let index = integration_groups
+            .iter()
+            .position(|kept| kept.target == group.target && kept.filters == group.filters);
+        let kept = match index {
+            Some(index) => &mut integration_groups[index],
+            None => {
+                integration_groups.push(FilteredIntegration {
+                    target: group.target.clone(),
+                    filters: group.filters.clone(),
+                    packages: Vec::new(),
+                    files: Vec::new(),
+                });
+                &mut integration_groups.last_mut().ok_or_else(runner_form)?
+            }
+        };
+        push_unique(&mut kept.packages, &group.package);
+        for file in &group.files {
+            push_unique(&mut kept.files, file);
+        }
+    }
+    for group in integration_groups {
+        let mut narrowed = base(&group.packages).ok_or_else(runner_form)?;
+        narrowed.push_str(" --test ");
+        narrowed.push_str(&group.target);
+        push_filters(&mut narrowed, &group.filters);
+        scopes.push(CargoScope {
+            command: narrowed,
+            files: group.files,
+        });
+    }
+    if scopes.is_empty() {
+        return Err(file_category());
+    }
+    Ok(scopes)
+}
+
+enum Contribution {
+    PackageWide {
+        package: String,
+        file: String,
+    },
+    Lib {
+        package: String,
+        filter: String,
+        file: String,
+    },
+    Integration {
+        package: String,
+        target: String,
+        filter: Option<String>,
+        file: String,
+    },
+}
+
+struct IntegrationCoverage {
+    package: String,
+    target: String,
+    whole: bool,
+    filters: Vec<String>,
+    files: Vec<String>,
+}
+
+struct FilteredIntegration {
+    target: String,
+    filters: Vec<String>,
+    packages: Vec<String>,
+    files: Vec<String>,
+}
+
+fn push_unique<T: Clone + PartialEq>(items: &mut Vec<T>, item: &T) {
+    if !items.contains(item) {
+        items.push(item.clone());
+    }
+}
+
+fn push_filters(narrowed: &mut String, filters: &[String]) {
+    if filters.is_empty() {
+        return;
+    }
+    narrowed.push_str(" --");
+    for filter in filters {
+        narrowed.push(' ');
+        narrowed.push_str(filter);
+    }
 }
 
 /// `command` limited to the test targets or modules of `files` with one nextest filterset.
@@ -4203,6 +4405,8 @@ mod tests {
                 "crates/gate/tests/second/main.rs",
                 "#[path = \"../support/mod.rs\"]\nmod support;\n",
             ),
+            ("crates/gate/tests/it/main.rs", "mod bar;\n"),
+            ("crates/gate/tests/it/bar.rs", "#[test]\nfn bar() {}\n"),
             ("crates/gate/tests/support/mod.rs", "pub mod helper;\n"),
             (
                 "crates/gate/tests/support/helper.rs",
@@ -4278,11 +4482,6 @@ mod tests {
                 core,
                 &["crates/core/tests/it/foo.rs", "crates/core/tests/it/bar.rs"],
                 "cargo test --offline -p demo-core --test it -- foo:: bar::",
-            ),
-            (
-                core,
-                &["crates/core/tests/plan.rs", "crates/core/tests/it/foo.rs"],
-                "cargo test --offline -p demo-core --test plan --test it -- foo::",
             ),
             (
                 core,
@@ -4404,24 +4603,6 @@ mod tests {
                 &["crates/core/tests/support/unused.rs"],
                 "cargo test --offline -p demo-core",
             ),
-            // Library and integration filters combine in one command, and packages that
-            // own no covered file leave the package selection.
-            (
-                core,
-                &[
-                    "crates/core/src/session_title.rs",
-                    "crates/core/tests/support/builder_session.rs",
-                ],
-                "cargo test --offline -p demo-core --lib --test it -- session_title:: full_lifecycle::",
-            ),
-            (
-                both,
-                &[
-                    "crates/core/src/session_title.rs",
-                    "crates/core/tests/support/builder_session.rs",
-                ],
-                "cargo test --offline -p demo-core --lib --test it -- session_title:: full_lifecycle::",
-            ),
         ] {
             assert_eq!(
                 cargo_test_targets(&top, command, files).as_deref(),
@@ -4429,6 +4610,90 @@ mod tests {
                 "{command} {files:?}"
             );
         }
+        // Targets that need different filters run in separate commands. One libtest filter
+        // applies to every test binary of a command, so a whole target never shares a
+        // command with a filtered target. Packages that own no covered file leave the
+        // package selection.
+        for (command, files, expected) in [
+            (
+                core,
+                &["crates/core/tests/plan.rs", "crates/core/tests/it/foo.rs"][..],
+                &[
+                    "cargo test --offline -p demo-core --test plan",
+                    "cargo test --offline -p demo-core --test it -- foo::",
+                ][..],
+            ),
+            // A whole integration target and a library module filter never share a command.
+            (
+                core,
+                &[
+                    "crates/core/tests/support/one_harness.rs",
+                    "crates/core/src/session_title.rs",
+                ][..],
+                &[
+                    "cargo test --offline -p demo-core --test it",
+                    "cargo test --offline -p demo-core --lib -- session_title::",
+                ][..],
+            ),
+            (
+                core,
+                &[
+                    "crates/core/src/session_title.rs",
+                    "crates/core/tests/support/builder_session.rs",
+                ][..],
+                &[
+                    "cargo test --offline -p demo-core --lib -- session_title::",
+                    "cargo test --offline -p demo-core --test it -- full_lifecycle::",
+                ][..],
+            ),
+            (
+                both,
+                &[
+                    "crates/core/src/session_title.rs",
+                    "crates/core/tests/support/builder_session.rs",
+                ][..],
+                &[
+                    "cargo test --offline -p demo-core --lib -- session_title::",
+                    "cargo test --offline -p demo-core --test it -- full_lifecycle::",
+                ][..],
+            ),
+            // The same target name in two packages with different filters needs two
+            // commands, so neither binary receives the other package's filter.
+            (
+                both,
+                &["crates/core/tests/it/foo.rs", "crates/gate/tests/it/bar.rs"][..],
+                &[
+                    "cargo test --offline -p demo-core --test it -- foo::",
+                    "cargo test --offline -p demo-gate --test it -- bar::",
+                ][..],
+            ),
+        ] {
+            let expected: Vec<String> = expected.iter().map(|line| (*line).to_owned()).collect();
+            assert_eq!(
+                cargo_test_commands(&top, command, files),
+                Some(expected),
+                "{command} {files:?}"
+            );
+        }
+        // Nextest puts each binary's filter inside its own clause of one filterset, so a
+        // whole target and a library filter remain separate in one command.
+        let before = |_: &str| None;
+        assert_eq!(
+            nextest_test_targets_why(
+                &top,
+                "cargo nextest run --offline -p demo-core",
+                &[
+                    "crates/core/tests/support/one_harness.rs",
+                    "crates/core/src/session_title.rs",
+                ],
+                &before,
+            )
+            .ok()
+            .as_deref(),
+            Some(
+                "cargo nextest run --offline -p demo-core -E 'package(=demo-core) & kind(=test) & binary(=it) | package(=demo-core) & (kind(=lib) | kind(=proc-macro)) & (test(/^session_title::/))'"
+            )
+        );
     }
 
     /// Each row: name, extra text in the harness that declares `dashboard`, the text of

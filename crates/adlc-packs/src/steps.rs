@@ -7364,13 +7364,27 @@ fn related_tests_needed() -> PackError {
     error
 }
 
-/// The one command that the pack makes from the configured command `base` for exactly the
-/// test files `covered`, or `None` (contract §11.1, "Supported narrowing"). A Cargo command
-/// also keeps only the packages that own the files, so it builds only their targets.
-pub(crate) fn narrowed_for(top: &Path, base: &str, covered: &[String]) -> Option<String> {
+/// The commands that the pack makes from the configured command `base` for exactly the
+/// test files `covered`, each with the files that it covers, or `None` (contract §11.1,
+/// "Supported narrowing"). A Cargo command also keeps only the packages that own the files,
+/// so it builds only their targets. Cargo commands split when their targets need different
+/// filters, because one libtest filter applies to every test binary.
+pub(crate) fn narrowed_commands_for(
+    top: &Path,
+    base: &str,
+    covered: &[String],
+) -> Option<Vec<(String, Vec<String>)>> {
     let paths: Vec<&str> = covered.iter().map(String::as_str).collect();
-    crate::test_targets::cargo_test_targets(top, base, &paths)
-        .or_else(|| crate::test_targets::js_test_targets(top, base, &paths))
+    let before = |_: &str| None;
+    if let Some(scopes) = crate::test_targets::cargo_commands_at(top, base, &paths, &before) {
+        return Some(
+            scopes
+                .into_iter()
+                .map(|scope| (scope.command, scope.files))
+                .collect(),
+        );
+    }
+    let command = crate::test_targets::js_test_targets(top, base, &paths)
         .or_else(|| crate::related_runners::with_test_files_in(top, base, covered))
         .or_else(|| crate::test_runner::with_test_files(base, covered))
         .or_else(|| {
@@ -7378,7 +7392,15 @@ pub(crate) fn narrowed_for(top: &Path, base: &str, covered: &[String]) -> Option
                 .or_else(|| crate::related_runners::with_minitest_files(base, covered))
                 .filter(|commands| commands.len() == 1)
                 .and_then(|commands| commands.into_iter().next())
-        })
+        })?;
+    Some(vec![(command, covered.to_vec())])
+}
+
+/// The one command that the pack makes from the configured command `base` for exactly the
+/// test files `covered`, or `None` when the pack cannot narrow them to one command.
+pub(crate) fn narrowed_for(top: &Path, base: &str, covered: &[String]) -> Option<String> {
+    let mut commands = narrowed_commands_for(top, base, covered)?;
+    (commands.len() == 1).then(|| commands.remove(0).0)
 }
 
 /// The core plan and the configured commands that it runs whole (contract §11.1, "A plan that
@@ -7827,26 +7849,44 @@ pub(crate) fn narrowed_test_commands_with(
             return Err(related_tests_needed());
         }
         let mut narrowing: Vec<String> = Vec::new();
+        let mut sources: Vec<(String, Vec<String>)> = Vec::new();
         for path in &covered {
             let modules = harnesses
                 .iter()
                 .find(|(harness, _)| harness == path)
                 .map_or_else(|| vec![path.clone()], |(_, modules)| modules.clone());
+            sources.push((path.clone(), modules.clone()));
             for file in modules {
                 if !narrowing.contains(&file) {
                     narrowing.push(file);
                 }
             }
         }
-        let narrowed = narrowed_for(ctx.top, base, &narrowing).ok_or_else(related_tests_needed)?;
-        commands.push(crate::related_plan::PlannedCommand {
-            command: narrowed,
-            reason: "changed tests only".into(),
-            tests: covered
-                .into_iter()
-                .map(|path| crate::related_plan::PlannedTest { path, name: None })
-                .collect(),
-        });
+        let narrowed =
+            narrowed_commands_for(ctx.top, base, &narrowing).ok_or_else(related_tests_needed)?;
+        let split = narrowed.len() > 1;
+        for (command, files) in narrowed {
+            let tests: Vec<String> = if split {
+                sources
+                    .iter()
+                    .filter(|(_, modules)| modules.iter().any(|module| files.contains(module)))
+                    .map(|(path, _)| path.clone())
+                    .collect()
+            } else {
+                covered.clone()
+            };
+            if tests.is_empty() {
+                return Err(related_tests_needed());
+            }
+            commands.push(crate::related_plan::PlannedCommand {
+                command,
+                reason: "changed tests only".into(),
+                tests: tests
+                    .into_iter()
+                    .map(|path| crate::related_plan::PlannedTest { path, name: None })
+                    .collect(),
+            });
+        }
     }
     Ok(commands)
 }
