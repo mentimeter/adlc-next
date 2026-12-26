@@ -6,25 +6,23 @@ On a harness that reports no subagent turn end, such as Claude Code, a second pl
 
 ## Done when
 
-1. After the bound planner's accepted `done` leaves the run waiting for the owner, the next packet at the same step offers the planner again. It has no "already running" wait.
-2. Only the bound planner at the open step ends the dispatch this way. Another session, a builder's dispatch or another step keeps it.
-3. A bound child's `done` that leaves the run with the agent still renews its dispatch, so a second dispatch is still withheld.
-4. On harnesses that report the child's turn end, such as OpenCode, the released planner's later turn end changes nothing. It gives no error and does not end a new planner's dispatch.
+1. On Claude Code, after the bound planner's accepted `done` leaves the run waiting for the owner, a plan change gets a new planner dispatch at once. The reply has no "already running" wait.
+2. A child that is not the bound planner cannot release the record with its `done`. A dispatch for another role or another step also stays.
+3. A planner `done` that leaves the run with the agent still keeps the record live, and a second dispatch is still withheld. A build agent's accepted `done` that goes on to the next build step also keeps its record.
+4. On OpenCode, the same sequence gives the same reply. The released planner's later turn end changes nothing, gives no error and does not end a new planner's dispatch.
+5. The contract bullet and the new test rows land in the same pull request.
 
 ## Behavior choices
 
 - The release depends only on what the core knows: the bound child, its role and whether the run waits for the owner. It has no special case for one harness.
-- A builder's `done` keeps today's rule: only a reported blocker releases it.
+- A build agent's `done` keeps today's rule: only a reported blocker releases it.
 - The release also marks the planner offer as returned, the same as a builder that reports a blocker.
 
 ## Out of scope
 
 - A subagent turn-end hook for Claude Code.
 - How many turn-end reminders the agent gets while a subagent is believed to run.
-
-## Known gaps
-
-- When the agent calls `done` itself after the planner ended without a report, the dispatch is not released early. It still ends after 10 minutes.
+- A `done` that the main agent calls after the planner ended without a report: the issue asks to release only for the bound planner, so that record still ends after 10 minutes.
 
 ## Changed tests
 
@@ -44,7 +42,7 @@ On a harness that reports no subagent turn end, such as Claude Code, a second pl
 - [`crates/adlc-core/src/dispatch_state.rs`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/crates/adlc-core/src/dispatch_state.rs#L494-L513): add `record_child_handback(dir, open, session, role)` with the guard of `record_builder_handover` (same open step, same role, bound child is `session`). `record_builder_handover` calls it with `builder`, so its callers and results stay the same. The release also remembers the released child's session beside the record, capped like `ended`. Check 2.
 - [`crates/adlc-core/src/dispatch_state.rs`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/crates/adlc-core/src/dispatch_state.rs#L545-L607): `record_turn_end_as` ignores a turn end from a remembered released child. So it never counts as a possible unbound child of a new offer, which would let the holder's background turn end clear that offer. Check 4.
 - [`crates/adlc-core/src/engine/dispatch.rs`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/crates/adlc-core/src/engine/dispatch.rs#L2092-L2111): beside `builder_handed_back`, a new case: `op == "done"`, `reply["ok"] == true`, `st.waiting_for == WaitingFor::Owner`. It calls `record_child_handback(&dir, st.open, &session, "planner")`. When that released or found no record, it calls `dispatch_wait::mark_role_returned(&dir, st.open, "planner")`. Otherwise, and for every other `done`, `record_child_request` runs as today. Checks 1 and 3.
-- [`docs/contract.md`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/docs/contract.md?plain=1#L18435-L18460): add a bullet to "Running planners and builders". An accepted `done` from the bound planner that leaves the run waiting for the owner clears the record; the later turn end of that planner is ignored. Name the new pinning test. No check: docs.
+- [`docs/contract.md`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/docs/contract.md?plain=1#L18435-L18460): add a bullet to "Running planners and builders". An accepted `done` from the bound planner that leaves the run waiting for the owner clears the record; the later turn end of that planner is ignored. Name the new pinning test. Check 5.
 
 Code that matters but does not change:
 
@@ -70,6 +68,23 @@ Code that matters but does not change:
 - Test: `crates/adlc-next/tests/lifecycle/dispatch_in_flight.rs`, `only_the_bound_child_renews_an_expired_record` gets a planner row for "bound child done" that still renews.
 - Test: `crates/adlc-core/src/dispatch_state.rs`, `child_turn_end_and_open_index_change_clear_the_record` gets planner rows for `record_child_handback`: wrong open, wrong session and wrong role keep the record.
 - Test: `crates/adlc-core/src/dispatch_state.rs`, `turn_ends_of_an_unbound_record` gets a row: a released child's late turn end with a background holder keeps the new unbound offer.
+- Unchanged: these only share words such as `dispatch`, `packet`, `turnId` or `in_flight`; the plan changes no rule that they read.
+  - `adapters/opencode/test/phased-budget.test.mjs`
+  - `adapters/opencode/test/turn-identity.test.mjs`
+  - `crates/adlc-models/tests/it/main.rs`
+  - `crates/adlc-models/tests/it/usage.rs`
+  - `crates/adlc-next/tests/lifecycle/main.rs`
+  - `crates/adlc-next/tests/planning/premortem.rs`
+  - `crates/adlc-next/tests/review/review.rs`
+  - `crates/adlc-review/tests/it/binary_files.rs`
+  - `crates/adlc-review/tests/it/duplicates.rs`
+  - `crates/adlc-review/tests/it/external_packs.rs`
+  - `crates/adlc-review/tests/it/harness.rs`
+  - `crates/adlc-review/tests/it/provenance.rs`
+  - `crates/adlc-review/tests/it/round.rs`
+  - `crates/adlc-review/tests/it/scrub.rs`
+  - `crates/adlc-review/tests/it/team_rules.rs`
+  - `crates/adlc-review/tests/support/lint_packet.rs`
 
 ### Checks
 
@@ -77,3 +92,4 @@ Check 1: `cargo nextest run -p adlc-next a_bound_planner_done_that_waits_for_the
 Check 2: `cargo nextest run -p adlc-core child_turn_end_and_open_index_change_clear_the_record`
 Check 3: `cargo nextest run -p adlc-next only_the_bound_child_renews_an_expired_record`
 Check 4: `cargo nextest run -p adlc-core turn_ends_of_an_unbound_record`
+Check 5: pull-request: the diff holds the new bullet in docs/contract.md and the new rows in dispatch_in_flight.rs
