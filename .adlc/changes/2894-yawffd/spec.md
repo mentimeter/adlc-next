@@ -33,12 +33,9 @@ prompts. Today leads create unlinked children, a lost wake is never sent again, 
 - A pushed wake under Claude Code.
 - Using the starting session as a lead link.
 - The confirmation text and `start` checks of issue #2894.
-
-## Known gaps
-
-- By hand only: a lead that follows the skill creates a linked child, and a planner question shows as a prompt in the
-  lead chat. No test checks the words of the skill or the docs.
-- A restart of OpenCode drops a pending resend. The lead can still ask with `status`.
+- A test of the skill and doc words. The owner checks by hand that a lead that follows the skill gets a planner
+  question as a prompt.
+- Keeping a pending resend across a restart of OpenCode. The lead can still ask with `status`.
 
 ## Changed tests
 
@@ -156,6 +153,21 @@ Test: `crates/adlc-next/tests/owner/remote_run.rs`
 - Start-origin lines: origin and no link gives the notice once; with a link, none; no origin, none; a judge refusal
   then a successful start gives it once; a later `next` gives none.
 - Node 24 is installed in CI.
+- Unchanged: these plugin tests only use session ids and keep their expectations; the new fields are optional.
+  - `adapters/opencode/test/nonce-capacity.test.mjs`
+  - `adapters/opencode/test/nonce-forward.test.mjs`
+  - `adapters/opencode/test/phased-budget.test.mjs`
+  - `adapters/opencode/test/turn-identity.test.mjs`
+  - `adapters/opencode/test/undo-integration.test.mjs`
+  - `adapters/opencode/test/undo.test.mjs`
+  - `adapters/opencode/test/usage.test.mjs`
+- Unchanged: these tests cover other adapter behavior that this change keeps.
+  - `crates/adlc-core/src/claude_code/tests.rs`
+  - `crates/adlc-next/tests/build/build_steps.rs`
+  - `crates/adlc-next/tests/cli/adapter_ops.rs`
+  - `crates/adlc-next/tests/cli/opencode_adapter.rs`
+  - `crates/adlc-next/tests/passes_gate/run_passes_gate.rs`
+  - `crates/adlc-next/tests/retroactive/retroactive.rs`
 
 ### Checks
 
