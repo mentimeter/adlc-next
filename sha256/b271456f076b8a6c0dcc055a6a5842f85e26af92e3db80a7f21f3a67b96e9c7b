@@ -1,0 +1,1 @@
+{"fixes":[{"carried":["frozen-test"],"review":"ran","size":"light","tier":"mid"}],"paths":["crates/adlc-core/src/completion.rs","crates/adlc-core/src/doctor.rs","crates/adlc-core/src/engine.rs","crates/adlc-core/src/github_token.rs","crates/adlc-core/src/lib.rs","crates/adlc-next/tests/cli/opencode_adapter.rs"],"schema":"adlc.fix-paths/1"}
