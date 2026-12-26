@@ -1997,6 +1997,58 @@ mod tests {
                 );
             }
         }
+        // A check that the core could not compare still holds the draft, but the instruction
+        // gives its reason and a next action, and never says that the checks changed after the
+        // plan approval.
+        let failed_dir = crate::testutil::temp_dir("pull-request-compare-failed");
+        let failed = HeldCheck {
+            line: "The core could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it.".into(),
+            key: crate::build_steps::COMPARE_FAILED_KEY.into(),
+        };
+        let text = instruction(
+            &failed_dir,
+            "Run `gh pr create --head x`.".into(),
+            false,
+            &[],
+            std::slice::from_ref(&failed),
+            false,
+        );
+        assert!(
+            text.starts_with("Run `gh pr create --draft --head x`."),
+            "{text}"
+        );
+        assert!(
+            text.contains("The core could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it."),
+            "{text}"
+        );
+        assert!(
+            text.contains("`next`") && text.contains("restore the named state"),
+            "{text}"
+        );
+        assert!(!text.contains("changed after the plan approval"), "{text}");
+        let (message, next) = ready_refusal(
+            &failed_dir,
+            7,
+            false,
+            &[],
+            std::slice::from_ref(&failed),
+            false,
+        )
+        .unwrap();
+        assert!(
+            message.contains("could not compare the Appendix checks with the approved plan")
+                && message.contains(
+                    "Cannot read spec.md at the approved plan commit dddd: git cannot find it."
+                )
+                && message.contains("`next`")
+                && message.contains("restore the named state")
+                && !message.contains("changed after the plan approval"),
+            "{message}"
+        );
+        assert_eq!(
+            next,
+            "Run `gh pr ready 7 --undo` to keep it a draft, then call done."
+        );
     }
 
     #[test]

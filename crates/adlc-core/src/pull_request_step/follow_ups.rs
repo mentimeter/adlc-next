@@ -1197,6 +1197,44 @@ mod tests {
             "{owner}"
         );
         assert_eq!(want.split_once("\n## ADLC: disputed").unwrap().1, rest);
+        // A check that the core could not compare is labelled and counted as the compare
+        // failure, keeps its reason, and is not a "Changed check".
+        let failed = crate::build_steps::HeldCheck {
+            line: "The core could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it.".into(),
+            key: crate::build_steps::COMPARE_FAILED_KEY.into(),
+        };
+        let failed_only = sections(
+            top,
+            &[],
+            std::slice::from_ref(&failed),
+            Some(&certified),
+            None,
+            None,
+        );
+        assert!(
+            failed_only.contains("ADLC: needs your decision (1 compare failure)"),
+            "{failed_only}"
+        );
+        assert!(
+            failed_only.contains("**Compare failure:** The core could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it."),
+            "{failed_only}"
+        );
+        assert!(
+            !failed_only.contains("Changed check") && !failed_only.contains("changed check"),
+            "{failed_only}"
+        );
+        let mixed = sections(
+            top,
+            &[],
+            &[check.clone(), failed],
+            Some(&certified),
+            None,
+            None,
+        );
+        assert!(
+            mixed.contains("ADLC: needs your decision (1 changed check, 1 compare failure)"),
+            "{mixed}"
+        );
         // Without findings, the changed checks still get the section.
         let only = sections(
             top,
