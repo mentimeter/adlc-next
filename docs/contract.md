@@ -10705,6 +10705,31 @@ and that no entry covers, and the test data files that `test.dataFiles` covers a
 - `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
   [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) pins this.
 
+**Non-code scopes.** A `test.scopes` entry can map paths that hold no code to a command that runs whole packages or
+the whole suite. A change to a file under those paths then runs a broad command.
+
+The rule reads the working-tree `.adlc/config.json`, the tracked files and the built-in packs. A path is a code path
+when a built-in pack owns, tests or declares test modules for a tracked file that the path glob matches. A command is
+broad when it has no test filter, no `--exact` and no file arguments.
+
+`doctor` and `init` print one `non-code-scope` line for each entry, in config order, when its command is broad and one
+of these holds:
+
+- Every path matches no code file, such as only documents, Markdown files or images.
+- A mix of code and non-code paths holds a whole top-level non-code folder, such as `docs/**`.
+
+| Line | When |
+|---|---|
+| `non-code-scope: warning: test.scopes paths <paths> map to the broad command <command>. A change to them runs whole packages or the whole suite. Fix: give those paths their own scope with a command that names the tests that read them.` | Such an entry. |
+| `non-code-scope: warning: <error>` | Doctor cannot read the config. |
+
+- The warning does not fail doctor or init.
+- A repository without such an entry gets no line.
+- The doctor rows of `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
+  [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) and
+  `present_owned_values_and_this_repository_are_unchanged` in
+  [`init.rs`](../crates/adlc-next/tests/cli/init.rs) pin this.
+
 **Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after
 the pack tool lines. The tests need the first number of that range, such as 24 for `>=24`. With alternatives, the
 lowest counts.
@@ -29015,6 +29040,12 @@ narrows its runs as "`base-proof`" says.
 The scope evidence of the statement stays the same.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
+- `doctor` and `init` print one `non-code-scope` line for each entry whose paths hold no code file of a built-in pack,
+  or whose mix of code and non-code paths holds a whole top-level non-code folder such as `docs/**`,
+  when its command runs whole packages or the whole suite. The line names the paths and the fix: give those paths
+  their own scope with a command that names the tests that read them. A command is broad when it has no test filter,
+  no `--exact` and no file arguments. The warning does not fail `doctor` or `init`. See "Non-code scopes" under
+  "Check the setup: `adlc-next doctor`".
 
 With a related build, `build` and the build checks of `static-checks` do not run these commands. They run the related
 tests instead. See "Related test selection".

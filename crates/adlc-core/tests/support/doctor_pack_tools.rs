@@ -327,17 +327,26 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             "mutation-scopes: ok ({count} test.scopes entries cover every code file and data file)"
         ))
     };
-    for (name, config, expected) in [
-        ("no config", None, None),
+    let non_code = |paths: &str, command: &str| {
+        Some(format!(
+            "non-code-scope: warning: test.scopes paths {paths} map to the broad command `{command}`. A change to them runs whole packages or the whole suite. Fix: give those paths their own scope with a command that names the tests that read them."
+        ))
+    };
+    let path_scope =
+        |paths: Vec<&str>, command: &str| serde_json::json!({"paths": paths, "command": command});
+    for (name, config, mutation, scope_warning) in [
+        ("no config", None, None, None),
         (
             "a test command without scopes",
             Some(serde_json::json!({"test":{"command":"cargo test --offline"}})),
+            None,
             None,
         ),
         (
             "scopes that cover every code file",
             config(vec![scope("a/**"), scope("b/**"), scope("c/src/**")]),
             ok(3),
+            None,
         ),
         // A test file and a file that no pack owns need no scope.
         (
@@ -346,16 +355,19 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             Some(warning(
                 "2 code files, such as `b/src/lib.rs`, `c/src/lib.rs`",
             )),
+            None,
         ),
         (
             "scopes that leave one code file out",
             config(vec![scope("a/**"), scope("b/**")]),
             Some(warning("1 code file, such as `c/src/lib.rs`")),
+            None,
         ),
         (
             "a data file without a scope",
             data_config(vec![scope("a/**"), scope("b/**"), scope("c/src/**")]),
             Some(data_warning("1 data file, such as `data/vectors.jsonl`")),
+            None,
         ),
         (
             "a data file in a scope",
@@ -366,6 +378,7 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
                 scope("data/**"),
             ]),
             ok(4),
+            non_code("`data/**`", "cargo test --offline -p a"),
         ),
         (
             "a code file and a data file without a scope",
@@ -373,15 +386,86 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             Some(mixed_warning(
                 "1 code file and 1 data file, such as `c/src/lib.rs`, `data/vectors.jsonl`",
             )),
+            None,
+        ),
+        (
+            "a non-code scope with a broad command",
+            config(vec![
+                scope("a/**"),
+                scope("b/**"),
+                scope("c/src/**"),
+                path_scope(vec!["docs/**"], "cargo test --offline -p a"),
+            ]),
+            ok(4),
+            non_code("`docs/**`", "cargo test --offline -p a"),
+        ),
+        (
+            "the same non-code paths with an --exact command",
+            config(vec![
+                scope("a/**"),
+                scope("b/**"),
+                scope("c/src/**"),
+                path_scope(
+                    vec!["docs/**"],
+                    "cargo test --offline -p a -- --exact docs_read",
+                ),
+            ]),
+            ok(4),
+            None,
+        ),
+        (
+            "the same non-code paths with a test filter",
+            config(vec![
+                scope("a/**"),
+                scope("b/**"),
+                scope("c/src/**"),
+                path_scope(vec!["docs/**"], "cargo test --offline -p a docs::"),
+            ]),
+            ok(4),
+            None,
+        ),
+        (
+            "a code scope with a broad command",
+            config(vec![path_scope(vec!["a/**"], "cargo test --offline -p a")]),
+            Some(warning(
+                "2 code files, such as `b/src/lib.rs`, `c/src/lib.rs`",
+            )),
+            None,
+        ),
+        (
+            "a mixed scope with a whole top-level non-code folder",
+            config(vec![
+                path_scope(vec!["a/**", "docs/**"], "cargo test --offline -p a"),
+                scope("b/**"),
+                scope("c/src/**"),
+            ]),
+            ok(3),
+            non_code("`docs/**`", "cargo test --offline -p a"),
+        ),
+        (
+            "a mixed scope with a nested non-code folder",
+            config(vec![
+                path_scope(
+                    vec!["a/**", "docs/decisions/**"],
+                    "cargo test --offline -p a",
+                ),
+                scope("b/**"),
+                scope("c/src/**"),
+            ]),
+            ok(3),
+            None,
         ),
     ] {
         let top = crate::testutil::temp_repo("doctor-mutation-scopes");
         for (path, text) in [
+            ("Cargo.toml", "[package]\nname = \"synthetic\"\n"),
             ("a/src/lib.rs", "pub fn a() {}\n"),
             ("b/src/lib.rs", "pub fn b() {}\n"),
             ("c/src/lib.rs", "pub fn c() {}\n"),
             ("c/tests/it.rs", "#[test]\nfn it() {}\n"),
             ("data/vectors.jsonl", "{\"id\":\"one\"}\n"),
+            ("docs/guide.md", "Guide.\n"),
+            ("docs/decisions/note.md", "Decision.\n"),
             ("notes.txt", "notes\n"),
         ] {
             std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
@@ -392,7 +476,12 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
         }
         crate::testutil::git(&top, &["add", "."]).unwrap();
-        assert_eq!(super::mutation_scope_line(&top), expected, "{name}");
+        assert_eq!(super::mutation_scope_line(&top), mutation, "{name}");
+        assert_eq!(
+            super::non_code_scope_lines(&top),
+            scope_warning.into_iter().collect::<Vec<_>>(),
+            "{name}"
+        );
     }
 }
 
