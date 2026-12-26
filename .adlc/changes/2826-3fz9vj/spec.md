@@ -32,8 +32,8 @@ Two time limits in the core and in the diff reader still read the system clock d
 
 ## Outside states
 
-- `gh auth token` — answers in time: the lookup returns the token. Test: `crates/adlc-next/tests/cli/doctor.rs`
-- `gh auth token` — does not answer: the lookup stops `gh` and times out at three seconds. Test: `crates/adlc-next/tests/cli/doctor.rs`
+- gh auth token — answers in time: the lookup returns the token. Test: `crates/adlc-next/tests/cli/doctor.rs`
+- gh auth token — does not answer: the lookup stops gh and times out at three seconds. Test: `crates/adlc-next/tests/cli/doctor.rs`
 - File system times — a file changed less than two seconds before the read: the reader does not cache its hash. Test: `crates/adlc-signals/tests/it/git_diff.rs`
 
 ---
