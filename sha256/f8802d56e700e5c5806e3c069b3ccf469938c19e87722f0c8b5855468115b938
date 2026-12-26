@@ -1,0 +1,1 @@
+{"fixes":[{"carried":["frozen-test"],"review":"ran","size":"light","tier":"mid"}],"paths":["crates/adlc-core/src/dashboard/render.rs","crates/adlc-core/src/iterm_icon.rs","crates/adlc-next/tests/cli/claude_code_setup.rs","crates/adlc-next/tests/dashboard/dashboard_render.rs"],"schema":"adlc.fix-paths/1"}
