@@ -1161,6 +1161,51 @@ fn resume_and_reopen_find_a_run_from_another_repository() {
     assert!(text.contains("Stopped at step: stub-one"), "{text}");
     assert!(text.contains("Type resume to resume this run:"), "{text}");
 
+    // The lookup enters the linked worktree that has the run's branch checked out.
+    let run_branch = adlc_core::state::load(&listed.common_dir, &listed.run)
+        .unwrap()
+        .branch
+        .unwrap();
+    support::git(&listed.repo, &["switch", "-q", "-c", "lookup-side-branch"]);
+    let linked = listed.repo.path().join("linked-worktree");
+    support::git(
+        &listed.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            linked.to_str().unwrap(),
+            &run_branch,
+        ],
+    );
+    let out = terminal_run(
+        &other,
+        &resume_envs,
+        &["resume", "--run", &listed.run],
+        "no\n",
+    )
+    .unwrap();
+    let reply = terminal_json(&out);
+    assert_eq!(reply["refusal"]["code"], "resume-cancelled", "{reply}");
+    let text = terminal_text(&out);
+    let linked_top = linked.canonicalize().unwrap();
+    assert!(
+        text.contains(&format!("Checkout: {}", linked_top.display())),
+        "{text}"
+    );
+
+    // With the run's branch checked out nowhere, the lookup falls back to the main worktree.
+    support::git(&linked, &["checkout", "-q", "--detach"]);
+    let out = terminal_run(
+        &other,
+        &resume_envs,
+        &["resume", "--run", &listed.run],
+        "no\n",
+    )
+    .unwrap();
+    let reply = terminal_json(&out);
+    assert_eq!(reply["refusal"]["code"], "resume-branch", "{reply}");
+
     let out = terminal_run(
         &other,
         &reopen_envs,
