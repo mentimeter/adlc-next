@@ -18457,6 +18457,10 @@ The core records each planner or builder offer apart from run state. An offer al
 - A tool call or a core request, such as `done`, from the record's bound child renews the record, also after the ten
   minutes. A long `done` makes no tool call, so the child still counts as running when it returns. A late call from
   any other session does not renew the record. A new offer still replaces an expired record.
+- An accepted `done` from the bound planner that leaves the run waiting for the owner clears the record. The later
+  turn end of that planner is ignored. The pinning test is
+  `a_bound_planner_done_that_waits_for_the_owner_releases_its_dispatch` in
+  [`dispatch_in_flight.rs`](../crates/adlc-next/tests/lifecycle/dispatch_in_flight.rs).
 - Tracking failures do not change the operation or the guard.
 
 A planner can end without a report to the agent. Each packet with a planner `dispatch` says what to do then:

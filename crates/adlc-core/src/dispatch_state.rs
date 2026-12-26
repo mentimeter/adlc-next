@@ -14,6 +14,9 @@ const FILE: &str = "dispatch.json";
 const HOLDER_FILE: &str = "dispatch-holder";
 // Completion identities must survive replacement or removal of dispatch.json.
 const ENDED_TURNS_FILE: &str = "dispatch-ended-turns.json";
+// Children whose dispatch was released by their own hand-back. A late turn end of one of
+// them belongs to the ended dispatch, not to a new offer.
+const RETURNED_FILE: &str = "dispatch-returned.json";
 const REFRESH_MS: u64 = 30_000;
 const TIMEOUT_MS: u64 = 10 * 60_000;
 const ENDED_LIMIT: usize = 16;
@@ -484,7 +487,7 @@ pub(crate) fn clear_at_open(dir: &Path, open: usize) -> io::Result<()> {
     clear_if(dir, |r| r.open == open)
 }
 
-/// The dispatch record after a builder reports a blocker.
+/// The dispatch record after a bound child hands its role back.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BuilderHandover {
     Released,
@@ -492,11 +495,21 @@ pub(crate) enum BuilderHandover {
     Other,
 }
 
-/// Release only a dispatch bound to this exact builder. An unbound offer is ambiguous.
-pub(crate) fn record_builder_handover(
+fn returned_sessions(dir: &Path) -> io::Result<Vec<String>> {
+    match fs::read(dir.join(RETURNED_FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Release only a dispatch bound to this exact child of `role` at `open`.
+/// An unbound offer is ambiguous.
+pub(crate) fn record_child_handback(
     dir: &Path,
     open: usize,
     session: &str,
+    role: &str,
 ) -> io::Result<BuilderHandover> {
     let _lock = lock(dir)?;
     if !dir.join(FILE).try_exists()? {
@@ -505,14 +518,30 @@ pub(crate) fn record_builder_handover(
     let record = read(dir).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "Cannot read the builder dispatch record",
+            "Cannot read the dispatch record",
         )
     })?;
-    if record.open != open || record.role != "builder" || record.child.as_deref() != Some(session) {
+    if record.open != open || record.role != role || record.child.as_deref() != Some(session) {
         return Ok(BuilderHandover::Other);
+    }
+    let mut returned = returned_sessions(dir)?;
+    if !returned.iter().any(|s| s == session) {
+        returned.push(session.into());
+        let excess = returned.len().saturating_sub(ENDED_LIMIT);
+        returned.drain(..excess);
+        crate::state::save_json_atomic(dir, RETURNED_FILE, &returned)?;
     }
     clear(dir)?;
     Ok(BuilderHandover::Released)
+}
+
+/// Release only a dispatch bound to this exact builder. An unbound offer is ambiguous.
+pub(crate) fn record_builder_handover(
+    dir: &Path,
+    open: usize,
+    session: &str,
+) -> io::Result<BuilderHandover> {
+    record_child_handback(dir, open, session, "builder")
 }
 
 #[cfg(test)]
@@ -555,6 +584,9 @@ pub(crate) fn record_turn_end_as(
     let Some(mut record) = read(dir) else {
         return Ok(());
     };
+    if returned_sessions(dir)?.iter().any(|s| s == session) {
+        return Ok(());
+    }
     let unbound = record.child.is_none() && record.started_at.is_some();
     // A background holder's turn end keeps an unbound record: its child may not have bound
     // yet. When a child of the holder already ended before it bound, the holder's turn end is
@@ -773,17 +805,19 @@ mod tests {
     /// end only notes it. A holder's turn end clears it unless the harness runs subagents in
     /// the background; there, it clears only when a session that ended earlier has the holder
     /// as its recorded parent, also when the core learned that parent after its turn end.
+    /// A released child's late end is ignored, so it cannot clear a later offer.
     #[test]
     fn turn_ends_of_an_unbound_record() {
-        for (row, background, ended, parent_of_ended, clears) in [
-            ("foreground holder", false, None, None, true),
-            ("background holder", true, None, None, false),
+        for (row, background, ended, parent_of_ended, clears, released) in [
+            ("foreground holder", false, None, None, true, None),
+            ("background holder", true, None, None, false, None),
             (
                 "background, a child ended",
                 true,
                 Some("child"),
                 Some("holder"),
                 true,
+                None,
             ),
             (
                 "background, an unrelated session ended",
@@ -791,6 +825,7 @@ mod tests {
                 Some("other"),
                 Some("someone"),
                 false,
+                None,
             ),
             (
                 "background, parent unknown",
@@ -798,13 +833,36 @@ mod tests {
                 Some("child"),
                 None,
                 false,
+                None,
+            ),
+            (
+                "background, a released child ended",
+                true,
+                Some("child"),
+                Some("holder"),
+                false,
+                Some("planner"),
             ),
         ] {
             let top = crate::testutil::temp_repo("dispatch-unbound-turn-end");
             let common = top.join(".git");
             let dir = crate::testutil::temp_dir("dispatch-unbound-record");
-            record_offer(&dir, "build", 1, "builder", "holder").unwrap();
-            record_start(&dir, "holder", None, "task").unwrap();
+            if let Some(role) = released {
+                record_offer(&dir, "plan", 1, "planner", "holder").unwrap();
+                record_start(&dir, "holder", None, "task").unwrap();
+                record_start(&dir, "child", Some("holder"), "read").unwrap();
+                assert_eq!(
+                    record_child_handback(&dir, 1, "child", role).unwrap(),
+                    BuilderHandover::Released,
+                    "{row}"
+                );
+                // The answer offers the planner again, and the holder starts it.
+                record_offer(&dir, "plan", 1, "planner", "holder").unwrap();
+                record_start(&dir, "holder", None, "task").unwrap();
+            } else {
+                record_offer(&dir, "build", 1, "builder", "holder").unwrap();
+                record_start(&dir, "holder", None, "task").unwrap();
+            }
             let end = |session: &str| {
                 record_turn_end_as(
                     &dir,
@@ -823,8 +881,9 @@ mod tests {
                     dir.join(FILE).exists(),
                     "{row}: an unbound session's end clears nothing"
                 );
-                assert!(
+                assert_eq!(
                     snapshot(&dir).unwrap().ended.iter().any(|s| s == ended),
+                    released.is_none(),
                     "{row}"
                 );
             }
@@ -1075,5 +1134,27 @@ mod tests {
             BuilderHandover::Other
         );
         assert_eq!(snapshot(&dir).unwrap().role, "planner");
+
+        // A planner's hand-back releases only the bound planner at the same step.
+        for (open, session, role) in [
+            (4, "child", "planner"),
+            (3, "other", "planner"),
+            (3, "child", "builder"),
+        ] {
+            assert_eq!(
+                record_child_handback(&dir, open, session, role).unwrap(),
+                BuilderHandover::Other
+            );
+            assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
+        }
+        assert_eq!(
+            record_child_handback(&dir, 3, "child", "planner").unwrap(),
+            BuilderHandover::Released
+        );
+        assert!(!dir.join(FILE).exists());
+        assert_eq!(
+            record_child_handback(&dir, 3, "child", "planner").unwrap(),
+            BuilderHandover::Absent
+        );
     }
 }

@@ -34,7 +34,16 @@ fn builder(_: &CheckCtx) -> Option<Dispatch> {
 }
 
 fn check(ctx: &CheckCtx) -> Outcome {
-    if ctx.top.join("ready").exists() {
+    if ctx.top.join("ask").exists() {
+        Outcome::Ask {
+            questions: vec![state::Question {
+                id: "D1".into(),
+                text: "Synthetic owner question.".into(),
+                options: vec!["continue".into()],
+                ..Default::default()
+            }],
+        }
+    } else if ctx.top.join("ready").exists() {
         Outcome::Pass
     } else if ctx.top.join("config").exists() {
         Outcome::Refused(adlc_core::refusal::Refusal::new(
@@ -1416,9 +1425,10 @@ fn claude_code_stop_outside_a_run_stays_silent() {
 #[test]
 fn only_the_bound_child_renews_an_expired_record() {
     type Late = fn(&Fixture);
-    let rows: &[(&str, Late, bool)] = &[
+    let rows: &[(&str, &str, Late, bool)] = &[
         (
             "bound child tool call",
+            "builder",
             |f| {
                 f.tool("child", Some("holder"), "read");
             },
@@ -1426,6 +1436,7 @@ fn only_the_bound_child_renews_an_expired_record() {
         ),
         (
             "bound child tool call without parent",
+            "builder",
             |f| {
                 f.tool("child", None, "read");
             },
@@ -1433,6 +1444,15 @@ fn only_the_bound_child_renews_an_expired_record() {
         ),
         (
             "bound child done",
+            "builder",
+            |f| {
+                f.ask("child", "done", json!({}));
+            },
+            true,
+        ),
+        (
+            "planner bound child done",
+            "planner",
             |f| {
                 f.ask("child", "done", json!({}));
             },
@@ -1440,6 +1460,7 @@ fn only_the_bound_child_renews_an_expired_record() {
         ),
         (
             "other child of the holder",
+            "builder",
             |f| {
                 f.tool("other", Some("holder"), "read");
             },
@@ -1447,15 +1468,16 @@ fn only_the_bound_child_renews_an_expired_record() {
         ),
         (
             "unrelated session",
+            "builder",
             |f| {
                 f.tool("stranger", None, "read");
             },
             false,
         ),
-        ("no late call", |_| {}, false),
+        ("no late call", "builder", |_| {}, false),
     ];
-    for (case, late, renewed) in rows {
-        let (f, _) = Fixture::new("builder");
+    for (case, role, late, renewed) in rows {
+        let (f, _) = Fixture::new(role);
         f.tool("holder", None, "task");
         f.tool("child", Some("holder"), "read");
         f.expire();
@@ -1465,16 +1487,79 @@ fn only_the_bound_child_renews_an_expired_record() {
         assert_eq!(record["lastSeen"] != json!(1), *renewed, "{case}: {record}");
         let reply = f.ask("holder", "next", json!({}));
         if *renewed {
-            f.waiting(&reply, "builder");
+            f.waiting(&reply, role);
         } else {
-            assert_eq!(reply["dispatch"]["role"], "builder", "{case}: {reply}");
+            assert_eq!(reply["dispatch"]["role"], *role, "{case}: {reply}");
             assert!(
-                reply["instruction"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("The earlier builder made no tool call for 10 minutes."),
+                reply["instruction"].as_str().unwrap().starts_with(&format!(
+                    "The earlier {role} made no tool call for 10 minutes."
+                )),
                 "{case}: {reply}"
             );
+        }
+    }
+}
+
+/// An accepted `done` from the bound planner that leaves the run waiting for the owner
+/// releases its dispatch, so a later plan change gets a planner dispatch at once. Only that
+/// planner releases it; a builder, another session or the holder keeps its record.
+#[test]
+fn a_bound_planner_done_that_waits_for_the_owner_releases_its_dispatch() {
+    for (case, role, caller, asks, released) in [
+        (
+            "bound planner asks the owner",
+            "planner",
+            "child",
+            true,
+            true,
+        ),
+        (
+            "bound planner does not ask",
+            "planner",
+            "child",
+            false,
+            false,
+        ),
+        (
+            "bound builder asks without a blocker",
+            "builder",
+            "child",
+            true,
+            false,
+        ),
+        ("another session asks", "planner", "other", true, false),
+        ("holder asks", "planner", "holder", true, false),
+    ] {
+        let (f, _) = Fixture::new(role);
+        f.tool("holder", None, "subagent");
+        f.tool("child", Some("holder"), "read");
+        if asks {
+            fs::write(f.path.join("ask"), "ask").unwrap();
+        }
+        let reply = f.ask(caller, "done", json!({}));
+        assert_eq!(reply["ok"], true, "{case}: {reply}");
+        let record = f.dir.join("dispatch.json");
+        if released {
+            assert!(!record.exists(), "{case}");
+            fs::remove_file(f.path.join("ask")).unwrap();
+            let answer = f.ask(
+                "holder",
+                "answer",
+                json!({"question":"D1","text":"continue"}),
+            );
+            assert_eq!(answer["ok"], true, "{case}: {answer}");
+            assert_eq!(answer["dispatch"]["role"], "planner", "{case}: {answer}");
+            f.tool("holder", None, "subagent");
+            let late = f.ask("child", "turn-ended", json!({"turnId":"turn-late"}));
+            assert_eq!(late["ok"], true, "{case}: {late}");
+            f.waiting(&f.ask("holder", "next", json!({})), "planner");
+        } else {
+            assert!(record.exists(), "{case}");
+            let saved: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+            assert_eq!(saved["role"], role, "{case}: {saved}");
+            if role == "planner" && !asks {
+                f.waiting(&f.ask("holder", "next", json!({})), "planner");
+            }
         }
     }
 }
