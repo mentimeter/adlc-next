@@ -73,11 +73,8 @@ Owners act through the chat, and the agent runs the commands. Owner text should 
 
 ### Test plan
 
-- Test: `crates/adlc-core/src/engine.rs`
-- Test: `crates/adlc-core/src/repeat_failure.rs`
-- Test: `crates/adlc-core/src/base_tests.rs`
-- Test: `crates/adlc-next/tests/lifecycle/stop.rs`
-- Test: `crates/adlc-next/tests/passes_gate/run_passes_gate.rs`
+No new test file: the checks are existing tests, edited as listed under Changed tests.
+
 - Unchanged: they check only that the agent's route order is page first, then terminal.
   - `crates/adlc-next/tests/owner/owner_confirmation.rs`
   - `crates/adlc-next/tests/lifecycle/resume.rs`
