@@ -107,8 +107,8 @@ fn repo_with_proof(
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("spec.md"), spec).unwrap();
     let git = |args: &[&str]| crate::testutil::git(&repo, args).unwrap();
-    git(&["add", "."]).unwrap();
-    git(&["commit", "--quiet", "--no-gpg-sign", "-m", "base"]).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "--no-gpg-sign", "-m", "base"]);
     let dir = repo.join(".git/adlc-next/runs").join(RUN);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("base-proof.json"), proof.to_string()).unwrap();
@@ -281,7 +281,7 @@ fn report() {
     // The run report reads the summary of the latest passing base-proof statement.
     let mixed = find_case(&cases, "test-proof.mixed");
     let proof = mixed.get("baseProof");
-    let log = mixed["log"].as_array().cloned().unwrap_or_default();
+    let log = mixed.get("log").as_array().cloned().unwrap_or_default();
     let (repo, dir) = repo_with_proof("test-proof-report", mixed.str("spec"), proof, &log);
     let report = Report::read(&repo, &dir, RUN, "HEAD");
     assert!(report.test_proof.is_some(), "the report holds the summary");
@@ -305,7 +305,7 @@ fn find_case<'a>(
         .unwrap_or_else(|| panic!("no vector {id}"))
 }
 
-fn case_spec(cases: &[adlc_conformance::vectors::Case], id: &str) -> &str {
+fn case_spec<'a>(cases: &'a [adlc_conformance::vectors::Case], id: &str) -> &'a str {
     find_case(cases, id).str("spec")
 }
 
@@ -343,8 +343,8 @@ fn footer() {
     let spec = mixed.str("spec");
     let proof = mixed.get("baseProof");
     let url = mixed.value["reportUrl"].as_str().unwrap();
-    let line = mixed["expect"]["footer"].as_str().unwrap();
-    let fallback = mixed["expect"]["fallback"].as_str().unwrap();
+    let line = mixed.get("expect")["footer"].as_str().unwrap();
+    let fallback = mixed.get("expect")["fallback"].as_str().unwrap();
     let (repo, dir) = repo_with_proof("test-proof-footer", spec, proof, &[]);
     let with_report = guide::body_with_footer(
         &repo,
@@ -398,7 +398,7 @@ fn footer() {
     ] {
         let case = find_case(&cases, id);
         let proof = case.get("baseProof");
-        let log = case["log"].as_array().cloned().unwrap_or_default();
+        let log = case.get("log").as_array().cloned().unwrap_or_default();
         let (repo, dir) = repo_with_proof(id, case.str("spec"), proof, &log);
         let full = guide::body_with_footer(
             &repo,
@@ -434,7 +434,7 @@ fn footer() {
     )
     .unwrap();
     assert!(
-        full.contains(moved["expect"]["footer"].as_str().unwrap()),
+        full.contains(moved.get("expect")["footer"].as_str().unwrap()),
         "{full}"
     );
 }
@@ -569,8 +569,8 @@ fn visual() {
                 row.name
             );
             assert!(html.contains("<table"), "{}: table: {html}", row.name);
-            for row in summary.rows() {
-                let path = format!("<code>{}</code>", escaped(&row.path));
+            for proof_row in summary.rows() {
+                let path = format!("<code>{}</code>", escaped(&proof_row.path));
                 assert!(html.contains(&path), "{}: {path}: {html}", row.name);
             }
         }

@@ -101,6 +101,9 @@ pub(crate) struct Report {
     /// the entry; `Some(None)` when the entry cannot be read; `Some(Some((mode, reason)))`
     /// otherwise.
     pub test_selection: Option<Option<(String, Option<String>)>>,
+    /// The Test proof summary from the latest passing `base-proof` statement (see
+    /// [`super::test_proof::for_run`]).
+    pub test_proof: Option<super::test_proof::Summary>,
 }
 
 /// How a question got its answer.
@@ -583,7 +586,7 @@ impl Report {
             .collect();
         if let Some(mut stats) = crate::run_record::committed_stats(top, &folder) {
             report.version = super::version_line::VersionLine::read(&stats);
-            let tour = super::tour::render_for(top, dir, commit).is_some();
+            let tour = super::tour::render_for_run(top, dir, run, commit).is_some();
             keep_settings_that_added_work(&mut stats, tour);
             // A file that a signal after the approval names links to its page at the commit.
             let note = report.heavy_load.then_some(HEAVY_LOAD);
@@ -595,6 +598,7 @@ impl Report {
         }
         report.mutants = crate::mutation_explanations::list(dir);
         report.tool_owned = crate::tool_ignore::recorded(dir);
+        report.test_proof = super::test_proof::for_run(top, dir, run, commit);
         report
     }
 
@@ -864,6 +868,9 @@ impl Report {
             out.push_str("</section>");
         }
         self.render_evidence(out, e);
+        if let Some(summary) = &self.test_proof {
+            out.push_str(&summary.html());
+        }
         if !self.tests_outside_change.is_empty() {
             let _ = write!(
                 out,

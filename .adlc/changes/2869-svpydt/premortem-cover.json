@@ -1,0 +1,15 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "covered",
+      "by": "test_proof::tests::visual row preserved-behaviour on a visual page shows the route, kept behaviours and tests reviewer result instead of the table"
+    },
+    {
+      "item": 2,
+      "status": "covered",
+      "by": "test_proof::tests::visual row no base proof on a visual page shows no Test proof section and no report link"
+    }
+  ]
+}

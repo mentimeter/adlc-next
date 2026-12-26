@@ -1196,6 +1196,82 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/test-proof.jsonl",
+        id_prefix: "test-proof.",
+        fields: &[
+            // The text of a synthetic `spec.md`.
+            req("spec", Ty::Str),
+            // The `base-proof` evidence, without a field when the run has no statement.
+            opt("baseProof", Ty::Obj),
+            // The `baseTests` stats of the run record, when the run has them.
+            opt("baseTests", Ty::Obj),
+            // The run's `log.jsonl`, one object for each line.
+            opt("log", Ty::List),
+            // The tests reviewer result, with its `preservedBehaviours` and `testWeakened`.
+            opt("review", Ty::Obj),
+            // The published run report URL, when the run has a report.
+            opt("reportUrl", Ty::NonEmptyStr),
+            // The counts line, rows, preserved facts, footer line and footer fallback.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if !v["log"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(Value::is_object)
+            {
+                return Err("each entry of `log` is an object".into());
+            }
+            let expect = &v["expect"];
+            check_fields(
+                expect,
+                &[
+                    req("section", Ty::Bool),
+                    req("counts", Ty::NonEmptyStrOrNull),
+                    req("rows", Ty::List),
+                    opt("preserved", Ty::Obj),
+                    req("footer", Ty::NonEmptyStrOrNull),
+                    req("fallback", Ty::NonEmptyStrOrNull),
+                ],
+                "expect",
+            )?;
+            for row in expect["rows"].as_array().into_iter().flatten() {
+                check_fields(
+                    row,
+                    &[
+                        req("path", Ty::NonEmptyStr),
+                        req("base", Ty::OneOf(&["passes", "fails", "unknown"])),
+                        req("runB", Ty::NonEmptyStrOrNull),
+                        req("doneWhen", Ty::List),
+                        req("note", Ty::Str),
+                    ],
+                    "expect.rows[]",
+                )?;
+                if row["doneWhen"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|number| number.as_u64().is_none_or(|number| number == 0))
+                {
+                    return Err("each doneWhen entry is a 1-based line number".into());
+                }
+            }
+            if let Some(preserved) = expect.get("preserved") {
+                check_fields(
+                    preserved,
+                    &[
+                        req("route", Ty::NonEmptyStr),
+                        req("kept", Ty::StrList),
+                        req("review", Ty::NonEmptyStr),
+                    ],
+                    "expect.preserved",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "run-state/status-cost.jsonl",
         id_prefix: "status-cost.",
         fields: &[

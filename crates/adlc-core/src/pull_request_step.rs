@@ -28,6 +28,7 @@ pub(crate) mod report_markdown;
 pub(crate) mod run_report;
 pub(crate) mod screenshots;
 mod team_host;
+pub(crate) mod test_proof;
 pub(crate) mod tour;
 pub(crate) mod version_line;
 pub(crate) mod visual_report;
