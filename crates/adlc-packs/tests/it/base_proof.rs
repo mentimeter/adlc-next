@@ -146,10 +146,11 @@ fn timeout_guard_rows() {
         changes::record_base_at(&s.top, &s.state, &base).unwrap();
         let s = Scenario { base, ..s };
         s.change();
+        let narrowed = format!("{CARGO} --test old");
         assert!(adlc_packs::test_overlap::record_timeout(
             &s.ctx(),
             "base-proof",
-            CARGO,
+            &narrowed,
             "run-a",
             1500,
             steps::STEP_BUDGET,
@@ -561,6 +562,7 @@ fn base_proof_vectors_run_in_process() {
             },
             reported_test_failure: v["reportedTestFailure"] == true,
             no_test_ran: v["noTestRan"] == true,
+            ran_tests: v.get("ranTests").and_then(Value::as_bool).unwrap_or(true),
         };
         let failed = |v: &Value| -> Option<Vec<String>> {
             serde_json::from_value(v.get("failedTests")?.clone()).ok()
@@ -587,7 +589,14 @@ fn base_proof_vectors_run_in_process() {
                 base_proof::HeadNamed {
                     base: failed_c1.as_deref(),
                     with_tests: failed_c2.as_deref(),
-                }
+                },
+                base_proof::ZeroTest {
+                    ran_tests: v.get("runATests").and_then(Value::as_bool).unwrap_or(true),
+                    build_differs: v
+                        .get("buildDiffers")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                },
             )
             .to_json(),
             v["expect"],
@@ -1022,6 +1031,7 @@ fn red_base_proves_a_new_failure_against_the_base_failures() {
 fn red_base_reruns_failed_tests_before_calling_the_base_red() {
     use std::os::unix::fs::PermissionsExt;
     const COMMAND: &str = "./cargo test --offline --quiet";
+    const NARROWED: &str = "./cargo test --offline --quiet --test old";
     const FAIL_ADDED: &str = "if [ -f tests/new.rs ]; then\n  printf 'test added ... FAILED\\n'\n  printf 'test result: FAILED. 0 passed; 1 failed\\n'\n  exit 101\nfi\n";
     let green = format!(
         "#!/bin/sh\n{FAIL_ADDED}case \" $* \" in\n  *' --exact '*) printf 'test old ... ok\\n'; exit 0 ;;\nesac\nif [ ! -e \"$CARGO_TARGET_DIR/flaky-once\" ]; then\n  mkdir -p \"$CARGO_TARGET_DIR\"\n  : > \"$CARGO_TARGET_DIR/flaky-once\"\n  printf 'test old ... FAILED\\n'\n  printf 'test result: FAILED. 0 passed; 1 failed\\n'\n  exit 101\nfi\nprintf 'test old ... ok\\n'\nexit 0\n"
@@ -1049,7 +1059,7 @@ fn red_base_reruns_failed_tests_before_calling_the_base_red() {
         s.change();
         if over_budget {
             let whole = adlc_packs::test_targets::cargo_fewer_threads(
-                COMMAND,
+                NARROWED,
                 adlc_packs::test_targets::fewer_test_threads(),
             );
             let times = json!({
@@ -1087,13 +1097,32 @@ fn red_base_reruns_failed_tests_before_calling_the_base_red() {
             let [rerun] = record.reruns.as_slice() else {
                 panic!("{case}: one flaky command: {record:?}");
             };
-            assert_eq!(rerun.command, COMMAND, "{case}");
+            assert_eq!(rerun.command, NARROWED, "{case}");
             assert_eq!(rerun.exit, 101, "{case}");
             assert_eq!(rerun.failed, ["old"], "{case}");
+            let parts: Vec<&str> = rerun.rerun.split(" && ").collect();
+            assert_eq!(parts.len(), 2, "{case}: {rerun:?}");
+            assert!(
+                parts.iter().all(|part| part.contains("--test old")),
+                "{case}: {rerun:?}"
+            );
             assert!(rerun.rerun.contains("--exact old"), "{case}: {rerun:?}");
             assert!(rerun.rerun.contains("--test-threads="), "{case}: {rerun:?}");
             assert!(rerun.first_log.contains("test old ... FAILED"), "{case}");
             assert!(rerun.rerun_log.contains("test old ... ok"), "{case}");
+            let events = timings(&s.state);
+            for id in ["run-a", "run-a-rerun", "run-a-full", "run-b"] {
+                assert!(
+                    has_timing(&events, "command", id),
+                    "{case}: {id}: {events:?}"
+                );
+            }
+            for id in ["run-a", "run-b"] {
+                assert!(
+                    has_timing(&events, "export", id),
+                    "{case}: {id}: {events:?}"
+                );
+            }
         } else {
             let error = result.unwrap_err();
             assert_eq!(error.cause, Some("base-proof-base-red"), "{case}: {error}");
@@ -1308,6 +1337,628 @@ fn logged_args(state: &Path, folder: &str, log: &str) -> String {
         .to_owned()
 }
 
+/// A base with fake programs that log their arguments and fail when the branch's changed
+/// test content is in the tree.
+#[cfg(unix)]
+fn fake_tool_scenario(
+    base_files: &[(&str, &str)],
+    command: &str,
+    programs: &[(&str, &str)],
+) -> Scenario {
+    let mut s = Scenario::new(command, true);
+    for (path, text) in base_files {
+        write(&s.top, path, text);
+    }
+    write(
+        &s.top,
+        ".adlc/config.json",
+        &json!({"test":{
+            "command":command,
+            "selection":"configured",
+            "scopes":[{"paths":["**"],"command":command}]
+        }})
+        .to_string(),
+    );
+    for (name, script) in programs {
+        write_script(&s.top, name, script);
+    }
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s
+}
+
+#[cfg(unix)]
+fn fake_cargo_scenario(base_files: &[(&str, &str)], command: &str, script: &str) -> Scenario {
+    fake_tool_scenario(base_files, command, &[("cargo", script)])
+}
+
+#[cfg(unix)]
+fn timings(state: &Path) -> Vec<Value> {
+    std::fs::read_to_string(state.join("output/base-proof/timings.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[cfg(unix)]
+fn has_timing(events: &[Value], event: &str, id: &str) -> bool {
+    events
+        .iter()
+        .any(|entry| entry["event"] == event && entry["id"] == id && entry["ms"].as_u64().is_some())
+}
+
+const FAKE_CARGO_LOG: &str = "printf 'ARGS: %s\\n' \"$*\"\n";
+const FAKE_CARGO_FAIL: &str = "echo 'running 1 test'\necho 'test changed ... FAILED'\necho 'test result: FAILED. 0 passed; 1 failed'\nexit 101\n";
+const FAKE_CARGO_PASS: &str = "echo 'running 1 test'\necho 'test result: ok. 1 passed'\nexit 0\n";
+
+/// `base-proof` narrows every command per file like `test-first`, in Run A and Run B.
+/// Each row names the case, the base test layout, the branch change, and the narrowed
+/// arguments both runs must log together with the configured command they must not run.
+#[cfg(unix)]
+#[test]
+fn base_proof_narrows_each_command_per_file() {
+    // Three changed test modules of one target run one command with their filters.
+    let s = fake_cargo_scenario(
+        &[
+            ("tests/it/main.rs", "mod alpha;\nmod beta;\nmod gamma;\n"),
+            ("tests/it/alpha.rs", "#[test]\nfn alpha() {}\n"),
+            ("tests/it/beta.rs", "#[test]\nfn beta() {}\n"),
+            ("tests/it/gamma.rs", "#[test]\nfn gamma() {}\n"),
+        ],
+        "./cargo test --offline --quiet -p synthetic-proof",
+        &format!(
+            "{FAKE_CARGO_LOG}if grep -Rq 'assert!(false)' tests/it; then\n{FAKE_CARGO_FAIL}else\n{FAKE_CARGO_PASS}fi"
+        ),
+    );
+    for name in ["alpha", "beta", "gamma"] {
+        write(
+            &s.top,
+            &format!("tests/it/{name}.rs"),
+            "#[test]\nfn changed() { assert!(false); }\n",
+        );
+    }
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "test-report");
+    assert_eq!(proof["runA"], 0);
+    assert_eq!(proof["runB"], 101);
+    let expected = "test --offline --quiet -p synthetic-proof --test it -- alpha:: beta:: gamma::";
+    for log in ["run-a.log", "run-b.log"] {
+        assert_eq!(logged_args(&s.state, "base-proof", log), expected, "{log}");
+    }
+    assert_ne!(expected, "test --offline --quiet -p synthetic-proof");
+
+    // The base lacks every changed test file: Run A runs the nearest existing test file as
+    // its control, not the configured command, and Run B's failing new test proves it.
+    let s = fake_cargo_scenario(
+        &[],
+        "./cargo test --offline --quiet",
+        &format!(
+            "{FAKE_CARGO_LOG}if [ -f tests/new.rs ]; then\n{FAKE_CARGO_FAIL}else\n{FAKE_CARGO_PASS}fi"
+        ),
+    );
+    write(
+        &s.top,
+        "tests/new.rs",
+        "#[test]\nfn added() { assert!(false); }\n",
+    );
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "test-report");
+    assert_eq!(proof["runA"], 0);
+    assert_eq!(proof["runB"], 101);
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-a.log"),
+        "test --offline --quiet --test old"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-b.log"),
+        "test --offline --quiet --test new"
+    );
+    assert_ne!(
+        logged_args(&s.state, "base-proof", "run-a.log"),
+        "test --offline --quiet"
+    );
+
+    // A changed `#[path]` helper runs its whole target in Run A and Run B.
+    let s = fake_cargo_scenario(
+        &[
+            (
+                "tests/it/main.rs",
+                "#[path = \"../support/helper.rs\"]\nmod helper;\n#[test]\nfn one() { helper::value(); }\n",
+            ),
+            ("tests/support/helper.rs", "pub fn value() -> u32 { 1 }\n"),
+        ],
+        "./cargo test --offline --quiet",
+        &format!(
+            "{FAKE_CARGO_LOG}if grep -q synthetic_changed tests/support/helper.rs; then\n{FAKE_CARGO_FAIL}else\n{FAKE_CARGO_PASS}fi"
+        ),
+    );
+    write(
+        &s.top,
+        "tests/support/helper.rs",
+        "pub fn value() -> u32 { 2 } // synthetic_changed\n",
+    );
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "test-report");
+    for log in ["run-a.log", "run-b.log"] {
+        assert_eq!(
+            logged_args(&s.state, "base-proof", log),
+            "test --offline --quiet --test it",
+            "{log}"
+        );
+    }
+
+    // A changed library test module runs only its library module filter.
+    let s = fake_cargo_scenario(
+        &[
+            ("src/lib.rs", "pub mod area;\n"),
+            ("src/area/mod.rs", "#[cfg(test)]\nmod tests;\n"),
+            ("src/area/tests.rs", "#[test]\nfn old() {}\n"),
+        ],
+        "./cargo test --offline --quiet",
+        &format!(
+            "{FAKE_CARGO_LOG}if grep -q 'assert!(false)' src/area/tests.rs; then\n{FAKE_CARGO_FAIL}else\n{FAKE_CARGO_PASS}fi"
+        ),
+    );
+    write(
+        &s.top,
+        "src/area/tests.rs",
+        "#[test]\nfn changed() { assert!(false); }\n",
+    );
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "test-report");
+    for log in ["run-a.log", "run-b.log"] {
+        assert_eq!(
+            logged_args(&s.state, "base-proof", log),
+            "test --offline --quiet --lib -- area::tests::",
+            "{log}"
+        );
+    }
+
+    // A file whose package the core cannot read keeps the configured command and records
+    // why narrowing fell back.
+    let s = fake_cargo_scenario(
+        &[],
+        "./cargo test --offline --quiet -p synthetic-proof",
+        &format!(
+            "{FAKE_CARGO_LOG}if [ -f sub/tests/new.rs ]; then\n{FAKE_CARGO_FAIL}else\n{FAKE_CARGO_PASS}fi"
+        ),
+    );
+    write(&s.top, "sub/tests/new.rs", "#[test]\nfn added() {}\n");
+    support::commit(&s.top);
+    let (proof, trace) = adlc_packs::trace::recording(|| s.proof());
+    let proof = proof.evidence();
+    assert_eq!(proof["kind"], "test-report");
+    assert!(
+        trace
+            .narrow_fallbacks
+            .iter()
+            .any(|reason| reason == "file-category"),
+        "{:?}",
+        trace.narrow_fallbacks
+    );
+    for log in ["run-a.log", "run-b.log"] {
+        assert_eq!(
+            logged_args(&s.state, "base-proof", log),
+            "test --offline --quiet -p synthetic-proof",
+            "{log}"
+        );
+    }
+
+    // Mixed existing and new Cargo test modules: Run A keeps the new module selector.
+    let s = fake_cargo_scenario(
+        &[
+            ("tests/it/main.rs", "mod old;\n"),
+            ("tests/it/old.rs", "#[test]\nfn old() {}\n"),
+        ],
+        "./cargo test --offline --quiet",
+        &format!(
+            "{FAKE_CARGO_LOG}if [ -f tests/it/new.rs ]; then\n{FAKE_CARGO_FAIL}else\n{FAKE_CARGO_PASS}fi"
+        ),
+    );
+    write(&s.top, "tests/it/main.rs", "mod old;\nmod new;\n");
+    write(
+        &s.top,
+        "tests/it/new.rs",
+        "#[test]\nfn added() { assert!(false); }\n",
+    );
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "test-report");
+    for log in ["run-a.log", "run-b.log"] {
+        assert_eq!(
+            logged_args(&s.state, "base-proof", log),
+            "test --offline --quiet --test it -- new::",
+            "{log}"
+        );
+    }
+
+    // Mixed existing module and new standalone target: Run A drops the absent target.
+    let s = fake_cargo_scenario(
+        &[
+            ("tests/it/main.rs", "mod old;\n"),
+            ("tests/it/old.rs", "#[test]\nfn old() {}\n"),
+        ],
+        "./cargo test --offline --quiet",
+        &format!(
+            "{FAKE_CARGO_LOG}if [ -f tests/fresh.rs ]; then\n{FAKE_CARGO_FAIL}else\n{FAKE_CARGO_PASS}fi"
+        ),
+    );
+    write(
+        &s.top,
+        "tests/it/old.rs",
+        "#[test]\nfn old() { /* changed */ }\n",
+    );
+    write(&s.top, "tests/fresh.rs", "#[test]\nfn fresh() {}\n");
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "test-report");
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-a.log"),
+        "test --offline --quiet --test it -- old::"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-b.log"),
+        "test --offline --quiet --test fresh"
+    );
+
+    // Mixed existing module and new nextest module: Run A keeps the target, adds
+    // --no-tests=pass, and never runs a filter without it.
+    let nextest = |fail_overlay: bool| {
+        format!(
+            "printf 'ARGS: %s\\n' \"$*\"\nif [ -f tests/it/new.rs ]; then\n  echo 'running 1 test'\n  echo 'test new::added ... FAILED'\n  echo 'test result: FAILED. 0 passed; 1 failed'\n  exit 101\nfi\nif [ -f tests/fresh.rs ] && {fail_overlay}; then\n  echo 'running 1 test'\n  echo 'test fresh::added ... FAILED'\n  echo 'test result: FAILED. 0 passed; 1 failed'\n  exit 101\nfi\ncase \"$*\" in\n  *--no-tests=pass*)\n    echo 'Summary [0s] 0 tests run: 0 passed, 0 skipped'\n    exit 0;;\n  *'binary(=fresh)'*)\n    if [ ! -f tests/fresh.rs ]; then\n      echo \"error: operator didn't match any binary names\" >&2\n      exit 94\n    fi;;\n  *'test(/^new::/)'*)\n    echo 'error: no tests to run' >&2\n    exit 4;;\nesac\necho 'running 1 test'\necho 'test old::old ... ok'\necho 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\nexit 0\n"
+        )
+    };
+    let s = fake_tool_scenario(
+        &[
+            ("tests/it/main.rs", "mod old;\n"),
+            ("tests/it/old.rs", "#[test]\nfn old() {}\n"),
+        ],
+        "./cargo nextest run --offline",
+        &[("cargo", &nextest(false))],
+    );
+    write(&s.top, "tests/it/main.rs", "mod old;\nmod new;\n");
+    write(&s.top, "tests/it/new.rs", "#[test]\nfn added() {}\n");
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "test-report");
+    let run_a = logged_args(&s.state, "base-proof", "run-a.log");
+    let run_b = logged_args(&s.state, "base-proof", "run-b.log");
+    assert!(run_a.contains("--no-tests=pass"), "{run_a}");
+    assert!(run_a.contains("test(/^new::/)"), "{run_a}");
+    assert!(!run_b.contains("--no-tests=pass"), "{run_b}");
+    assert_eq!(proof["runAControl"], "narrowed");
+    assert_eq!(proof["runATests"], false);
+
+    // Mixed existing target and new nextest binary: Run A drops the missing OR clause
+    // instead of failing with exit 94.
+    let s = fake_tool_scenario(
+        &[
+            ("tests/it/main.rs", "mod old;\n"),
+            ("tests/it/old.rs", "#[test]\nfn old() {}\n"),
+        ],
+        "./cargo nextest run --offline",
+        &[("cargo", &nextest(true))],
+    );
+    write(
+        &s.top,
+        "tests/it/old.rs",
+        "#[test]\nfn old() { /* changed */ }\n",
+    );
+    write(&s.top, "tests/fresh.rs", "#[test]\nfn fresh() {}\n");
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "test-report");
+    let run_a = logged_args(&s.state, "base-proof", "run-a.log");
+    let run_b = logged_args(&s.state, "base-proof", "run-b.log");
+    assert!(!run_a.contains("binary(=fresh)"), "{run_a}");
+    assert!(run_a.contains("binary(=it)"), "{run_a}");
+    assert!(run_b.contains("binary(=fresh)"), "{run_b}");
+
+    // All-new nextest test file: Run A runs the nearest existing module as its control.
+    let mut s = fake_tool_scenario(
+        &[
+            ("tests/it/main.rs", "mod old;\n"),
+            ("tests/it/old.rs", "#[test]\nfn old() {}\n"),
+        ],
+        "./cargo nextest run --offline",
+        &[("cargo", &nextest(true))],
+    );
+    std::fs::remove_file(s.top.join("tests/old.rs")).unwrap();
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    write(&s.top, "tests/fresh.rs", "#[test]\nfn fresh() {}\n");
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "test-report");
+    assert_eq!(proof["runAControl"], "runnable-control");
+    let run_a = logged_args(&s.state, "base-proof", "run-a.log");
+    let run_b = logged_args(&s.state, "base-proof", "run-b.log");
+    assert!(
+        run_a.contains("binary(=it)") && run_a.contains("test(/^old::/)"),
+        "{run_a}"
+    );
+    assert!(run_b.contains("binary(=fresh)"), "{run_b}");
+
+    // All-new Rust test with no existing test file in the package: Run A builds only.
+    let mut s = fake_tool_scenario(
+        &[],
+        "./cargo test --offline --quiet",
+        &[(
+            "cargo",
+            "printf 'ARGS: %s\\n' \"$*\"\ncase \"$*\" in\n  *--no-run*)\n    if [ -f tests/fresh.rs ]; then\n      echo 'error: could not compile synthetic (test \"fresh\")' >&2\n      exit 101\n    fi\n    echo 'Finished test profile'\n    exit 0;;\nesac\nif [ -f tests/fresh.rs ]; then\n  echo 'error: could not compile synthetic (test \"fresh\")' >&2\n  exit 101\nfi\necho 'running 0 tests'\necho 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\nexit 0\n",
+        )],
+    );
+    std::fs::remove_file(s.top.join("tests/old.rs")).unwrap();
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    write(&s.top, "tests/fresh.rs", "// invalid synthetic test\n");
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "no-test-report");
+    assert_eq!(proof["runATests"], false);
+    assert_eq!(proof["runAControl"], "build-only");
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-a.log"),
+        "test --offline --quiet --no-run"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-b.log"),
+        "test --offline --quiet --test fresh"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-a-build.log"),
+        "test --offline --quiet --no-run"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-b-build.log"),
+        "test --offline --quiet --no-run"
+    );
+    let events = timings(&s.state);
+    for id in [
+        "run-a",
+        "run-b",
+        "run-a-build",
+        "run-b-build",
+        "run-a-build",
+        "run-b",
+    ] {
+        assert!(has_timing(&events, "command", id), "{id}: {events:?}");
+    }
+    assert!(has_timing(&events, "export", "run-a"), "{events:?}");
+    assert!(has_timing(&events, "export", "run-b"), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|entry| entry["event"] == "control" && entry["tier"] == "build-only"),
+        "{events:?}"
+    );
+
+    // Zero-test Run A with a Run B failure that is not a build difference refuses.
+    let s = fake_cargo_scenario(
+        &[
+            ("tests/it/main.rs", "mod old;\n"),
+            ("tests/it/old.rs", "#[test]\nfn old() {}\n"),
+        ],
+        "./cargo test --offline --quiet",
+        &format!(
+            "{FAKE_CARGO_LOG}case \"$*\" in *--no-run*) echo finished; exit 0;; esac\nif [ -f tests/it/new.rs ]; then\n  echo 'fatal: synthetic startup failed' >&2\n  exit 1\nfi\necho 'running 0 tests'\necho 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\nexit 0"
+        ),
+    );
+    write(&s.top, "tests/it/main.rs", "mod old;\nmod new;\n");
+    write(&s.top, "tests/it/new.rs", "#[test]\nfn added() {}\n");
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-no-test-report"), "{error}");
+    assert!(
+        error.next.contains("control") && error.next.contains("existing test file"),
+        "{error}"
+    );
+
+    // Vitest and Jest: mixed existing/new files and all-new files with a control.
+    let vitest = "case \"$*\" in\n  *b.test.ts*)\n    printf ' RUN  v3.2.4 /synthetic\\n\\n Failed Tests 1\\n\\n FAIL  tests/b.test.ts > fails\\nAssertionError: unequal\\n\\n Test Files  1 failed (1)\\n      Tests  1 failed (1)\\n   Duration  1ms\\n'\n    printf 'ARGS: %s\\n' \"$*\"\n    exit 1;;\nesac\nprintf ' RUN  v3.2.4 /synthetic\\n\\n Test Files  1 passed (1)\\n      Tests  1 passed (1)\\n   Duration  1ms\\n'\nprintf 'ARGS: %s\\n' \"$*\"\nexit 0\n";
+    let jest = "printf 'ARGS: %s\\n' \"$*\"\ncase \"$*\" in\n  *b.test.ts*)\n    printf 'FAIL tests/b.test.ts\\n  ● b fails\\n\\n    expect(received).toBe(expected)\\n\\nTest Suites: 1 failed, 1 total\\nTests:       1 failed, 1 total\\nSnapshots:   0 total\\nTime:        0.1 s\\nRan all test suites.\\n'\n    exit 1;;\nesac\nprintf 'PASS tests/a.test.ts\\nTest Suites: 1 passed, 1 total\\nTests:       1 passed, 1 total\\nSnapshots:   0 total\\nTime:        0.1 s\\nRan all test suites.\\n'\nexit 0\n";
+    for (name, program, command) in [
+        ("vitest", "vitest", "./vitest run"),
+        ("jest", "jest", "./jest"),
+    ] {
+        let script = if program == "vitest" { vitest } else { jest };
+        // Mixed: a.test.ts exists on the base and is edited; b.test.ts is new.
+        let s = fake_tool_scenario(
+            &[
+                ("package.json", "{\"name\":\"synthetic\"}\n"),
+                ("tests/a.test.ts", "test('a', () => {});\n"),
+            ],
+            command,
+            &[(program, script)],
+        );
+        write(
+            &s.top,
+            "tests/a.test.ts",
+            "test('a', () => { /* changed */ });\n",
+        );
+        write(&s.top, "tests/b.test.ts", "test('b', () => {});\n");
+        support::commit(&s.top);
+        let proof = s.proof().evidence();
+        assert_eq!(proof["kind"], "test-report", "{name}: {proof}");
+        assert_eq!(proof["runAControl"], "narrowed", "{name}");
+        let a = logged_args(&s.state, "base-proof", "run-a.log");
+        let b = logged_args(&s.state, "base-proof", "run-b.log");
+        assert!(
+            a.contains("tests/a.test.ts") && !a.contains("tests/b.test.ts"),
+            "{name}: {a}"
+        );
+        assert!(
+            b.contains("tests/a.test.ts") && b.contains("tests/b.test.ts"),
+            "{name}: {b}"
+        );
+
+        // All-new: only b.test.ts changed, so Run A runs the existing a.test.ts as control.
+        let s = fake_tool_scenario(
+            &[
+                ("package.json", "{\"name\":\"synthetic\"}\n"),
+                ("tests/a.test.ts", "test('a', () => {});\n"),
+            ],
+            command,
+            &[(program, script)],
+        );
+        write(&s.top, "tests/b.test.ts", "test('b', () => {});\n");
+        support::commit(&s.top);
+        let proof = s.proof().evidence();
+        assert_eq!(proof["kind"], "test-report", "{name}: {proof}");
+        assert_eq!(proof["runAControl"], "runnable-control", "{name}");
+        let a = logged_args(&s.state, "base-proof", "run-a.log");
+        let b = logged_args(&s.state, "base-proof", "run-b.log");
+        assert!(
+            a.contains("tests/a.test.ts") && !a.contains("tests/b.test.ts"),
+            "{name}: {a}"
+        );
+        assert!(
+            b.contains("tests/b.test.ts") && !b.contains("tests/a.test.ts"),
+            "{name}: {b}"
+        );
+        let events = timings(&s.state);
+        assert!(
+            has_timing(&events, "command", "run-a"),
+            "{name}: {events:?}"
+        );
+        assert!(
+            has_timing(&events, "command", "run-b"),
+            "{name}: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|entry| entry["event"] == "control" && entry["tier"] == "runnable-control"),
+            "{name}: {events:?}"
+        );
+    }
+
+    // All-new Vitest test with no existing test file: Run A runs the configured command and
+    // records why narrowing fell back.
+    let s = fake_tool_scenario(
+        &[("package.json", "{\"name\":\"synthetic\"}\n")],
+        "./vitest run",
+        &[("vitest", vitest)],
+    );
+    write(&s.top, "tests/b.test.ts", "test('b', () => {});\n");
+    support::commit(&s.top);
+    let (proof, trace) = adlc_packs::trace::recording(|| s.proof());
+    let proof = proof.evidence();
+    assert_eq!(proof["kind"], "test-report");
+    assert_eq!(proof["runAControl"], "configured");
+    assert_eq!(logged_args(&s.state, "base-proof", "run-a.log"), "run");
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-b.log"),
+        "run tests/b.test.ts"
+    );
+    assert!(
+        trace
+            .narrow_fallbacks
+            .iter()
+            .any(|reason| reason == "base-lacks:tests/b.test.ts"),
+        "{:?}",
+        trace.narrow_fallbacks
+    );
+
+    // C1 resolves its commands against the recorded head tree, as Run A does at the base.
+    let s = fake_cargo_scenario(
+        &[],
+        "./cargo test --offline --quiet",
+        &format!(
+            "{FAKE_CARGO_LOG}if [ -f tests/extra.rs ]; then\n{FAKE_CARGO_FAIL}else\n{FAKE_CARGO_PASS}fi"
+        ),
+    );
+    write(&s.top, "tests/extra.rs", "#[test]\nfn extra() {}\n");
+    support::commit(&s.top);
+    let proof = base_proof::check(&head_context(&s, &s.base, "request"), &s.base)
+        .unwrap()
+        .evidence();
+    assert_eq!(proof["kind"], "test-report");
+    assert_eq!(proof["runC"], json!({"base":0,"withTests":101}));
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-c1.log"),
+        "test --offline --quiet --test old"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-c2.log"),
+        "test --offline --quiet --test extra"
+    );
+    let events = timings(&s.state);
+    assert!(has_timing(&events, "export", "run-c1"), "{events:?}");
+    assert!(has_timing(&events, "command", "run-c1"), "{events:?}");
+    assert!(has_timing(&events, "command", "run-c2"), "{events:?}");
+
+    // Negative rows: a nonzero Run A exit is never a pass.
+    let cargo_fail =
+        "printf 'ARGS: %s\\n' \"$*\"\necho 'error: no test target named `old`' >&2\nexit 101\n";
+    let s = fake_tool_scenario(
+        &[
+            ("tests/it/main.rs", "mod old;\n"),
+            ("tests/it/old.rs", "#[test]\nfn old() {}\n"),
+        ],
+        "./cargo test --offline --quiet",
+        &[("cargo", cargo_fail)],
+    );
+    write(
+        &s.top,
+        "tests/it/old.rs",
+        "#[test]\nfn old() { /* changed */ }\n",
+    );
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert!(
+        matches!(
+            error.cause,
+            Some("base-proof-command-failed" | "base-proof-no-test-ran")
+        ),
+        "{error}"
+    );
+
+    let nextest_fail = "printf 'ARGS: %s\\n' \"$*\"\necho 'error: no tests to run' >&2\nexit 4\n";
+    let s = fake_tool_scenario(
+        &[
+            ("tests/it/main.rs", "mod old;\n"),
+            ("tests/it/old.rs", "#[test]\nfn old() {}\n"),
+        ],
+        "./cargo nextest run --offline",
+        &[("cargo", nextest_fail)],
+    );
+    write(
+        &s.top,
+        "tests/it/old.rs",
+        "#[test]\nfn old() { /* changed */ }\n",
+    );
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-no-test-ran"), "{error}");
+
+    let vitest_fail = "printf 'ARGS: %s\\n' \"$*\"\nprintf ' RUN  v3.2.4 /synthetic\\n No test files found, exiting with code 1\\n'\nexit 1\n";
+    let s = fake_tool_scenario(
+        &[
+            ("package.json", "{\"name\":\"synthetic\"}\n"),
+            ("tests/a.test.ts", "test('a', () => {});\n"),
+        ],
+        "./vitest run",
+        &[("vitest", vitest_fail)],
+    );
+    write(
+        &s.top,
+        "tests/a.test.ts",
+        "test('a', () => { /* changed */ });\n",
+    );
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-command-failed"), "{error}");
+}
+
 #[cfg(unix)]
 #[test]
 fn late_test_first_limits_both_runs_to_the_changed_tests() {
@@ -1397,7 +2048,7 @@ fn base_proof_run_b_reads_a_changed_harness_at_the_run_base() {
     assert_eq!(proof.evidence()["kind"], "test-report");
     assert_eq!(
         logged_args(&s.state, "base-proof", "run-a.log"),
-        "test --test it"
+        "test --test it -- new:: old::"
     );
     assert_eq!(
         logged_args(&s.state, "base-proof", "run-b.log"),

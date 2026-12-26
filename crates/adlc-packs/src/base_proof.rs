@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 mod deps;
+mod run_a;
 mod tree;
 /// A raw export of a base commit with the checkout's installed dependencies.
 pub(crate) use tree::{Temp, Tree as BaseExport, resolve as resolve_commit};
@@ -20,6 +21,8 @@ pub struct RunResult {
     pub reported_test_failure: bool,
     /// The command failed and its whole output shows no sign that a test runner started.
     pub no_test_ran: bool,
+    /// Whether the run reported at least one test, or its output could not prove zero.
+    pub ran_tests: bool,
 }
 
 /// The proof kind when Run A fails on a red base and Run B fails a test that Run A did not
@@ -104,6 +107,11 @@ impl Decision {
                 "The tests pass on the base, so they prove nothing.",
                 "Add or strengthen a test that fails without the change, commit it, then call done.",
             )),
+            Self::Refuse("base-proof-no-test-report") => Err(PackError::new(
+                "Run A ran no tests, and Run B failed without a reported test failure. That proves nothing about the change.",
+                "The base has no runnable control for the new tests. Add a test to an existing test file that the command collects, or keep a changed test file that the base has, then call done.",
+            )
+            .with_cause("base-proof-no-test-report")),
             Self::Refuse("base-proof-base-red") => Err(PackError::new(
                 "The base commit's own tests fail, so failures cannot be told from the change's.",
                 "Rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action, kind `stop`.",
@@ -151,7 +159,25 @@ impl Decision {
     }
 }
 
+/// What Run A ran, for the zero-test proof rule (contract §6, "`base-proof`: outcomes").
+#[derive(Clone, Copy, Debug)]
+pub struct ZeroTest {
+    /// Whether Run A ran at least one test. Unknown output counts as ran.
+    pub ran_tests: bool,
+    /// A build-only Run B on the overlay failed where a build-only Run A passed.
+    pub build_differs: bool,
+}
+impl Default for ZeroTest {
+    fn default() -> Self {
+        Self {
+            ran_tests: true,
+            build_differs: false,
+        }
+    }
+}
+
 /// Run C compares the saved head alone with the requested tests overlaid.
+#[allow(clippy::too_many_arguments)]
 pub fn decide_with_head(
     tests_required: bool,
     test_count: usize,
@@ -160,8 +186,9 @@ pub fn decide_with_head(
     c: Option<(RunResult, RunResult)>,
     named: Named,
     head_named: HeadNamed,
+    zero: ZeroTest,
 ) -> Decision {
-    let decision = decide(tests_required, test_count, a, b, named);
+    let decision = decide(tests_required, test_count, a, b, named, zero);
     if !matches!(decision, Decision::Proof(_)) {
         return decision;
     }
@@ -202,6 +229,7 @@ pub fn decide(
     a: RunResult,
     b: RunResult,
     named: Named,
+    zero: ZeroTest,
 ) -> Decision {
     if !tests_required {
         return Decision::Proof("no-tests-required");
@@ -238,12 +266,12 @@ pub fn decide(
     }
     if b.exit == Exit::Code(0) {
         Decision::Refuse("base-proof-passes-on-base")
+    } else if b.reported_test_failure {
+        Decision::Proof("test-report")
+    } else if !zero.ran_tests && !zero.build_differs {
+        Decision::Refuse("base-proof-no-test-report")
     } else {
-        Decision::Proof(if b.reported_test_failure {
-            "test-report"
-        } else {
-            "no-test-report"
-        })
+        Decision::Proof("no-test-report")
     }
 }
 
@@ -259,6 +287,10 @@ pub struct Proof {
     run_a: Option<i32>,
     run_b: Option<i32>,
     run_c: Option<(i32, i32)>,
+    /// Whether Run A ran at least one test, when Run A ran.
+    run_a_tests: Option<bool>,
+    /// The control tier that Run A used.
+    run_a_control: Option<&'static str>,
     kind: &'static str,
     /// The failed tests of Run A, for a proof on a red base.
     base_failures: Vec<String>,
@@ -275,7 +307,8 @@ impl Proof {
             "scope":self.scope,
             "testPaths":self.tests.iter().take(200).map(|p| scrub(p)).collect::<Vec<_>>(),
             "testPathCount":self.tests.len(), "runA":self.run_a, "runB":self.run_b,
-            "runC":self.run_c.map(|(base, with_tests)| json!({"base":base,"withTests":with_tests})), "kind":self.kind});
+            "runC":self.run_c.map(|(base, with_tests)| json!({"base":base,"withTests":with_tests})),
+            "runATests":self.run_a_tests, "runAControl":self.run_a_control, "kind":self.kind});
         if self.kind == RED_BASE_KIND {
             evidence["baseFailures"] = self.base_failures.iter().map(|name| scrub(name)).collect();
         }
@@ -313,19 +346,38 @@ pub(crate) fn test_first(
 ) -> Result<Proof, PackError> {
     let base = tree::resolve(ctx.top, base)?;
     let head = tree::resolve(ctx.top, "HEAD")?;
+    let export = adlc_base::clock::now();
     let mut tree = tree::Tree::new(ctx.top, &base, &head, tests)?;
+    record_export_time(ctx, "test-first", "run-a", adlc_base::clock::since(export));
     tree.validate_tests(tests)?;
-    let commands = selected.commands();
     let narrowed = crate::test_targets::for_changed_tests_at(ctx.top, selected, tests, &base);
     let narrowed_commands = narrowed.commands();
-    let a_selected = narrowed_in(ctx.top, selected, &tree, tests);
-    let a_commands = a_selected.commands();
-    let a_narrowed = a_commands != commands;
-    let red_b = if a_narrowed {
-        &narrowed_commands
-    } else {
-        &commands
-    };
+    let b_commands: Vec<String> = narrowed_commands.iter().map(|c| (*c).to_owned()).collect();
+    let resolved = run_a::resolve(
+        ctx.top,
+        &tree.path(),
+        &tree.base_files(),
+        selected,
+        tests,
+        &base,
+        &b_commands,
+    )?;
+    timing_event(
+        ctx,
+        "test-first",
+        json!({"event":"control", "tier":resolved.control.as_str(), "files":resolved.control_files}),
+    );
+    let a_commands: Vec<&str> = resolved
+        .groups
+        .iter()
+        .map(|group| group.a.as_str())
+        .collect();
+    let red_commands: Vec<&str> = resolved
+        .groups
+        .iter()
+        .map(|group| group.red_b.as_str())
+        .collect();
+    let b_refs: Vec<&str> = b_commands.iter().map(String::as_str).collect();
     let runs = run_ab(
         ctx,
         "test-first",
@@ -333,8 +385,9 @@ pub(crate) fn test_first(
         tests,
         AbCommands {
             a: &a_commands,
-            b: &narrowed_commands,
-            red_b,
+            b: &b_refs,
+            red_b: &red_commands,
+            build_only: resolved.control == run_a::Control::BuildOnly,
             cached_a: None,
         },
     )?;
@@ -348,6 +401,8 @@ pub(crate) fn test_first(
         run_a: exit_code(runs.a.exit),
         run_b: exit_code(runs.b.exit),
         run_c: None,
+        run_a_tests: Some(runs.a.ran_tests),
+        run_a_control: Some(resolved.control.as_str()),
         kind: runs.kind,
         base_failures: if runs.kind == RED_BASE_KIND {
             runs.failed_a.unwrap_or_default()
@@ -364,6 +419,40 @@ fn exit_code(exit: Exit) -> Option<i32> {
         Exit::Code(code) => Some(code),
         _ => None,
     }
+}
+
+/// Append one event to the base-proof timing log of `step`: `output/<step>/timings.jsonl`.
+fn timing_event(ctx: &Ctx, step: &str, event: serde_json::Value) {
+    let path = ctx.run_dir.join("output").join(step).join("timings.jsonl");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{event}");
+    }
+}
+
+fn record_command_time(ctx: &Ctx, step: &str, id: &str, took: std::time::Duration) {
+    let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    timing_event(
+        ctx,
+        step,
+        json!({"event":"command", "step":step, "id":id, "ms":ms}),
+    );
+}
+
+fn record_export_time(ctx: &Ctx, step: &str, id: &str, took: std::time::Duration) {
+    let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    timing_event(
+        ctx,
+        step,
+        json!({"event":"export", "step":step, "id":id, "ms":ms}),
+    );
 }
 
 // Jest can report failed tests separately from a suite that never loaded.
@@ -513,15 +602,31 @@ fn run_one_in_tree(
     )?;
     let reported_test_failure = crate::mutation::test_report::reports_failed_test(&ran.tail)
         || (base_id == "run-a" && jest_reports_failed_test(&ran.tail));
+    let output = whole_output(&limits);
     let no_test_ran = !reported_test_failure
         && matches!(ran.exit, Exit::Code(code) if code != 0)
-        && whole_output(&limits)
-            .is_some_and(|output| !crate::mutation::test_report::shows_test_run(&output));
+        && output
+            .as_deref()
+            .is_some_and(|output| !crate::mutation::test_report::shows_test_run(output));
+    let complete = matches!(ran.exit, Exit::Code(_))
+        && !ran.late_output
+        && ran.stderr.is_some()
+        && output.is_some();
+    let tests_ran = !matches!(
+        crate::related_results::classify(
+            steps::selected_runner(command),
+            output.as_deref().unwrap_or(""),
+            complete,
+        ),
+        crate::related_results::Count::KnownZero
+    );
+    record_command_time(ctx, step, id, ran.took);
     Ok((
         RunResult {
             exit: ran.exit,
             reported_test_failure,
             no_test_ran,
+            ran_tests: tests_ran,
         },
         first_stderr_line,
     ))
@@ -558,6 +663,8 @@ struct Runs {
     flaky: Vec<adlc_evidence::FlakyRerun>,
     /// The branch failed tests that passed the plain-base guard on a red base.
     red_new: Option<Vec<String>>,
+    /// A build-only Run B failed where a build-only Run A passed, after zero-test Run A.
+    build_differs: bool,
 }
 impl Runs {
     fn named(&self) -> Named<'_> {
@@ -609,13 +716,14 @@ fn named_in_full(ctx: &Ctx, step: &str, id: &str) -> Option<Vec<String>> {
     (!names.is_empty() && names.len() < crate::failed_tests::NAMES_LIMIT).then_some(names)
 }
 
-/// The commands of Run A and Run B. `red_b` is what Run B runs when Run A fails on a red base:
-/// the same tests as Run A and the changed tests. With `cached_a`, an earlier try already ran
-/// Run A on the same tree and commands and it passed, so it does not run again.
+/// The commands of Run A, of Run B on a green base, and of each Run A group on a red base.
+/// With `cached_a`, an earlier try already ran Run A on the same tree and commands and it
+/// passed, so it does not run again.
 struct AbCommands<'a> {
     a: &'a [&'a str],
     b: &'a [&'a str],
     red_b: &'a [&'a str],
+    build_only: bool,
     cached_a: Option<&'a RunCache>,
 }
 
@@ -630,19 +738,26 @@ fn run_ab(
         a: commands,
         b: b_commands,
         red_b,
+        build_only,
         cached_a,
     } = runs;
     if let Some(cache) = cached_a
-        && cache.passed()
+        && let Some(ran_tests) = cache.passed()
     {
         // The export is untouched: no command ran in it. Run B overlays the tests on it.
         tree.overlay(tests)?;
         let (b, _, _) = run_in_tree(ctx, step, tree, "run-b", b_commands)?;
+        let build_differs = if !ran_tests && b.exit != Exit::Code(0) && !b.reported_test_failure {
+            zero_test_build_difference(ctx, step, tree, tests, commands, b_commands)?
+        } else {
+            false
+        };
         tree.verify_tree(tests, true)?;
         let a = RunResult {
             exit: Exit::Code(0),
             reported_test_failure: false,
             no_test_ran: false,
+            ran_tests,
         };
         let runs = Runs {
             a,
@@ -652,23 +767,45 @@ fn run_ab(
             failed_b: None,
             flaky: Vec::new(),
             red_new: None,
+            build_differs,
         };
         return Ok(Runs {
-            kind: decide(true, tests.len(), a, b, Named::default()).accepted()?,
+            kind: decide(
+                true,
+                tests.len(),
+                a,
+                b,
+                Named::default(),
+                ZeroTest {
+                    ran_tests,
+                    build_differs,
+                },
+            )
+            .accepted()?,
             ..runs
         });
     }
     let (mut a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
+    if build_only {
+        a.ran_tests = false;
+    }
     if a.exit == Exit::Code(0)
         && let Some(cache) = cached_a
     {
-        cache.record();
+        cache.record(a.ran_tests);
     }
     let mut failed_a = None;
     let mut flaky = Vec::new();
     let warn_known = known_warn(ctx)?;
     if a.exit != Exit::Code(0) {
-        let decision = decide(true, tests.len(), a, a, Named::default());
+        let decision = decide(
+            true,
+            tests.len(),
+            a,
+            a,
+            Named::default(),
+            ZeroTest::default(),
+        );
         let no_test_ran = decision == Decision::Refuse("base-proof-no-test-ran");
         if no_test_ran || decision == Decision::Refuse("base-proof-command-failed") {
             // When tests ran, the test-first base check keeps its existing fallback behavior.
@@ -814,6 +951,7 @@ fn run_ab(
                             exit: Exit::Code(0),
                             reported_test_failure: false,
                             no_test_ran: false,
+                            ran_tests: true,
                         };
                         failed_a = None;
                     }
@@ -856,16 +994,28 @@ fn run_ab(
         })
     };
     tree.verify_tree(tests, false)?;
+    let export = adlc_base::clock::now();
     tree.fresh()?;
+    record_export_time(ctx, step, "run-b", adlc_base::clock::since(export));
     tree.overlay(tests)?;
-    // On a red base, Run B must run the tests of Run A, so that it can name the same failed
-    // tests. Otherwise it runs the changed tests alone.
+    // On a red base, each Run B command runs the tests of its Run A group and the changed
+    // tests that the group stands for. Otherwise Run B runs the narrowed HEAD commands.
     let b_runs = if failed_a.is_some() {
         red_b
     } else {
         b_commands
     };
     let (b, _, b_id) = run_in_tree(ctx, step, tree, "run-b", b_runs)?;
+    let build_differs = if failed_a.is_none()
+        && a.exit == Exit::Code(0)
+        && !a.ran_tests
+        && b.exit != Exit::Code(0)
+        && !b.reported_test_failure
+    {
+        zero_test_build_difference(ctx, step, tree, tests, commands, b_commands)?
+    } else {
+        false
+    };
     tree.verify_tree(tests, true)?;
     // Run A's names cover only the command where it stopped.
     let failed_b = (failed_a.is_some() && b_id.strip_prefix("run-b") == a_id.strip_prefix("run-a"))
@@ -913,7 +1063,9 @@ fn run_ab(
             })
             .collect();
         if !branch.is_empty() {
+            let export = adlc_base::clock::now();
             tree.fresh()?;
+            record_export_time(ctx, step, "run-b-guard", adlc_base::clock::since(export));
             let guard = guard_branch_tests(
                 ctx,
                 step,
@@ -940,15 +1092,78 @@ fn run_ab(
         failed_b,
         flaky,
         red_new,
+        build_differs,
     };
-    let decision = decide(true, tests.len(), a, b, runs.named());
+    let decision = decide(
+        true,
+        tests.len(),
+        a,
+        b,
+        runs.named(),
+        ZeroTest {
+            ran_tests: a.ran_tests,
+            build_differs,
+        },
+    );
     if decision == Decision::Refuse("base-proof-base-red") {
         return Err(base_red(ctx, step, &a_id, commands, decision, true));
+    }
+    if decision == Decision::Refuse("base-proof-no-test-report") {
+        let mut error = decision.accepted().unwrap_err();
+        let paths = tests
+            .iter()
+            .map(|path| format!("`{path}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        error.message.push_str(&format!(" Changed tests: {paths}."));
+        error.next = format!(
+            "The base has no runnable control for {paths}. Add a test to an existing test file that the command collects, or keep a changed test file that the base has, then call done."
+        );
+        return Err(error);
     }
     Ok(Runs {
         kind: decision.accepted()?,
         ..runs
     })
+}
+
+/// Run build-only commands of the same Rust packages on the overlay and on the base. A
+/// `no-test-report` proof after zero-test Run A needs the overlay build to fail where the
+/// base build passes.
+fn zero_test_build_difference(
+    ctx: &Ctx,
+    step: &str,
+    tree: &mut tree::Tree,
+    tests: &[String],
+    a_commands: &[&str],
+    b_commands: &[&str],
+) -> Result<bool, PackError> {
+    let build = |commands: &[&str]| -> Option<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        for command in commands {
+            let command = run_a::build_only(command)?;
+            if !out.contains(&command) {
+                out.push(command);
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    };
+    let (Some(a_build), Some(b_build)) = (build(a_commands), build(b_commands)) else {
+        return Ok(false);
+    };
+    let overlay_refs: Vec<&str> = b_build.iter().map(String::as_str).collect();
+    let (overlay, _, _) = run_in_tree(ctx, step, tree, "run-b-build", &overlay_refs)?;
+    if overlay.exit == Exit::Code(0) {
+        return Ok(false);
+    }
+    let export = adlc_base::clock::now();
+    tree.fresh()?;
+    record_export_time(ctx, step, "run-a-build", adlc_base::clock::since(export));
+    let base_refs: Vec<&str> = a_build.iter().map(String::as_str).collect();
+    let (base, _, _) = run_in_tree(ctx, step, tree, "run-a-build", &base_refs)?;
+    let base_passed = base.exit == Exit::Code(0);
+    tree.overlay(tests)?;
+    Ok(base_passed)
 }
 
 /// The setting that lets a run go on past a known base failure warns by default; `ask`
@@ -1319,6 +1534,8 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         run_a: None,
         run_b: None,
         run_c: None,
+        run_a_tests: None,
+        run_a_control: None,
         kind: "no-tests-required",
         base_failures: Vec::new(),
         head_failures: Vec::new(),
@@ -1426,9 +1643,10 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         exit: Exit::Code(1),
         reported_test_failure: false,
         no_test_ran: false,
+        ran_tests: true,
     };
     if proof.tests.is_empty() {
-        decide(true, 0, dummy, dummy, Named::default()).accepted()?;
+        decide(true, 0, dummy, dummy, Named::default(), ZeroTest::default()).accepted()?;
     }
     if !has_live_test {
         return Err(PackError::new(
@@ -1490,12 +1708,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         let narrowed =
             crate::test_targets::for_changed_tests_at(ctx.top, &selected, head_tests, &proof.base);
         let narrowed_commands = narrowed.commands();
-        let every_narrowed = narrowed_commands.len() == commands.len()
-            && narrowed_commands
-                .iter()
-                .zip(&commands)
-                .all(|(narrow, full)| narrow != full);
-        if every_narrowed {
+        if all_narrowed(&commands, &narrowed_commands) {
             let narrowed_owned: Vec<String> = narrowed_commands
                 .iter()
                 .map(|command| (*command).to_owned())
@@ -1532,12 +1745,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             &proof.base,
         );
         let narrowed_commands = narrowed.commands();
-        let every_narrowed = narrowed_commands.len() == commands.len()
-            && narrowed_commands
-                .iter()
-                .zip(&commands)
-                .all(|(narrow, full)| narrow != full);
-        if every_narrowed {
+        if all_narrowed(&commands, &narrowed_commands) {
             let narrowed_owned: Vec<String> = narrowed_commands
                 .iter()
                 .map(|command| (*command).to_owned())
@@ -1595,22 +1803,46 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     let narrowed =
         crate::test_targets::for_changed_tests_at(ctx.top, &selected, &proof.tests, &proof.base);
     let narrowed_commands = narrowed.commands();
+    let b_commands: Vec<String> = narrowed_commands.iter().map(|c| (*c).to_owned()).collect();
+    let export = adlc_base::clock::now();
     let mut tree = tree::Tree::new(ctx.top, &proof.base, &proof.head, &proof.tests)?;
+    record_export_time(ctx, "base-proof", "run-a", adlc_base::clock::since(export));
     // Check before Run A as well as before overlay: no proof can follow a link.
     tree.validate_tests(&proof.tests)?;
     // A command that edits the tests it runs cannot prove them.
     let frozen = test_record::freeze_with_deletions(ctx.top, &proof.tests)?;
-    // Run A runs the changed tests that the base has, so it shows that they pass there and
-    // that the export can run them. Without such a test, it runs the selected command.
-    let a_selected = narrowed_in(ctx.top, &selected, &tree, &proof.tests);
-    let a_commands = a_selected.commands();
-    let a_narrowed = a_commands != commands;
-    let red_b = if a_narrowed {
-        &narrowed_commands
-    } else {
-        &commands
-    };
-    let cache_a = RunCache::new(ctx, "run-a", &proof.base, &a_commands)?;
+    let resolved = run_a::resolve(
+        ctx.top,
+        &tree.path(),
+        &tree.base_files(),
+        &selected,
+        &proof.tests,
+        &proof.base,
+        &b_commands,
+    )?;
+    timing_event(
+        ctx,
+        "base-proof",
+        json!({"event":"control", "tier":resolved.control.as_str(), "files":resolved.control_files}),
+    );
+    let a_commands: Vec<&str> = resolved
+        .groups
+        .iter()
+        .map(|group| group.a.as_str())
+        .collect();
+    let red_commands: Vec<&str> = resolved
+        .groups
+        .iter()
+        .map(|group| group.red_b.as_str())
+        .collect();
+    let b_refs: Vec<&str> = b_commands.iter().map(String::as_str).collect();
+    let cache_a = RunCache::new(
+        ctx,
+        "run-a",
+        &proof.base,
+        &a_commands,
+        resolved.control.as_str(),
+    )?;
     let runs = run_ab(
         ctx,
         "base-proof",
@@ -1618,35 +1850,76 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         &proof.tests,
         AbCommands {
             a: &a_commands,
-            b: &narrowed_commands,
-            red_b,
+            b: &b_refs,
+            red_b: &red_commands,
+            build_only: resolved.control == run_a::Control::BuildOnly,
             cached_a: Some(&cache_a),
         },
     )?;
     let (a, b) = (runs.a, runs.b);
     proof.kind = runs.kind;
+    proof.run_a_tests = Some(a.ran_tests);
+    proof.run_a_control = Some(resolved.control.as_str());
+    let c1_red_b: Vec<String>;
     if let Some((head, tests)) = head_run {
-        let mut tree = tree::Tree::new(ctx.top, head, &proof.head, &tests)?;
+        let head_commit = tree::resolve(ctx.top, head)?;
+        let export = adlc_base::clock::now();
+        let mut tree = tree::Tree::new(ctx.top, &head_commit, &proof.head, &tests)?;
+        record_export_time(ctx, "base-proof", "run-c1", adlc_base::clock::since(export));
         tree.validate_tests(&tests)?;
-        // C1 runs the changed tests that the head has, as Run A does at the base.
-        let c1_selected = narrowed_in(ctx.top, &selected, &tree, &tests);
-        let c1_commands = c1_selected.commands();
-        let cache_c1 = RunCache::new(ctx, "run-c1", head, &c1_commands)?;
-        let c1 = if cache_c1.passed() {
+        // C1 resolves its commands against the recorded head tree, as Run A does at the base.
+        let c1_head =
+            crate::test_targets::for_changed_tests_at(ctx.top, &selected, &tests, &head_commit);
+        let c1_b: Vec<String> = c1_head.commands().iter().map(|c| (*c).to_owned()).collect();
+        let c1_resolved = run_a::resolve(
+            ctx.top,
+            &tree.path(),
+            &tree.base_files(),
+            &selected,
+            &tests,
+            &head_commit,
+            &c1_b,
+        )?;
+        timing_event(
+            ctx,
+            "base-proof",
+            json!({"event":"control", "tier":c1_resolved.control.as_str(), "files":c1_resolved.control_files, "run":"run-c1"}),
+        );
+        let c1_commands: Vec<&str> = c1_resolved
+            .groups
+            .iter()
+            .map(|group| group.a.as_str())
+            .collect();
+        c1_red_b = c1_resolved
+            .groups
+            .iter()
+            .map(|group| group.red_b.clone())
+            .collect();
+        let cache_c1 = RunCache::new(
+            ctx,
+            "run-c1",
+            &head_commit,
+            &c1_commands,
+            c1_resolved.control.as_str(),
+        )?;
+        let c1 = if let Some(ran_tests) = cache_c1.passed() {
             RunResult {
                 exit: Exit::Code(0),
                 reported_test_failure: false,
                 no_test_ran: false,
+                ran_tests,
             }
         } else {
-            let (c1, _, c1_id) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &c1_commands)?;
+            let (mut c1, _, c1_id) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &c1_commands)?;
+            if c1_resolved.control == run_a::Control::BuildOnly {
+                c1.ran_tests = false;
+            }
             if c1.exit != Exit::Code(0) {
                 let named = named_in_full(ctx, "base-proof", &c1_id);
                 if let Some(names) = named {
                     let command = command_for(&c1_commands, "run-c1", &c1_id);
                     let output = log_output(ctx, "base-proof", &c1_id);
                     let log = shown_log(ctx, "base-proof", &c1_id);
-                    let head_commit = tree::resolve(ctx.top, head)?;
                     crate::head_failures::save(
                         ctx.run_dir,
                         &head_commit,
@@ -1666,39 +1939,58 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
                         Some((c1, dummy)),
                         runs.named(),
                         HeadNamed::default(),
+                        ZeroTest {
+                            ran_tests: a.ran_tests,
+                            build_differs: runs.build_differs,
+                        },
                     )
                     .accepted()?;
                 }
             }
             if c1.exit == Exit::Code(0) {
-                cache_c1.record();
+                cache_c1.record(c1.ran_tests);
             }
             tree.verify_tree(&tests, false)?;
+            let export = adlc_base::clock::now();
             tree.fresh()?;
+            record_export_time(ctx, "base-proof", "run-c2", adlc_base::clock::since(export));
             c1
         };
         tree.overlay(&tests)?;
         // On a red head, C2 runs the tests of the commits as well as the new tests, as Run B
         // does on a red base, so the names can be compared.
-        let c2_paths: &[String] = if recorded_head_failure.is_some() {
-            &proof.tests
+        let c_commands: Vec<String> = if recorded_head_failure.is_some() && !c1_red_b.is_empty() {
+            c1_red_b
+                .iter()
+                .map(|command| {
+                    crate::base_failures::no_fail_fast(command).unwrap_or_else(|| command.clone())
+                })
+                .collect()
         } else {
-            &tests
+            let c2_paths: &[String] = if recorded_head_failure.is_some() {
+                &proof.tests
+            } else {
+                &tests
+            };
+            let narrowed_c = crate::test_targets::for_changed_tests_at(
+                ctx.top,
+                &selected,
+                c2_paths,
+                &proof.base,
+            );
+            narrowed_c
+                .commands()
+                .into_iter()
+                .map(|command| {
+                    if recorded_head_failure.is_some() {
+                        crate::base_failures::no_fail_fast(command)
+                            .unwrap_or_else(|| command.to_owned())
+                    } else {
+                        command.to_owned()
+                    }
+                })
+                .collect()
         };
-        let narrowed_c =
-            crate::test_targets::for_changed_tests_at(ctx.top, &selected, c2_paths, &proof.base);
-        let c_commands: Vec<String> = narrowed_c
-            .commands()
-            .into_iter()
-            .map(|command| {
-                if recorded_head_failure.is_some() {
-                    crate::base_failures::no_fail_fast(command)
-                        .unwrap_or_else(|| command.to_owned())
-                } else {
-                    command.to_owned()
-                }
-            })
-            .collect();
         let c_refs: Vec<&str> = c_commands.iter().map(String::as_str).collect();
         let (c2, _, c2_id) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &c_refs)?;
         tree.verify_tree(&tests, true)?;
@@ -1719,6 +2011,10 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             Some((c1, c2)),
             runs.named(),
             head_named,
+            ZeroTest {
+                ran_tests: a.ran_tests,
+                build_differs: runs.build_differs,
+            },
         )
         .accepted()
         {
@@ -1753,23 +2049,10 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     }
     Ok(proof)
 }
-/// `selected` narrowed to the changed tests that the export's own commit has. Without such a
-/// test, `selected` as it is.
-fn narrowed_in(
-    top: &std::path::Path,
-    selected: &config::SelectedTest,
-    tree: &tree::Tree,
-    tests: &[String],
-) -> config::SelectedTest {
-    let present: Vec<String> = tests
-        .iter()
-        .filter(|path| tree.has_base(path))
-        .cloned()
-        .collect();
-    if present.is_empty() {
-        return selected.clone();
-    }
-    crate::test_targets::for_changed_tests(top, selected, &present)
+/// Whether every narrowed command changed from the configured commands, including when one
+/// command split into several.
+fn all_narrowed(configured: &[&str], narrowed: &[&str]) -> bool {
+    narrowed.iter().all(|command| !configured.contains(command))
 }
 
 /// The passing runs of an earlier try of `base-proof`, kept under the run's output. A run
@@ -1780,9 +2063,19 @@ struct RunCache {
     key: String,
 }
 impl RunCache {
-    fn new(ctx: &Ctx, id: &str, commit: &str, commands: &[&str]) -> Result<Self, PackError> {
+    fn new(
+        ctx: &Ctx,
+        id: &str,
+        commit: &str,
+        commands: &[&str],
+        control: &str,
+    ) -> Result<Self, PackError> {
         let tree = tree::tree_of(ctx.top, commit)?;
-        let key = adlc_evidence::sha256(json!([id, tree, commands]).to_string().as_bytes());
+        let key = adlc_evidence::sha256(
+            json!(["base-proof-run-v2", id, tree, commands, control])
+                .to_string()
+                .as_bytes(),
+        );
         Ok(Self {
             path: ctx
                 .run_dir
@@ -1792,26 +2085,34 @@ impl RunCache {
             key,
         })
     }
-    fn keys(&self) -> Vec<String> {
+    fn entries(&self) -> Vec<Value> {
         std::fs::read(&self.path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
             .unwrap_or_default()
     }
-    fn passed(&self) -> bool {
-        self.keys().contains(&self.key)
+    fn passed(&self) -> Option<bool> {
+        self.entries().iter().find_map(|entry| {
+            if entry.as_str() == Some(self.key.as_str()) {
+                return Some(true);
+            }
+            (entry["key"] == self.key).then(|| entry["ranTests"].as_bool().unwrap_or(true))
+        })
     }
     /// Keeps the pass. A cache that cannot be written only costs a rerun later.
-    fn record(&self) {
-        let mut keys = self.keys();
-        if keys.contains(&self.key) {
+    fn record(&self, ran_tests: bool) {
+        let mut entries = self.entries();
+        if entries
+            .iter()
+            .any(|entry| entry.as_str() == Some(self.key.as_str()) || entry["key"] == self.key)
+        {
             return;
         }
-        keys.push(self.key.clone());
+        entries.push(json!({"key": self.key, "ranTests": ran_tests}));
         if let Some(parent) = self.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(&self.path, json!(keys).to_string());
+        let _ = std::fs::write(&self.path, json!(entries).to_string());
     }
 }
 
