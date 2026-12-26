@@ -509,12 +509,14 @@ fn pnpm_folder(top: &Path, value: &str) -> Result<String, Why> {
     }
 }
 
-/// The root package and the packages that the `pnpm-workspace.yaml` `packages` list selects.
-/// The one workspace package other than the root that holds each of `files`: its folder and
-/// the plain `name` of its `package.json`. `None` when the core cannot read the workspace, when
-/// a file is in no package other than the root, or when the files are in more than one
-/// package.
-pub(crate) fn one_package(top: &Path, files: &[&str]) -> Option<(String, String)> {
+/// The non-root workspace packages that hold `files`, in first-file order. Each entry is the
+/// package folder, its plain package name, and the files that it holds. `None` when the core
+/// cannot read the workspace, when a file is in no package other than the root, or when a
+/// package name is missing or not plain.
+pub(crate) fn file_packages(
+    top: &Path,
+    files: &[&str],
+) -> Option<Vec<(String, String, Vec<String>)>> {
     if cfg!(windows) || files.is_empty() {
         return None;
     }
@@ -524,23 +526,25 @@ pub(crate) fn one_package(top: &Path, files: &[&str]) -> Option<(String, String)
         let (_, patterns) = root_workspaces(top).ok()?;
         packages(top, &patterns, true).ok()?
     };
-    let mut chosen: Option<&Package> = None;
+    let mut groups: Vec<(String, String, Vec<String>)> = Vec::new();
     for file in files {
         let owner = packages
             .iter()
             .filter(|package| package.folder.is_empty() || inside(file, &package.folder))
             .max_by_key(|package| package.folder.len())?;
-        if owner.folder.is_empty() || chosen.is_some_and(|chosen| chosen.folder != owner.folder) {
+        if owner.folder.is_empty() {
             return None;
         }
-        chosen = Some(owner);
+        let name = owner.name.clone().filter(|name| plain_package_name(name))?;
+        match groups
+            .iter_mut()
+            .find(|(folder, ..)| folder == &owner.folder)
+        {
+            Some((_, _, owned)) => owned.push((*file).to_owned()),
+            None => groups.push((owner.folder.clone(), name, vec![(*file).to_owned()])),
+        }
     }
-    let chosen = chosen?;
-    let name = chosen
-        .name
-        .clone()
-        .filter(|name| plain_package_name(name))?;
-    Some((chosen.folder.clone(), name))
+    Some(groups)
 }
 
 fn pnpm_packages(top: &Path) -> Result<Vec<Package>, Why> {

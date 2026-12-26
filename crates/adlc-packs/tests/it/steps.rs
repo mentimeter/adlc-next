@@ -585,6 +585,7 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
         assert_eq!(review.commands(), [expected_command.as_str()], "{name}");
     }
     broad_ci_data_file_cases();
+    mixed_change_narrowing_cases();
     selected_build_cases();
     selected_result_certainty_cases();
     selected_runner_wrapper_cases();
@@ -729,6 +730,174 @@ fn broad_ci_data_file_cases() {
         } else {
             assert_eq!(notice, None, "{name}");
         }
+    }
+}
+
+/// A review fix with a changed test module, a `#[path]` support module of a harness, a
+/// library source file with inline tests, an untested source file and a documentation file
+/// narrows the multi-crate scope command per file. The data file keeps its planning scope
+/// command as configured. Build narrows the same mixed change, and the review rerun with no
+/// kept selection runs the same narrowed commands and never the four-crate command.
+#[cfg(unix)]
+fn mixed_change_narrowing_cases() {
+    let s = Scenario::new(
+        "mixed-change-narrowing",
+        true,
+        "./cargo test --workspace --offline",
+    );
+    std::fs::write(
+        s.top.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.package]\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
+    for (dir, name) in [
+        ("crates/adlc-conformance", "adlc-conformance"),
+        ("crates/adlc-core", "adlc-core"),
+        ("crates/adlc-next", "adlc-next"),
+        ("crates/adlc-schema", "adlc-schema"),
+    ] {
+        std::fs::create_dir_all(s.top.join(dir).join("src")).unwrap();
+        std::fs::write(
+            s.top.join(dir).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+    }
+    let put = |path: &str, text: &str| {
+        let path = s.top.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    put(
+        "crates/adlc-core/src/lib.rs",
+        "mod practice_records;\npub fn core() {}\n",
+    );
+    put(
+        "crates/adlc-core/src/practice_records.rs",
+        "pub fn record() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn practice() {}\n}\n",
+    );
+    put("crates/adlc-next/src/lib.rs", "pub fn next() {}\n");
+    put(
+        "crates/adlc-next/tests/it/main.rs",
+        "#[path = \"../support/existing_steps.rs\"]\nmod existing_steps;\nmod signals;\n",
+    );
+    put(
+        "crates/adlc-next/tests/it/signals.rs",
+        "#[test]\nfn signal() {}\n",
+    );
+    put(
+        "crates/adlc-next/tests/support/existing_steps.rs",
+        "pub fn helper() {}\n",
+    );
+    put("crates/adlc-schema/src/lib.rs", "pub fn schema() {}\n");
+    put(
+        "crates/adlc-conformance/src/lib.rs",
+        "pub fn conformance() {}\n",
+    );
+    put("docs/contract.md", "# Contract\n");
+    put(
+        "conformance/vectors/planning/practices.jsonl",
+        "{\"id\":\"base\"}\n",
+    );
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {
+                "command": "./cargo test --workspace --offline",
+                "dataFiles": ["conformance/vectors/**/*.jsonl"],
+                "selection": "auto",
+                "broadTests": "ci",
+                "ciChecks": ["rust (ubuntu-latest)"],
+                "scopes": [
+                    {
+                        "paths": [
+                            "crates/adlc-conformance/**",
+                            "crates/adlc-core/**",
+                            "crates/adlc-next/**",
+                            "crates/adlc-schema/**",
+                            "docs/**"
+                        ],
+                        "command": "./cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema"
+                    },
+                    {
+                        "paths": ["conformance/vectors/planning/**"],
+                        "command": "./cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -p adlc-ticket -- --exact planning::practices"
+                    }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/cargo-args\necho 'test missing ... ok'\nexit 0\n",
+        0o755,
+    );
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    let changed = [
+        "crates/adlc-next/tests/it/signals.rs",
+        "crates/adlc-next/tests/support/existing_steps.rs",
+        "crates/adlc-core/src/practice_records.rs",
+        "crates/adlc-schema/src/lib.rs",
+        "docs/contract.md",
+        "conformance/vectors/planning/practices.jsonl",
+    ];
+    put(
+        "crates/adlc-next/tests/it/signals.rs",
+        "#[test]\nfn signal() {\n    assert_eq!(1, 1);\n}\n",
+    );
+    put(
+        "crates/adlc-next/tests/support/existing_steps.rs",
+        "pub fn helper() -> u32 { 1 }\n",
+    );
+    put(
+        "crates/adlc-core/src/practice_records.rs",
+        "pub fn record() -> u32 { 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn practice() {}\n}\n",
+    );
+    put(
+        "crates/adlc-schema/src/lib.rs",
+        "pub fn schema() -> u32 { 1 }\n",
+    );
+    put("docs/contract.md", "# Contract\n\nChanged.\n");
+    put(
+        "conformance/vectors/planning/practices.jsonl",
+        "{\"id\":\"base\"}\n{\"id\":\"new\"}\n",
+    );
+    support::commit(&s.top);
+    let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(frozen_at);
+    let narrowed =
+        "./cargo test --offline -p adlc-core -p adlc-next --lib --test it -- practice_records::";
+    let planning = "./cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -p adlc-ticket -- --exact planning::practices";
+    // Build narrows the same mixed change.
+    assert_eq!(steps::build(&ctx), Verdict::Pass, "build");
+    let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
+    let build_args = [narrowed, planning].map(|command| {
+        command
+            .strip_prefix("./cargo ")
+            .expect("the stub logs cargo's arguments")
+    });
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        build_args,
+        "build narrowed commands"
+    );
+    // The review rerun with no kept selection runs the same narrowed commands.
+    let paths: Vec<String> = changed.iter().map(|path| (*path).to_string()).collect();
+    let selected = steps::review_selected(&s.ctx(), &paths, adlc_packs::config::At::Run(&s.state))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        selected.commands(),
+        [narrowed, planning],
+        "review rerun commands"
+    );
+    match steps::review_selection(&s.ctx()).unwrap() {
+        Some(Err(reason)) => assert_eq!(reason, "build ran the configured tests"),
+        other => panic!("expected no kept selection, got {other:?}"),
     }
 }
 
