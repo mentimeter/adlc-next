@@ -1,0 +1,68 @@
+{
+  "decisions": [
+    {
+      "answer": "three PRs, grouped as A (draft hold: #2873, #2874, #2875), B (approval and finish messages: #2877, #2878), C (progress updates: #2876, #2879).",
+      "by": "context",
+      "id": "D1",
+      "question": "How many pull requests for #2873–#2879?",
+      "specSection": null
+    },
+    {
+      "answer": "latest main.",
+      "by": "context",
+      "id": "D2",
+      "question": "Where do the PRs start from?",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MASBKEZSJ92XZ2CQ1MFR24T0",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2873",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(core): hold the pull request as a draft only for a real reason, and say why",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2873"
+    },
+    "text": "Fix https://github.com/mentimeter/adlc-next/issues/2873, https://github.com/mentimeter/adlc-next/issues/2874 and https://github.com/mentimeter/adlc-next/issues/2875 in one pull request: fix(core): hold the pull request as a draft only for a real reason, and say why"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/src/engine/adapter.rs",
+    "crates/adlc-core/src/engine/packet.rs",
+    "crates/adlc-core/src/reopen.rs",
+    "crates/adlc-core/src/git.rs",
+    "crates/adlc-core/src/run_record.rs",
+    "crates/adlc-core/src/pull_request_step.rs",
+    "crates/adlc-core/src/pull_request_step/follow_ups.rs",
+    "crates/adlc-next/tests/build/pull_request_step.rs",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Fixes the core's draft-hold decision so turn-ended reads held checks from the run's own checkout, changing runtime behavior."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Hold the pull request as a draft only for a real reason, and say why"
+}

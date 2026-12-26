@@ -1884,3 +1884,163 @@ fn the_judge_decides_the_tour_at_the_first_done_of_pull_request() {
         }
     }
 }
+
+/// A step table with only `pull-request` and `minimal`, to drive the packet directly.
+fn pull_request_table() -> adlc_core::steps::StepTable {
+    use adlc_core::steps;
+    let pull = adlc_core::pull_request_step::step();
+    let builtin = steps::builtin();
+    let minimal = builtin
+        .steps()
+        .iter()
+        .find(|step| step.id == "minimal")
+        .unwrap();
+    let minimal = steps::Step { ..*minimal };
+    steps::StepTable::new(vec![pull, minimal]).unwrap()
+}
+
+/// A run in its own worktree whose Appendix checks did not change after approval compares
+/// them from the worktree, also when a turn ends in the main checkout.
+#[test]
+fn turn_end_in_the_main_checkout_gives_the_draft_decision_of_the_worktree() {
+    use adlc_core::{engine::Engine, git::discover, state};
+    use serde_json::json;
+    use std::io::Write;
+    let fixture = Repo::new();
+    let main = fixture.0.clone();
+    let scratch = adlc_conformance::fixture::Scratch::temp("pr-worktree");
+    let worktree = scratch.path.join("wt");
+    let branch = "topic";
+    git(
+        &main,
+        &["worktree", "add", "-b", branch, worktree.to_str().unwrap()],
+    );
+    let run_engine = Engine::new(worktree.clone(), pull_request_table());
+    let start =
+        run_engine.handle(&json!({"session":"publication","op":"start","request":"Export rows"}));
+    assert_eq!(start["ok"], true, "{start}");
+    let run = start["run"].as_str().unwrap().to_owned();
+    let repo = discover(&worktree).unwrap();
+    let st = state::load(&repo.common_dir, &run).unwrap();
+    assert_eq!(st.branch.as_deref(), Some(branch));
+    let dir = state::run_dir(&repo.common_dir, &run);
+    // The test writes a synthetic approved spec in the run's worktree.
+    // adlc-lint-ignore run-data-reference -- The test builds a synthetic spec, not run data.
+    let relative = format!(".adlc/changes/{}/spec.md", st.folder());
+    let spec = worktree.join(&relative);
+    std::fs::create_dir_all(spec.parent().unwrap()).unwrap();
+    std::fs::write(
+        &spec,
+        "# Checks\n\n## Intent\nVerify the change.\n\n## Done when\nFirst outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `true`\n",
+    )
+    .unwrap();
+    git(&worktree, &["add", "--", &relative]);
+    git(
+        &worktree,
+        &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic plan"],
+    );
+    let plan = git(&worktree, &["rev-parse", "HEAD"]);
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dir.join("log.jsonl"))
+        .unwrap();
+    writeln!(
+        log,
+        "{}",
+        json!({"event": "plan-approved", "planCommit": plan})
+    )
+    .unwrap();
+    drop(log);
+    let next = run_engine.handle(&json!({"session":"publication","op":"next"}));
+    assert_eq!(next["ok"], true, "{next}");
+    let instruction = next["instruction"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{next}"));
+    let main_engine = Engine::new(main, pull_request_table());
+    let ended = main_engine.handle(&json!({"session":"publication","op":"turn-ended"}));
+    let nudge = ended["nudge"].as_str().unwrap_or_else(|| panic!("{ended}"));
+    let draft = |text: &str| text.contains("gh pr create --draft");
+    assert_eq!(
+        draft(nudge),
+        draft(instruction),
+        "nudge: {nudge}\nnext: {instruction}"
+    );
+    assert!(!draft(instruction), "next: {instruction}");
+    for text in [nudge, instruction] {
+        assert!(!text.contains("could not compare"), "{text}");
+        assert!(text.contains("gh pr create --head"), "{text}");
+    }
+}
+
+/// A finished run with a recorded pull request names a draft hold, its reason and the next
+/// action. Without a held check, the finished message stays as it is.
+#[test]
+fn finished_message_names_the_draft_hold() {
+    use adlc_core::{engine::Engine, git::discover, state};
+    use serde_json::json;
+    use std::io::Write;
+    let fixture = Repo::new();
+    let top = fixture.0.clone();
+    let repo = discover(&top).unwrap();
+    let engine = Engine::new(top, pull_request_table());
+    let start =
+        engine.handle(&json!({"session":"publication","op":"start","request":"Export rows"}));
+    assert_eq!(start["ok"], true, "{start}");
+    let run = start["run"].as_str().unwrap().to_owned();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    let url = "https://github.com/example/project/pull/7";
+    std::fs::write(
+        dir.join("pull-request.json"),
+        json!({
+            "schema": "adlc.pull-request/1",
+            "number": 7,
+            "url": url,
+            "headRef": "main",
+            "headSha": "0".repeat(40),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let plan = "d".repeat(40);
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dir.join("log.jsonl"))
+        .unwrap();
+    writeln!(
+        log,
+        "{}",
+        json!({"event": "plan-approved", "planCommit": plan})
+    )
+    .unwrap();
+    drop(log);
+    let mut st = state::load(&repo.common_dir, &run).unwrap();
+    st.status = state::RunStatus::Finished;
+    let instruction = engine.packet(&st, &repo).unwrap()["instruction"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let today = format!(
+        "Tell the owner the run is finished with this exact message:\n\n🎉 The run is finished.\n\n🔗 Pull request: {url}"
+    );
+    assert!(instruction.starts_with(&today), "{instruction}");
+    assert!(instruction.contains("draft"), "{instruction}");
+    assert!(
+        instruction.contains(
+            "The core could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit"
+        ),
+        "{instruction}"
+    );
+    assert!(
+        instruction.contains("`next`") && instruction.contains("restore the named state"),
+        "{instruction}"
+    );
+    // Without a held check, the finished message stays as it is.
+    std::fs::remove_file(dir.join("log.jsonl")).unwrap();
+    let plain = engine.packet(&st, &repo).unwrap()["instruction"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(plain, today);
+}

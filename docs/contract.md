@@ -887,8 +887,12 @@ How the tool treats an approval with a schema 2 digest:
   `checksAtReopen` are in "Review: design changes" (§6). The core never asks the owner a question about it.
 - At `pull-request`, a run log with a `planCommit` that the core cannot compare holds the pull request a draft too.
   Examples are a commit that the repository does not hold, a `spec.md` that does not parse and a check file that git
-  cannot read. One line says that the core could not compare the checks with the approved plan. A run log with no
-  `planCommit` holds nothing.
+  cannot read. One line says that the core could not compare the checks with the approved plan, gives the reason and
+  says the next action: call `next` to compare the checks again, or restore the named state. The instruction never
+  says that the checks changed after the plan approval. A run log with no `planCommit` holds nothing.
+- The core reads the run's files in its checkout: the worktree that has the run's branch checked out (see
+  [`run_checkout`](../crates/adlc-core/src/git.rs)). When no worktree has it, the core uses the checkout that it runs
+  in. The packet, the turn-end reminder and `reopen` read the same tree.
 - The footer block lists each held check in the section `ADLC: needs your decision`, after the design changes, as
   one short sentence (see "`pull-request`: the follow-up sections").
 - Each held check has a key for its current state: a digest of the current command, or the current blob of its run
@@ -9149,6 +9153,9 @@ The URL comes from `pull-request.json` in the run folder. Other sentences of the
 message, such as review findings. The instruction names no pull request artifact. It has no line for mutation that ran
 with `off` (§6, "Mutation: preview").
 
+When a non-eval finished run with a recorded pull request leaves a draft hold, the instruction adds one owner line. It
+names the draft hold, its reason and the owner's next action. A run without a draft hold keeps the message above.
+
 #### The run end: local servers
 
 The agent can start a local server from the run's worktree, such as a dev server, and leave it running. The finished
@@ -9471,11 +9478,15 @@ first, then in id order. Each entry is a list item with a nested line for its te
   then an ellipsis. It never shows the key. The summary counts the checks as `N changed check` or
   `N changed checks`, after the severity counts. The section exists also without a design change. A compact footer
   never omits a held check.
+- A check that the core could not compare has the entry `- **Compare failure:** <sentence>`, as plain text. The
+  sentence gives the reason the core could not compare the checks. The summary counts it apart as `N compare failure`
+  or `N compare failures`. It is never labelled `Changed check`.
 - When the description fits without the held checks and does not fit with them, the size refusal says that the
   changed Appendix checks make it too long.
 - With changed checks, the hint of the section ends with `To keep a changed check as it is now, mark the pull request
   ready. To make it part of the plan, approve a revised plan. To build with the approved checks, start a new run.`
-  Without a design change, the hint holds only these sentences.
+  With a compare failure, the hint ends with ``To compare the checks again, call `next`. To restore the named state,
+  fix it, then call `next`.`` Without a design change, the hint holds only these sentences.
 - Without a certified commit or a host, an entry has no link.
 - The core still knows the titles `ADLC: not fixed` and `ADLC follow-ups` of earlier footers: it replaces such a
   section, and the agent may not write one.
