@@ -1,5 +1,20 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Setting and new default: ship the setting with all four choices, the proposed names, and the new default that shows only the approval prompt",
+      "by": "owner",
+      "id": "D1",
+      "question": "Your request has several parts: the new setting with four choices, the names I propose for it, and the new default that shows only the approval prompt. Which parts must this first version ship?",
+      "specSection": "Intent"
+    },
+    {
+      "answer": "Keep notices in chat",
+      "by": "owner",
+      "id": "D2",
+      "question": "Today the plan text in the chat also holds the notices, such as the test command the core asked for, or answers taken while you were away. The approval prompt does not show them. Example: you were away for 10 minutes, a question took its recommended answer, and you approve with \"Prompt only\". You would not see that notice. What should \"Prompt only\" and \"Open file\" do with the notices?",
+      "specSection": "Done when"
+    }
+  ],
   "id": "T-01MASF2FKMKTH8JG6VT7BD552Z",
   "links": {
     "issue": null,
@@ -28,6 +43,7 @@
     "crates/adlc-next/tests/cli/settings.rs",
     "crates/adlc-next/tests/cli/claude_chat_approval.rs",
     "crates/adlc-next/tests/planning/plan_review.rs",
+    "crates/adlc-next/tests/planning/planning.rs",
     "crates/adlc-next/tests/owner/approval_signing.rs",
     "crates/adlc-next/tests/owner/remote_run.rs",
     "crates/adlc-conformance/tests/it/openchamber_approval.rs",
