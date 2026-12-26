@@ -3160,9 +3160,24 @@ mod tests {
     #[test]
     fn unproven_notice_names_the_commands_and_at_most_ten_files() {
         if std::env::var_os("ADLC_TEST_MUTATION_TOOL_ERROR_CHILD").is_some() {
-            mutation_tool_error_rows();
-            base_failure_rows();
-            known_base_failure_rows();
+            let top = crate::testutil::temp_repo("statement-helpers");
+            std::fs::create_dir_all(top.join(".adlc")).unwrap();
+            std::fs::write(
+                top.join(".adlc/config.json"),
+                r#"{"signing":{"mode":"unsigned"}}"#,
+            )
+            .unwrap();
+            std::fs::write(top.join("base.txt"), "Synthetic content\n").unwrap();
+            crate::testutil::git(&top, &["add", "."]).unwrap();
+            crate::testutil::git(
+                &top,
+                &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
+            )
+            .unwrap();
+            let repo = crate::git::discover(&top).unwrap();
+            base_failure_rows(&top, &repo);
+            known_base_failure_rows(&top, &repo);
+            mutation_tool_error_rows(&top, &repo);
             return;
         }
         let mut record = adlc_evidence::UnprovenTests {
@@ -3184,8 +3199,9 @@ mod tests {
                 && !notice.contains("src/t20.test.ts"),
             "{notice}"
         );
-        related_evidence_rows();
-        test_selection_evidence_rows();
+        let repo = flagged_repo("statement-evidence");
+        related_evidence_rows(&repo);
+        test_selection_evidence_rows(&repo);
         let config = crate::testutil::temp_dir("mutation-tool-error-git-config");
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         adlc_conformance::test_env::isolate_git_config(&mut child);
@@ -3271,9 +3287,9 @@ mod tests {
     }
 
     /// Exercise the same in-memory value that the pack hands to the statement writer.
-    fn related_evidence_rows() {
+    fn related_evidence_rows(repo: &crate::git::Repo) {
         use serde_json::{Value, json};
-        let repo = flagged_repo("related-tests-statement");
+        let repo = repo.clone();
         let run = "T-00000000000000000000000001";
         let st: crate::state::RunState = serde_json::from_value(json!({
             "run":run,"request":"Synthetic request","session":"holder","open":2,
@@ -3379,10 +3395,10 @@ mod tests {
     /// A check that resolved `test.selection: "auto"` records its mode and reason as
     /// `test-selection` evidence and one notice; invalid values refuse with the stated next
     /// action (contract §9, "Test selection evidence").
-    fn test_selection_evidence_rows() {
+    fn test_selection_evidence_rows(repo: &crate::git::Repo) {
         use adlc_packs::auto_selection::{Fallback, Mode};
         use serde_json::{Value, json};
-        let repo = flagged_repo("test-selection-statement");
+        let repo = repo.clone();
         let run = "T-00000000000000000000000003";
         let st: crate::state::RunState = serde_json::from_value(json!({
             "run":run,"request":"Synthetic request","session":"holder","open":2,
@@ -3578,24 +3594,12 @@ mod tests {
     /// match the step and the tree, the pull request lines name each test, and mutation matches
     /// only the same command and failure (contract §6, "Tests that fail the same way on the run
     /// base").
-    fn base_failure_rows() {
+    fn base_failure_rows(top: &crate::testutil::Scratch, repo: &crate::git::Repo) {
         use adlc_evidence::{BaseFailureCommand, BaseFailures, Statement, StepResult};
         use serde_json::json;
 
-        let top = crate::testutil::temp_repo("base-failure-statement");
-        std::fs::create_dir_all(top.join(".adlc")).unwrap();
-        std::fs::write(
-            top.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"}}"#,
-        )
-        .unwrap();
-        crate::testutil::git(&top, &["add", "."]).unwrap();
-        crate::testutil::git(
-            &top,
-            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
-        )
-        .unwrap();
-        let repo = crate::git::discover(&top).unwrap();
+        let top = top.to_path_buf();
+        let repo = repo.clone();
         let run = "T-00000000000000000000000002";
         let dir = crate::state::run_dir(&repo.common_dir, run);
         std::fs::create_dir_all(&dir).unwrap();
@@ -3780,7 +3784,9 @@ mod tests {
         }
     }
 
-    fn known_base_failure_rows() {
+    fn known_base_failure_rows(top: &crate::testutil::Scratch, repo: &crate::git::Repo) {
+        let top = top.to_path_buf();
+        let repo = repo.clone();
         let failure = |name: &str, base_run: &str| adlc_evidence::KnownBaseFailure {
             target: "-p shop --test it".into(),
             name: name.into(),
@@ -3849,20 +3855,6 @@ mod tests {
             assert!(line.contains(&format!("`pipe::case_{n:02}`")), "{line}");
         }
         // The statement writer records the warning with its evidence and the PR line.
-        let top = crate::testutil::temp_repo("known-base-failure-statement");
-        std::fs::create_dir_all(top.join(".adlc")).unwrap();
-        std::fs::write(
-            top.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"}}"#,
-        )
-        .unwrap();
-        crate::testutil::git(&top, &["add", "."]).unwrap();
-        crate::testutil::git(
-            &top,
-            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
-        )
-        .unwrap();
-        let repo = crate::git::discover(&top).unwrap();
         let run = "T-00000000000000000000000003";
         let dir = crate::state::run_dir(&repo.common_dir, run);
         std::fs::create_dir_all(&dir).unwrap();
@@ -4024,7 +4016,9 @@ mod tests {
         );
     }
 
-    fn mutation_tool_error_rows() {
+    fn mutation_tool_error_rows(top: &crate::testutil::Scratch, repo: &crate::git::Repo) {
+        let top = top.to_path_buf();
+        let repo = repo.clone();
         use adlc_evidence::{
             MUTATION_TOOL_ERROR_EVIDENCE, MUTATION_TOOL_ERROR_REASON, MUTATION_TOOL_ERROR_SCHEMA,
             MutationToolError, MutationToolErrorKind, MutationToolErrorStage, Statement,
@@ -4057,21 +4051,6 @@ mod tests {
             assert!(expected.matches_statement(&statement));
         }
 
-        let top = crate::testutil::temp_repo("mutation-tool-error-statement");
-        std::fs::create_dir_all(top.join(".adlc")).unwrap();
-        std::fs::write(
-            top.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"}}"#,
-        )
-        .unwrap();
-        std::fs::write(top.join("base.txt"), "Synthetic content\n").unwrap();
-        crate::testutil::git(&top, &["add", "."]).unwrap();
-        crate::testutil::git(
-            &top,
-            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
-        )
-        .unwrap();
-        let repo = crate::git::discover(&top).unwrap();
         let run = "T-00000000000000000000000001";
         let st: crate::state::RunState = serde_json::from_value(json!({
             "run":run,"request":"Synthetic request","branch":null,"session":"holder","open":0,

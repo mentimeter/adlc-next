@@ -2599,7 +2599,6 @@ The `signals.tsc.*` vectors in `conformance/vectors/signals/rules.jsonl` pin the
 [test_setup.rs](../crates/adlc-signals/src/rules/test_setup.rs) holds the rule and its unit tests. The other pinning
 tests are these:
 
-- the tests in [`test_setup_contract.rs`](../crates/adlc-signals/tests/it/test_setup_contract.rs);
 - `a_test_runner_config_change_gets_the_tests_reviewer` in [`signals.rs`](../crates/adlc-next/tests/it/signals.rs);
 - `test_setup_change_comes_from_the_commits_alone` in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
@@ -6870,66 +6869,18 @@ Vitest and Jest name their test files with `files`, and these rules replace the 
   fewest mutants runs alone first. When it passes, the other reaching files run in one command. The mutant survives
   only when both runs pass. A kill needs the rules above.
 
-The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator/switch-verdict.jsonl). The checks are:
-
-- `switch_verdict_vectors_pass`, `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant`,
-  `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them`,
-  `rust_mutant_that_no_test_reaches_survives_without_a_run`,
-  `rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way`, `rust_mutant_outside_code_has_no_switch`,
-  `rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units`,
-  `rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build`,
-  `rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides`,
-  `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
-  `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
-  `rust_test_whose_name_starts_another_name_runs_alone`,
-  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds` and
-  `rust_switched_path_never_writes_the_source` in
-  [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs). They use the real toolchain. One
-  mutation run of the full workspace takes minutes, so the test
-  `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant` makes it once and gives it to the eleven
-  checks from `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them` to
-  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds`.
-- `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
-  `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
-  `a_copy_that_still_does_not_build_runs_the_classic_way`, `a_baseline_that_fails_on_the_copy_runs_the_classic_way`,
-  `the_reach_map_stops_at_the_first_unit_that_fails_alone`, `the_copy_holds_the_tracked_settings_and_no_run_data`,
-  `a_report_without_a_test_unit_makes_the_whole_command_decide`, `a_reach_file_with_a_broken_line_is_not_complete`,
-  `only_a_baseline_test_that_fails_alone_with_the_switch_on_and_passes_alone_with_it_off_is_a_kill`,
-  `a_run_that_proves_nothing_goes_the_classic_way`,
-  `the_switch_name_is_new_for_each_build_and_absent_from_mutant_runs`,
-  `a_saved_outcome_of_the_switched_build_needs_that_build`,
-  `each_test_that_reaches_a_mutant_is_recorded_and_only_those_tests_run`,
-  `a_program_that_a_unit_left_running_adds_reach_only_to_a_later_unit`,
-  `the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit`,
-  `a_later_call_with_the_same_inputs_reuses_the_reach_map`,
-  `any_change_to_an_input_of_the_reach_map_builds_it_again`,
-  `a_saved_record_that_cannot_be_read_or_checked_is_built_again`,
-  `a_selected_command_without_a_related_command_runs_only_the_units_that_reach_a_mutant`,
-  `a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_nothing` and
-  `a_reply_without_switched_looks_for_a_saved_build_only_where_it_can_be` in
-  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
-- `a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild` in
-  [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs). It runs the whole
-  mutation step.
-- `each_mutant_stands_behind_its_own_switch_and_nested_nodes_nest`, `a_switch_that_does_not_parse_is_left_out` and
-  `a_template_needs_its_placeholders_and_a_wrap_capture` in
-  [`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs).
-- `a_switched_mutant_is_decided_without_a_write_to_the_source` in
-  [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs).
-- `typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them` and
-  `typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way` in
-  [`mutation_switched_typescript.rs`](../crates/adlc-packs/tests/it/mutation_switched_typescript.rs). A stand-in for the
-  runner runs each test file in its own Node process, so the switches run as real TypeScript.
-- `a_builtin_form_with_files_reads_its_words_and_its_check_command`,
-  `a_switch_form_needs_a_package_or_its_test_files`, `a_form_with_files_runs_the_named_files_in_place_of_its_args`,
-  `the_check_reads_both_error_forms_and_the_innermost_switch_at_the_column_holds_the_error` and
-  `the_units_of_a_form_with_files_are_the_test_files_of_a_whole_report` in
-  [`switched_files_tests.rs`](../crates/adlc-packs/src/mutation/switched_files_tests.rs), and
-  `failed_and_passed_files_read_whole_vitest_and_jest_reports` in
-  [`test_report.rs`](../crates/adlc-packs/src/mutation/test_report.rs).
-- `switched_contract_matches_the_rust_pack`, `switched_contract_matches_the_typescript_pack`,
-  `switched_contract_states_each_verdict_rule` and `switched_contract_names_its_checks` in
-  [`mutation_switched_contract.rs`](../crates/adlc-conformance/tests/it/mutation_switched_contract.rs).
+The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator/switch-verdict.jsonl). The tests are
+in [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs),
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs),
+[`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs),
+[`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs),
+[`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs),
+[`mutation_switched_typescript.rs`](../crates/adlc-packs/tests/it/mutation_switched_typescript.rs),
+[`switched_files_tests.rs`](../crates/adlc-packs/src/mutation/switched_files_tests.rs) and
+[`test_report.rs`](../crates/adlc-packs/src/mutation/test_report.rs). The tests in
+[`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs) use the real toolchain and share one
+full-workspace mutation run. The TypeScript tests run each test file in its own Node process, so the switches run as
+real TypeScript.
 
 #### Mutation: covering tests
 
@@ -7042,28 +6993,10 @@ A saved kill by covering tests is reused only with its own evidence under the sa
 full command, and a complete measurement that gives the same covering command for the mutant's file and line.
 Otherwise the mutant runs again. A new cache key, such as after a source change, starts a new measurement.
 
-The checks are:
-
-- `only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests`,
-  `a_test_that_fails_alone_without_the_mutant_never_kills_by_the_covering_tests`,
-  `a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending`,
-  `a_mutant_without_a_covering_unit_runs_the_full_command_at_once`,
-  `measurement_keeps_the_units_that_pass_and_the_mutated_lines_they_run`,
-  `measurement_is_cut_at_its_share_of_the_time_and_a_later_call_measures_the_rest`,
-  `mutants_that_run_the_selected_command_measure_it_and_add_the_words_at_its_end`,
-  `few_pending_mutants_measure_nothing`, `pending_full_runs_that_would_take_little_time_measure_nothing`, `missing_programs_and_failed_lists_give_a_note_and_no_covering_tests` and
-  `a_saved_kill_by_covering_tests_needs_its_measurement_and_related_baseline` in
-  [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs),
-- `rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant`,
-  `rust_mutant_runs_only_the_test_targets_that_cover_its_line`,
-  `rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command` and
-  `rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command` in
-  [`mutation_coverage.rs`](../crates/adlc-packs/tests/it/mutation_coverage.rs). They use the real toolchain. On a machine
-  without the coverage programs, they check the note and that every mutant runs the full command. The test
-  `rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant` makes one mutation run and gives it to the first three
-  checks.
-- `coverage_contract_matches_the_rust_pack` and `coverage_contract_names_its_checks` in
-  [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/it/mutation_coverage_contract.rs).
+The checks are in [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs) and
+[`mutation_coverage.rs`](../crates/adlc-packs/tests/it/mutation_coverage.rs). The tests in
+[`mutation_coverage.rs`](../crates/adlc-packs/tests/it/mutation_coverage.rs) use the real toolchain; on a machine
+without the coverage programs, they check the note and that every mutant runs the full command.
 
 #### Mutation: the run's checks first
 

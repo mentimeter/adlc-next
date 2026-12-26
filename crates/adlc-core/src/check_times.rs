@@ -374,11 +374,15 @@ mod tests {
     #[test]
     fn a_new_step_beyond_the_step_limit_is_not_recorded() {
         let (_scratch, dir) = run_dir("limit");
-        for index in 0..STEPS {
-            record(&dir, &format!("step-{index}"), 1, false);
-        }
+        let steps: Map<String, Value> = (0..STEPS)
+            .map(|index| (format!("step-{index}"), json!([1])))
+            .collect();
+        let saved = json!({"schema": SCHEMA, "steps": steps});
+        let file = path(&dir).unwrap();
+        std::fs::write(&file, saved.to_string()).unwrap();
         record(&dir, "late", 1, false);
         assert!(estimate(&dir, "late", 0).is_none());
+        assert_eq!(read(&file).unwrap().len(), STEPS);
         record(&dir, "step-0", 3, false);
         assert_eq!(estimate(&dir, "step-0", 0).unwrap()["samples"], 2);
     }
@@ -479,6 +483,18 @@ mod tests {
             (5000, true, keys(&["fmt", "large"])),
             (500, false, keys(&[])),
         ];
+        let (_scratch, dir) = run_dir("same");
+        let times: Vec<Value> = kept
+            .iter()
+            .map(|(ms, busy, commands)| Time {
+                ms: *ms,
+                busy: *busy,
+                commands: commands.clone(),
+            })
+            .map(|time| time.to_json())
+            .collect();
+        let saved = json!({"schema": SCHEMA, "steps": {"build": times}});
+        std::fs::write(path(&dir).unwrap(), saved.to_string()).unwrap();
         // (name, commands of the running check, expected ms, expected sameCommands)
         for (name, running, ms, same) in [
             ("no command yet", keys(&[]), 500, None),
@@ -503,18 +519,6 @@ mod tests {
                 Some(1),
             ),
         ] {
-            let (_scratch, dir) = run_dir("same");
-            for (ms, busy, commands) in &kept {
-                record_time(
-                    &dir,
-                    "build",
-                    &Time {
-                        ms: *ms,
-                        busy: *busy,
-                        commands: commands.clone(),
-                    },
-                );
-            }
             let got = estimate_for(&dir, "build", 0, &running).unwrap();
             assert_eq!(got["ms"], ms, "{name}");
             assert_eq!(got["sameCommands"].as_u64(), same, "{name}");
