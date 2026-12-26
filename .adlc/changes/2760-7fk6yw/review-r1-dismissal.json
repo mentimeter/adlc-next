@@ -1,1 +1,0 @@
-{"checks":[{"id":"R1-correctness-1","upheld":true,"reason":"The baseline retains tracked changes and stops exempting an untracked file when it changes after the baseline. Its tool-owned exclusions are outside the contract’s change scope, so the finding’s premise does not apply."}]}
