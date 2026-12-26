@@ -1,1 +1,0 @@
-{"checks":[{"id":"R1-fix1-1","upheld":true,"reason":"The verifier traces the leader status load through the engine's settings scope and reports that a test honored a caller-chosen settings file. The diff only adds a nextStep guard to the normal step packet; it does not change how leader status loads settings."}]}

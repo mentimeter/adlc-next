@@ -37,6 +37,20 @@
       "source": "owner"
     }
   ],
+  "followUps": [
+    {
+      "group": "disputed",
+      "id": "R1",
+      "line": 1648,
+      "path": "crates/adlc-core/src/engine/packet.rs",
+      "reason": "The spec applies the owner's choice to a leader showing a child run's approval. The leader status path already reads the engine's chosen file: handle_with_budget puts dispatch inside Engine::scoped, dispatch calls leader_status_wait synchronously inside that scope, and Settings::load resolves the scoped file before considering any process fallback. For an embedded engine with an explicit None, the scope also suppresses that fallback. The cited nextStep block belongs to the normal step packet, not the leader status renderer. All three targeted tests passed: leader status used the default and then honored a saved file choice, the embedded engine honored a caller-chosen file, and the normal approval packet omitted nextStep only when the prompt was present and the choice hid the plan text.",
+      "reviewer": "fix",
+      "risk": "wrong-settings",
+      "severity": "medium",
+      "step": "review",
+      "text": "R1-correctness-1 is not fixed. This new condition reads `settings.plan_review_show_spec`, but the diff does not change `crates/adlc-core/src/engine/leader_wait.rs` (finding line 431), where the leader status path still loads the process-default settings instead of the engine's configured settings path. An engine using `with_settings` can therefore still pass the wrong `planReview.showSpec` here, so the leader packet can show or hide the plan and now also include or omit `nextStep` contrary to the owner's setting."
+    }
+  ],
   "level": {
     "changes": [
       {
@@ -92,7 +106,92 @@
         "recommended": "Keep notices in chat",
         "text": "Today the plan text in the chat also holds the notices, such as the test command the core asked for, or answers taken while you were away. The approval prompt does not show them. Example: you were away for 10 minutes, a question took its recommended answer, and you approve with \"Prompt only\". You would not see that notice. What should \"Prompt only\" and \"Open file\" do with the notices?"
       }
-    ]
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 431,
+          "path": "crates/adlc-core/src/engine/leader_wait.rs",
+          "risk": "wrong-settings-source",
+          "severity": "medium",
+          "text": "The leader status path loads the process-default settings instead of the settings path configured on the engine. When an engine uses `with_settings` to select a different personal settings file, the child's approval can use the wrong `planReview.showSpec` choice, so the leader may omit the plan or file that the owner selected, or show one they disabled."
+        },
+        {
+          "line": 1292,
+          "path": "crates/adlc-core/src/engine/packet.rs",
+          "risk": "contradictory-instructions",
+          "severity": "medium",
+          "text": "Replacing only the first sentence leaves the existing instruction to end the turn with `Next step: reply `approve` or `change`.` in place. Thus the default prompt-only packet still directs the agent to write a chat line even when there are no notices, and to add text when there are notices, contrary to the notices-only behavior. The updated packet snapshot shows both instructions together."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-fix1-1",
+          "reason": "The verifier traces the leader status load through the engine's settings scope and reports that a test honored a caller-chosen settings file. The diff only adds a nextStep guard to the normal step packet; it does not change how leader status loads settings.",
+          "upheld": true
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1648,
+          "path": "crates/adlc-core/src/engine/packet.rs",
+          "risk": "wrong-settings",
+          "severity": "medium",
+          "tag": null,
+          "text": "R1-correctness-1 is not fixed. This new condition reads `settings.plan_review_show_spec`, but the diff does not change `crates/adlc-core/src/engine/leader_wait.rs` (finding line 431), where the leader status path still loads the process-default settings instead of the engine's configured settings path. An engine using `with_settings` can therefore still pass the wrong `planReview.showSpec` here, so the leader packet can show or hide the plan and now also include or omit `nextStep` contrary to the owner's setting."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-next -E 'test(remote_run::a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder) | test(settings_isolation::an_engine_reads_the_settings_file_that_its_caller_chooses) | test(plan_review::approval_packet_has_one_form_for_the_reported_capabilities)'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/t-bd552z/spec.md",
+              ".adlc/changes/t-bd552z/review-verdicts.json",
+              "crates/adlc-core/src/engine/packet.rs",
+              "crates/adlc-core/src/engine/leader_wait.rs",
+              "crates/adlc-core/src/engine/dispatch.rs",
+              "crates/adlc-core/src/engine.rs",
+              "crates/adlc-core/src/settings.rs",
+              "crates/adlc-next/src/main.rs",
+              "crates/adlc-next/tests/owner/remote_run.rs",
+              "crates/adlc-next/tests/planning/plan_review.rs",
+              "crates/adlc-next/tests/planning/settings_isolation.rs",
+              "crates/adlc-next/tests/support/model.rs",
+              "conformance/vectors/planning/leader-wait.jsonl"
+            ]
+          },
+          "id": "R1-fix1-1",
+          "reason": "The spec applies the owner's choice to a leader showing a child run's approval. The leader status path already reads the engine's chosen file: handle_with_budget puts dispatch inside Engine::scoped, dispatch calls leader_status_wait synchronously inside that scope, and Settings::load resolves the scoped file before considering any process fallback. For an embedded engine with an explicit None, the scope also suppresses that fallback. The cited nextStep block belongs to the normal step packet, not the leader status renderer. All three targeted tests passed: leader status used the default and then honored a saved file choice, the embedded engine honored a caller-chosen file, and the normal approval packet omitted nextStep only when the prompt was present and the choice hid the plan text.",
+          "verdict": "dismissed"
+        }
+      ]
+    }
   },
   "schema": "adlc.run-record/1"
 }
