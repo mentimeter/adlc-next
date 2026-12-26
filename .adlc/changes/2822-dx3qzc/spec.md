@@ -78,6 +78,7 @@ No new test file: the checks are existing tests, edited as listed under Changed 
 - Unchanged: they check only that the agent's route order is page first, then terminal.
   - `crates/adlc-next/tests/owner/owner_confirmation.rs`
   - `crates/adlc-next/tests/lifecycle/resume.rs`
+- Unchanged: `crates/adlc-next/tests/owner/main.rs`: it only declares the `owner_confirmation` module.
 
 ### Checks
 
