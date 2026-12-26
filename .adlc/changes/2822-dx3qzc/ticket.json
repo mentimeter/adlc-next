@@ -1,5 +1,13 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Plain next step",
+      "by": "owner",
+      "id": "D1",
+      "question": "The end-of-run report (unresolved.rs) shows its next step as one terminal command: run `adlc-next resume --run <id>` in a terminal. The owner-note check (owner_message.rs) accepts only a reply word or exactly one command as the next step, and the report already has its 2 allowed short lines. Example: a run ends at step build; the chat part today reads \"Next: to give the agent another try, run `adlc-next resume --run T-1` in a terminal.\" How should the report show the resume step without the command?",
+      "specSection": "Done when"
+    }
+  ],
   "id": "T-01MASKAGJVWA370V3VBRDX3QZC",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/2822",

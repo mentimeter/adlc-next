@@ -10,7 +10,7 @@ Owners act through the chat, and the agent runs the commands. Owner text should 
 2. The fix for tests that failed before the change says to ask the agent to move the run. Its vector excludes `adlc-next ` and `` `confirm` kind ``.
 3. The move check result and the `retry` choice say "Ask the agent to move it".
 4. A build failure that the core carries on past says to ask the agent to move the run.
-5. The end-of-run report says to resume the run, with no command.
+5. The end-of-run report ends with a plain next step and no command: "Next: resume the run to give the agent new tries at step `<step>`." The owner-note check accepts this third kind of next step.
 6. Base test notices name no `adlc-next doctor` command.
 7. A stopped run's refusal and step instruction tell the agent to offer the resume page, and the terminal command only when the owner asks.
 8. Agent-facing next steps still name the exact routes, such as `adlc-next move`.
@@ -49,7 +49,7 @@ Owners act through the chat, and the agent runs the commands. Owner text should 
 - [`crates/adlc-core/src/unresolved.rs`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/crates/adlc-core/src/unresolved.rs#L70-L79): the report's command action. Changes.
 - [`crates/adlc-core/src/owner_message.rs`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/crates/adlc-core/src/owner_message.rs#L45-L82): `ActionKind`, `OwnerAction`; the shape check at lines 225-240 and the chat parse at 330-358. Changes per D1.
 - [`crates/adlc-core/src/base_tests.rs`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/crates/adlc-core/src/base_tests.rs#L675-L679): `start_notice`; also lines 780-795 and 803-807. Changes.
-- [`docs/contract.md`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/docs/contract.md?plain=1#L5001-L5021): §6 retry, stop and move bullets; also lines 4525-4531, 5060-5062, 19327, 19369-19372 and 19504-19507. Changes.
+- [`docs/contract.md`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/docs/contract.md?plain=1#L5001-L5021): §6 retry, stop and move bullets; also lines 4525-4531, 5060-5062, 19327, 19369-19372, 19504-19507 and 19516-19517. Changes.
 - [`conformance/vectors/run-state/handover-text.jsonl`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/conformance/vectors/run-state/handover-text.jsonl#L10-L10): `handover-text.build-failed-before-change`. Changes.
 - [`conformance/vectors/run-state/owner-note.jsonl`](https://github.com/mentimeter/adlc-next/blob/d19d7c7a813f774122618f7ef86d6a84a8b9f926/conformance/vectors/run-state/owner-note.jsonl#L2-L2): `owner-note.stop-report-new`. Changes.
 
@@ -59,11 +59,12 @@ Owners act through the chat, and the agent runs the commands. Owner text should 
 - `test_report.rs`: the build handover `stop` line uses the `stop_keeps` sentence. `report_text`, `continued_message` and `recommendation_for` use the issue's new wording. Check 1, Check 4.
 - `repeat_failure.rs`: `move_sentence` and `move_choice` use the issue's new wording. Check 3.
 - `engine.rs`: the `test-failed-before-change` fix list uses the new move wording. Check 2.
-- `unresolved.rs` and `owner_message.rs`: per D1, the report's next step is a plain request with no command. Check 5.
+- `owner_message.rs`: per D1, `ActionKind` gains a plain kind: a next-step sentence with no reply word and no command. The shape check and the chat parse accept it. Check 5.
+- `unresolved.rs`: the report's action uses the plain kind with "resume the run to give the agent new tries at step `<step>`." Check 5.
 - `base_tests.rs`: the four notices drop the doctor command, per the issue's table. Check 6.
 - `handover-text.jsonl`: the vector includes the new move wording and excludes `adlc-next ` and `` `confirm` kind ``. Check 2.
 - `owner-note.jsonl`: the report row uses the new next step. Check 5.
-- `contract.md`: §6 and §7.2 state the new texts and the rule that owner text names no CLI command. Check 9.
+- `contract.md`: §6 and §7.2 state the new texts and the rule that owner text names no CLI command. The owner-note action row at line 19327 adds the plain next step; the unresolved-end rule at line 19516 drops the command action. Check 9.
 - `repeat_failure.rs` `MOVE_NEXT` and the move refusal's next step stay as they are. Check 8.
 
 ### Implementation choices
