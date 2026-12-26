@@ -217,6 +217,7 @@ fn placeholders_for(key: &str) -> &'static [(&'static str, &'static str)] {
     const BRANCH: &[(&str, &str)] = &[
         ("{git-username}", "Your git username"),
         ("{whoami}", "Your system username"),
+        ("{type}", "The commit type, such as feat or fix"),
         ("{ticket-id}", "The ticket id, such as REB-1234"),
         (
             "{title-30}",
@@ -275,8 +276,10 @@ fn title_placeholder(token: &str) -> bool {
 fn placeholder_allowed(key: &str, token: &str) -> bool {
     match key {
         "branch.nameRule" => {
-            matches!(token, "{git-username}" | "{whoami}" | "{ticket-id}")
-                || title_placeholder(token)
+            matches!(
+                token,
+                "{git-username}" | "{whoami}" | "{type}" | "{ticket-id}"
+            ) || title_placeholder(token)
         }
         "pullRequest.titleRule" | "commit.subjectRule" => {
             matches!(token, "{type}" | "{scope}" | "{emoji}" | "{ticket-id}")
@@ -326,7 +329,7 @@ pub(crate) fn branch_rule_sentence(rule: &str) -> String {
         rule
     };
     format!(
-        "If HEAD is detached, create and switch to a new branch at HEAD. Name it from your branch name rule `{rule}`, and keep its other text as it is. Fill the placeholders best effort: {{git-username}} is your git username; {{whoami}} is your system username; {{ticket-id}} is the ticket id, such as REB-1234; {{title-N}} is a short kebab-case title that fits N characters.\n"
+        "If HEAD is detached, create and switch to a new branch at HEAD. Name it from your branch name rule `{rule}`, and keep its other text as it is. Fill the placeholders best effort: {{git-username}} is your git username; {{whoami}} is your system username; {{type}} is the commit type, such as feat or fix; {{ticket-id}} is the ticket id, such as REB-1234; {{title-N}} is a short kebab-case title that fits N characters.\n"
     )
 }
 
@@ -342,7 +345,7 @@ fn slug_words(text: &str) -> Vec<String> {
         })
     };
     line.split_whitespace()
-        .filter(|token| !token.contains("://") && !token.starts_with('#') && !is_key(token))
+        .filter(|token| !token.contains("://") && !token.contains('#') && !is_key(token))
         .flat_map(|token| token.split(|c: char| !c.is_ascii_alphanumeric()))
         .filter(|word| !word.is_empty())
         .map(str::to_ascii_lowercase)
@@ -388,9 +391,14 @@ fn whoami() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// A concrete suggestion for `rule` from `text`, for a branch the core names in a message.
-/// Returns `None` when a placeholder cannot be filled safely.
-pub(crate) fn branch_name_suggestion(rule: &str, top: &Path, text: &str) -> Option<String> {
+/// A concrete suggestion for `rule` from `text` and its commit `kind`, for a branch the core
+/// names in a message. Returns `None` when a placeholder cannot be filled safely.
+pub(crate) fn branch_name_suggestion(
+    rule: &str,
+    top: &Path,
+    text: &str,
+    kind: Option<&str>,
+) -> Option<String> {
     let rule = if rule.trim().is_empty() {
         DEFAULT_BRANCH_NAME_RULE
     } else {
@@ -417,6 +425,7 @@ pub(crate) fn branch_name_suggestion(rule: &str, top: &Path, text: &str) -> Opti
             match token.as_str() {
                 "{git-username}" => git_username(top).unwrap_or_default(),
                 "{whoami}" => whoami().unwrap_or_default(),
+                "{type}" => kind.unwrap_or_default().to_ascii_lowercase(),
                 "{ticket-id}" => ticket.clone().unwrap_or_default(),
                 _ => return None,
             }
@@ -795,7 +804,7 @@ fn definitions() -> Vec<Definition> {
             ..text(
                 "branch.nameRule",
                 "🌿 Branch name rule",
-                "Type a template for branch names, using {git-username}, {whoami}, {ticket-id}, {title-30} or {title-50}, for example \"{git-username}/{ticket-id}-{title-30}\". An empty answer goes back to {git-username}/{ticket-id}.",
+                "Type a template for branch names, using {git-username}, {whoami}, {type}, {ticket-id}, {title-30} or {title-50}, for example \"{type}/{ticket-id}-{title-30}\". An empty answer goes back to {git-username}/{ticket-id}.",
             )
         },
         Definition {
@@ -1120,6 +1129,7 @@ fn presentation(
                 "{git-username}/{ticket-id}",
                 "{git-username}/{ticket-id}-{title-30}",
                 "{whoami}/{ticket-id}",
+                "{type}/{ticket-id}-{title-30}",
             ],
         ),
         "session.titleRule" => (
@@ -2657,7 +2667,7 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
                     " Use only {flag}, {ticket-id}, {phase-key}, {phase-value}, {status}, {title}, {pr}, {repo} and {id} as placeholders."
                 }
                 "branch.nameRule" => {
-                    " Use only {git-username}, {whoami}, {ticket-id} and {title-N} as placeholders."
+                    " Use only {git-username}, {whoami}, {type}, {ticket-id} and {title-N} as placeholders."
                 }
                 "pullRequest.titleRule" | "commit.subjectRule" => {
                     " Use only {type}, {scope}, {emoji}, {ticket-id} and {title-N} as placeholders."
