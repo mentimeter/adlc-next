@@ -83,6 +83,9 @@ test("a core that fails on pre-tool-use is an outage, and the call passes with a
     { name: "message with a decision", stdout: JSON.stringify({ systemMessage: "x", hookSpecificOutput: allow }) },
     { name: "message with another key", stdout: JSON.stringify({ systemMessage: "x", decision: "approve" }) },
     { name: "message that is not text", stdout: JSON.stringify({ systemMessage: 1 }) },
+    { name: "new input that is not an object", stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: "x" } }) },
+    { name: "new input with another key", stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: {}, additionalContext: "x" } }) },
+    { name: "new input beside a message", stdout: JSON.stringify({ systemMessage: "x", hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: {} } }) },
   ];
   for (const { name, status = 0, stdout } of cases) {
     const out = hook({ status, stdout });
@@ -91,11 +94,16 @@ test("a core that fails on pre-tool-use is an outage, and the call passes with a
   }
 });
 
-test("a message for the person alone passes through", () => {
-  const message = { systemMessage: "adlc-next: the plan that this prompt approves." };
-  const out = hook({ stdout: `${JSON.stringify(message)}\n` });
-  assert.equal(out.status, 0);
-  assert.deepEqual(JSON.parse(out.stdout), message);
+test("a message for the person alone, or a new input without a decision, passes through", () => {
+  const replies = [
+    { systemMessage: "adlc-next: the plan that this prompt approves." },
+    { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { description: "P1 Plan · Write plan", prompt: "Plan." } } },
+  ];
+  for (const reply of replies) {
+    const out = hook({ stdout: `${JSON.stringify(reply)}\n` });
+    assert.equal(out.status, 0);
+    assert.deepEqual(JSON.parse(out.stdout), reply);
+  }
 });
 
 test("other hooks still forward a core notice that exits 1", () => {

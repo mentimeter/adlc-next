@@ -73,8 +73,13 @@ test("reports subagent dispatches and only new or changed assistant usage", { ti
       result: { output: { sessionID: "child", status: "completed", output: "done" }, content: [] } });
     const afterDispatch = Date.now();
     await fake.drive({ tool: "subagent", args: { agent: "general", prompt }, result: { content: [] } });
-    await fake.drive({ tool: "subagent", args: { agent: "general", prompt },
+    const untitled = await fake.drive({ tool: "subagent", args: { agent: "general", prompt, description: "Own words" },
       result: { metadata: { sessionID: "another-child" }, content: [] } });
+    // The core's title replaces the agent's description only for a brief that the core gave out.
+    assert.equal(untitled.input.description, "Own words");
+    const titled = await fake.drive({ tool: "subagent", args: { agent: "general", prompt: "Titled brief.", description: "Own words" },
+      result: { content: [] } });
+    assert.deepEqual(titled.input, { agent: "general", prompt: "Titled brief.", description: "P1 Plan · Write plan" });
     await turn();
     assert.equal(requests.find(r => r.op === "start").capabilities.usage, true);
     const [dispatch, fallback, usage] = reports();

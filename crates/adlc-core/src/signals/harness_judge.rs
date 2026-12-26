@@ -422,10 +422,8 @@ pub(crate) fn for_point(
                 .dispatch(brief, harness.as_ref()),
             None => adlc_models::harness_dispatch(harness.as_ref(), "judge", None, None, brief),
         };
-        // The judge at start decides the signals before the plan, so its title names the plan.
-        let titled = if verb == "start" { "plan" } else { &step };
         dispatch["title"] =
-            serde_json::json!(crate::session_title::dispatch_title(titled, key, marks));
+            serde_json::json!(crate::session_title::dispatch_title(&step, key, marks));
         dispatch
     };
     Some(HarnessJudge::new(
@@ -453,9 +451,8 @@ pub(crate) fn for_cheap_fallback(
         return None;
     }
     let config = crate::models::load(top).ok()?;
-    // The judge at start decides before the plan, so its title names the plan.
     let (verb, titled) = match point {
-        Point::Start => ("start", "plan".to_string()),
+        Point::Start => ("start", "start".to_string()),
         Point::Done(step) => ("done", step.to_string()),
     };
     let dispatch = move |brief: &str, key: &str, marks: Marks| {

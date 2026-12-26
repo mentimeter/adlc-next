@@ -50,6 +50,15 @@ fn start(serve: &mut Serve, request: &str, extra: Value) -> Value {
         .unwrap()
 }
 
+/// The guard's reply to a subagent call with `prompt` and the agent's own description.
+fn subagent_call(serve: &mut Serve, prompt: &Value) -> Value {
+    let request = json!({"id": "call", "op": "tool-before", "session": "harness-judge",
+        "tool": "subagent", "args": {"prompt": prompt, "description": "Run triage judge request"}});
+    serve
+        .ask(&request.to_string(), Duration::from_secs(30))
+        .unwrap()
+}
+
 /// The packet file and its id, from a `judge-dispatch` refusal.
 fn packet(reply: &Value) -> (std::path::PathBuf, String) {
     assert_eq!(reply["ok"], false, "{reply}");
@@ -57,7 +66,7 @@ fn packet(reply: &Value) -> (std::path::PathBuf, String) {
     assert_eq!(refusal["code"], "judge-dispatch", "{reply}");
     let dispatch = &refusal["dispatch"];
     assert_eq!(dispatch["role"], "judge", "{reply}");
-    assert_eq!(dispatch["title"], "P1 Plan · Pick checks", "{reply}");
+    assert_eq!(dispatch["title"], "P0 Triage · Triage request", "{reply}");
     let brief = dispatch["brief"].as_str().unwrap();
     let path = brief
         .split_once("Read the file ")
@@ -105,6 +114,18 @@ fn a_clear_reply_through_the_harness_leaves_out_both_signals() {
     let mut serve = serve(&repo, &stub);
     let refused = start(&mut serve, "Edit README.md", json!({}));
     let (path, id) = packet(&refused);
+    // The guard gives the subagent of this brief the core's title, whatever the agent wrote.
+    let titled = subagent_call(&mut serve, &refused["refusal"]["dispatch"]["brief"]);
+    assert_eq!(titled["decision"], "allow", "{titled}");
+    assert_eq!(
+        titled["description"], "P0 Triage · Triage request",
+        "{titled}"
+    );
+    let own = subagent_call(
+        &mut serve,
+        &json!("A brief that the core did not give out."),
+    );
+    assert_eq!(own.get("description"), None, "{own}");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("JSON Schema"), "{text}");
     assert!(text.contains("Edit README.md"), "{text}");
@@ -377,7 +398,7 @@ fn the_diff_judgment_at_done_goes_through_the_harness() {
     assert_eq!(refusal["code"], "judge-dispatch", "{refused}");
     assert_eq!(refusal["dispatch"]["role"], "judge", "{refused}");
     assert_eq!(
-        refusal["dispatch"]["title"], "P4 Build · Pick checks",
+        refusal["dispatch"]["title"], "P4 Build · Triage diff",
         "{refused}"
     );
     assert!(

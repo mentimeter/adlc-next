@@ -627,6 +627,13 @@ impl Engine {
                 if !remote.is_empty() && reply.is_object() {
                     reply["remoteDecisions"] = Value::Array(remote);
                 }
+                // The guard gives each subagent of these dispatches its title (contract §7.2,
+                // "Packet field: `dispatch`").
+                if crate::dispatch_titles::has_any(&reply)
+                    && let Ok(repo) = git::discover(&self.cwd)
+                {
+                    crate::dispatch_titles::remember(&repo.common_dir, &reply);
+                }
                 reply
             })
         }))
@@ -981,6 +988,14 @@ impl Engine {
             }
         }
         if reply["decision"] == "allow" && matches!(tool, "task" | "subagent") {
+            // A brief that the core gave out names its subagent: the adapter sets this
+            // description on the call (contract §7.2, "Packet field: `dispatch`").
+            if let Some(title) = args["prompt"]
+                .as_str()
+                .and_then(|prompt| crate::dispatch_titles::title_for(&repo.common_dir, prompt))
+            {
+                reply["description"] = json!(title);
+            }
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
                 let selecting = self.open_step(run, repo).is_some_and(|step| {

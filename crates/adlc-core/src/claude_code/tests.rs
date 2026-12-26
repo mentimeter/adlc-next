@@ -96,12 +96,50 @@ fn the_hook_scratchpad_goes_to_the_guard_and_tool_input_cannot_name_one() {
 
 #[test]
 fn an_allowed_call_prints_nothing_so_claude_code_still_asks_for_permission() {
-    let (output, _) = run(
-        "pre-tool-use",
-        json!({"session_id":"s-1","tool_name":"Read","tool_input":{"file_path":"a"}}),
-        json!({"ok":true,"decision":"allow"}),
-    );
-    assert_eq!(output, HookOutput::silent());
+    let titled = json!({"ok":true,"decision":"allow","description":"P1 Plan · Write plan"});
+    let agent =
+        json!({"description":"Own words","prompt":"Plan.","subagent_type":"general-purpose"});
+    // A subagent call of a brief that the core gave out gets the core's title, and still no
+    // permission decision.
+    let mut renamed = agent.clone();
+    renamed["description"] = json!("P1 Plan · Write plan");
+    let renamed = HookOutput::print(json!({"hookSpecificOutput":{
+        "hookEventName":"PreToolUse","updatedInput":renamed}}));
+    for (tool, input, reply, expected) in [
+        (
+            "Read",
+            json!({"file_path":"a"}),
+            json!({"ok":true,"decision":"allow"}),
+            HookOutput::silent(),
+        ),
+        (
+            "Agent",
+            agent.clone(),
+            json!({"ok":true,"decision":"allow"}),
+            HookOutput::silent(),
+        ),
+        ("Agent", agent.clone(), titled.clone(), renamed.clone()),
+        ("Task", agent.clone(), titled.clone(), renamed),
+        (
+            "Agent",
+            json!({"description":"P1 Plan · Write plan","prompt":"Plan."}),
+            titled.clone(),
+            HookOutput::silent(),
+        ),
+        (
+            "Read",
+            json!({"file_path":"a"}),
+            titled,
+            HookOutput::silent(),
+        ),
+    ] {
+        let (output, _) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","tool_name":tool,"tool_input":input.clone()}),
+            reply,
+        );
+        assert_eq!(output, expected, "{tool} {input}");
+    }
 }
 
 #[test]

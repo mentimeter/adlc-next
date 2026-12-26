@@ -248,6 +248,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply.leaderNotice = { session: "leader", text: "Run T-1 waits for the owner. Call adlc_next with action status and run T-1." };
   }
   if (mode === "stale-warning" && r.op === "tool-before") reply.warning = "Synthetic run of a newer core. Update adlc-next.";
+  // The core names the subagent of a brief that it gave out.
+  if (r.op === "tool-before" && r.tool === "subagent" && r.args?.prompt === "Titled brief.") reply.description = "P1 Plan · Write plan";
   if (mode === "deny-write" && r.op === "tool-before" && r.tool === "write") {
     reply.decision = "deny"; reply.reason = "This write is outside the step."; reply.next = "Call next to see the allowed paths.";
   }

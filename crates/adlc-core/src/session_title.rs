@@ -21,14 +21,18 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("review", "fixer", "Fix"),
     ("second-opinion", "verifier", "Verify 2nd"),
     ("second-opinion", "fixer", "Fix 2nd"),
-    ("*", "judge", "Pick checks"),
+    // The triage judge of the diff. At `start`, it triages the request instead: see
+    // [`dispatch_title`].
+    ("*", "judge", "Triage diff"),
     // The judge that picks related tests at `build` and `static-checks`. A title key only: its
     // dispatch role is `judge`, so this key keeps its title apart from the judge of the diff.
     ("*", RELATED_TESTS, "Pick tests"),
     // The judge at `start` of whether the request is about the branch's existing commits.
     ("*", RELATION, "Check branch commits"),
     // The judge of whether a reviewer needs an architecture tour.
-    ("*", TOUR, "Decide tour"),
+    ("*", TOUR, "Decide code tour"),
+    // The subagent that writes the architecture tour.
+    ("*", "tour", "Write code tour"),
     // The judge that shortens review findings for the pull request footer.
     ("*", FOOTER_SUMMARY, "Shorten findings"),
     // The judge of which changed files a practice measurement needs.
@@ -85,7 +89,7 @@ const REVIEW_PHASE: &str = "P5 Review";
 const JOINED_BUILDER: &str = "P3–P4 · Tests + code";
 
 /// The most characters of a child session title. It shows in a narrow sidebar.
-const CHILD_WIDTH: usize = 36;
+pub(crate) const CHILD_WIDTH: usize = 36;
 
 /// The most words of a relayed question in its title.
 const QUESTION_WORDS: usize = 3;
@@ -397,8 +401,19 @@ fn fitted(width: usize, prefix: &str, label: &str, suffix: &str) -> String {
 
 /// `P<n> <Phase> · <action>`, then the marks. `role` is the dispatch role, such as `builder`
 /// or `reviewer.security`. A reviewer is always in the review phase, whatever step starts it.
-/// A step or role without a label keeps `<step> · <role>`.
+/// A role without an action names the role as words. A step without a phase keeps
+/// `<step> · <role>`.
+///
+/// At `start`, the triage judge of the request has the phase `P0 Triage`. Other judges at
+/// `start` decide before the plan, so they take the phase of `plan`.
 pub(crate) fn dispatch_title(step: &str, role: &str, marks: Marks) -> String {
+    if step == "start" {
+        return if role == "judge" {
+            titled(TRIAGE_PHASE, TRIAGE_REQUEST, marks)
+        } else {
+            dispatch_title("plan", role, marks)
+        };
+    }
     let (phase, action) = match role.strip_prefix("reviewer.") {
         Some(reviewer) => (
             Some(REVIEW_PHASE.to_owned()),
@@ -410,32 +425,44 @@ pub(crate) fn dispatch_title(step: &str, role: &str, marks: Marks) -> String {
         ),
         None => (
             phase(step),
-            ACTIONS
-                .iter()
-                .find(|(at, who, _)| (*at == step || *at == "*") && *who == role)
-                .map(|(.., action)| (*action).to_owned()),
+            Some(
+                ACTIONS
+                    .iter()
+                    .find(|(at, who, _)| (*at == step || *at == "*") && *who == role)
+                    .map_or_else(|| sentence(role), |(.., action)| (*action).to_owned()),
+            ),
         ),
     };
     match (phase, action) {
-        (Some(phase), Some(action)) => {
-            let suffix = marks.suffix();
-            // The marks tell repeats apart, so they must not cost the action its words. When
-            // the full phase leaves too little room, the phase shows only its number.
-            let whole = phase.chars().count()
-                + SEP.chars().count()
-                + action.chars().count()
-                + suffix.chars().count();
-            let phase = match phase.split_once(' ') {
-                Some((number, _)) if !suffix.is_empty() && whole > CHILD_WIDTH => number,
-                _ => &phase,
-            };
-            fitted(CHILD_WIDTH, &format!("{phase}{SEP}"), &action, &suffix)
-        }
+        (Some(phase), Some(action)) => titled(&phase, &action, marks),
         _ => {
             let role = role.strip_prefix("reviewer.").unwrap_or(role);
             fitted(CHILD_WIDTH, &format!("{step}{SEP}"), role, "")
         }
     }
+}
+
+/// The phase of the triage judge at `start`. P0 has no step: the core triages the request
+/// before the plan.
+const TRIAGE_PHASE: &str = "P0 Triage";
+
+/// The action of the triage judge at `start`.
+const TRIAGE_REQUEST: &str = "Triage request";
+
+/// `<phase> · <action>`, then the marks, in [`CHILD_WIDTH`] characters.
+fn titled(phase: &str, action: &str, marks: Marks) -> String {
+    let suffix = marks.suffix();
+    // The marks tell repeats apart, so they must not cost the action its words. When the
+    // full phase leaves too little room, the phase shows only its number.
+    let whole = phase.chars().count()
+        + SEP.chars().count()
+        + action.chars().count()
+        + suffix.chars().count();
+    let phase = match phase.split_once(' ') {
+        Some((number, _)) if !suffix.is_empty() && whole > CHILD_WIDTH => number,
+        _ => phase,
+    };
+    fitted(CHILD_WIDTH, &format!("{phase}{SEP}"), action, &suffix)
 }
 
 /// The title of the `test-first` builder that continues through build in its own session.
@@ -604,8 +631,15 @@ mod tests {
         for (step, role, marks, expected) in [
             ("plan", "planner", none, "P1 Plan · Write plan"),
             ("premortem", "premortem", none, "P1 Plan · List risks"),
-            ("plan", "judge", none, "P1 Plan · Pick checks"),
-            ("plan", "judge", retry, "P1 Plan · Pick checks (try 2)"),
+            ("start", "judge", none, "P0 Triage · Triage request"),
+            (
+                "start",
+                "judge",
+                retry,
+                "P0 Triage · Triage request (try 2)",
+            ),
+            ("start", RELATION, none, "P1 Plan · Check branch commits"),
+            ("start", LONG_CHAT_JUDGE, none, "P1 Plan · Choose session"),
             ("plan", RELATION, none, "P1 Plan · Check branch commits"),
             ("plan", RELATION, retry, "P1 · Check branch commits (try 2)"),
             (
@@ -614,8 +648,14 @@ mod tests {
                 both,
                 "P1 · Check branch commi… (r2, try 3)",
             ),
-            ("review", TOUR, none, "P5 Review · Decide tour"),
-            ("review", TOUR, retry, "P5 Review · Decide tour (try 2)"),
+            ("review", TOUR, none, "P5 Review · Decide code tour"),
+            ("build", TOUR, none, "P4 Build · Decide code tour"),
+            (
+                "review",
+                TOUR,
+                retry,
+                "P5 Review · Decide code tour (try 2)",
+            ),
             (
                 "pull-request",
                 FOOTER_SUMMARY,
@@ -649,7 +689,8 @@ mod tests {
                 retry,
                 "P1 Plan · Eval answer (try 2)",
             ),
-            ("build", "judge", none, "P4 Build · Pick checks"),
+            ("build", "judge", none, "P4 Build · Triage diff"),
+            ("minimal", "judge", none, "P4 Build · Triage diff"),
             ("build", RELATED_TESTS, none, "P4 Build · Pick tests"),
             (
                 "static-checks",
@@ -728,8 +769,10 @@ mod tests {
             ("review", "fixer", none, "P5 Review · Fix"),
             ("second-opinion", "verifier", none, "P5 Review · Verify 2nd"),
             ("second-opinion", "fixer", none, "P5 Review · Fix 2nd"),
-            ("pull-request", "tour", none, "pull-request · tour"),
-            ("mutation", "fixer", none, "mutation · fixer"),
+            ("review", "tour", none, "P5 Review · Write code tour"),
+            ("pull-request", "tour", none, "P5 Review · Write code tour"),
+            ("mutation", "fixer", none, "P4 Build · Fixer"),
+            ("minimal", "builder", none, "P4 Build · Builder"),
             ("stub-one", "builder", retry, "stub-one · builder"),
         ] {
             assert_eq!(dispatch_title(step, role, marks), expected);

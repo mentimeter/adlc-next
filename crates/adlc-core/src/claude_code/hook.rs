@@ -393,6 +393,20 @@ fn pre_tool_use(
                 // carries no permission decision, so Claude Code's own check still applies.
                 return HookOutput::print(json!({"systemMessage": text}));
             }
+            // A brief that the core gave out names its subagent. The new input carries no
+            // permission decision, so Claude Code's own check still applies to the call.
+            if let Some(title) = reply["description"].as_str()
+                && matches!(input["tool_name"].as_str(), Some("Task" | "Agent"))
+                && let Some(tool_input) = input["tool_input"].as_object()
+                && tool_input.get("description").and_then(Value::as_str) != Some(title)
+            {
+                let mut updated = tool_input.clone();
+                updated.insert("description".into(), json!(title));
+                return HookOutput::print(json!({"hookSpecificOutput":{
+                    "hookEventName":"PreToolUse",
+                    "updatedInput":updated,
+                }}));
+            }
             HookOutput::silent()
         }
         (Some(true), Some("deny")) => HookOutput::deny(

@@ -528,6 +528,10 @@ function guard(ctx, { core, look, calls, undo, notices, snapshotCalls, parents }
         warned.add(sessionID);
         notify(sessionID, r.warning);
       }
+      // A brief that the core gave out names its subagent: the core's title replaces the agent's description.
+      if (tool === "subagent" && typeof r.description === "string" && r.description && e.input && typeof e.input === "object") {
+        e.input = { ...e.input, description: r.description };
+      }
     } catch (error) {
       if (observation) snapshotCalls.delete(key);
       const down = error?.down === true;
