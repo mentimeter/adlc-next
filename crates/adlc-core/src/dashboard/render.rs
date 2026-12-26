@@ -1,5 +1,5 @@
 //! Fixed-column dashboard rendering. Callers choose styling; tests need no pty.
-use super::{Dashboard, Row, State, width};
+use super::{Dashboard, Row, STALL_AFTER, State, width};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -693,8 +693,7 @@ fn expanded_lines(
 }
 
 /// The terminal tab title of the live view. A waiting, failed or stalled run puts its state
-/// symbol and the number of runs in that state first. Otherwise the title is `🧭 adlc`,
-/// or `adlc` without emoji.
+/// symbol and the number of runs in that state first. Otherwise the title is `ADLC dashboard`.
 pub fn tab_title(runs: &[Row], style: Style) -> String {
     const URGENT: [State; 3] = [State::Waiting, State::Failed, State::Stalled];
     let urgent = URGENT
@@ -704,11 +703,198 @@ pub fn tab_title(runs: &[Row], style: Style) -> String {
         Some(state) => {
             let count = runs.iter().filter(|row| row.state == state).count();
             let symbol = state_symbol(state, style.emoji);
-            format!("{symbol} {count} {} adlc", style.separator())
+            format!("{symbol} {count} {} ADLC dashboard", style.separator())
         }
-        None if style.emoji => "🧭 adlc".into(),
-        None => "adlc".into(),
+        None => "ADLC dashboard".into(),
     }
+}
+
+/// One run's record in a terminal tab status report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabChild {
+    pub id: String,
+    pub state: &'static str,
+    pub title: String,
+}
+
+/// The terminal tab status of the live view: the root state, its label and one child for
+/// each open run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabReport {
+    pub state: &'static str,
+    pub kind: Option<&'static str>,
+    pub label: Option<String>,
+    pub children: Vec<TabChild>,
+}
+
+fn tab_open(state: State) -> bool {
+    !matches!(state, State::Done | State::Stopped | State::Abandoned)
+}
+
+fn tab_rank(state: &str) -> u8 {
+    match state {
+        "blocked" => 4,
+        "error" => 3,
+        "done" => 2,
+        "working" => 1,
+        _ => 0,
+    }
+}
+
+/// The terminal tab status for `rows`. A failure is new when its time is later than
+/// `seen_at` and later than the start of every row.
+pub fn tab_report(rows: &[Row], seen_at: u64) -> TabReport {
+    let latest_started = rows.iter().map(|row| row.times.started).max().unwrap_or(0);
+    let failure_is_new = |row: &Row| {
+        let at = if row.state == State::Stalled {
+            row.times.last_event.saturating_add(STALL_AFTER)
+        } else {
+            row.times.last_event
+        };
+        matches!(row.state, State::Failed | State::Stalled) && at > seen_at && at > latest_started
+    };
+    let own_state = |row: &Row| -> &'static str {
+        match row.state {
+            State::Waiting => "blocked",
+            State::Failed | State::Stalled if failure_is_new(row) => "error",
+            State::Failed | State::Stalled => "idle",
+            State::Starting | State::Working => "working",
+            State::Idle => "idle",
+            State::Done | State::Stopped | State::Abandoned => "idle",
+        }
+    };
+    let open: Vec<&Row> = rows.iter().filter(|row| tab_open(row.state)).collect();
+    let waiting = open
+        .iter()
+        .filter(|row| row.state == State::Waiting)
+        .count();
+    let failed = open
+        .iter()
+        .filter(|row| row.state == State::Failed && failure_is_new(row))
+        .count();
+    let stalled = open
+        .iter()
+        .filter(|row| row.state == State::Stalled && failure_is_new(row))
+        .count();
+    let working = open
+        .iter()
+        .filter(|row| matches!(row.state, State::Starting | State::Working))
+        .count();
+    let idle = open.iter().filter(|row| own_state(row) == "idle").count();
+    let (state, kind, label) = if waiting > 0 {
+        let label = if waiting == 1 {
+            "1 waits for you".to_string()
+        } else {
+            format!("{waiting} wait for you")
+        };
+        ("blocked", Some("question"), Some(label))
+    } else if failed + stalled > 0 {
+        let mut parts = Vec::new();
+        if failed > 0 {
+            parts.push(format!("{failed} failed"));
+        }
+        if stalled > 0 {
+            parts.push(format!("{stalled} stalled"));
+        }
+        ("error", None, Some(parts.join(", ")))
+    } else if working > 0 {
+        ("working", None, Some(format!("{working} working")))
+    } else if idle > 0 {
+        ("idle", None, Some(format!("{idle} idle")))
+    } else {
+        ("clear", None, None)
+    };
+    let children = open
+        .iter()
+        .map(|row| {
+            let own = own_state(row);
+            let child = if tab_rank(own) > tab_rank(state) {
+                state
+            } else {
+                own
+            };
+            let title = super::chat::clean(&row.request);
+            TabChild {
+                id: row.run.clone(),
+                state: child,
+                title: tab_title_text(&title),
+            }
+        })
+        .collect();
+    TabReport {
+        state,
+        kind,
+        label,
+        children,
+    }
+}
+
+fn tab_title_text(text: &str) -> String {
+    const MAX: usize = 192;
+    if text.len() <= MAX {
+        return text.to_string();
+    }
+    let mut end = MAX;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// The bytes for the next terminal tab status, from `previous` to `next`. Writes nothing when
+/// the report is unchanged, clears runs that left and sends the spinner only when it changes.
+pub fn tab_escapes(previous: Option<&TabReport>, next: &TabReport) -> String {
+    if previous == Some(next) {
+        return String::new();
+    }
+    use crate::pull_request_step::visual_report::base64;
+    let mut out = String::new();
+    for child in previous.map_or(&[][..], |report| report.children.as_slice()) {
+        if !next.children.iter().any(|kept| kept.id == child.id) {
+            out.push_str(&format!("\x1b]7501;state=clear:id={}\x1b\\", child.id));
+        }
+    }
+    for child in &next.children {
+        let title = base64(child.title.as_bytes());
+        out.push_str(&format!(
+            "\x1b]7501;state={}:id={}:title={title}\x1b\\",
+            child.state, child.id
+        ));
+    }
+    match next.state {
+        "clear" => out.push_str("\x1b]7501;state=clear\x1b\\"),
+        "blocked" => {
+            let label = base64(next.label.as_deref().unwrap_or("").as_bytes());
+            out.push_str(&format!(
+                "\x1b]7501;state=blocked:kind={}:app=adlc:msg={label}\x1b\\",
+                next.kind.unwrap_or("question")
+            ));
+        }
+        state => {
+            let label = base64(next.label.as_deref().unwrap_or("").as_bytes());
+            out.push_str(&format!(
+                "\x1b]7501;state={state}:app=adlc:msg={label}\x1b\\"
+            ));
+        }
+    }
+    let spinner = |report: Option<&TabReport>| {
+        report.map(|report| matches!(report.state, "blocked" | "working"))
+    };
+    let before = spinner(previous);
+    let after = spinner(Some(next));
+    if before != after {
+        if after == Some(true) {
+            out.push_str("\x1b]9;4;3\x07");
+        } else {
+            out.push_str("\x1b]9;4;0\x07");
+        }
+    }
+    out
+}
+
+/// The bytes that clear the terminal tab status and spinner on quit.
+pub fn tab_clear() -> &'static str {
+    "\x1b]7501;state=clear\x1b\\\x1b]9;4;0\x07"
 }
 
 /// The live view's frames for a working run, in order. Braille dots are one cell wide on every

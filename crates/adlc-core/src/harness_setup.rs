@@ -317,6 +317,15 @@ fn setup_inner(options: &SetupOptions, out: &mut impl Write) -> io::Result<()> {
         }
         record(*harness, Some(State::On), out)?;
     }
+    if cfg!(target_os = "macos")
+        && let Some(folder) = crate::iterm_icon::folder()
+        && folder.is_dir()
+    {
+        for line in crate::iterm_icon::install(&folder)? {
+            writeln!(out, "{line}")?;
+        }
+        writeln!(out, "Restart iTerm2 to show the icon in the tab.")?;
+    }
     writeln!(out, "ADLC Next set up for {}.", titles(&chosen))?;
     for line in restart {
         writeln!(out, "{line}")?;
@@ -372,6 +381,13 @@ pub fn disable(harnesses: &[Harness], out: &mut impl Write) -> i32 {
 pub fn uninstall(out: &mut impl Write) -> i32 {
     let result = (|| -> io::Result<()> {
         let restart = remove(&Harness::ALL, out)?;
+        if cfg!(target_os = "macos")
+            && let Some(folder) = crate::iterm_icon::folder()
+        {
+            for line in crate::iterm_icon::remove(&folder)? {
+                writeln!(out, "{line}")?;
+            }
+        }
         for harness in Harness::ALL {
             record(harness, None, out)?;
         }

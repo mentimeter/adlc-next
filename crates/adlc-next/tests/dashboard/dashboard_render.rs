@@ -724,14 +724,14 @@ fn tab_report_ends_a_new_failure() {
             "1 idle",
         ),
         (
-            "a run started at the failure time does not end it",
+            "a run started at the failure time ends it",
             vec![
                 tab_row(Failed, "T-a", 0, now),
                 tab_row(Done, "T-b", now, now),
             ],
             0,
-            "error",
-            "1 failed",
+            "idle",
+            "1 idle",
         ),
         (
             "a stalled run is new at last event plus STALL_AFTER",
@@ -834,6 +834,7 @@ fn tab_report_ends_a_new_failure() {
 
 #[test]
 fn tab_escapes() {
+    use State::*;
     let now = NOW;
     let mut wait = tab_row(Waiting, "T-wait", 0, now);
     wait.request = "Add note".into();
