@@ -23,6 +23,19 @@
       "source": "owner"
     }
   ],
+  "followUps": [
+    {
+      "group": "followUps",
+      "id": "R1",
+      "line": 350,
+      "path": "crates/adlc-core/src/owner_message.rs",
+      "reviewer": "security",
+      "risk": "weakened-validation",
+      "severity": "low",
+      "step": "review",
+      "text": "In `validate_rendered`, the chat-parse used to treat any next-step text that was not a reply word as a command, and the command shape check applied to it. Now every action sentence without the exact span `` `adlc-next `` becomes `ActionKind::Plain`, and the diff shows no shape check for it other than removing backticks. A sentence that holds a shell command written without that exact backtick span (for example a bare `adlc-next resume` or another CLI) now passes the owner-note check as a plain step. The base caught this as a malformed command action. This is the narrowing that the owner approved in D1 for plain steps, but the cited changes do not show a check that a plain step holds no command. The `unresolved.rs` builder is the only caller and builds a fixed sentence, so no exploit path is visible. If this check also guards agent-written notes, add a rule that a plain step names no `adlc-next` text."
+    }
+  ],
   "level": {
     "changes": [
       {
@@ -32,9 +45,22 @@
         "to": "full"
       }
     ],
+    "diff": {
+      "files": 10,
+      "lightLines": 50,
+      "lines": 222,
+      "modules": 3
+    },
     "final": "full",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
     "start": "light"
   },
+  "planWarnings": [
+    "`contract.md`: No check (inferred)"
+  ],
   "run": "T-01MASKAGJVWA370V3VBRDX3QZC",
   "runFiles": {
     "premortem-cover.json": {
@@ -76,7 +102,97 @@
         "recommended": "Plain next step",
         "text": "The end-of-run report (unresolved.rs) shows its next step as one terminal command: run `adlc-next resume --run <id>` in a terminal. The owner-note check (owner_message.rs) accepts only a reply word or exactly one command as the next step, and the report already has its 2 allowed short lines. Example: a run ends at step build; the chat part today reads \"Next: to give the agent another try, run `adlc-next resume --run T-1` in a terminal.\" How should the report show the resume step without the command?"
       }
-    ]
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 350,
+          "path": "crates/adlc-core/src/owner_message.rs",
+          "risk": "weakened-validation",
+          "severity": "low",
+          "tag": null,
+          "text": "In `validate_rendered`, the chat-parse used to treat any next-step text that was not a reply word as a command, and the command shape check applied to it. Now every action sentence without the exact span `` `adlc-next `` becomes `ActionKind::Plain`, and the diff shows no shape check for it other than removing backticks. A sentence that holds a shell command written without that exact backtick span (for example a bare `adlc-next resume` or another CLI) now passes the owner-note check as a plain step. The base caught this as a malformed command action. This is the narrowing that the owner approved in D1 for plain steps, but the cited changes do not show a check that a plain step holds no command. The `unresolved.rs` builder is the only caller and builds a fixed sentence, so no exploit path is visible. If this check also guards agent-written notes, add a rule that a plain step names no `adlc-next` text."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    }
   },
-  "schema": "adlc.run-record/1"
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "crates/adlc-core/src/engine.rs adds a comment that turns off a check.",
+        "signal": "lint-ignore"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "cores": [
+      {
+        "build": "0.1.0-alpha.6+commit.d19d7c7a813f774122618f7ef86d6a84a8b9f926",
+        "commitTime": 1798302280,
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "correctness"
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 23,
+      "unplanned": 2,
+      "unplannedPaths": [
+        "crates/adlc-next/tests/lifecycle/resume.rs",
+        "crates/adlc-schema/src/lib.rs"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":1,"otherChecks":0}},"coreMs":17567,"phase":1,"refusals":{"existing-tests-hint":1,"plan-rules":2},"startedAt":1798302944426,"step":"plan","testMs":0,"usage":[{"costUsd":1.8272908100000003,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":3635319,"cacheWrite":102300,"input":3337,"output":23592,"reasoning":9674}}],"wallMs":312343},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"coreMs":19931,"ownerWaitMs":72218,"phase":1,"refusals":{"plan-rules":1},"startedAt":1798303256769,"step":"questions","testMs":0,"usage":[{"costUsd":0.3214964700000001,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":760473,"cacheWrite":23282,"input":8265,"output":7577,"reasoning":987}}],"wallMs":136601},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.8,"otherActive":1,"otherChecks":0}},"coreMs":3748,"ownerWaitMs":25363,"phase":1,"startedAt":1798303393370,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.047586359999999994,"role":"main","tokens":{"cacheRead":254449,"cacheWrite":4687,"input":5086,"output":2711,"reasoning":51}}],"wallMs":25363},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":1,"otherChecks":0}},"coreMs":3245,"phase":1,"startedAt":1798303418733,"step":"premortem","testMs":0,"usage":[{"costUsd":0.00250616,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":3,"ms":7281,"tokens":651},"tokens":{"cacheRead":287232,"input":1560,"output":680}},{"costUsd":0.02352415,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":6455,"tokens":356},"tokens":{"cacheRead":28878,"cacheWrite":16149,"input":9,"output":377}}],"wallMs":14937},
+      {"buildMs":91002,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":1,"otherChecks":0}},"coreMs":198896,"phase":3,"refusals":{"static-failed":1},"startedAt":1798303433670,"step":"test-first","testMs":3078,"usage":[{"costUsd":0.15560193,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":10587136,"input":193165,"output":54375}}],"wallMs":824838},
+      {"buildMs":31270,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":1,"otherChecks":1}},"coreMs":416019,"phase":4,"startedAt":1798304258508,"step":"build","testMs":223283,"usage":[{"costUsd":0.08139456000000003,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":31,"ms":781840,"tokens":28076},"tokens":{"cacheRead":8845312,"input":36368,"output":28076}}],"wallMs":782209},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":0,"otherChecks":0}},"coreMs":18757,"phase":4,"startedAt":1798305040717,"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00186266,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":20675,"tokens":91},"tokens":{"cacheRead":306432,"input":958,"output":91}}],"wallMs":20731},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":0,"otherChecks":0}},"coreMs":25426,"phase":4,"refusals":{"judge-dispatch":1},"startedAt":1798305061448,"step":"mutation","testMs":0,"usage":[{"costUsd":0.0061157500000000005,"role":"main","tokens":{"cacheRead":940800,"input":2599,"output":762}},{"costUsd":0.0020077100000000002,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":2405,"tokens":156},"tokens":{"cacheRead":12986,"cacheWrite":14394,"input":6,"output":156}}],"wallMs":36154},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.8,"otherActive":0,"otherChecks":0}},"coreMs":5144,"phase":5,"startedAt":1798305097602,"step":"review","testMs":0,"usage":[{"costUsd":0.00533844,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":4,"ms":13356,"tokens":1489},"tokens":{"cacheRead":549888,"input":3948,"output":1602}},{"costUsd":0.06953720000000001,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":8,"ms":27310,"tokens":1569},"tokens":{"cacheRead":205554,"cacheWrite":41014,"input":27,"output":1593}},{"costUsd":0.2353473,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":10,"ms":49957,"tokens":5084},"tokens":{"cacheRead":297658,"cacheWrite":61879,"input":22,"output":2038,"reasoning":3046}},{"costUsd":0.3000868,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":5,"ms":70796,"tokens":3252},"tokens":{"cacheRead":121954,"input":52494,"output":3286}}],"wallMs":123933}
+    ]
+  }
 }
