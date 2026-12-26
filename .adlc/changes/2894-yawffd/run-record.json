@@ -362,38 +362,175 @@
         }
       ]
     },
+    "review-r2-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1486,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "lost-retry",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "When a different tracked wake is already armed, this branch returns that wake instead of scheduling a leader-notice retry. When the other wake fires, `add_leader_notice` suppresses notices for scheduled wakes whose kind is not `leader-notice`, so no delivery report schedules a later retry either. If the initial delivery failed and the child remains idle, the lead never receives another notice despite the wait remaining open and unacknowledged."
+        }
+      ]
+    },
+    "review-r2-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1485,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "lost-resend",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "Done when 2 says the core resends the wake every 60 seconds, up to three wakes per wait, until the lead calls `status`. The spec's Implementation choices say the resend follows the existing tracked-wake rules, where a newer wake replaces the old one. The new `other_wake` branch does something else: when the holder already has a pending wake of another kind, the `leader-notice` reply returns that wake and arms no `leader-notice` wake. When that other wake fires, `add_leader_notice` returns false for any scheduled wake that is not a `leader-notice` wake (`if scheduled && !leader_wake`). That reply has no `leaderNotice`, so the plugin sends no delivery report, and nothing arms a resend again. The rest of the wait's resends are lost even though the lead never called `status`. The contract sentence added at line 21670 states this behavior, but neither the spec nor the owner decision D4 asks for it."
+        },
+        {
+          "line": 1480,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "The new branch, where a pending wake of another kind stays armed and the `leader-notice` reply returns it in place of a 60000 ms resend, has no vector line or table row. Every `leader-wait.jsonl` scenario reports a delivery while no other wake is pending, so it reaches only the `else` arm. The contract change at docs/contract.md line 21670 comes without the matching vector that AGENTS.md requires. Add a line where the holder has a pending wake of another kind when it reports the delivery. Check what the reply returns, and whether the wait still gets its later notices."
+        }
+      ]
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1485,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "The new `other_wake` branch in `leader_notice` and the matching contract rule in `docs/contract.md` (lines 21670-21671) state that a pending wake of another kind stays armed and is returned with its identity instead of being replaced by a `leader-notice` resend wake, but no vector line in `conformance/vectors/planning/leader-wait.jsonl` or test in `crates/adlc-next/tests/owner/remote_run.rs` exercises `leader-notice` while a non-`leader-notice` wake is armed on the session."
+        }
+      ]
+    },
     "review-verdicts.json": {
       "verdicts": [
         {
           "checked": {
             "commands": [
               {
-                "command": "git status --short --branch",
+                "command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder",
                 "exit": 0
               },
               {
-                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2893'",
-                "exit": 3
+                "command": "cargo nextest run -p adlc-next away_wakes_report_once_and_keep_nudge_budget",
+                "exit": 0
               },
               {
                 "command": "node --test adapters/opencode/test/leader-notice.test.mjs",
                 "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/src/engine/adapter.rs",
+              "crates/adlc-core/src/engine/leader_wait.rs",
+              "crates/adlc-core/src/away.rs",
+              "adapters/opencode/undo.mjs",
+              "adapters/opencode/test/leader-notice.test.mjs",
+              "crates/adlc-next/tests/owner/remote_run.rs",
+              "crates/adlc-next/tests/cli/adapter_ops.rs",
+              "conformance/vectors/planning/leader-wait.jsonl",
+              "docs/contract.md",
+              ".adlc/changes/2894-yawffd/spec.md"
+            ]
+          },
+          "id": "R2-correctness-1",
+          "reason": "An unscheduled turn end can both arm an owner-away wake and send the first leader notice (adapter.rs:2010–2023). A failed delivery report returns that tracked wake, not a resend (1477–1503). If the other wake fires while the wait remains open, add_leader_notice rejects its kind, and undo.mjs reports only replies with a leaderNotice. The existing leader-wait, owner-away, and plugin delivery tests passed separately; the lost resend follows from tracing the combined path.",
+          "tagVerdict": {
+            "reason": "Contract §12 promises retries while the same wait is open and unacknowledged, including after failed delivery.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder",
+                "exit": 0
               },
               {
-                "command": "node --input-type=module -e 'import assert from \"node:assert/strict\"; import fs from \"node:fs\"; const source = fs.readFileSync(\"adapters/opencode/undo.mjs\", \"utf8\").split(\"function turnEnded(\")[1].split(\"// Forward OpenCode\")[0]; const timers = new Set(), wakes = new Map(); const turnEnded = new Function(\"setTimeout\", \"clearTimeout\", `return function turnEnded(${source}`)(fn => (timers.add(fn), fn), fn => timers.delete(fn)); const retry = {wakeAfterMs: 60000}; let finishOld, finishNew; const oldReply = new Promise(r => {finishOld = r}); const newReply = new Promise(r => {finishNew = r}); const wake = turnEnded({}, (_id, _op, args) => args.aborted ? Promise.resolve({}) : args.wake ? oldReply : args.turnId === \"new\" ? newReply : Promise.resolve(retry), wakes, {apply(){}}, {apply(){}}, {current(){}}); await wake(\"child\", false, \"initial\"); const fired = wakes.get(\"child\"); assert.ok(timers.delete(fired)); fired(); await wake.aborted(\"child\"); const newer = wake(\"child\", false, \"new\"); finishOld(retry); await Promise.resolve(); assert.equal(wakes.has(\"child\"), false); finishNew(retry); await newer; assert.ok(timers.has(wakes.get(\"child\"))); await wake.aborted(\"child\"); assert.equal(timers.size, 0); console.log(\"Late old wake leaves the new owner intact; an abort clears the active timer.\");'",
+                "command": "node --test adapters/opencode/test/leader-notice.test.mjs",
                 "exit": 0
               }
             ],
             "paths": [
+              "crates/adlc-core/src/engine/adapter.rs",
               "adapters/opencode/undo.mjs",
               "adapters/opencode/test/leader-notice.test.mjs",
+              "crates/adlc-next/tests/owner/remote_run.rs",
+              "conformance/vectors/planning/leader-wait.jsonl",
+              "docs/contract.md",
               ".adlc/changes/2894-yawffd/spec.md",
-              ".adlc/changes/2894-yawffd/review-verdicts.json"
+              ".adlc/changes/2894-yawffd/ticket.json"
             ]
           },
-          "id": "R1-fix1-1",
-          "reason": "Line 937 is in wake.aborted, not a continuation of wake. It invalidates the current owner and clears its timer synchronously before its first await. A delayed wake can only reach the guarded updates after its awaits; it cannot reach this deletion. The fake-timer probe held an old scheduled wake reply across an abort and a newer wake, then released the old reply first. The newer reply still armed its timer, and a subsequent abort cleared it. All three leader-notice tests passed. The suggested owns() guard cannot be used at line 937: owns is local to wake, and aborted must invalidate the current owner rather than check ownership of an earlier call.",
-          "verdict": "dismissed"
+          "id": "R2-spec-diff-1",
+          "reason": "Done when 2 and D4 require resends one minute apart while the child is idle; the appendix uses one tracked wake and replacement on newer turns. Neither authorizes dropping retries when the turn that first notifies the lead also arms another wake. The §8 exception returns the other wake without arming a resend, and its callback either bypasses notice handling or is rejected as a non-leader wake. Without a notice the plugin sends no new report. The existing conformance and plugin delivery tests passed but do not exercise this collision.",
+          "tagVerdict": {
+            "reason": "The §8 exception changes the adapter reply and contradicts the public resend timing in §12.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-next away_wakes_report_once_and_keep_nudge_budget",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/src/engine/adapter.rs",
+              "crates/adlc-next/tests/owner/remote_run.rs",
+              "crates/adlc-next/tests/cli/adapter_ops.rs",
+              "conformance/vectors/planning/leader-wait.jsonl",
+              "docs/contract.md",
+              "AGENTS.md",
+              ".adlc/changes/2894-yawffd/spec.md"
+            ]
+          },
+          "id": "R2-spec-diff-2",
+          "reason": "AGENTS.md requires a matching behavior test for the §8 rule. The leader-wait vector and its Rust runner never combine delivery with an armed wake of a different kind. The leader-wait and owner-away tests both passed separately. The proposed row is feasible: an identified child turn end with owner-away enabled can return both the first leader notice and an away wake; report that delivery before firing the returned wake identity with the existing helper. The current code can satisfy an assertion that the identity is preserved, but it cannot satisfy an assertion that the still-open wait gets its later leader notices.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/src/engine/adapter.rs",
+              "docs/contract.md",
+              "conformance/vectors/planning/leader-wait.jsonl",
+              "crates/adlc-next/tests/owner/remote_run.rs",
+              ".adlc/changes/2894-yawffd/spec.md"
+            ]
+          },
+          "id": "R2-tests-1",
+          "reason": "The cited adapter branch and §8 explicitly preserve the other wake's identity. The delivery-report calls in the leader-wait runner follow either an initial turn end without another timer or a scheduled leader resend, or check the acknowledged or exhausted cases. Neither the vector nor the runner sets up a pending non-leader wake at delivery. The existing leader-wait test passed without exercising that branch.",
+          "verdict": "confirmed"
         }
       ]
     },
