@@ -1,6 +1,6 @@
 //! Launch grants (contract §12, "Run grants").
 //!
-//! The process that starts the core may name a grant file in `ADLC_NEXT_GRANT`. The CLI
+//! The process that starts ADLC may name a grant file in `ADLC_NEXT_GRANT`. The CLI
 //! reads the file and its signature once, before it chooses a verb. `start` binds a valid
 //! grant to the new run: it keeps a copy in the run folder. The policy settles the run's
 //! `grant` gates that the grant names, and the closing statement carries the grant.
@@ -208,7 +208,7 @@ fn check_terminal(
         && !adlc_evidence::signature_header(raw, b"gpgsig")
         && !adlc_evidence::signature_header(raw, b"gpgsig-sha256")
     {
-        return Err("The terminal grant carries no signature. Sign the grant again with a git signing key, on the core's page or with adlc-next grant.".into());
+        return Err("The terminal grant carries no signature. Sign the grant again with a git signing key, on ADLC's page or with adlc-next grant.".into());
     }
     let parsed = Grant::parse(grant)?;
     let repository = repository(repo);
@@ -235,7 +235,7 @@ pub(crate) fn bind_terminal(
         Refusal::new(
             "grant",
             format!("The grant at {reference} does not apply to this run: {reason}"),
-            "Ask the owner for a new grant on the core's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal. Or start without a grant.",
+            "Ask the owner for a new grant on ADLC's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal. Or start without a grant.",
         )
     };
     let stored = adlc_evidence::read_grant(&repo.top, reference)
@@ -279,7 +279,7 @@ pub(crate) fn standing_line(top: &Path) -> Option<String> {
     let id = grants::id(&stored.grant);
     let Ok(grant) = Grant::parse(&stored.grant) else {
         return Some(format!(
-            "standing-grant: warning: {id} is not a valid grant; runs ignore it. Fix: sign a new one on the core's page in an OpenCode chat (confirm kind grant with standing true), or with adlc-next grant --standing in a terminal"
+            "standing-grant: warning: {id} is not a valid grant; runs ignore it. Fix: sign a new one on ADLC's page in an OpenCode chat (confirm kind grant with standing true), or with adlc-next grant --standing in a terminal"
         ));
     };
     let level = grant
@@ -290,7 +290,7 @@ pub(crate) fn standing_line(top: &Path) -> Option<String> {
     let now = adlc_evidence::timestamp();
     Some(if grant.expires.as_str() <= now.as_str() {
         format!(
-            "standing-grant: warning: {id} expired at {}; runs ignore it. Fix: sign a new one on the core's page in an OpenCode chat (confirm kind grant with standing true), or with adlc-next grant --standing in a terminal",
+            "standing-grant: warning: {id} expired at {}; runs ignore it. Fix: sign a new one on ADLC's page in an OpenCode chat (confirm kind grant with standing true), or with adlc-next grant --standing in a terminal",
             grant.expires
         )
     } else if grant
@@ -299,12 +299,12 @@ pub(crate) fn standing_line(top: &Path) -> Option<String> {
         .is_some_and(|issued| now.as_str() < issued)
     {
         format!(
-            "standing-grant: warning: {id} holds only from {}; runs ignore it until then. Fix: check the clock of this machine, then sign a new one on the core's page in an OpenCode chat (confirm kind grant with standing true), or with adlc-next grant --standing in a terminal",
+            "standing-grant: warning: {id} holds only from {}; runs ignore it until then. Fix: check the clock of this machine, then sign a new one on ADLC's page in an OpenCode chat (confirm kind grant with standing true), or with adlc-next grant --standing in a terminal",
             grant.issued.as_deref().unwrap_or_default()
         )
     } else if grant.terminal_length(&now).is_err() {
         format!(
-            "standing-grant: warning: {id} lasts more than {MAX_DAYS} days; runs ignore it. Fix: sign a new one on the core's page in an OpenCode chat (confirm kind grant with standing true), or with adlc-next grant --standing in a terminal"
+            "standing-grant: warning: {id} lasts more than {MAX_DAYS} days; runs ignore it. Fix: sign a new one on ADLC's page in an OpenCode chat (confirm kind grant with standing true), or with adlc-next grant --standing in a terminal"
         )
     } else {
         format!(
@@ -414,7 +414,7 @@ pub(crate) fn plan(
 }
 
 /// Signs a planned grant with the person's git signer and writes its refs. `source` is
-/// `terminal` for `adlc-next grant`, `chat` for the core's page.
+/// `terminal` for `adlc-next grant`, `chat` for ADLC's page.
 pub(crate) fn sign(
     planned: Planned,
     standing: bool,

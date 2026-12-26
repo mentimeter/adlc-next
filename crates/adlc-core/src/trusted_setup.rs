@@ -1,5 +1,5 @@
 //! The trusted setup command (contract §12, "Repository `setup.command`"). A repository can
-//! name a setup command, such as a dependency install, in `.adlc/config.json`. The core reads it
+//! name a setup command, such as a dependency install, in `.adlc/config.json`. ADLC reads it
 //! only from the run base, so a run cannot add or change it. It runs the command once for each
 //! checkout, before the first step that runs the project's commands, so a missing install does
 //! not stop the run.
@@ -22,7 +22,7 @@ const STEPS: &[&str] = &[
 /// The time limit of the setup command.
 const TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
-/// The longest setup command that the core takes.
+/// The longest setup command that ADLC takes.
 const COMMAND_LIMIT: usize = 1000;
 
 /// The setup command of the config `config`, or `None` when it names none. A `setup` that is
@@ -61,7 +61,7 @@ pub(crate) fn ensure(repo: &Repo, st: &RunState, step: &str) -> Result<Option<St
     if !STEPS.contains(&step) {
         return Ok(None);
     }
-    // A run base that the core cannot read names no setup: the step's own checks name the
+    // A run base that ADLC cannot read names no setup: the step's own checks name the
     // problem.
     let Ok(base) = crate::signals::trusted_run_base(repo, st) else {
         return Ok(None);
@@ -111,7 +111,7 @@ fn ensure_at(
                 ran.exit,
                 ran.tail.trim_end()
             ),
-            "Read the log and fix what the setup command needs on this machine, then call done. The core runs it again.",
+            "Read the log and fix what the setup command needs on this machine, then call done. ADLC runs it again.",
         ));
     }
     if let Some(folder) = marker.parent() {
@@ -133,7 +133,7 @@ fn ensure_at(
         &json!({"ts": crate::engine::now_millis(), "event": "setup-ran", "by": "core", "command": digest}),
     );
     Ok(Some(format!(
-        "The core ran the setup command `{command}` of .adlc/config.json once for this checkout."
+        "ADLC ran the setup command `{command}` of .adlc/config.json once for this checkout."
     )))
 }
 

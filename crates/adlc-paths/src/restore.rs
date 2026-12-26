@@ -127,7 +127,7 @@ pub(crate) fn check(
     {
         return None;
     }
-    let next = "Call done with a short blocker report in reason: these files need restoration to the reviewed tree and a commit. Do not ask the owner directly; the core asks.";
+    let next = "Call done with a short blocker report in reason: these files need restoration to the reviewed tree and a commit. Do not ask the owner directly; ADLC asks.";
     for path in &restore.paths {
         if let Some(denial) = crate::decide::protected_or_git_denial(ctx, path, next) {
             return Some(denial);
@@ -259,7 +259,7 @@ mod tests {
         };
         assert!(reason.contains("tests/fee_test.rs"), "{reason}");
         assert!(next.contains("blocker report in reason"), "{next}");
-        assert!(next.contains("the core asks"), "{next}");
+        assert!(next.contains("ADLC asks"), "{next}");
     }
 
     #[test]

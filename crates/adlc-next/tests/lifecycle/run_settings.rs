@@ -26,7 +26,7 @@ fn overrides(model: &Model, run: &str) -> Value {
 /// Each row: the request and the `overrides` of `start`, then, optionally, the open step and
 /// the `overrides` of one `next`. After each call: the run's values, and the chat lines, each
 /// given by the parts it holds. Settings are best effort, so every call succeeds. A row can
-/// start an eval run, or name an issue whose body the core reads, and can count the changes
+/// start an eval run, or name an issue whose body ADLC reads, and can count the changes
 /// that the run log records as dropped.
 #[test]
 fn owner_words_change_settings_for_one_run() {

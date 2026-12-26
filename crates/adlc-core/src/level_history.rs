@@ -12,10 +12,10 @@ use adlc_signals::{PracticeSignal, Signal, SignalId, Source};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// The most level changes that the core keeps. A later change is left out.
+/// The most level changes that ADLC keeps. A later change is left out.
 pub const MAX_CHANGES: usize = 20;
 
-/// The level that `start` chose, the level when the core wrote the record, and the change
+/// The level that `start` chose, the level when ADLC wrote the record, and the change
 /// history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Level {

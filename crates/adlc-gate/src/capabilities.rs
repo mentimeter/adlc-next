@@ -84,7 +84,7 @@ pub(crate) fn check(
 }
 
 /// The line of a latest check statement that failed and continued, by the owner's `continue`
-/// or by the core flagging it (contract §10, "Continued build failures"). The statement still
+/// or by ADLC flagging it (contract §10, "Continued build failures"). The statement still
 /// fails the gate and the line names the failed tests.
 fn continued_failure(
     reader: &dyn git::GitRead,
@@ -245,7 +245,7 @@ fn on_base(
         "The step passes with this record."
     };
     Some(format!(
-        "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`: {}. The core ran the same command or its failed tests there; the `{}` evidence lists each test. {result}",
+        "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`: {}. ADLC ran the same command or its failed tests there; the `{}` evidence lists each test. {result}",
         if count == 1 { "test" } else { "tests" },
         if count == 1 { "fails" } else { "fail" },
         names.join(", "),
@@ -310,7 +310,7 @@ fn capability(value: &str, statement: &Statement, secret: &Secret) -> String {
         "reviewer-other-family" => {
             "A reviewer used the builder's model family, or its model is unknown.".into()
         }
-        "reviewer-family-proof" => "Reviewer independence rests on a virtual model alias that the core cannot see behind.".into(),
+        "reviewer-family-proof" => "Reviewer independence rests on a virtual model alias that ADLC cannot see behind.".into(),
         "second-opinion-third-family" => {
             let families = families(statement, secret);
             let named = if families.is_empty() {
@@ -325,9 +325,9 @@ fn capability(value: &str, statement: &Statement, secret: &Secret) -> String {
         "second-opinion-family-proof" => {
             "Second-opinion independence rests on a virtual model alias.".into()
         }
-        "reviewer-model-proof" => "A reviewer answer came through the harness route. The core cannot prove which model wrote it.".into(),
+        "reviewer-model-proof" => "A reviewer answer came through the harness route. ADLC cannot prove which model wrote it.".into(),
         "fix-review" => "A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it.".into(),
-        "fix-reverted" => "A review fix failed its checks after the last try, and the core reverted it. The pull request lists its findings as not fixed.".into(),
+        "fix-reverted" => "A review fix failed its checks after the last try, and ADLC reverted it. The pull request lists its findings as not fixed.".into(),
         "round-scoped" => "The second opinion did not run on this feedback round: the round's change was not deep and carried no risk. An earlier second opinion read the pull request.".into(),
         other => format!(
             "Missing capability {}: this gate does not know it. A newer core may have recorded it.",

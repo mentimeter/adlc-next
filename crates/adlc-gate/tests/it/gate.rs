@@ -5211,7 +5211,7 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         assert_eq!(report.verdict, expected, "{case}: {}", report.text);
         assert_eq!(
             report.text.contains(
-                "Step `mutation` failed in 1 test that fails the same way on the run base `ccccccc`: `pipe::case`. The core ran the same command or its failed tests there; the `base-test-failures` evidence lists each test. The step still fails the gate."
+                "Step `mutation` failed in 1 test that fails the same way on the run base `ccccccc`: `pipe::case`. ADLC ran the same command or its failed tests there; the `base-test-failures` evidence lists each test. The step still fails the gate."
             ),
             case == "base failures",
             "{case}: {}",
@@ -5962,7 +5962,7 @@ fn a_paths_cap_names_the_changed_path_and_the_gate() {
 }
 
 /// A full passing chain whose `build` statement records a flaky pass. `edit` changes
-/// the record before the core would store it.
+/// the record before ADLC would store it.
 fn flaky_chain(edit: impl FnOnce(&mut serde_json::Value)) -> Report {
     let f = Fixture::standard();
     let tree = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().git_tree;
@@ -6098,7 +6098,7 @@ fn a_passing_build_with_base_failures_needs_a_matching_record() {
         assert_eq!(report.verdict, expected, "{case}: {}", report.text);
         assert_eq!(
             report.text.contains(
-                "Step `build` failed in 1 test that fails the same way on the run base `ccccccc`: `feed > orders posts`. The core ran the same command or its failed tests there; the `base-test-failures` evidence lists each test. The step passes with this record."
+                "Step `build` failed in 1 test that fails the same way on the run base `ccccccc`: `feed > orders posts`. ADLC ran the same command or its failed tests there; the `base-test-failures` evidence lists each test. The step passes with this record."
             ),
             expected == Verdict::Pass,
             "{case}: {}",
@@ -6449,8 +6449,8 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
     }
 }
 
-/// A full passing chain whose `build` statement records frozen tests that the core did not
-/// prove to run. `edit` changes the record before the core would store it.
+/// A full passing chain whose `build` statement records frozen tests that ADLC did not
+/// prove to run. `edit` changes the record before ADLC would store it.
 fn unproven_chain(edit: impl FnOnce(&mut serde_json::Value)) -> Report {
     let f = Fixture::standard();
     let tree = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().git_tree;
@@ -6486,7 +6486,7 @@ fn gate_comment_names_tests_of_test_first_not_proven_at_build() {
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(
         r.text.contains(
-            "Tests of test-first not proven at build: `node scripts/test.mjs` passed, but the core had no per-file results for `src/t10.test.ts`, `src/t11.test.ts`"
+            "Tests of test-first not proven at build: `node scripts/test.mjs` passed, but ADLC had no per-file results for `src/t10.test.ts`, `src/t11.test.ts`"
         ) && r.text.contains(
             "`src/t19.test.ts` and 2 more. Only the exit code shows that their tests ran."
         ),
@@ -6523,7 +6523,7 @@ fn unproven_tests_evidence_must_match_its_statement() {
         assert_eq!(r.exit_code(), 1, "{}", r.text);
         assert!(
             r.text.contains(
-                "records tests of test-first that the core did not prove to run, but its unproven-tests evidence"
+                "records tests of test-first that ADLC did not prove to run, but its unproven-tests evidence"
             ) && r.text.contains(expected),
             "{expected}: {}",
             r.text
@@ -6539,12 +6539,12 @@ fn unproven_tests_evidence_must_match_its_statement() {
 /// The comment lines of the known `missingCapabilities` values.
 const CAPABILITY_LINES: [&str; 8] = [
     "A reviewer used the builder's model family, or its model is unknown.\n",
-    "Reviewer independence rests on a virtual model alias that the core cannot see behind.\n",
+    "Reviewer independence rests on a virtual model alias that ADLC cannot see behind.\n",
     "The second opinion used a reviewer's model family (`acme`), so it is not independent of the reviewers.\n",
     "Second-opinion independence rests on a virtual model alias.\n",
-    "A reviewer answer came through the harness route. The core cannot prove which model wrote it.\n",
+    "A reviewer answer came through the harness route. ADLC cannot prove which model wrote it.\n",
     "A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it.\n",
-    "A review fix failed its checks after the last try, and the core reverted it. The pull request lists its findings as not fixed.\n",
+    "A review fix failed its checks after the last try, and ADLC reverted it. The pull request lists its findings as not fixed.\n",
     "The second opinion did not run on this feedback round: the round's change was not deep and carried no risk. An earlier second opinion read the pull request.\n",
 ];
 
@@ -6918,13 +6918,13 @@ fn grant_report_timed(
 enum Closing {
     /// The test builds it, with each closing-evidence entry it is given.
     ByHand,
-    /// [`close_run_with_evidence`] writes it, as the core does at the end of a normal run.
+    /// [`close_run_with_evidence`] writes it, as ADLC does at the end of a normal run.
     /// The close keeps only the closing-evidence names that a normal run may hold.
     ByCore,
 }
 
 /// Writes the closing statement of the fixture's chain with [`close_run_with_evidence`],
-/// as the core does at the end of a normal run, and passes it every entry of `evidence`.
+/// as ADLC does at the end of a normal run, and passes it every entry of `evidence`.
 /// `resign` gives the closing commit a synthetic signature, as `chain_steps_by` does.
 fn close_like_the_core(
     f: &Fixture,
@@ -6933,7 +6933,7 @@ fn close_like_the_core(
     evidence: &[EvidenceRef],
     resign: bool,
 ) {
-    // The close finds the run base as the core does: from origin's default branch.
+    // The close finds the run base as ADLC does: from origin's default branch.
     git(
         &f.repo.0,
         &["update-ref", "refs/remotes/origin/main", &f.base],
@@ -7279,7 +7279,7 @@ fn a_grant_gate_without_a_valid_grant_fails_in_every_mode() {
     }
 }
 
-/// The core's close keeps the `run-grant` evidence of a normal run, so a plan approval
+/// ADLC's close keeps the `run-grant` evidence of a normal run, so a plan approval
 /// that the human gate policy settled under a grant passes the gate. The same run without
 /// its grant evidence fails closed.
 #[test]
@@ -7424,7 +7424,7 @@ fn a_terminal_grant_counts_only_when_an_allowed_person_signed_it() {
         "{}",
         report.text
     );
-    // A grant that the person signed on the core's page carries the source chat, and holds alike.
+    // A grant that the person signed on ADLC's page carries the source chat, and holds alike.
     let chat = run_grant_from(
         &terminal_grant_file(&["planApproval.unclear-request"]),
         "person",
@@ -10066,7 +10066,7 @@ fn delegated_run_report(
 }
 
 /// Like [`delegated_run_report`], with `policy` as the organisation policy file of the
-/// trusted base. `closing` says who writes the closing statement; the close by the core
+/// trusted base. `closing` says who writes the closing statement; the close by ADLC
 /// writes it at the time of the test's clock, not at `times.later`.
 #[allow(clippy::too_many_arguments)]
 fn delegated_run_report_with(
@@ -10266,7 +10266,7 @@ fn an_express_or_policy_chain_under_the_owners_delegate_decision_certifies_contr
     }
 }
 
-/// The core's close keeps the `signer-delegations` evidence of a normal run, so an
+/// ADLC's close keeps the `signer-delegations` evidence of a normal run, so an
 /// express or policy chain that the run key signed under the owner's delegate decision
 /// certifies. The same run without its delegation evidence stays evidence-only.
 #[test]

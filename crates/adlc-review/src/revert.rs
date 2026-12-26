@@ -1,7 +1,7 @@
 //! Revert a review fix that still fails its checks after the last try (contract §6, "Review:
 //! a fix that fails its checks").
 //!
-//! The core restores the reviewed tree from its own snapshot. It restores only the paths that
+//! ADLC restores the reviewed tree from its own snapshot. It restores only the paths that
 //! changed since that tree, outside run data. Each finding of the fix becomes not fixed, with
 //! the failing check as its reason.
 use crate::{
@@ -57,14 +57,14 @@ pub enum At<'a> {
 /// The result of a revert.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Revert {
-    /// The core restored the reviewed tree. `commit` is the command line that commits the
+    /// ADLC restored the reviewed tree. `commit` is the command line that commits the
     /// restore, when the commit has a path to name.
     Restored {
         ids: Vec<String>,
         paths: Vec<String>,
         commit: Option<String>,
     },
-    /// The core cannot restore the reviewed tree. The owner runs `action`.
+    /// ADLC cannot restore the reviewed tree. The owner runs `action`.
     Blocked { reason: String, action: String },
 }
 
@@ -130,7 +130,7 @@ pub fn revert(
     let action = match &line {
         Some(line) => format!("Run `{line}` from the repository root, then reply retry."),
         None => format!(
-            "Restore {} from the core's snapshot {snapshot} of the reviewed tree with `git restore --source={snapshot} --staged --worktree`, commit them, then reply retry.",
+            "Restore {} from ADLC's snapshot {snapshot} of the reviewed tree with `git restore --source={snapshot} --staged --worktree`, commit them, then reply retry.",
             paths.join(", ")
         ),
     };
@@ -146,7 +146,7 @@ pub fn revert(
         .collect();
     if !protected.is_empty() {
         return blocked(format!(
-            "The change since the reviewed tree touches protected paths, which the core does not restore: {}.",
+            "The change since the reviewed tree touches protected paths, which ADLC does not restore: {}.",
             protected
                 .iter()
                 .map(|path| path.as_str())
@@ -156,14 +156,12 @@ pub fn revert(
     }
     let (Some(restore), Some(_)) = (restore, line) else {
         return blocked(format!(
-            "The core cannot name each changed path in one restore of at most {} plain paths.",
+            "ADLC cannot name each changed path in one restore of at most {} plain paths.",
             adlc_paths::restore::MAX_PATHS
         ));
     };
     if let Err(error) = restore_paths(top, &restore) {
-        return blocked(format!(
-            "The core could not restore the reviewed tree: {error}"
-        ));
+        return blocked(format!("ADLC could not restore the reviewed tree: {error}"));
     }
     let after = crate::snapshot::tree_in(top, Some(run_dir))?;
     if crate::snapshot::paths(top, &reviewed, &after)?
@@ -175,7 +173,7 @@ pub fn revert(
         );
     }
     let reason = format!(
-        "The fix failed {} after the last try, so the core reverted it.",
+        "The fix failed {} after the last try, so ADLC reverted it.",
         check.name()
     );
     let mut ids = Vec::new();

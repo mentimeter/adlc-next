@@ -19,7 +19,7 @@ const CHECKED_STEPS: &[&str] = &[
     "second-opinion",
 ];
 // Statements the gate accepts but never requires. `advisory-check` needs the
-// network, so the gate does not repeat it; the core records it when it did not run.
+// network, so the gate does not repeat it; ADLC records it when it did not run.
 // `visual-check` belongs to an opt-in pack, and its finding goes to the owner, not the gate.
 const RECORDED_ONLY: &[&str] = &["advisory-check", VISUAL_CHECK, "measure"];
 const VISUAL_CHECK: &str = "visual-check";
@@ -81,7 +81,7 @@ fn required_steps_for_size(
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    // The core closes a run that has a signal with a certificate, also on the minimal path, such
+    // ADLC closes a run that has a signal with a certificate, also on the minimal path, such
     // as a dependency bump (contract §9.2). Only a run with no signal closes with `minimal`.
     if steps.contains(&"build") || signals.iter().next().is_some() {
         required.retain(|step| step != "minimal");
@@ -184,7 +184,7 @@ pub(crate) struct Checked {
     pub changed_checks: bool,
     /// One comment line per flaky pass at build, in chain order.
     pub flaky: Vec<String>,
-    /// One comment line per statement that records frozen tests that the core did not
+    /// One comment line per statement that records frozen tests that ADLC did not
     /// prove to run, in chain order.
     pub unproven: Vec<String>,
     /// One comment line per build that passed with known base failures, in chain order.
@@ -2600,14 +2600,14 @@ fn prompt_approvals(
         let source = adlc_evidence::approval_source(top, sha).ok().flatten();
         if source.is_none() && adlc_evidence::actor(top, sha).is_ok_and(|actor| actor == "person") {
             violations.push(format!(
-                "The plan approval in {} has an Adlc-Approval-Source that cannot be read. A person must approve the plan in a new run: in the chat, on the core's page, or with adlc-next approve or approve --remote.",
+                "The plan approval in {} has an Adlc-Approval-Source that cannot be read. A person must approve the plan in a new run: in the chat, on ADLC's page, or with adlc-next approve or approve --remote.",
                 report_name(sha)
             ));
             continue;
         }
         if source == Some(adlc_evidence::ApprovalSource::Prompt) && !allowed {
             violations.push(format!(
-                "The plan approval in {} came from the harness's question prompt, and the trusted base does not allow prompt approvals (humanGates.promptApproval). A person must approve the plan in a new run: in the chat, on the core's page, or with adlc-next approve or approve --remote.",
+                "The plan approval in {} came from the harness's question prompt, and the trusted base does not allow prompt approvals (humanGates.promptApproval). A person must approve the plan in a new run: in the chat, on ADLC's page, or with adlc-next approve or approve --remote.",
                 report_name(sha)
             ));
         }
@@ -2818,14 +2818,14 @@ fn owner_countersignature(
         );
         if !(remote && (step == "plan-approval" || step == adlc_evidence::FEEDBACK_ROUND_STEP)) {
             violations.push(format!(
-                "The person statement {} ({step}) is not the owner's remote decision. The trusted base requires the owner's countersignature (humanGates.ownerCountersign), and then only a remote plan approval or a remote reopen counts as a person's statement. A person must decide in a new run with a signed remote decision: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote or reopen --remote.",
+                "The person statement {} ({step}) is not the owner's remote decision. The trusted base requires the owner's countersignature (humanGates.ownerCountersign), and then only a remote plan approval or a remote reopen counts as a person's statement. A person must decide in a new run with a signed remote decision: on ADLC's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote or reopen --remote.",
                 report_name(sha)
             ));
         }
     }
     let fail = |reason: &str| {
         format!(
-            "The owner's countersignature of run {run} does not hold: {reason} The trusted base requires it (humanGates.ownerCountersign). Ask the owner to countersign from their own clone, on the core's remote-decision page in an OpenCode chat there (action countersign) or with adlc-next countersign --remote --run {run}. Then run the gate again."
+            "The owner's countersignature of run {run} does not hold: {reason} The trusted base requires it (humanGates.ownerCountersign). Ask the owner to countersign from their own clone, on ADLC's remote-decision page in an OpenCode chat there (action countersign) or with adlc-next countersign --remote --run {run}. Then run the gate again."
         )
     };
     let Some((tip, _)) = entries.last().filter(|_| {
@@ -2933,7 +2933,7 @@ fn delegate_decisions(
         });
     let Some(records) = records else {
         violations.push(format!(
-            "Cannot read the {name} evidence of the closing statement; publish the run's evidence ref, or ask the owner to sign a new delegation in a new run: on the core's remote-decision page in an OpenCode chat on their own clone (action delegate), or with adlc-next delegate --remote."
+            "Cannot read the {name} evidence of the closing statement; publish the run's evidence ref, or ask the owner to sign a new delegation in a new run: on ADLC's remote-decision page in an OpenCode chat on their own clone (action delegate), or with adlc-next delegate --remote."
         ));
         return vec![];
     };
@@ -2955,7 +2955,7 @@ fn delegate_decisions(
     for record in records {
         let fail = |reason: &str| {
             format!(
-                "The owner's delegation {} does not hold: {reason} Ask the owner to sign a new delegation in a new run: on the core's remote-decision page in an OpenCode chat on their own clone (action delegate), or with adlc-next delegate --remote.",
+                "The owner's delegation {} does not hold: {reason} Ask the owner to sign a new delegation in a new run: on ADLC's remote-decision page in an OpenCode chat on their own clone (action delegate), or with adlc-next delegate --remote.",
                 report_name(&record.id)
             )
         };
@@ -4594,7 +4594,7 @@ fn test_first_tests(
         .map(|f| f.path.clone())
         .collect();
     // Inline test modules count as tests at test-first (contract 11.1).
-    // The gate classifies them with the core's own function.
+    // The gate classifies them with ADLC's own function.
     let mut modules: Vec<String> = Vec::new();
     if step == "test-first" {
         for f in diff.files.iter().filter(|f| f.status != Status::Deleted) {

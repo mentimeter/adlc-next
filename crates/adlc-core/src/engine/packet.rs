@@ -26,7 +26,7 @@ fn recorded_pull_request_url(dir: &Path) -> Option<String> {
 }
 
 /// The notice for the request in which git could not sign a statement (contract §12, "Signing").
-pub(crate) const SIGNING_FALLBACK_NOTICE: &str = "Git could not sign a statement of this run, so the core wrote it unsigned, and it writes the rest of this run's statements unsigned too. The run goes on, but the gate will not certify it. Do not change git config or .adlc/config.json. Tell the owner in your next reply: to get a certified run, they fix git signing, which adlc-next doctor checks, and start a new run.";
+pub(crate) const SIGNING_FALLBACK_NOTICE: &str = "Git could not sign a statement of this run, so ADLC wrote it unsigned, and it writes the rest of this run's statements unsigned too. The run goes on, but the gate will not certify it. Do not change git config or .adlc/config.json. Tell the owner in your next reply: to get a certified run, they fix git signing, which adlc-next doctor checks, and start a new run.";
 
 /// Whether a statement of `run` fell back to unsigned because git could not sign it.
 fn signing_fell_back(repo: &Repo, run: &str) -> bool {
@@ -82,7 +82,7 @@ impl Engine {
             "Tell the owner the run is finished.".to_string()
         };
         if !st.eval && signing_fell_back(repo, &st.run) {
-            text.push_str(" Also tell the owner that the run is not certified: git could not sign its statements, so the core wrote them unsigned. To get a certified run, the owner fixes git signing, which adlc-next doctor checks, and starts a new run.");
+            text.push_str(" Also tell the owner that the run is not certified: git could not sign its statements, so ADLC wrote them unsigned. To get a certified run, the owner fixes git signing, which adlc-next doctor checks, and starts a new run.");
         }
         if let Some(items) = crate::human_gates::without_you(repo, st) {
             text.push_str(&format!(
@@ -156,7 +156,7 @@ impl Engine {
                 Value::Null,
                 match crate::unresolved::report_of(st) {
                     Some(report) => format!(
-                        "The core ended this run. Show the owner the text below, word for word, and do no more work on it.\n\n{report}"
+                        "ADLC ended this run. Show the owner the text below, word for word, and do no more work on it.\n\n{report}"
                     ),
                     None => match crate::restart::folder_removal(repo, &st.run) {
                         Some(removal) => format!(
@@ -211,7 +211,7 @@ impl Engine {
         {
             instruction.push_str(&premortem);
         }
-        // Report only: the core never stops a process (contract §6, "The run end: local servers").
+        // Report only: ADLC never stops a process (contract §6, "The run end: local servers").
         if finished && let Some(listeners) = crate::listeners::sentence(&repo.top) {
             instruction.push_str(&listeners);
         }
@@ -348,7 +348,7 @@ impl Engine {
                 .is_some_and(|work| work.get("owner").is_none());
         if pending_existing_read {
             instruction =
-                "Call done: the core reads the pull request and the commit messages first.".into();
+                "Call done: ADLC reads the pull request and the commit messages first.".into();
         }
         if !pending_existing_read
             && matches!(step.as_str(), Some("plan" | "questions"))
@@ -430,7 +430,7 @@ impl Engine {
                 .flatten()
                 .is_some()
         {
-            // No production code changed: the core never asks for a test that fails on purpose.
+            // No production code changed: ADLC never asks for a test that fails on purpose.
             instruction = crate::build_steps::NO_TEST_PROOF_INSTRUCTION.into();
         } else if late_test_first {
             instruction = format!("{PROOF_TREE} {instruction}");
@@ -618,7 +618,7 @@ impl Engine {
                 )
             });
             if existing_request {
-                instruction.push_str(&format!(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. When the approved spec marks that work `Not built yet:`, the selected test command must also fail at HEAD until build writes it. Other new tests check the commits and must pass at HEAD. Write tests only in files that the selected test command collects; the core refuses a file the runner does not collect and names the command, the file and the log.{names}"));
+                instruction.push_str(&format!(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. When the approved spec marks that work `Not built yet:`, the selected test command must also fail at HEAD until build writes it. Other new tests check the commits and must pass at HEAD. Write tests only in files that the selected test command collects; ADLC refuses a file the runner does not collect and names the command, the file and the log.{names}"));
             } else if crate::build_steps::repair_tests_needed(&ctx) {
                 instruction.push_str(&names);
             }
@@ -1313,7 +1313,7 @@ impl Engine {
                 Err(refusal) => {
                     approval_ready = false;
                     packet["instruction"] = json!(format!(
-                        "Do not ask the owner to approve yet: the core could not sign this plan. Tell the owner: {} Then follow this instruction: {}",
+                        "Do not ask the owner to approve yet: ADLC could not sign this plan. Tell the owner: {} Then follow this instruction: {}",
                         refusal.message, refusal.next
                     ));
                 }
@@ -1596,7 +1596,7 @@ impl Engine {
                 format!("{} ", crate::agent_question::NATIVE_UNAVAILABLE)
             } else {
                 format!(
-                    "For each question marked as asked by the agent ({}), call confirm with kind agent-question, params.question set to its id and a short reason. Call the question tool with confirmPrompt.args unchanged; show confirmPage unchanged using openchamber_render only when no question tool is available. The core records the answer from that form or page itself; never call answer or relay a form or chat answer for these questions. If confirmPage or the page tool is unavailable and there is no question tool, or the owner does not confirm, wait; do not accept the earlier answer the agent reported. ",
+                    "For each question marked as asked by the agent ({}), call confirm with kind agent-question, params.question set to its id and a short reason. Call the question tool with confirmPrompt.args unchanged; show confirmPage unchanged using openchamber_render only when no question tool is available. ADLC records the answer from that form or page itself; never call answer or relay a form or chat answer for these questions. If confirmPage or the page tool is unavailable and there is no question tool, or the owner does not confirm, wait; do not accept the earlier answer the agent reported. ",
                     marked.join(", ")
                 )
             };
@@ -1650,7 +1650,7 @@ impl Engine {
         {
             packet["phaseIntro"] = json!(intro);
         }
-        // A packet that waits on a person ends with the core's one-line next step (contract
+        // A packet that waits on a person ends with ADLC's one-line next step (contract
         // §7.2, "Packet field: `nextStep`"). It goes last, so the instruction ends with it.
         // When the approval prompt hides the plan text, the chat shows only notices, so the
         // packet has no next step line; the prompt itself carries the plan summary.

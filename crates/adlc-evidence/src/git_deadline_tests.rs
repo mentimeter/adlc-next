@@ -57,7 +57,7 @@ fn ends(pid: &str, reaped: bool) -> bool {
     false
 }
 
-/// When the core stops waiting for git, or ends, git ends. A network git (`ls-remote`, `fetch` or
+/// When ADLC stops waiting for git, or ends, git ends. A network git (`ls-remote`, `fetch` or
 /// `push`) ends with every helper that it started. A local git keeps the plain kill of git.
 #[cfg(unix)]
 #[test]
@@ -73,7 +73,7 @@ fn a_git_that_the_core_stops_waiting_for_leaves_no_process() {
         Deadline,
         CoreEnds,
     }
-    // (name, subcommand that the runner sees, how the core stops waiting, processes that must end)
+    // (name, subcommand that the runner sees, how ADLC stops waiting, processes that must end)
     let rows = [
         (
             "a local git at the deadline",
@@ -143,7 +143,7 @@ fn a_git_that_the_core_stops_waiting_for_leaves_no_process() {
                 let _ = Command::new("kill").args(["-9", &pid]).status();
                 continue;
             }
-            // The runner reaps git when it stops waiting; after the core ends, nothing may.
+            // The runner reaps git when it stops waiting; after ADLC ends, nothing may.
             let reaped = process == "git" && matches!(stop, Stop::Deadline);
             let ended = ends(&pid, reaped);
             if !ended {

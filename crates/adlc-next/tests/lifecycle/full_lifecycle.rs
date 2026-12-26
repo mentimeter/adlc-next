@@ -354,7 +354,7 @@ fn scenario_with_usage(
             ask(&mut serve, &mut judge, "done")["refusal"]["code"],
             "not-ready"
         );
-        // After planning, the core gives the agent automatic rounds in place of the handover
+        // After planning, ADLC gives the agent automatic rounds in place of the handover
         // (contract §7.2, "Rules for `done`: the automatic retry"). The eval policy answers the
         // handover after the rounds.
         let auto = ask(&mut serve, &mut judge, "done");
@@ -649,7 +649,7 @@ fn scenario_with_usage(
             run,
             "\n## Disputed\n\n- R1 (medium): the verifier found the boundary covered.\n",
         );
-        // The core owns the footer block at the end of the description. It writes the body with
+        // ADLC owns the footer block at the end of the description. It writes the body with
         // its block to the body file, and the agent edits the pull request with that file.
         let footer = ask(&mut serve, &mut judge, "done");
         assert_eq!(footer["refusal"]["code"], "not-ready", "{footer}");
@@ -878,7 +878,7 @@ fn scenario_with_usage(
         );
     }
     let requests = server.requests.lock().unwrap();
-    // Before review, the core looks for the branch's open pull request and opens a draft
+    // Before review, ADLC looks for the branch's open pull request and opens a draft
     // (contract §6, "`pull-request`: the early draft"). The run report goes out on every run
     // (contract §6, "`pull-request`: artifacts"). Every other request reads.
     let (early, checks): (Vec<_>, Vec<_>) = requests

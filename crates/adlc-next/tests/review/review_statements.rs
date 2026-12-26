@@ -1067,7 +1067,7 @@ fn changed_head_after_review_records_tree_mismatch_instead_of_pass() {
     assert_eq!(clean(&ctx), Outcome::Pass);
     assert!(
         run.reviews().is_empty(),
-        "only the core recorder writes statements"
+        "only ADLC's recorder writes statements"
     );
     run.repo.write("guide.md", "# Changed after review\n");
     run.commit();

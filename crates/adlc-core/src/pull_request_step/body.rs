@@ -627,7 +627,7 @@ fn section_budget(title: &str) -> Option<usize> {
     }
 }
 
-/// Whether each visible line is in one of the core's follow-up sections: from the section's
+/// Whether each visible line is in one of ADLC's follow-up sections: from the section's
 /// heading to the next heading of its level or a higher one, and the rule before the first.
 fn core_lines(visible: &[&str]) -> Vec<bool> {
     let mut inside: Option<usize> = None;
@@ -644,7 +644,7 @@ fn core_lines(visible: &[&str]) -> Vec<bool> {
             inside.is_some()
         })
         .collect();
-    // The horizontal rule that the core puts before its first section belongs to the sections.
+    // The horizontal rule that ADLC puts before its first section belongs to the sections.
     if let Some(first) = lines.iter().position(|core| *core)
         && let Some(rule) = (0..first)
             .rev()
@@ -656,7 +656,7 @@ fn core_lines(visible: &[&str]) -> Vec<bool> {
     lines
 }
 
-/// The entry IDs in the core's own folded group, not in other folded content. Status lines and
+/// The entry IDs in ADLC's own folded group, not in other folded content. Status lines and
 /// other top-level folds may come before the group, but a nested group does not count.
 fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
     let mut pending = None;
@@ -717,7 +717,7 @@ fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
     entries
 }
 
-/// The problem when an agent's `text` holds a section or a block that only the core writes.
+/// The problem when an agent's `text` holds a section or a block that only ADLC writes.
 pub(crate) fn core_sections_problem(text: &str) -> Option<Problem> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
@@ -743,10 +743,10 @@ pub(crate) fn core_sections_problem(text: &str) -> Option<Problem> {
     })
 }
 
-const SECTION_FIX: &str = "Remove this section. The core writes the sections for the review findings that the run did not fix, and adds them when it saves the description.";
-const STATS_FIX: &str = "Remove this block. The core keeps the run stats in the run report and writes the ADLC block itself when it saves the description.";
+const SECTION_FIX: &str = "Remove this section. ADLC writes the sections for the review findings that the run did not fix, and adds them when it saves the description.";
+const STATS_FIX: &str = "Remove this block. ADLC keeps the run stats in the run report and writes the ADLC block itself when it saves the description.";
 
-/// Whether a line opens a folded block with the title of the core's run stats block.
+/// Whether a line opens a folded block with the title of ADLC's run stats block.
 pub(crate) fn forges_stats_block(line: &str) -> bool {
     let squeezed: String = line
         .chars()
@@ -761,7 +761,7 @@ pub(crate) fn forges_stats_block(line: &str) -> bool {
     squeezed.contains(&format!("<summary>{title}</summary>"))
 }
 
-/// Every problem of `body` under `rules`. The core's follow-up sections count only for the
+/// Every problem of `body` under `rules`. ADLC's follow-up sections count only for the
 /// `review-findings` rule: no other rule reads them.
 pub(crate) fn check(body: &str, rules: &Rules) -> Report {
     let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
@@ -1058,7 +1058,7 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
             "review-findings",
             None,
             format!(
-                "Each review finding that the run did not fix needs a line that names its id, visible or in the core's folded group. The core writes these lines in its own sections when it saves the description: call done with `text` again, then run `gh pr edit` with the body file. Missing: {}.",
+                "Each review finding that the run did not fix needs a line that names its id, visible or in ADLC's folded group. ADLC writes these lines in its own sections when it saves the description: call done with `text` again, then run `gh pr edit` with the body file. Missing: {}.",
                 missing.join(", ")
             ),
         );
@@ -1558,7 +1558,7 @@ mod tests {
                 &[],
             ),
             (
-                "the core's sections skip every length and link rule and name the ids",
+                "ADLC's sections skip every length and link rule and name the ids",
                 format!(
                     "{}\n\n---\n\n## ADLC\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n- **R1** (🟡 low): [a.rs:3](https://github.com/example/project/blob/4f1c2d3/src/a.rs#L3)\n    - {} `pnpm test x` [b](rel/path) save.test.ts a.test.ts b.test.ts\n  {}\n- **S1** (🟡 low): src/b.rs:1\n    - {}\n- **S2** (🟡 low): src/c.rs:1\n    - {}\n",
                     good(),
@@ -1663,7 +1663,7 @@ mod tests {
                 &[],
             ),
             (
-                "the core's stats block after its rule, with no section, counts against nothing",
+                "ADLC's stats block after its rule, with no section, counts against nothing",
                 format!(
                     "{}\n\n---\n\n<details><summary>ADLC run stats</summary>\n\n| Phase | Wall |\n|---|---|\n| P1 Plan | {} |\n\n</details>\n",
                     good(),
@@ -1674,7 +1674,7 @@ mod tests {
                 &[],
             ),
             (
-                "a section that is not the core's still counts against the budgets",
+                "a section that is not ADLC's still counts against the budgets",
                 format!(
                     "{}\n\n## ADLC notes\n\n- **R1** (low): {}\n",
                     good(),

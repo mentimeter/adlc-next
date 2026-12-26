@@ -1,8 +1,8 @@
 //! A signed remote decision from chat: confirm kind `remote-decision` (contract §7.2, "Remote
 //! decisions from chat").
 //!
-//! The owner signs the same decision that `<verb> --remote` signs in their terminal, on the
-//! core's page in a top-level chat of their own clone. The request builds the text that the
+//! The owner signs the same decision that `<verb> --remote` signs in their terminal, on
+//! ADLC's page in a top-level chat of their own clone. The request builds the text that the
 //! terminal command shows. The click builds it again, signs only when it is the same text with the
 //! same key, and pushes the decision as the command does.
 use crate::{

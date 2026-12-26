@@ -225,7 +225,7 @@ pub fn tools(top: &Path, pack: &Pack, timeout: Duration) -> Tools {
 /// What one measurement needs from its caller.
 pub(crate) struct Measure<'a> {
     pub top: &'a Path,
-    /// The core's coverage folder, outside the checkout.
+    /// ADLC's coverage folder, outside the checkout.
     pub dir: &'a Path,
     pub key: &'a str,
     pub deadline: Instant,

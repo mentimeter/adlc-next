@@ -311,13 +311,13 @@ fn new_run_dir(common_dir: &Path, top: &Path) -> Result<(String, PathBuf), Refus
 fn no_retroactive_with_parent() -> Refusal {
     Refusal::new(
         "no-retroactive",
-        "The run starts on a parent branch, so the core does not check the branch's earlier commits.",
+        "The run starts on a parent branch, so ADLC does not check the branch's earlier commits.",
         "Call start --parent <branch> <request>.",
     )
 }
 
 impl Engine {
-    /// `start`, where a config key that this core does not know says that the core is older than
+    /// `start`, where a config key that this core does not know says that ADLC is older than
     /// the repository (contract §7.1, "A core older than the repository").
     pub(super) fn start(
         &self,
@@ -703,7 +703,7 @@ impl Engine {
                                 "git",
                             ));
                         }
-                        // After a failed OpenChamber move, the core makes the worktree itself and
+                        // After a failed OpenChamber move, ADLC makes the worktree itself and
                         // the agent opens a new session there.
                         let host = if move_failed {
                             worktree::Host::Other
@@ -906,7 +906,7 @@ impl Engine {
             && self.eval.is_none()
             && worktree::is_default_branch_checkout(repo, branch)
             // After a failed OpenChamber move, a clean checkout starts here. A dirty one
-            // cannot, so the core creates a managed worktree in place of the move.
+            // cannot, so ADLC creates a managed worktree in place of the move.
             && (!move_failed
                 || crate::statements::require_clean_with_baseline(repo, "start", clean_next)
                     .is_err())
@@ -1452,7 +1452,7 @@ impl Engine {
                         st.waiting_for = WaitingFor::Owner;
                     } else {
                         issue_notice = Some(format!(
-                            "The core could not read issue {}: {reason}. The planner uses the request alone.",
+                            "ADLC could not read issue {}: {reason}. The planner uses the request alone.",
                             issue.reference
                         ));
                     }
@@ -1461,7 +1461,7 @@ impl Engine {
             } else if !st.eval
                 && let Some(issue) = crate::named_issue::linear(&st.request)
             {
-                // The core never reads a Linear issue. links.txt lists it, and the planner
+                // ADLC never reads a Linear issue. links.txt lists it, and the planner
                 // reads it with the Linear MCP tools.
                 st.named_issue = Some(issue);
             }
@@ -1605,7 +1605,7 @@ impl Engine {
             }
             let route_notice =
                 crate::remote_decision::no_route_notice(repo, &st, self.cloud_session);
-            // A base key that this core does not know: the core is older than the repository.
+            // A base key that this core does not know: ADLC is older than the repository.
             let claude_code = no_approve_action(&st)
                 || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok());
             let core_notice = crate::stale_core::start_notice(repo, &st, claude_code);
@@ -1877,7 +1877,7 @@ impl Engine {
             )
         })?;
         // Separate work always goes to its own worktree, with no question: `ask` makes a new
-        // one. Only `off`, which the owner set on purpose, keeps the core from making one.
+        // one. Only `off`, which the owner set on purpose, keeps ADLC from making one.
         let mode = match mode {
             WorktreeMode::Ask => WorktreeMode::New,
             WorktreeMode::Off => {

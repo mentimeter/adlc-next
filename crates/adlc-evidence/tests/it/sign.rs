@@ -251,7 +251,7 @@ fn failed_git_signing_writes_the_rest_of_the_run_unsigned() {
         assert_eq!(
             std::fs::read(repo.0.join(".git/config")).unwrap(),
             config,
-            "{row:?}: the core changes no git config"
+            "{row:?}: ADLC changes no git config"
         );
     }
 }

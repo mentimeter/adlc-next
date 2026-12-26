@@ -182,8 +182,8 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
         "{main}"
     );
 
-    // After a refused check, a blocker report never runs the check or advances the step. The
-    // core asks the owner;
+    // After a refused check, a blocker report never runs the check or advances the step.
+    // ADLC asks the owner;
     // a builder subagent returns to the holder instead of presenting the question itself.
     for (case, child, build, policy) in [
         ("holder", false, false, false),
@@ -233,7 +233,7 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
             "builder-scenario"
         };
         let step = if build { "build" } else { "test-first" };
-        // A report counts only after a refused check at the step. Without one, the core runs
+        // A report counts only after a refused check at the step. Without one, ADLC runs
         // the step's checks (contract §7.2, "Refusals").
         let refused = support::handle(&engine, &json!({"session":session, "op":"done"}));
         assert!(refused["refusal"].is_object(), "{case}: {refused}");
@@ -926,7 +926,7 @@ fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
     assert!(nudge.contains("The open step is `test-first`."), "{nudge}");
     assert!(
         nudge.contains(
-            "The checks at done are the core's own runs, not yours. Owner or project rules about what you run locally do not apply to them and are no reason to delay done."
+            "The checks at done are ADLC's own runs, not yours. Owner or project rules about what you run locally do not apply to them and are no reason to delay done."
         ),
         "{nudge}"
     );
@@ -1272,7 +1272,7 @@ fn build_attempts_other_checks_when_a_program_is_missing() {
     assert!(s.state().join("output/build/test.log").exists());
 }
 
-/// A blocker report at a step where no check refused says nothing blocks the step. The core
+/// A blocker report at a step where no check refused says nothing blocks the step. ADLC
 /// runs the step's checks as for `done` without `reason`, advances when they pass, and asks the
 /// owner nothing (contract §7.2, "Refusals").
 #[test]

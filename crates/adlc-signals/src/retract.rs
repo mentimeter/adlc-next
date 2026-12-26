@@ -12,7 +12,7 @@ pub const RETRACTABLE: &[SignalId] = &[
     SignalId::BehaviorChange,
 ];
 
-/// The longest retraction reason that the core keeps.
+/// The longest retraction reason that ADLC keeps.
 pub const REASON_LIMIT: usize = 300;
 
 /// One applied retraction, as `signals.json` records it.
@@ -26,7 +26,7 @@ pub struct Retraction {
     pub was: String,
 }
 
-/// Why the core refuses a retraction. The text names the next action.
+/// Why ADLC refuses a retraction. The text names the next action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     pub message: String,
@@ -47,7 +47,7 @@ pub fn from_judgment(signal: &Signal) -> bool {
 ///
 /// `entries` is the ticket's `retractions` array. `raised` holds the signals that rules and planner
 /// hints raise in the same refresh, and `chain` the signal ids of the checked statement chain. Each of
-/// them keeps its signal. Every entry must be valid, or the core refuses and changes nothing.
+/// them keeps its signal. Every entry must be valid, or ADLC refuses and changes nothing.
 /// An entry for a signal that `signals` no longer holds is valid only when `earlier` records it.
 ///
 /// Only the `plan` step may retract. With `at_plan` false, each entry must repeat an `earlier`
@@ -144,7 +144,7 @@ pub fn retract(
     Ok(applied)
 }
 
-/// Planner hints without the core's own echo: a ticket entry with the id and reason of a signal that
+/// Planner hints without ADLC's own echo: a ticket entry with the id and reason of a signal that
 /// the run holds, or held before a retraction. Such an entry is not a new hint.
 pub fn fresh_hints(entries: &Value, current: &SignalSet, retracted: &[Retraction]) -> Value {
     Value::Array(

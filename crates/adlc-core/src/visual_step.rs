@@ -1,9 +1,9 @@
 //! The opt-in `visual-check` pack after `static-checks` (contract §11.2, "Visual-check pack").
 //!
-//! The pack's settings come from the run base's config. The core chooses the capture rung,
+//! The pack's settings come from the run base's config. ADLC chooses the capture rung,
 //! runs the pack's capture command, compares the PNG files and stores them on the evidence
 //! ref. A stable difference gives a `needs-attention` statement: a finding for the reviewer
-//! and the owner. A flaky shot only warns. With no rung, the core records `not-run` with its
+//! and the owner. A flaky shot only warns. With no rung, ADLC records `not-run` with its
 //! reason and asks no one. A rung whose capture fails records `not-run` and then asks the
 //! owner `not-run-visual-check`: `retry`, `continue` or `stop`. The gate accepts the
 //! statement but never requires it.

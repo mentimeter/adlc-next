@@ -313,7 +313,7 @@ fn add(score: &mut Score, example: &Example, hit: bool) {
     slot.1 += 1;
 }
 
-/// The eval's inputs that come from outside the core.
+/// The eval's inputs that come from outside ADLC.
 pub struct Eval<'a> {
     pub top: &'a Path,
     pub base: &'a str,

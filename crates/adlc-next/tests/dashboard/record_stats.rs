@@ -3,7 +3,7 @@ use crate::support::{git, scratch_repo};
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// A step as the core wrote it before it left out defaults, or `slim`, with them left out.
+/// A step as ADLC wrote it before it left out defaults, or `slim`, with them left out.
 fn step(slim: bool, name: &str, phase: u8, wall: u64, entries: Value) -> Value {
     if slim {
         return json!({"step": name, "phase": phase, "startedAt": 1, "wallMs": wall, "ownerWaitMs": 100,

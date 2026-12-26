@@ -36,7 +36,7 @@ pub struct ReviewResult {
     pub status: Status,
     pub findings: Vec<Finding>,
     pub error: Option<String>,
-    /// The answer came through the harness route: a file in the branch. The core cannot
+    /// The answer came through the harness route: a file in the branch. ADLC cannot
     /// prove which model wrote it, or that a reviewer wrote it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub harness: bool,

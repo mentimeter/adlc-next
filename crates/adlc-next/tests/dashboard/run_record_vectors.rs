@@ -150,7 +150,7 @@ fn run_record_vectors_pass() {
                 failures.push(format!("{}: fold after done differs", case.at()));
             }
         }
-        // The core's own write record never enters the record.
+        // ADLC's own write record never enters the record.
         if case.value.get("runRecord").is_some() {
             let mut fresh = st.clone();
             fresh.run_record = None;

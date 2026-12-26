@@ -1,21 +1,21 @@
 //! Check command process groups that outlive a killed core.
 //!
 //! Each command starts in its own process group. On Linux the group leader
-//! also gets `SIGKILL` when the core's thread that started it ends. While a
+//! also gets `SIGKILL` when ADLC's thread that started it ends. While a
 //! run folder is set for the thread, each started group has a record in
 //! `<run folder>/check-groups/<pid>.json`. The record goes away when the
 //! command ends. A record that is still there names a group that a killed core
 //! left behind; [`end_recorded`] ends that group before the next check.
 //!
 //! On Unix a watchdog joins each group: a small `sh` that holds a pipe from
-//! the core. When the core ends without a word on the pipe, the watchdog reads
+//! ADLC. When ADLC ends without a word on the pipe, the watchdog reads
 //! end of file and sends `SIGKILL` to the whole group. While the watchdog
 //! lives, no other process can take the group id.
 //!
 //! A process that calls `setsid` or `setpgid` leaves the group. No watchdog
 //! and no record reaches it.
 //!
-//! Fail safe: the core ends a group only when it can show that the group is
+//! Fail safe: ADLC ends a group only when it can show that the group is
 //! the recorded one. Otherwise it removes the record and leaves every process.
 use serde_json::{Value, json};
 use std::{
@@ -80,15 +80,15 @@ impl Drop for Record {
     }
 }
 
-/// A member of the group that ends the group when the core ends (Unix).
+/// A member of the group that ends the group when ADLC ends (Unix).
 #[cfg(unix)]
 struct Watchdog {
     child: Child,
     pipe: std::io::PipeWriter,
 }
 
-/// Reads one line from the core. End of file before the line means that the
-/// core ended: the group, the watchdog with it, gets `SIGKILL`. The kill runs
+/// Reads one line from ADLC. End of file before the line means that
+/// ADLC ended: the group, the watchdog with it, gets `SIGKILL`. The kill runs
 /// as a job of its own group (`set -m`): on macOS a `SIGKILL` that a member
 /// sends to its own group ends the sender and can miss the other members.
 #[cfg(unix)]
@@ -112,7 +112,7 @@ impl Watchdog {
         Ok(Self { child, pipe })
     }
 
-    /// The command ended under the core's control: the watchdog exits and
+    /// The command ended under ADLC's control: the watchdog exits and
     /// ends no process.
     fn release(mut self) {
         use std::io::Write;
@@ -124,7 +124,7 @@ impl Watchdog {
     }
 }
 
-/// Starts `command` in its own process group, tied to the core, and records
+/// Starts `command` in its own process group, tied to ADLC, and records
 /// the group when a run folder is set for this thread.
 pub(crate) fn spawn(command: &mut Command) -> std::io::Result<(Child, Record)> {
     #[cfg(unix)]
@@ -203,7 +203,7 @@ pub(super) fn now_millis() -> u64 {
 }
 
 /// Ends each group recorded in `dir` that a core left behind, and removes its
-/// record. A group that the core cannot show to be the recorded one stays. A
+/// record. A group that ADLC cannot show to be the recorded one stays. A
 /// record whose core still lives stays too: that core ends its own group.
 /// Returns the process group ids that it ended.
 pub fn end_recorded(dir: &Path) -> Vec<u32> {
@@ -438,7 +438,7 @@ pub fn process_start(pid: u32) -> Option<u64> {
 }
 
 /// Sends `SIGKILL` to the command when the thread that started it ends, for
-/// example when the core is killed.
+/// example when ADLC is killed.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn end_with_parent(command: &mut Command) {
@@ -460,7 +460,7 @@ fn end_with_parent(command: &mut Command) {
             if prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            // The core ended before the signal was set: do not start.
+            // ADLC ended before the signal was set: do not start.
             if std::os::unix::process::parent_id() != parent {
                 return Err(std::io::Error::from_raw_os_error(ESRCH));
             }

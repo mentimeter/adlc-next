@@ -231,7 +231,7 @@ pub struct Record {
     pub key: Option<PathBuf>,
     pub key_digest: Option<String>,
     pub public_key: Option<String>,
-    /// Route pins that a record of an older core can hold. The core never writes them and
+    /// Route pins that a record of an older core can hold. ADLC never writes them and
     /// ignores them.
     #[serde(default, skip_serializing)]
     pub gateway_digest: Option<String>,
@@ -543,7 +543,7 @@ pub fn check_process(mode: Option<&EvalMode>, repo: &Repo, st: &RunState) -> Res
     }
     if let Some(mode) = mode {
         mode.check(repo)?;
-        // A record of an older core can hold route pins, which the core ignores.
+        // A record of an older core can hold route pins, which ADLC ignores.
         let saved = Record {
             gateway_digest: None,
             privacy_digest: None,
@@ -660,7 +660,7 @@ impl EvalMode {
             &text,
             "eval-owner",
             &format!("The eval owner's answer to {}", q.id),
-            "the core then uses the questions policy's `otherwise`.",
+            "ADLC then uses the questions policy's `otherwise`.",
         )?;
         let crate::signals::harness_judge::Asked::Reply(reply) = asked else {
             return Ok(Err("reply-missing"));

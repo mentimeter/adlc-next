@@ -1,5 +1,5 @@
 //! Contract §7.2, "Remote run actions": a chat that does not hold a run stops it,
-//! retries it or answers its planner question, only through the core's page.
+//! retries it or answers its planner question, only through ADLC's page.
 use crate::support;
 
 use serde_json::{Value, json};
@@ -1792,8 +1792,8 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
         .join(format!(".git/adlc-next/leader-answers/{run}.json"));
     assert!(record.is_file(), "the click writes the opt-in");
 
-    // No session the guard sees can write the opt-in or its confirmation mark, or start the
-    // core's request interface while an opt-in exists: not the leader chat, not its subagent
+    // No session the guard sees can write the opt-in or its confirmation mark, or start
+    // ADLC's request interface while an opt-in exists: not the leader chat, not its subagent
     // and not another top-level chat.
     let record_text = record.to_string_lossy().into_owned();
     let mark = model
@@ -2342,7 +2342,7 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     case.at()
                 );
                 assert!(status["forward"].is_string(), "{}: {status}", case.at());
-                // Open file is the choice that asks the core to open the spec file.
+                // Open file is the choice that asks ADLC to open the spec file.
                 std::fs::write(
                     model.repo.join(".git/personal/settings.json"),
                     r#"{"planReview":{"showSpec":"file"}}"#,
@@ -2603,7 +2603,7 @@ fn leader_approval_cases() {
 }
 
 /// Contract §12, "Leader answers": under Claude Code, the leader chat asks with the
-/// `leader-opt-in` action, and only the owner's attended answer to the core's own native
+/// `leader-opt-in` action, and only the owner's attended answer to ADLC's own native
 /// prompt, from the `PostToolUse` hook, turns leader answers on.
 fn leader_opt_in_in_claude_code() {
     let (mut model, run) = leader_model(
@@ -2636,7 +2636,7 @@ fn leader_opt_in_in_claude_code() {
             "answers":{text: label},"attended":attended,"mode":"default"})
     };
     let yes = "Yes, let the leader chat answer";
-    // (row, session, a prompt other than the core's, label, attended, turns it on)
+    // (row, session, a prompt other than ADLC's, label, attended, turns it on)
     for (row, session, altered, label, attended, on) in [
         ("unattended", "remote", false, yes, false, false),
         ("another prompt", "remote", true, yes, true, false),

@@ -95,8 +95,8 @@ impl Fixture {
         evidence.name = "base-proof".into();
         evidence
     }
-    /// Signs a chain of `steps`. One read scope covers the chain, as one request of the
-    /// core does: each subject is computed once.
+    /// Signs a chain of `steps`. One read scope covers the chain, as one request of
+    /// ADLC does: each subject is computed once.
     fn chain(
         &self,
         steps: &[&str],

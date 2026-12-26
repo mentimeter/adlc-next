@@ -205,7 +205,7 @@ fn notice(out: &mut String, text: &str, style: Style) {
         }
         return;
     }
-    // The core writes sentences separated by a period and a space. Keep each
+    // ADLC writes sentences separated by a period and a space. Keep each
     // sentence verbatim, including paths and the conditional certificate warning.
     for sentence in cleaned.split_inclusive(". ") {
         let sentence = sentence.trim();

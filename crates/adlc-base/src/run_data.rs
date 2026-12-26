@@ -39,7 +39,7 @@ pub fn exempt(folder: &str, path: &[u8], old: &[u8], new: &[u8], paths: &[Vec<u8
         })
 }
 
-/// The core-owned record of a run's decisions. Only the core writes it.
+/// ADLC-owned record of a run's decisions. Only ADLC writes it.
 pub const RUN_RECORD: &str = "run-record.json";
 
 /// The exact run-folder names omitted from a change's patch id.

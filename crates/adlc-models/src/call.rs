@@ -4,7 +4,7 @@ use crate::{ModelReply, ModelRequest, Provider, ProviderError, Resolution};
 use serde_json::Value;
 use std::path::Path;
 
-/// The judge's reply and the model that the core asked.
+/// The judge's reply and the model that ADLC asked.
 pub struct JudgeAnswer {
     pub reply: Result<ModelReply, ProviderError>,
     pub model: crate::ModelId,

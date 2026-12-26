@@ -25,11 +25,11 @@ pub struct FixDelta {
     pub full: Option<String>,
 }
 impl FixDelta {
-    /// A minimal fix diff: quick-sized, with no carried risk. The core skips `reviewer.fix`.
+    /// A minimal fix diff: quick-sized, with no carried risk. ADLC skips `reviewer.fix`.
     pub fn minimal(&self) -> bool {
         self.size == "quick" && self.carried.is_empty() && self.full.is_none()
     }
-    /// A diff that the core could not size counts as non-minimal, so the reviewer runs.
+    /// A diff that ADLC could not size counts as non-minimal, so the reviewer runs.
     pub fn not_sized() -> Self {
         Self {
             size: "full".into(),
@@ -149,7 +149,7 @@ pub fn resolution(config: &ModelsConfig, tier: FixTier) -> adlc_models::Resoluti
     adlc_models::resolve_fix_reviewer(config, tier.strength(), &builder)
 }
 
-/// How the core reviews a fix diff: `final-low` for the final Low loop, `unavailable`
+/// How ADLC reviews a fix diff: `final-low` for the final Low loop, `unavailable`
 /// without a fixed finding or a route that can run the reviewer, `skipped` for a minimal
 /// diff, else `ran` (contract §6, "Review: the fix review").
 pub fn review_action(

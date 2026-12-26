@@ -1,5 +1,5 @@
 //! Screenshots that a run's request or spec asks for (contract §6, "`pull-request`:
-//! screenshots"). The core never takes one. The repository's own screenshot tool does, when
+//! screenshots"). ADLC never takes one. The repository's own screenshot tool does, when
 //! `screenshots.comment` in the run base's `.adlc/config.json` names the comment that starts it.
 
 use super::{guide, host_error};
@@ -45,7 +45,7 @@ pub(crate) enum Screenshot {
     NotAsked,
     /// One is asked for, and the run base declares no screenshot tool.
     NoTool,
-    /// One is asked for, and the core posts this comment to start the repository's tool.
+    /// One is asked for, and ADLC posts this comment to start the repository's tool.
     Comment(String),
 }
 
@@ -93,7 +93,7 @@ impl Screenshot {
     pub(crate) fn fact(&self) -> Option<String> {
         match self {
             Self::Comment(comment) => Some(format!(
-                "- Screenshot: the request or the spec asks for one. After done passes, the core comments `{comment}` on the pull request, and the repository's screenshot tool adds it. Do not take a screenshot, and do not build a page, a server or a browser script for one.\n"
+                "- Screenshot: the request or the spec asks for one. After done passes, ADLC comments `{comment}` on the pull request, and the repository's screenshot tool adds it. Do not take a screenshot, and do not build a page, a server or a browser script for one.\n"
             )),
             _ => None,
         }
@@ -123,7 +123,7 @@ fn show(top: &Path, commit: &str, path: &str) -> Option<String> {
         .flatten()
 }
 
-/// The most pages of 100 comments that the core reads to find an earlier post.
+/// The most pages of 100 comments that ADLC reads to find an earlier post.
 const COMMENT_PAGES: u8 = 3;
 
 /// The bodies of the comments on pull request `number`.
@@ -153,7 +153,7 @@ pub(super) fn comment_bodies(host: &GitHub, number: u64) -> Result<Vec<String>, 
         }
     }
     Err(host_error(
-        "The pull request has too many comments for the core to find an earlier screenshot comment.",
+        "The pull request has too many comments for ADLC to find an earlier screenshot comment.",
     ))
 }
 

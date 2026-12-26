@@ -1,6 +1,6 @@
-//! The core's own scratch folder for a session, for a harness that names none.
+//! ADLC's own scratch folder for a session, for a harness that names none.
 //!
-//! OpenCode gives its hooks no scratchpad, so the core names one: a folder for the session
+//! OpenCode gives its hooks no scratchpad, so ADLC names one: a folder for the session
 //! under a private folder of the system temp folder. The guard then treats it as the
 //! harness's scratchpad (contract section 8, "Agent notes"), with every check that rule
 //! holds: a real folder, not a link, closed to other users, outside the repository.

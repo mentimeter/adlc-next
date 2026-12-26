@@ -1651,7 +1651,7 @@ fn settings_set_passes_in_a_run_without_allowing_other_shell_writes() {
         json!({"tool":"bash", "args":{"command":"adlc-next settings set approval.express true"}}),
     );
     assert_eq!(reply["decision"], "allow", "{reply}");
-    // A launch variable stays reserved for the process that starts the core.
+    // A launch variable stays reserved for the process that starts ADLC.
     let command = format!("ADLC_NEXT_SETTINGS=src/lib.rs '{exe}' settings set worktree.mode new");
     let reply = ask(
         &e,
@@ -2972,7 +2972,7 @@ fn ended_turns_after_one_counted_refusal_add_no_try() {
         "{text}"
     );
     assert!(
-        text.contains("The agent called done at step `plan` and the core refused it. Then the agent ended its turn 3 times without another try."),
+        text.contains("The agent called done at step `plan` and ADLC refused it. Then the agent ended its turn 3 times without another try."),
         "{text}"
     );
     assert!(!text.contains("without calling done"), "{text}");
@@ -3560,7 +3560,7 @@ fn a_fake_trusted_tool_inside_the_checkout_refuses_with_the_fixture_marker() {
 fn handover_names_a_done_refused_before_a_try() {
     const NONE: &str =
         "The agent ended its turn at step `plan` after 3 reminders without calling done.";
-    const COUNTED: &str = "The agent called done at step `plan` and the core refused it.";
+    const COUNTED: &str = "The agent called done at step `plan` and ADLC refused it.";
     type Row<'a> = (&'a str, bool, &'a [Value], bool, &'a str, &'a str);
     let cases: [Row; 4] = [
         (
@@ -3676,7 +3676,7 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// A turn end spends no reminder when, since the last reminder, the core refused one of the
+/// A turn end spends no reminder when, since the last reminder, ADLC refused one of the
 /// agent's calls or one of them missed the adapter's reply limit. A refused `done` keeps its own
 /// try count, so it spends reminders as before.
 fn a_blocked_turn_spends_no_reminder() {
@@ -3898,7 +3898,7 @@ fn quick_turn_ends_wait_for_the_spacing_wake() {
         wake["nudge"], "Call adlc_next with action next to see the owner question `handover-plan`.",
         "{wake}"
     );
-    // A wake that the core did not set for the spacing is no turn end.
+    // A wake that ADLC did not set for the spacing is no turn end.
     let (repo, e) = engine();
     let run = started(&e);
     assert!(
@@ -3988,7 +3988,7 @@ fn notifications_ask_once_and_use_the_harness_tool() {
     }
 
     // A finished run goes to the harness's own notifications, else the agent calls the harness
-    // tool, else the core runs a notifier. A waiting run sends nothing.
+    // tool, else ADLC runs a notifier. A waiting run sends nothing.
     for (name, capabilities, notification) in [
         ("the harness", json!({"notifications":true}), Some(false)),
         ("the tool", json!({"notifyTool":true}), Some(true)),

@@ -23,7 +23,7 @@ pub(crate) fn publish(repo: &Repo, st: &mut RunState) -> Result<(), Refusal> {
 /// The config key that turns the branch mirror off.
 pub(crate) const BRANCH_MIRROR_KEY: &str = "publication.branchMirror";
 
-/// The config key that chooses when the core pushes the run branch at `done`.
+/// The config key that chooses when ADLC pushes the run branch at `done`.
 pub(crate) const PUSH_RUN_BRANCH_KEY: &str = "publication.pushRunBranch";
 
 /// A `config` refusal for `key`, whose next action names the values it takes.
@@ -88,7 +88,7 @@ pub(crate) fn branch_mirror_allowed(top: &Path) -> Result<bool, Refusal> {
     }
 }
 
-/// When the core pushes the run branch at `done`: `publication.pushRunBranch`.
+/// When ADLC pushes the run branch at `done`: `publication.pushRunBranch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushRunBranch {
     /// Only in a Claude Code cloud session. The default.
@@ -117,11 +117,11 @@ pub(crate) fn push_run_branch_setting(top: &Path) -> Result<PushRunBranch, Refus
 
 /// The notice of a run branch push that an update merge on origin defers (contract §9.1,
 /// "Update merges").
-pub(crate) const UPDATE_MERGE_NOTICE: &str = "Origin's run branch holds an update from the default branch, so the core pushed nothing. Review checks only the branch's own change. The core adds the update when the run closes. Do not pull or merge the default branch into the run branch.";
+pub(crate) const UPDATE_MERGE_NOTICE: &str = "Origin's run branch holds an update from the default branch, so ADLC pushed nothing. Review checks only the branch's own change. ADLC adds the update when the run closes. Do not pull or merge the default branch into the run branch.";
 
 /// After a `done` reply: push the run branch when the setting and the session allow it and HEAD
 /// moved since the last push. The push never changes the step's result. Its outcome goes into
-/// the reply's `branchPush` only when the core tried to push.
+/// the reply's `branchPush` only when ADLC tried to push.
 pub(crate) fn push_branch_after_done(
     repo: &Repo,
     st: &mut RunState,

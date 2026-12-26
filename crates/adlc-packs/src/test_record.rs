@@ -1,4 +1,4 @@
-//! Whole-file hashes of test files, and the core's seal of the run's ticket.
+//! Whole-file hashes of test files, and ADLC's seal of the run's ticket.
 //!
 //! - A [`Frozen`] snapshot holds the digests of some files at one moment. A check takes one
 //!   before it runs commands and compares after them, so a command that edits a test it runs
@@ -7,7 +7,7 @@
 //! - A [`Record`] lists the tests of the run's `test-first` or `base-proof` statement, read
 //!   from git at that statement's commit (contract §6, "The tests of test-first"). Later
 //!   commits may change those tests; the checks run them as they are.
-//! - The ticket seal keeps the core's own ticket fields from changing (contract §6).
+//! - The ticket seal keeps ADLC's own ticket fields from changing (contract §6).
 use crate::PackError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -122,7 +122,7 @@ pub(crate) fn no_symlink(top: &Path, path: &str) -> Result<(), PackError> {
     Ok(())
 }
 /// Freeze each path. A file that a pack's `testModules` rule covers freezes only its test
-/// modules. When the core cannot parse it, the whole file is frozen.
+/// modules. When ADLC cannot parse it, the whole file is frozen.
 pub fn freeze(top: &Path, paths: &[String]) -> Result<Frozen, PackError> {
     Ok(Frozen {
         files: paths
@@ -674,7 +674,7 @@ pub fn thaw(run_dir: &Path) -> Result<(), PackError> {
             &run_dir.join("ticket-seal.json"),
             format!("{seal}\n").as_bytes(),
         )
-        .map_err(|e| fs_error(format!("Cannot record the core's ticket digest: {e}."), &e))?;
+        .map_err(|e| fs_error(format!("Cannot record ADLC's ticket digest: {e}."), &e))?;
     }
     remove("ticket-lock.json")?;
     remove("frozen.json")?;
@@ -711,7 +711,7 @@ pub fn ticket_restore_next(top: &Path, run_dir: &Path, path: &str) -> String {
     {
         let quote = |path: &Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
         format!(
-            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
+            "Restore {path} from ADLC's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
             quote(&copy),
             quote(&ticket),
         )
@@ -778,12 +778,8 @@ fn save_ticket_seal(
     let previous_fields = core_run_fields(run_dir)?;
     let fields = fields.or(previous_fields.as_ref());
     let digest = adlc_evidence::lower_hex(&Sha256::digest(bytes));
-    adlc_evidence::write_atomic(&run_dir.join("ticket-sealed.json"), bytes).map_err(|e| {
-        fs_error(
-            format!("Cannot save the core's sealed ticket copy: {e}."),
-            &e,
-        )
-    })?;
+    adlc_evidence::write_atomic(&run_dir.join("ticket-sealed.json"), bytes)
+        .map_err(|e| fs_error(format!("Cannot save ADLC's sealed ticket copy: {e}."), &e))?;
     if frozen {
         adlc_evidence::write_atomic(
             &run_dir.join("ticket-lock.json"),
@@ -802,7 +798,7 @@ fn save_ticket_seal(
         &run_dir.join("ticket-seal.json"),
         format!("{seal}\n").as_bytes(),
     )
-    .map_err(|e| fs_error(format!("Cannot record the core's ticket digest: {e}."), &e))
+    .map_err(|e| fs_error(format!("Cannot record ADLC's ticket digest: {e}."), &e))
 }
 /// Call only after a trusted write, with the old seal verified before that write.
 /// Only planning writes may receive a new seal; a frozen ticket stays immutable.
@@ -846,7 +842,7 @@ pub fn drift(top: &Path, frozen: &Frozen) -> Vec<String> {
 }
 impl FrozenFile {
     /// Whether `bytes` keep what this entry froze. With test modules, only the modules count,
-    /// with the module files that `read` returns. When the core cannot parse the file, it
+    /// with the module files that `read` returns. When ADLC cannot parse the file, it
     /// falls back to the whole file.
     pub fn matches_in(&self, bytes: &[u8], read: &crate::test_modules::Reader<'_>) -> bool {
         if let Some(frozen) = &self.modules

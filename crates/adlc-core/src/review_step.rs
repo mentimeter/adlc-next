@@ -30,7 +30,7 @@ pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
             "Reviewers raised findings. Run the verifier dispatch exactly as given in a fresh-context subagent. It changes no code and writes one verdict for each finding."
         }
         Phase::Fixing => {
-            "The verifier confirmed findings. Run the fixer dispatch exactly as given in a fresh-context subagent. The core then sizes the fix and may dispatch reviewer.fix for it."
+            "The verifier confirmed findings. Run the fixer dispatch exactly as given in a fresh-context subagent. ADLC then sizes the fix and may dispatch reviewer.fix for it."
         }
         Phase::FixReviewing => {
             "A fix changed code. Run the reviewer.fix dispatch exactly as given in a fresh-context subagent. It reads only the diff of the fix and writes one answer."
@@ -48,7 +48,7 @@ pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
         }
         Phase::Passed => {
             return Some(
-                "The last review round passed. Call done: the core records the pass, or reviews only code that changed since. Do not dispatch a reviewer, the verifier or the fixer before done returns a dispatch.".into(),
+                "The last review round passed. Call done: ADLC records the pass, or reviews only code that changed since. Do not dispatch a reviewer, the verifier or the fixer before done returns a dispatch.".into(),
             );
         }
         Phase::NotRun => {
@@ -57,10 +57,10 @@ pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
             );
         }
     };
-    // Answers taken from the pre-review are already in their files, and the core commits them.
+    // Answers taken from the pre-review are already in their files, and ADLC commits them.
     let staged = if state.phase == Phase::Answering && !state.staged.is_empty() {
         format!(
-            " The core took the answers of {} from the pre-review and committed them. If no dispatch is left, call done.",
+            " ADLC took the answers of {} from the pre-review and committed them. If no dispatch is left, call done.",
             state
                 .staged
                 .iter()
@@ -82,7 +82,7 @@ pub fn step() -> Step {
             review_loop!()
         ),
         may_write: &[],
-        why: "Independent reviewers check the change once; confirmed findings are fixed and the core's checks prove the fix.",
+        why: "Independent reviewers check the change once; confirmed findings are fixed and ADLC's checks prove the fix.",
         check,
         dispatch: Some(dispatch),
     }
@@ -209,7 +209,7 @@ fn with_context<T>(
 /// The subject of the commit that records reviewer answers.
 pub(crate) const ANSWERS_SUBJECT: &str = "chore(adlc): record review answers";
 
-/// Commits the round-1 answer files that the core took from the pre-review, so `done` does
+/// Commits the round-1 answer files that ADLC took from the pre-review, so `done` does
 /// not refuse them as uncommitted changes (contract §6, "`mutation`: pre-review"). It commits
 /// only those files, each only when it differs from `HEAD`, with the person's own Git config.
 /// It commits nothing when the repository's `commit.subjectPattern` refuses the subject. Any
@@ -305,7 +305,7 @@ pub(crate) fn failed_reviewers(results: &[adlc_review::run::ReviewResult]) -> St
         .join(" ")
 }
 /// The covered plan, when the owner approved it as it stands: `None` when the run has no plan
-/// or no approval for it, and an error when the core cannot read either. A `design-change`
+/// or no approval for it, and an error when ADLC cannot read either. A `design-change`
 /// witness must quote it (contract §6, "Review: design changes").
 pub(crate) fn covered_approved(
     top: &std::path::Path,
@@ -483,7 +483,7 @@ fn capability(state_dir: &std::path::Path, name: &str) -> bool {
 }
 
 /// Whether the run's harness reports the holder's subagent calls: it has a tool hook and
-/// subagents. Only then can the core ask for such a call before it takes a reviewer answer
+/// subagents. Only then can ADLC ask for such a call before it takes a reviewer answer
 /// or a verdict file.
 fn reports_dispatch(state_dir: &std::path::Path) -> bool {
     capability(state_dir, "toolHook") && capability(state_dir, "subagents")
@@ -721,13 +721,13 @@ mod tests {
         }
     }
 
-    /// The core commits the pre-review answers that it took, and only those. A subject that
+    /// ADLC commits the pre-review answers that it took, and only those. A subject that
     /// the repository's pattern refuses, or an answer that `HEAD` already holds, commits nothing.
     #[test]
     fn the_core_commits_only_the_pre_review_answers_it_took() {
         use crate::testutil::git;
         // (name, the base's commit.subjectPattern, whether the answer is already committed,
-        // whether the core commits)
+        // whether ADLC commits)
         let cases = [
             ("no pattern", None, false, true),
             (

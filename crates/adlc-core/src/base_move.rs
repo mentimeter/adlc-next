@@ -2,7 +2,7 @@
 //! base of origin's default branch (contract 7.1, "Move an approved run onto a newer base:
 //! `adlc-next move`").
 //!
-//! The owner confirms the move in a terminal. The core replays the run's commits on the newer
+//! The owner confirms the move in a terminal. ADLC replays the run's commits on the newer
 //! base in a new worktree and leaves the source checkout's files as they are. It checks every
 //! input before the first write to run state, and refuses a case that it cannot prove safe.
 //! A person-signed `base-move` statement then marks the boundary in the run's chain. The run
@@ -85,7 +85,7 @@ pub struct Moved {
     /// The replayed commit of the last freeze, where the branch stays until `test-first`
     /// passes again. Without a freeze before the move, the replayed tip.
     pub boundary: String,
-    /// The replayed tip, until the core puts the build work back after `test-first`.
+    /// The replayed tip, until ADLC puts the build work back after `test-first`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
     /// Whether the owner's git signer signed the replayed commits.
@@ -177,7 +177,7 @@ fn trusted(dir: &Path, args: &[&str], write: bool) -> Result<std::process::Outpu
         refuse(
             "trusted-git",
             format!("Cannot run git {}: {e}.", args[0]),
-            "Check that git runs from the trusted PATH, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+            "Check that git runs from the trusted PATH, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
         )
     })
 }
@@ -190,7 +190,7 @@ fn read(dir: &Path, args: &[&str]) -> Result<String, Refusal> {
             "move-read",
             args[0],
             &out,
-            "Check the repository with git status, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+            "Check the repository with git status, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -253,7 +253,7 @@ fn chain(top: &Path, run: &str) -> Result<Vec<(String, Statement)>, Refusal> {
 }
 
 /// Whether `statement` holds a `no-test-proof` evidence entry of kind `approved`: a person's
-/// approved `- No new test:` reason (contract §6, "No new test"). An entry that the core cannot
+/// approved `- No new test:` reason (contract §6, "No new test"). An entry that ADLC cannot
 /// read counts as none.
 fn approved_no_test(top: &Path, run: &str, statement: &Statement) -> bool {
     let [entry] = statement
@@ -338,7 +338,7 @@ fn config_changed(top: &Path, from: &str, to: &str) -> Result<bool, Refusal> {
             "move-read",
             "diff",
             &out,
-            "Check the repository with git status, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+            "Check the repository with git status, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
         )),
     }
 }
@@ -353,7 +353,7 @@ fn frozen_at(top: &Path, from: &str, commit: &str) -> Result<Vec<FrozenFile>, Re
         refuse(
             "move-read",
             format!("Cannot read the tests of test-first: {e}."),
-            "Check the repository with git status, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+            "Check the repository with git status, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
         )
     })?;
     let globs = adlc_packs::steps::may_write_test_first();
@@ -409,13 +409,13 @@ pub(crate) fn verifier_of(text: &str, has_source: bool) -> Result<String, String
             Err("builds adlc-next from a base whose gate cannot check a moved run".into())
         };
     }
-    Err("runs an adlc-next whose version the core cannot read".into())
+    Err("runs an adlc-next whose version ADLC cannot read".into())
 }
 
 /// Checks that a newer base whose gate enforces runs a gate that can check a moved run. A gate
 /// in warn or off mode never fails a pull request, so a move cannot weaken it.
 fn verifier(top: &Path, to: &str) -> Result<String, Refusal> {
-    let next = "Ask the owner to make the default branch run adlc-next verify of a release that knows moves as a required check. Then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move, or stop the run and start a new one.";
+    let next = "Ask the owner to make the default branch run adlc-next verify of a release that knows moves as a required check. Then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move, or stop the run and start a new one.";
     let policy = adlc_gate::policy::BasePolicy::read(top, to, None).map_err(|e| {
         refuse(
             "move-verifier",
@@ -641,8 +641,8 @@ pub(crate) fn prepare(
         repo,
         "move",
         (
-            "Commit or remove these changes, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
-            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+            "Commit or remove these changes, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
         ),
     )?;
     let signals = crate::signals::checked(&repo.top, dir, st)?;
@@ -887,7 +887,7 @@ pub(crate) fn by_hand(repo: &Repo, branch: &str, freeze: &str) -> Result<Refusal
         ),
         match restore {
             Some(commit) => format!(
-                "Ask the owner to put the branch back with `git reset --keep {commit}` in this checkout. Then the owner moves the run onto the newer base on the core's page in an OpenCode chat (confirm kind move), or with adlc-next move in a terminal."
+                "Ask the owner to put the branch back with `git reset --keep {commit}` in this checkout. Then the owner moves the run onto the newer base on ADLC's page in an OpenCode chat (confirm kind move), or with adlc-next move in a terminal."
             ),
             None => RESTART.to_owned(),
         },
@@ -898,7 +898,7 @@ fn interrupted(run: &str) -> Refusal {
     refuse(
         "move-interrupted",
         format!("A move of run {run} onto a newer base stopped before it finished."),
-        "Ask the owner to confirm kind move on the core's page in an OpenCode chat, or to run adlc-next move in a terminal. It finishes a move that signed its statement, and undoes one that did not.",
+        "Ask the owner to confirm kind move on ADLC's page in an OpenCode chat, or to run adlc-next move in a terminal. It finishes a move that signed its statement, and undoes one that did not.",
     )
 }
 
@@ -916,7 +916,7 @@ pub(crate) fn agent_rebase(repo: &Repo, dir: &Path, st: &RunState) -> Refusal {
                 plan.tracking
             ),
             format!(
-                "Do not stop the run. Call confirm with kind move, params.run `{}` and a short reason, and follow the reply's instruction to ask the owner. The owner confirms on the core's page, or runs `adlc-next move` in a terminal in {}. The move replays the run's {} commits in a new worktree, and the run asks for plan approval again there.",
+                "Do not stop the run. Call confirm with kind move, params.run `{}` and a short reason, and follow the reply's instruction to ask the owner. The owner confirms on ADLC's page, or runs `adlc-next move` in a terminal in {}. The move replays the run's {} commits in a new worktree, and the run asks for plan approval again there.",
                 st.run,
                 repo.top.display(),
                 plan.commits.len()
@@ -1021,7 +1021,7 @@ fn worktree_path(common_dir: &Path) -> PathBuf {
 
 fn prompt(plan: &Plan, source: &Path, worktree: &Path) -> String {
     let signing = if plan.signed {
-        "Your git signer signs each replayed commit, because the run's commits or your settings are signed. A signing failure stops the move; the core never falls back to unsigned commits."
+        "Your git signer signs each replayed commit, because the run's commits or your settings are signed. A signing failure stops the move; ADLC never falls back to unsigned commits."
     } else {
         "The replayed commits stay unsigned, as the run's commits are."
     };
@@ -1034,7 +1034,7 @@ fn prompt(plan: &Plan, source: &Path, worktree: &Path) -> String {
          Verifier: {}\n\n\
          Before you confirm:\n\
          1. Stop every agent, editor and older adlc-next process that writes to {}. Do not start an older adlc-next on this run again.\n\
-         2. The core replays the commits on the newer base in the new worktree. The source checkout keeps its files, with HEAD detached at {}. A later write there stays there and needs your reconciliation.\n\
+         2. ADLC replays the commits on the newer base in the new worktree. The source checkout keeps its files, with HEAD detached at {}. A later write there stays there and needs your reconciliation.\n\
          3. {}\n\
          4. When the gate of the default branch enforces, the verifier above is a required check. The branch rules are yours to keep.\n\n\
          After the move, you approve the plan again, test-first proves the run's tests on the newer base, and every later check runs again.{}",
@@ -1079,7 +1079,7 @@ fn save_journal(dir: &Path, journal: &Journal) -> Result<(), Refusal> {
         refuse(
             "state-io",
             format!("Cannot save the move journal: {e}."),
-            "Make the run folder writable, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+            "Make the run folder writable, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
         )
     })
 }
@@ -1097,7 +1097,7 @@ fn load_journal(dir: &Path) -> Result<Option<Journal>, Refusal> {
         Err(e) => Err(refuse(
             "state-io",
             format!("Cannot read the move journal: {e}."),
-            "Make the run folder readable, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+            "Make the run folder readable, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
         )),
     }
 }
@@ -1109,7 +1109,7 @@ fn remove_journal(dir: &Path) -> Result<(), Refusal> {
         Err(e) => Err(refuse(
             "state-io",
             format!("Cannot remove the move journal: {e}."),
-            "Make the run folder writable, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+            "Make the run folder writable, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
         )),
     }
 }
@@ -1165,7 +1165,7 @@ fn replay(
                     detail.trim()
                 ),
                 if signing {
-                    "Fix your git signing setup so that `git commit -S` works, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move. The core never replays signed work unsigned."
+                    "Fix your git signing setup so that `git commit -S` works, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move. ADLC never replays signed work unsigned."
                 } else {
                     RESTART
                 },
@@ -1324,7 +1324,7 @@ pub fn run(cwd: &Path, run_id: Option<&str>, confirm: &mut dyn Confirm) -> Resul
     run_checked(cwd, run_id, confirm, None, &mut || Ok(()))
 }
 
-/// [`run`] for the core's page. `journal` is the journal that the page showed: `Some(None)` for
+/// [`run`] for ADLC's page. `journal` is the journal that the page showed: `Some(None)` for
 /// no pending move, `Some(Some(digest))` for an interrupted move. Another state refuses
 /// `move-stale`. `check` runs under the run lock, before the first write.
 pub(crate) fn run_checked(
@@ -1393,7 +1393,7 @@ pub(crate) fn run_checked(
             undo(refuse(
                 "move-worktree",
                 format!("Cannot create {}: {e}.", parent.display()),
-                "Make the folder beside the main checkout writable, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+                "Make the folder beside the main checkout writable, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
             ))
         })?;
     }
@@ -1409,7 +1409,7 @@ pub(crate) fn run_checked(
             "move-worktree",
             "worktree add",
             &added,
-            "Check git worktree list and the folder beside the main checkout, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+            "Check git worktree list and the folder beside the main checkout, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
         )));
     }
     let commits = replay(&worktree, &plan.commits, plan.signed).map_err(undo)?;
@@ -1496,7 +1496,7 @@ fn recover(
         "run": journal.run,
         "moved": false,
         "recovered": "undone",
-        "next": "The interrupted move signed nothing, so the core removed its worktree. To move the run, the owner confirms kind move on the core's page again, or runs adlc-next move.",
+        "next": "The interrupted move signed nothing, so ADLC removed its worktree. To move the run, the owner confirms kind move on ADLC's page again, or runs adlc-next move.",
     }))
 }
 
@@ -1525,7 +1525,7 @@ fn finish(
         refuse(
             "move-interrupted",
             format!("The move of run {} cannot finish: {what}.", journal.run),
-            "Check git worktree list and the run branch, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move. If the branch moved by hand, ask for help before you stop the run.",
+            "Check git worktree list and the run branch, then move the run again on ADLC's page in an OpenCode chat (confirm kind move) or with adlc-next move. If the branch moved by hand, ask for help before you stop the run.",
         )
         .for_owner()
     };
@@ -1535,7 +1535,7 @@ fn finish(
     if holds {
         let out = trusted(&repo.top, &["update-ref", &held_ref, &record.moved], true)?;
         if !out.status.success() {
-            return Err(stuck("the core cannot keep the replayed work"));
+            return Err(stuck("ADLC cannot keep the replayed work"));
         }
     }
     // The source checkout keeps its files and index; only its HEAD leaves the branch.
@@ -1667,7 +1667,7 @@ fn finish(
     remove_journal(dir)?;
     let push = commit_of(&repo.top, &format!("refs/remotes/origin/{}", journal.branch))?.map(|remote| {
         format!(
-            "Origin's `{0}` still holds the commits before the move. The core never forces it. When you are ready, replace it with `git push --force-with-lease=refs/heads/{0}:{remote} origin refs/heads/{0}` from {1}.",
+            "Origin's `{0}` still holds the commits before the move. ADLC never forces it. When you are ready, replace it with `git push --force-with-lease=refs/heads/{0}:{remote} origin refs/heads/{0}` from {1}.",
             journal.branch, journal.worktree
         )
     });
@@ -1690,7 +1690,7 @@ fn finish(
             "Continue the run in {} with /adlc-next. The run asks for plan approval again, then test-first proves the run's tests on the newer base{}. Do not continue the run in {}, and do not start an older adlc-next on it.",
             journal.worktree,
             if holds {
-                "; the core puts the build work back when it passes"
+                "; ADLC puts the build work back when it passes"
             } else {
                 ""
             },
@@ -1740,11 +1740,11 @@ pub(crate) fn restore_work(repo: &Repo, st: &mut RunState) -> Option<String> {
                 moved.held = None;
             }
             Some(format!(
-                "test-first passed on the newer base, so the core put back the run's build work: {count} commits."
+                "test-first passed on the newer base, so ADLC put back the run's build work: {count} commits."
             ))
         }
         Err(refusal) => Some(format!(
-            "test-first passed on the newer base, but the core could not put back the run's build work: {} The work stays at {held} (ref {HELD_PREFIX}{}). Ask the owner to cherry-pick {}..{held} onto the branch, or redo the work in build.",
+            "test-first passed on the newer base, but ADLC could not put back the run's build work: {} The work stays at {held} (ref {HELD_PREFIX}{}). Ask the owner to cherry-pick {}..{held} onto the branch, or redo the work in build.",
             refusal.message, st.run, moved.boundary
         )),
     }

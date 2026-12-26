@@ -27,11 +27,11 @@ macro_rules! settled_choice {
     };
 }
 
-/// The route for a plan question that the agent asked the owner outside the core (contract
-/// §4, "Questions the agent asked"). The owner confirms the choice on the core's question.
+/// The route for a plan question that the agent asked the owner outside ADLC (contract
+/// §4, "Questions the agent asked"). The owner confirms the choice on ADLC's question.
 macro_rules! asked_route {
     () => {
-        "If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it."
+        "If you asked the owner a plan question yourself, outside ADLC's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. ADLC records it as the agent's answer, or asks the owner to confirm it."
     };
 }
 
@@ -486,7 +486,7 @@ pub(crate) fn plan_commit_command(paths: &[String]) -> String {
 /// The subject of the commit that [`commit_run_fields`] makes.
 pub(crate) const RUN_FIELDS_SUBJECT: &str = "chore(plan): update run fields";
 
-/// Commit `ticket.json` when the core's own run-field write is the only change under the run
+/// Commit `ticket.json` when ADLC's own run-field write is the only change under the run
 /// folder, so a clean plan needs no second `done`. It commits with the repository's own Git
 /// config, so signing follows the person's settings. It returns whether the folder is now
 /// committed. It commits nothing else, and any Git failure leaves the files as they are.
@@ -530,7 +530,7 @@ pub(crate) fn commit_paths_next(folder: &str, paths: &[String]) -> String {
         return commit_next(folder);
     }
     format!(
-        "From the repository root, run `{}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step.",
+        "From the repository root, run `{}`. Call done again; ADLC has updated the run fields. Keep these files committed in this planning step.",
         plan_commit_command(paths)
     )
 }
@@ -582,13 +582,13 @@ pub(crate) fn approval_commit_next(
 }
 
 /// The first sentence of the `plan-approval` instruction when the plan text shows in the chat.
-pub(crate) const APPROVAL_PLAN_TEXT_INSTRUCTION: &str = "Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing.";
+pub(crate) const APPROVAL_PLAN_TEXT_INSTRUCTION: &str = "Show ADLC's approval request once: post the approval question's text from questions as your reply, as written, and add nothing.";
 /// The first sentence of the `plan-approval` instruction when the chat shows only notices.
-pub(crate) const APPROVAL_NOTICES_INSTRUCTION: &str = "Show the core's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing.";
+pub(crate) const APPROVAL_NOTICES_INSTRUCTION: &str = "Show ADLC's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing.";
 
 /// The `questions` step instruction, which relays planner questions to the owner.
 pub(crate) const QUESTIONS_INSTRUCTION: &str = concat!(
-    "Relay the core's questions, each option's effect, the recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Put any condition the owner adds into answer too. If the packet has a dispatch, dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. Without a dispatch, each answer is already linked: do not dispatch a planner. The planner commits and calls done itself; when it returns, call next. Without a dispatch, or if the step is still questions after the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again. ",
+    "Relay ADLC's questions, each option's effect, the recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Put any condition the owner adds into answer too. If the packet has a dispatch, dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. Without a dispatch, each answer is already linked: do not dispatch a planner. The planner commits and calls done itself; when it returns, call next. Without a dispatch, or if the step is still questions after the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again. ",
     asked_route!()
 );
 
@@ -596,7 +596,7 @@ pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "plan", instruction: concat!("Dispatch the planner to write .adlc/changes/{folder}/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/{folder} && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{folder}`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{folder}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(questions_planner) },
-        Step { id: "plan-approval", instruction: concat!("Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md, practices.json or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
+        Step { id: "plan-approval", instruction: concat!("Show ADLC's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using ADLC's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md, practices.json or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -611,7 +611,7 @@ fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
         input: None,
     })
 }
-/// At `questions`, the planner links the owner's answers. The core already linked an answer
+/// At `questions`, the planner links the owner's answers. ADLC already linked an answer
 /// that the spec states as the recommended option, so when every answer has a confirmed link,
 /// nothing is dispatched (contract §3, `decisions`).
 fn questions_planner(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -1250,9 +1250,7 @@ pub(crate) fn ticket_write_error(
         let path = format!(".adlc/changes/{folder}/ticket.json");
         return crate::refusal::Refusal::new(
             "not-ready",
-            format!(
-                "Sealed ticket `{path}` changed before the core's rewrite; nothing was written."
-            ),
+            format!("Sealed ticket `{path}` changed before ADLC's rewrite; nothing was written."),
             adlc_packs::test_record::ticket_restore_next(top, run_dir, &path),
         );
     }
@@ -1304,7 +1302,7 @@ pub(crate) fn check_answer_sources(
                 return Err(crate::refusal::Refusal::new(
                     "not-ready",
                     format!(
-                        "Decision {}: by differs from the core's recorded answer source.",
+                        "Decision {}: by differs from ADLC's recorded answer source.",
                         decision.id
                     ),
                     format!("Restore by to {by} for {}, then call done.", decision.id),
@@ -1315,7 +1313,7 @@ pub(crate) fn check_answer_sources(
     Ok(())
 }
 
-/// The planner questions as the core first showed them, from run state outside the change folder.
+/// The planner questions as ADLC first showed them, from run state outside the change folder.
 fn shown_questions(
     state_dir: &std::path::Path,
     run: &str,
@@ -1327,7 +1325,7 @@ fn changed_question(id: &str, what: &str, file: &str) -> crate::refusal::Refusal
     crate::refusal::Refusal::new(
         "not-ready",
         format!(
-            "Decision {id}: the {what} in {file} differs from the question the core showed when it was answered."
+            "Decision {id}: the {what} in {file} differs from the question ADLC showed when it was answered."
         ),
         format!(
             "Restore the text and options of {id} in {file} exactly as they were asked, then call done. To ask something different, add a new question with a new id."
@@ -1335,7 +1333,7 @@ fn changed_question(id: &str, what: &str, file: &str) -> crate::refusal::Refusal
     )
 }
 
-/// An answered planner question stays bound to the text and options that the core showed.
+/// An answered planner question stays bound to the text and options that ADLC showed.
 /// Compares `ticket.json` and `questions.json` with the record in run state. Ids without a
 /// record are left to the other plan checks.
 pub(crate) fn check_shown_questions(
@@ -1493,7 +1491,7 @@ pub(crate) fn plan_warnings(ctx: &CheckCtx) -> Vec<String> {
 }
 
 /// The approval notice for owner answers that the planner did not link to the spec. Linking is
-/// best effort, so the core accepts such an answer once the spec changed after it, and names
+/// best effort, so ADLC accepts such an answer once the spec changed after it, and names
 /// the sections above the `---` line that changed (contract §3, `decisions`).
 pub(crate) fn unlinked_answers_notice(
     repo: &crate::git::Repo,
@@ -2136,7 +2134,7 @@ pub(crate) mod tests {
             crate::retroactive::planner::BRIEF,
             crate::retroactive::planner::REQUEST_BRIEF,
         ] {
-            // The brief holds the placeholder, and the core fills it from the constants
+            // The brief holds the placeholder, and ADLC fills it from the constants
             // that the spec checks use, so the two cannot differ.
             assert!(brief.contains(crate::steps::TEXT_LIMITS), "{brief}");
             let filled = crate::steps::fill(brief, RUN, RUN);
@@ -2195,7 +2193,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Render a planner brief the way the core does, for one setting combination.
+    /// Render a planner brief the way ADLC does, for one setting combination.
     fn render_planner_brief(
         dispatch: &Dispatch,
         request: &str,
@@ -2597,7 +2595,7 @@ pub(crate) mod tests {
         let quoted =
             |path: &std::path::Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
         format!(
-            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
+            "Restore {path} from ADLC's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
             quoted(&state.join("ticket-sealed.json")),
             quoted(&top.join(&path)),
         )
@@ -2671,7 +2669,7 @@ pub(crate) mod tests {
         let Outcome::NotReady { message, next } = outcome else {
             panic!("Expected NotReady, got {outcome:?}");
         };
-        assert!(message.contains("changed before the core's rewrite; nothing was written"));
+        assert!(message.contains("changed before ADLC's rewrite; nothing was written"));
         assert_eq!(next, expected_restore_next(&top, &state));
         assert_eq!(
             std::fs::read(change.join("ticket.json")).unwrap(),

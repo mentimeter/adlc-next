@@ -5,7 +5,7 @@ use adlc_signals::{SignalSet, Source, practice};
 use std::path::Path;
 
 /// The rules of every practice of every active external pack of the config at `base`. A base
-/// whose packs the core cannot read gives no rules: the checks of the run refuse such a base
+/// whose packs ADLC cannot read gives no rules: the checks of the run refuse such a base
 /// where they read the packs.
 pub(crate) fn rules_at(top: &Path, base: Option<&str>) -> Vec<practice::Rule> {
     super::rule_packs_at(top, base)
@@ -14,7 +14,7 @@ pub(crate) fn rules_at(top: &Path, base: Option<&str>) -> Vec<practice::Rule> {
 }
 
 /// The globs of the proof files and the registries of every practice of every active external
-/// pack of the config at `base`. A base whose packs the core cannot read gives none, so the
+/// pack of the config at `base`. A base whose packs ADLC cannot read gives none, so the
 /// proof files stay code and get every check.
 pub(crate) fn proof_globs(top: &Path, base: Option<&str>) -> Vec<String> {
     let Ok(choice) = super::rule_packs_at(top, base) else {

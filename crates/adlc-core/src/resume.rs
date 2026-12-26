@@ -1,9 +1,9 @@
-//! The owner resumes a stopped run in a terminal, or on the core's page with `confirm` kind
+//! The owner resumes a stopped run in a terminal, or on ADLC's page with `confirm` kind
 //! `resume` (contract §7.1, "Resume a stopped run: `adlc-next resume`").
 //!
 //! A resumption opens the step that the run stopped at again, as a `retry` answer does. It
 //! carries no result over: the agent calls `done` for that step, and the step's checks run again
-//! in full. Before the owner confirms, and again under the run lock, the core checks that the
+//! in full. Before the owner confirms, and again under the run lock, ADLC checks that the
 //! run, its branch and this core still match the stop. When they do not, it refuses and names
 //! what needs attention.
 use crate::{
@@ -32,7 +32,7 @@ pub(crate) fn stopped_next(st: &RunState) -> String {
         return "Call start <request> to begin a new run.".into();
     }
     format!(
-        "Tell the owner that run {run} is stopped. To continue it, offer the resume page: the owner confirms kind resume with params.run `{run}` on the core's page in an OpenCode chat. Give the terminal command `adlc-next resume --run {run}` only when the owner asks. To begin again, call start <request>.",
+        "Tell the owner that run {run} is stopped. To continue it, offer the resume page: the owner confirms kind resume with params.run `{run}` on ADLC's page in an OpenCode chat. Give the terminal command `adlc-next resume --run {run}` only when the owner asks. To begin again, call start <request>.",
         run = st.run
     )
 }
@@ -40,7 +40,7 @@ pub(crate) fn stopped_next(st: &RunState) -> String {
 /// The sentence of a stopped run's packet that names the resumption.
 pub(crate) fn resume_sentence(st: &RunState) -> String {
     format!(
-        "To continue it, offer the resume page: the owner confirms kind resume with params.run `{run}` on the core's page in an OpenCode chat. Give the terminal command `adlc-next resume --run {run}` only when the owner asks.",
+        "To continue it, offer the resume page: the owner confirms kind resume with params.run `{run}` on ADLC's page in an OpenCode chat. Give the terminal command `adlc-next resume --run {run}` only when the owner asks.",
         run = st.run
     )
 }
@@ -93,7 +93,7 @@ pub(crate) fn stopped_refusal(st: &RunState) -> Refusal {
         if st.stopped.as_ref().is_some_and(|s| s["by"] == "eval") {
             "The eval policy stopped this run."
         } else if crate::unresolved::report_of(st).is_some() {
-            "The core ended this run at a failure that the agent could not fix."
+            "ADLC ended this run at a failure that the agent could not fix."
         } else {
             "The owner stopped this run."
         },
@@ -121,7 +121,7 @@ pub(crate) enum Source<'a> {
     /// The owner confirmed on the dashboard's own page, which their `adlc-next dashboard`
     /// command opened.
     Dashboard,
-    /// The core's page of `confirm` kind `resume`, clicked in chat `session`. `current` runs
+    /// ADLC's page of `confirm` kind `resume`, clicked in chat `session`. `current` runs
     /// under the run lock and refuses a page that is no longer current.
     Page {
         session: &'a str,
@@ -214,7 +214,7 @@ fn select(repo: &Repo, run: Option<&str>) -> Result<RunState, Refusal> {
     }
 }
 
-/// The checks of a resumption. `Ok(Some(notice))` when the core cannot tell whether the branch
+/// The checks of a resumption. `Ok(Some(notice))` when ADLC cannot tell whether the branch
 /// changed after the stop: the stop is older than the record of the branch tip.
 pub(crate) fn check(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
     if st.eval {
@@ -301,7 +301,7 @@ pub(crate) fn check(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusa
             ))
         }
         (None, _) => Ok(Some(format!(
-            "Run {} stopped before the core recorded the branch tip at a stop, so the core cannot tell whether branch {branch} changed after the stop. The step's checks run again in full.",
+            "Run {} stopped before ADLC recorded the branch tip at a stop, so ADLC cannot tell whether branch {branch} changed after the stop. The step's checks run again in full.",
             st.run
         ))),
     }

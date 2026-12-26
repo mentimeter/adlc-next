@@ -275,7 +275,7 @@ fn fixer_brief_puts_tests_in_scope() {
         "Write only inside mayWrite and do not edit those files",
         "Do not change review verdicts or run state",
         "Do not run the test command or the test scopes yourself",
-        "the core reruns the test scopes that cover the changed files",
+        "ADLC reruns the test scopes that cover the changed files",
         "one reviewer reads only its diff against these findings",
         "plan the whole fix first",
     ] {
@@ -1127,7 +1127,7 @@ fn fixer_reply_vectors_pass() {
             .map(|r| r.as_str().unwrap().to_string())
             .collect();
         assert_eq!(not_fixed, expected, "{id}");
-        // A finding left for the owner is never part of the fix that the core may revert.
+        // A finding left for the owner is never part of the fix that ADLC may revert.
         if let Some(pending) = &state.pending_fix {
             assert!(
                 pending
@@ -1863,7 +1863,7 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
     let low = json!({"severity":"low","path":"src/a.rs","line":1,"text":"Synthetic low nit"});
     // (name, level, reviewer findings, severities the verifier checks and the fixer fixes,
     // follow-ups). A row with a fix passes the fix's checks first. The test then makes a later
-    // check fail, and the core reverts the fix: the fixed findings become Not fixed at every
+    // check fail, and ADLC reverts the fix: the fixed findings become Not fixed at every
     // level, and only the follow-ups stay Follow-ups.
     for (name, level, reported, fixed, follow_ups) in [
         (
@@ -1984,7 +1984,7 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
             // No fix ran, so there is nothing to revert.
             continue;
         }
-        // The fix then fails a later check, and the core reverts it.
+        // The fix then fails a later check, and ADLC reverts it.
         let reverted = adlc_review::revert::revert(
             &repo.top,
             &repo.dir,
@@ -2027,7 +2027,7 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
     // A follow-up that a fix changed is fixed unless a later round raises it again. Round 1
     // raises a medium bug on line 1 and follow-ups on lines 2 and 3. The fix changes lines 1
     // and 2, or only adds a line before line 2. Then a later change reopens review, and round 2
-    // raises the line-2 claim again or not; or a later check fails and the core reverts the fix.
+    // raises the line-2 claim again or not; or a later check fails and ADLC reverts the fix.
     let bug = json!({"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"});
     let touched = json!({"severity":"low","path":"src/a.rs","line":2,"text":"Name the value"});
     let kept = json!({"severity":"low","path":"src/a.rs","line":3,"text":"Explain the rule"});

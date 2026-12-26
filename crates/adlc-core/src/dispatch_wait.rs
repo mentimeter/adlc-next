@@ -58,7 +58,7 @@ pub(crate) enum State {
     Expired,
 }
 
-/// The output file a step's subagent writes, when the core knows it.
+/// The output file a step's subagent writes, when ADLC knows it.
 fn output_for(dir: &Path, step: &str, run: &str) -> Option<String> {
     (step == "premortem")
         .then(|| crate::premortem_step::answer_path(&crate::state::folder_in_dir(dir, run)))

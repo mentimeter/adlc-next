@@ -1160,19 +1160,13 @@ fn signed_approval_moves_on_when_the_agent_missed_the_reply() {
     let nudge = turn["nudge"].as_str().unwrap_or_default();
     assert!(nudge.contains("approval is signed"), "{turn}");
     assert!(nudge.contains("Call adlc_next with action next"), "{turn}");
-    assert!(
-        !nudge.contains("Show the core's approval request"),
-        "{turn}"
-    );
+    assert!(!nudge.contains("Show ADLC's approval request"), "{turn}");
 
     let next = ask(&engine, "next", json!({}));
     assert_eq!(next["step"], "handoff", "{next}");
     assert!(
-        next["instruction"]
-            .as_str()
-            .is_some_and(|text| text.starts_with(
-                "The owner's plan approval is signed, so the core closed `plan-approval`."
-            )),
+        next["instruction"].as_str().is_some_and(|text| text
+            .starts_with("The owner's plan approval is signed, so ADLC closed `plan-approval`.")),
         "{next}"
     );
     assert_eq!(chain_len(&repo, &run), before, "nothing new was signed");
@@ -1431,7 +1425,7 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
         .map(|o| o["label"].clone())
         .collect();
     assert_eq!(labels, [json!("Approve"), json!("Change")]);
-    // Open file asks the core to open the spec with the prompt.
+    // Open file asks ADLC to open the spec with the prompt.
     let settings = repo.join(".git/personal/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, r#"{"planReview":{"showSpec":"file"}}"#).unwrap();
@@ -1528,11 +1522,8 @@ fn approval_guard_guidance_follows_packet_before_and_after_approval() {
     let packet = ask(&engine, "next", json!({}));
     assert_ne!(packet["step"], "plan-approval", "{packet}");
     assert!(
-        packet["instruction"]
-            .as_str()
-            .is_some_and(|text| text.starts_with(
-                "The owner's plan approval is signed, so the core closed `plan-approval`."
-            )),
+        packet["instruction"].as_str().is_some_and(|text| text
+            .starts_with("The owner's plan approval is signed, so ADLC closed `plan-approval`.")),
         "{packet}"
     );
     assert!(packet.get("approvalPrompt").is_none(), "{packet}");
@@ -1677,7 +1668,7 @@ fn chat_approval_refuses_a_prompt_that_is_not_the_core_prompt() {
         let text = answer["text"].as_str().unwrap_or_default();
         if row != "second question" {
             assert!(
-                text.contains("not the core's approval prompt")
+                text.contains("not ADLC's approval prompt")
                     && text.contains("`approvalPrompt` args unchanged"),
                 "{row}: {text}"
             );
@@ -1770,10 +1761,10 @@ fn chat_answers_other_than_approve_sign_nothing() {
         &git::discover(&repo).unwrap(),
         &chat_request("synthetic", &multiple, "Approve"),
     );
-    // A prompt that allows several answers is not the core's prompt.
+    // A prompt that allows several answers is not ADLC's prompt.
     let text = reply["text"].as_str().unwrap();
     assert!(
-        text.contains("Nothing was signed") && text.contains("not the core's approval prompt"),
+        text.contains("Nothing was signed") && text.contains("not ADLC's approval prompt"),
         "{text}"
     );
     assert!(!planning::has_approval(&repo, &run).unwrap());

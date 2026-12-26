@@ -1,7 +1,7 @@
 //! Remote run actions: stop, retry, answer or approve a plan, for a run that another
 //! chat holds (contract §7.2, "Remote run actions").
 //!
-//! Only the core's confirmation page confirms these actions. The page binds the
+//! Only ADLC's confirmation page confirms these actions. The page binds the
 //! requesting chat, the exact action and a snapshot of the run. The click is
 //! checked again under the run lock and acts once through the existing paths.
 use crate::leader_answer::LeaderMark;
@@ -274,7 +274,7 @@ fn require_open(st: &RunState) -> Result<(), Refusal> {
     }
 }
 
-/// A listed owner wait, or one of the core's planning questions.
+/// A listed owner wait, or one of ADLC's planning questions.
 fn known_question(repo: &Repo, st: &RunState, id: &str) -> Result<bool, Refusal> {
     let digest_id = |prefix: &str| {
         id.strip_prefix(prefix).is_some_and(|rest| {
@@ -681,7 +681,7 @@ fn request_as(
                 return Err(refused(
                     "remote-action",
                     "Use the remote stop action to stop the run.",
-                    "Request kind remote-run with action stop so the core can restore any leftover mutant.",
+                    "Request kind remote-run with action stop so ADLC can restore any leftover mutant.",
                 ));
             }
             Some(chosen)
@@ -790,7 +790,7 @@ fn request_as(
         Action::Stop => (
             "Yes, stop this run",
             "Keep the run going",
-            "Stopping clears pending questions. It keeps commits and the run folder, and certifies nothing. The owner can resume the run later, on the core's page in a chat or in a terminal. It does not end an agent that is already running in the holder chat.".to_string(),
+            "Stopping clears pending questions. It keeps commits and the run folder, and certifies nothing. The owner can resume the run later, on ADLC's page in a chat or in a terminal. It does not end an agent that is already running in the holder chat.".to_string(),
         ),
         Action::Answer => (
             "Yes, send this answer",
@@ -799,9 +799,9 @@ fn request_as(
                 "Answer: {}\n{}",
                 one_line(answer.as_deref().unwrap_or_default()),
                 if selected.is_some() {
-                    "The core records this answer as yours. The planner changes the plan. Nothing is signed."
+                    "ADLC records this answer as yours. The planner changes the plan. Nothing is signed."
                 } else {
-                    "The core records this answer as yours. The holder chat continues the run."
+                    "ADLC records this answer as yours. The holder chat continues the run."
                 }
             ),
         ),
@@ -1224,7 +1224,7 @@ fn confirmed_as(
             parsed.run
         ),
         _ => format!(
-            "The {decider}'s {} is recorded in run {}. The core cannot wake the holder chat {holder} from here. To continue, send `continue` to that chat. Do not call next for this run here: it would move the run to this chat.",
+            "The {decider}'s {} is recorded in run {}. ADLC cannot wake the holder chat {holder} from here. To continue, send `continue` to that chat. Do not call next for this run here: it would move the run to this chat.",
             parsed.action.as_str(),
             parsed.run
         ),

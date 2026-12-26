@@ -366,7 +366,7 @@ pub(crate) fn check(
             }
         }
     }
-    // A `round-scoped` mark outside a feedback round is not a capability the core may claim.
+    // A `round-scoped` mark outside a feedback round is not a capability ADLC may claim.
     let has_round = statements
         .iter()
         .any(|statement| statement.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP);

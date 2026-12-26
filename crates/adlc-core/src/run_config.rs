@@ -3,7 +3,7 @@
 //!
 //! The run's checks read `.adlc/config.json` at the run's config commit. The run starts with
 //! its base. When the clone's tracking ref of origin's default branch holds a newer commit with
-//! a different config, the core records that commit at the next `next` or `done`, with no
+//! a different config, ADLC records that commit at the next `next` or `done`, with no
 //! question. The config comes from the default branch, never from the run's own branch, so a
 //! run cannot loosen its own checks. The gate reads the config of the pull request's base, which
 //! is that same branch.
@@ -28,7 +28,7 @@ fn has_test_command(text: &str) -> bool {
         .is_some_and(|command| !command.trim().is_empty())
 }
 
-/// Why the core keeps the current config commit instead of `after`, the config of a newer
+/// Why ADLC keeps the current config commit instead of `after`, the config of a newer
 /// commit. `before` is the current config. `None` when the checks can read `after`.
 fn unusable(before: Option<&[u8]>, after: Option<&[u8]>) -> Option<String> {
     let Some(after) = after else {
@@ -65,7 +65,7 @@ fn unusable(before: Option<&[u8]>, after: Option<&[u8]>) -> Option<String> {
 /// the current config commit and changes `.adlc/config.json`. Returns a notice for the reply
 /// when the run's config changed, or when the newer config cannot be used.
 ///
-/// It never refuses: a run whose newer config the core cannot read keeps the config it has.
+/// It never refuses: a run whose newer config ADLC cannot read keeps the config it has.
 pub(crate) fn follow_default_branch(repo: &Repo, dir: &Path, st: &RunState) -> Option<String> {
     if st.status != RunStatus::Open || st.eval || st.retroactive.is_some() {
         return None;

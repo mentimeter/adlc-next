@@ -104,7 +104,7 @@ pub(crate) fn decide(
         &packet_text(&text),
         "approver",
         &format!("The model approver's decision on {question}"),
-        "the core then leaves the question for a person.",
+        "ADLC then leaves the question for a person.",
     )?;
     Ok(match asked {
         Asked::Reply(reply) => reply_verdict(&reply),
@@ -113,7 +113,7 @@ pub(crate) fn decide(
 }
 
 /// Whether the model approver already escalated `question` in this run. An escalation
-/// is final: the question stays with a person, and the core asks the model no more. A
+/// is final: the question stays with a person, and ADLC asks the model no more. A
 /// log that exists but cannot be read counts as an escalation, so a damaged log never
 /// gives the model a second answer.
 pub(crate) fn escalated(repo: &Repo, st: &RunState, question: &str) -> bool {

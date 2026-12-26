@@ -3,7 +3,7 @@
 use crate::{Error, git};
 use std::path::Path;
 
-/// How deep the second parent of an update merge may itself be an update merge. The core's own
+/// How deep the second parent of an update merge may itself be an update merge. ADLC's own
 /// close-time merge has an update merge as its second parent; a person can repeat the button.
 const NESTED_LIMIT: usize = 8;
 

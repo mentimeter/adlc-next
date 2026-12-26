@@ -1,4 +1,4 @@
-//! The curl program that the core runs for HTTPS. System curl owns TLS, so static musl builds
+//! The curl program that ADLC runs for HTTPS. System curl owns TLS, so static musl builds
 //! need no C crypto toolchain.
 
 use std::ffi::{OsStr, OsString};
@@ -14,10 +14,10 @@ pub const CURL_ENV: &str = "ADLC_CURL";
 /// The most bytes of `curl --version` output that the check reads.
 const VERSION_LIMIT: usize = 64 * 1024;
 
-/// The oldest curl that the core accepts.
+/// The oldest curl that ADLC accepts.
 pub const MIN_CURL_VERSION: (u32, u32, u32) = (7, 54, 0);
 
-/// The curl program that the core runs: [`resolve_curl`] of this process's environment.
+/// The curl program that ADLC runs: [`resolve_curl`] of this process's environment.
 /// When nothing resolves, the bare name, which then fails to start.
 pub fn curl_program() -> std::ffi::OsString {
     let get = |name: &str| std::env::var_os(name);
@@ -100,7 +100,7 @@ pub fn parse_curl_version(text: &str) -> Option<(u32, u32, u32)> {
 }
 
 pub fn check_curl(program: impl AsRef<OsStr>) -> Result<(u32, u32, u32), String> {
-    const FIX: &str = "Install curl 7.54.0 or newer, or set ADLC_CURL to its path. The core needs curl for HTTPS calls, such as the advisory check.";
+    const FIX: &str = "Install curl 7.54.0 or newer, or set ADLC_CURL to its path. ADLC needs curl for HTTPS calls, such as the advisory check.";
     let failure = |message: &str| format!("{message} {FIX}");
     let mut child = Command::new(program)
         .arg("--version")

@@ -1,6 +1,6 @@
 # TypeScript pack
 
-The TypeScript pack lets the core check, lint and mutate TypeScript code. It owns `.ts` and `.tsx` files, not
+The TypeScript pack lets ADLC check, lint and mutate TypeScript code. It owns `.ts` and `.tsx` files, not
 JavaScript. [`pack.json`](pack.json) lists its commands and file globs. The contract rules for every pack are in
 [contract 11.1](../../docs/contract.md#111-language-pack).
 
@@ -27,7 +27,7 @@ npm install --save-dev typescript @types/node
   command under `staticChecks` in `.adlc/config.json`, or install one compiler under the `typescript` name.
 - If you cannot install the tools, tell the owner. After a handover, the owner can fix the setup and reply `retry`.
 
-The security lint needs no Node and no lint tool. It runs inside the core.
+The security lint needs no Node and no lint tool. It runs inside ADLC.
 
 A `deno.json` or `deno.jsonc` file at the repository root sets the pack aside. Then the pack needs no Node and no
 installed tools, and the repository declares its own checks. It also names its test files, such as `*_test.ts`, in
@@ -43,7 +43,7 @@ installed tools, and the repository declares its own checks. It also names its t
 
 - The default type check is `tsc --noEmit` on the whole project. So it can check relations across files.
 - The syntax check adds `--noCheck`. So a type-only failure in a mutant still counts as killed.
-- The core starts commands without a shell. The package manager can still use a shell to run a script.
+- ADLC starts commands without a shell. The package manager can still use a shell to run a script.
 - `{files}` expands to one argument per changed file. The rules are in
   [contract 11.1](../../docs/contract.md#static-checks).
 - The pack has no format check and no linter check. Add your formatter, such as Prettier, Biome or oxfmt, as a
@@ -81,7 +81,7 @@ Set your test command and, if needed, replace either static check:
 ```
 
 - An override takes precedence over a package script.
-- The core refuses unknown override keys.
+- ADLC refuses unknown override keys.
 - The run reads these settings from `.adlc/config.json` at the run base, or at `HEAD` when the base has no test
   command. Choose the commands before the run starts.
 
@@ -136,7 +136,7 @@ Each mutant is behind a switch, and each test file is a unit. [`rules.json`](rul
 - The copy is in the run's state folder. Its `node_modules` folders are links to yours, so your source files stay as
   they are.
 - `tsc --noEmit` checks the copy before a test runs on it. A mutant that does not type-check behind its switch runs
-  the classic way: the core writes it into your source, runs the tests and restores the source.
+  the classic way: ADLC writes it into your source, runs the tests and restores the source.
 - A run of the whole command lists the test files. Then each test file runs alone once, to find the mutants that it
   reaches.
 - A mutant then runs only the test files that reach it. A mutant that no test file reaches survives without a run.
@@ -220,10 +220,10 @@ cargo test -p adlc-packs
 
 ## Per-test results
 
-By default, `build` asks a plain `vitest run` or `jest` test command for its own results. The core adds the reporter
+By default, `build` asks a plain `vitest run` or `jest` test command for its own results. ADLC adds the reporter
 options to the command itself, so the repository sets nothing:
 
-| Runner | Options that the core adds |
+| Runner | Options that ADLC adds |
 | --- | --- |
 | vitest | `--reporter=default --reporter=json --outputFile=<file>` |
 | jest | `--json --outputFile=<file>` |
@@ -242,7 +242,7 @@ A repository can also opt in to per-test results with
 `"test": { "results": { "typescript": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a test of `test-first`
 did not run, or was skipped or filtered out.
 
-The core runs `test.command` without a shell, so write the reporter setting in a package script. The core sets
+ADLC runs `test.command` without a shell, so write the reporter setting in a package script. ADLC sets
 `ADLC_NEXT_TEST_RESULTS` to the file that the script must write. For example, with vitest:
 
 ```json

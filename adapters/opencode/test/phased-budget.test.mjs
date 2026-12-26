@@ -35,7 +35,7 @@ async function exercise(t, mode, scenario, config) {
         if (JSON.parse(line).replyTimeoutMs === 600000) budget.resolve();
       });
     }
-    // The core reads its input in order, so a request written after done waits for done on this process.
+    // ADLC reads its input in order, so a request written after done waits for done on this process.
     if ((["slow-done-unbudgeted", "slow-done-unbudgeted-quick-block", "slow-done-preflight", "slow-usage-before-done"].includes(mode) || snapshotSwitch) && closed.length === 0) {
       const write = child.stdin.write.bind(child.stdin);
       child.stdin.write = (line, ...rest) => {
@@ -92,7 +92,7 @@ async function exercise(t, mode, scenario, config) {
         if (request.op === "done") titleDones.push(request);
         return write(line, ...rest);
       };
-      // A poll counts once its reply names the running check, which the core adds only while done runs. This
+      // A poll counts once its reply names the running check, which ADLC adds only while done runs. This
       // reader sees the line before the plugin's does, so the count waits for setImmediate: by then the plugin has
       // read the line, and its title write has applied or refused the title, as that chain uses only promises.
       createInterface({ input: child.stdout }).on("line", line => {
@@ -106,7 +106,7 @@ async function exercise(t, mode, scenario, config) {
   syncBuiltinESMExports();
   const fake = fakeContext(dir, { config });
   // Ends the next slow reply of that name now (see `hold` in fake-core.mjs), instead of at its fixed time. Each
-  // test holds a name in one core only, so the test and the core count the same waits.
+  // test holds a name in one core only, so the test and ADLC count the same waits.
   const released = new Map();
   fake.release = name => {
     const n = released.get(name) ?? 0;
@@ -147,7 +147,7 @@ test("staged frames restart the timer and requests opt in", async t => {
 });
 
 for (const mode of ["stage-after-publication", "stage-and-phase", "unknown-stage", "double-budget"]) {
-  test(`${mode} stops the core`, async t => {
+  test(`${mode} stops ADLC`, async t => {
     await assert.rejects(exercise(t, mode), /sent a reply that is not JSON or breaks the protocol/);
   });
 }
@@ -515,11 +515,11 @@ test("a cancelled done ends its core through cancel, and the next call starts a 
     const status = await fake.drive({ session: "main", args: { action: "status" } });
     assert.equal(status.result.ok, true);
     assert.equal(serveSpawns(), 3);
-    assert.ok(performance.now() - started < 2000, "the next call waited for the core");
+    assert.ok(performance.now() - started < 2000, "the next call waited for ADLC");
   });
 });
 
-test("a stop that ends a running done restarts the core, keeps the armed wakes, and the next call starts a new core at once", async t => {
+test("a stop that ends a running done restarts ADLC, keeps the armed wakes, and the next call starts a new core at once", async t => {
   await exercise(t, "slow-done-stop", async (fake, budget, serveSpawns) => {
     const aborted = [], nudged = Promise.withResolvers();
     fake.ctx.session.abort = async input => { aborted.push(input.sessionID); };
@@ -527,7 +527,7 @@ test("a stop that ends a running done restarts the core, keeps the armed wakes, 
       const deliver = fake.ctx.session[name];
       fake.ctx.session[name] = async input => { await deliver(input); if (input.text === "Queued turn answered.") nudged.resolve(); };
     }
-    // The core arms a wake for this turn end. It must reach the new core after the restart.
+    // ADLC arms a wake for this turn end. It must reach the new core after the restart.
     assert.deepEqual(await fake.drive({ kind: "turn", session: "main" }), []);
     const done = fake.drive({ session: "main", args: { action: "done" } });
     void done.catch(() => {});
@@ -541,7 +541,7 @@ test("a stop that ends a running done restarts the core, keeps the armed wakes, 
     const status = await fake.drive({ session: "main", args: { action: "status" } });
     assert.equal(status.result.ok, true);
     assert.equal(serveSpawns(), spawned + 1);
-    assert.ok(performance.now() - started < 2000, "the next call waited for the core");
+    assert.ok(performance.now() - started < 2000, "the next call waited for ADLC");
     // The armed wake is due 1.5 s after the turn end; wait at most 2 s for its nudge.
     await Promise.race([nudged.promise, new Promise(resolve => setTimeout(resolve, 2000))]);
     const prompts = await fake.drive({ kind: "prompts" });

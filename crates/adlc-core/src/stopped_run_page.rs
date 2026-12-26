@@ -2,7 +2,7 @@
 //! "Stopped-run folders").
 //!
 //! `start` refuses a branch whose diff holds the folder of a stopped run. The owner confirms on
-//! the core's page, in a top-level chat, that the core removes exactly that folder in one commit.
+//! ADLC's page, in a top-level chat, that ADLC removes exactly that folder in one commit.
 //! The page binds the run, the worktree, the branch, HEAD and the folder's tree. The click acts
 //! only while all of them are the same.
 use crate::{git::Repo, refusal::Refusal, retroactive::local, state};
@@ -290,7 +290,7 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
         "stoppedRun": run,
         "commit": commit,
         "text": format!(
-            "The core removed `{folder}/` of stopped run {run} in commit {commit} (`{message}`). Call start again with the same request, or none."
+            "ADLC removed `{folder}/` of stopped run {run} in commit {commit} (`{message}`). Call start again with the same request, or none."
         ),
     }))
 }

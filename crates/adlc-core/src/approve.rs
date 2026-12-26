@@ -52,7 +52,7 @@ pub enum Source<'a> {
         checks: &'a str,
         /// The gated signals that the owner signed. A decision without them covers none.
         signals: &'a [String],
-        /// The time at which the core checked the decision. The statement carries it, so
+        /// The time at which ADLC checked the decision. The statement carries it, so
         /// the gate checks the decision's window at the same time.
         at: &'a str,
         /// The `remote-decision` record: the decision file and its signature.
@@ -121,7 +121,7 @@ fn approved_by(origin: approval::Origin) -> Option<(&'static str, &'static str)>
 
 /// Adds a notice that names a recorded approval to the first `next`, `done` or `status`
 /// reply after it (contract §8, "Approval source"). The agent may not have seen the
-/// approval: a page or prompt tool call can end without a result after the core signed.
+/// approval: a page or prompt tool call can end without a result after ADLC signed.
 pub(crate) fn tell_approval(dir: &Path, reply: &mut Value) {
     if reply["ok"] == false {
         return;
@@ -205,7 +205,7 @@ fn listed(text: &str, numbered: bool) -> String {
 
 /// The covered plan as the chat prompt shows it: the sections above the spec's
 /// `---` line and the decisions, each when it holds anything, then a line that
-/// says the Appendix is not covered. The core checks the prompt against this text.
+/// says the Appendix is not covered. ADLC checks the prompt against this text.
 pub fn prompt_body(covered: &Covered) -> String {
     let mut blocks = Vec::new();
     let existing = covered.retroactive_text();
@@ -282,9 +282,9 @@ pub fn link(label: &str, path: &std::path::Path) -> String {
     }
 }
 
-/// The `question` tool arguments of the chat approval prompt, for the core's `question`
+/// The `question` tool arguments of the chat approval prompt, for ADLC's `question`
 /// text (see [`crate::approval_request`]). The text explains the prompt, so it shows no ids.
-/// The core binds the answer to the covered plan and to these exact arguments through the
+/// ADLC binds the answer to the covered plan and to these exact arguments through the
 /// forwarded nonce, which names the approval, its digest and a hash of the issued arguments
 /// (contract §7.1, "When it signs").
 #[cfg(test)]
@@ -332,7 +332,7 @@ fn again(source: Source<'_>) -> &'static str {
             "show the current approval request and relay the owner's approval with the approve action"
         }
         ApprovalSource::Remote => {
-            "ask the owner to sign a new approval on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote"
+            "ask the owner to sign a new approval on ADLC's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote"
         }
         ApprovalSource::Prompt => "show the packet's nativeQuestion approval prompt again",
     }
@@ -342,7 +342,7 @@ fn again(source: Source<'_>) -> &'static str {
 /// says. The earlier approval counts, so the owner is not asked again.
 pub(crate) const ALREADY_APPROVED: &str = "The owner's earlier approval of this plan is already signed, so this answer signed nothing new.";
 /// The agent's next action after [`ALREADY_APPROVED`].
-pub(crate) const ALREADY_APPROVED_NEXT: &str = "Tell the owner that their approval counts. Do not ask again. Call adlc_next with action next: the core closes `plan-approval` and returns the next step.";
+pub(crate) const ALREADY_APPROVED_NEXT: &str = "Tell the owner that their approval counts. Do not ask again. Call adlc_next with action next: ADLC closes `plan-approval` and returns the next step.";
 
 /// Whether the owner's approval of the run's current plan is signed while no approval
 /// question is open, so a late form answer finds the plan already approved.
@@ -355,7 +355,7 @@ pub(crate) fn already_signed(repo: &Repo, st: &state::RunState) -> bool {
 
 /// The owner approves a plan whose change they asked for, while the plan is still the same
 /// text: the approval withdraws the change request (contract §7.1, "A change request withdrawn
-/// by an approval"). The core drops the `change` answer and its follow-up, opens the approval
+/// by an approval"). ADLC drops the `change` answer and its follow-up, opens the approval
 /// question of the same plan again, and logs `change-withdrawn`. Returns the reopened state, or
 /// `None` when no change request of this plan is pending.
 fn withdraw_change(
@@ -386,7 +386,7 @@ fn withdraw_change(
     let io = |_| {
         Refusal::new(
             "state-io",
-            "The core cannot withdraw the pending change request.",
+            "ADLC cannot withdraw the pending change request.",
             "Make the run folder writable, then retry the approval.",
         )
     };
@@ -434,7 +434,7 @@ fn no_open_approval(source: Source<'_>) -> Refusal {
 fn prompt_mismatch() -> Refusal {
     Refusal::new(
         "approval-prompt-mismatch",
-        "The chat prompt was not the core's approval prompt for the plan that is covered now, so the plan was not signed.",
+        "The chat prompt was not ADLC's approval prompt for the plan that is covered now, so the plan was not signed.",
         "Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the approve action.",
     )
 }
@@ -683,7 +683,7 @@ fn approve_person(
             return Err(Refusal::new(
                 "remote-checks",
                 "The Appendix checks changed after the owner signed the remote approval, so nothing was signed.",
-                "Ask the owner to read the current plan and sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
+                "Ask the owner to read the current plan and sign a new approval: on ADLC's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
             ));
         }
         // The owner signed the gated signals too: the approval covers no other.
@@ -700,7 +700,7 @@ fn approve_person(
                     "The approval would cover the gated signals {}, which the owner's remote approval does not list, so nothing was signed.",
                     missing.join(", ")
                 ),
-                "Call done so the plan's ticket records the run's signals, push the run branch, then ask the owner to sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
+                "Call done so the plan's ticket records the run's signals, push the run branch, then ask the owner to sign a new approval: on ADLC's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
             ));
         }
         statement
@@ -910,7 +910,7 @@ fn check_remote_plan(source: Source<'_>, current: &Covered) -> Result<(), Refusa
         Source::Remote { plan, .. } if current.hash() != plan => Err(Refusal::new(
             "remote-plan",
             "The plan changed after the owner signed the remote approval, so nothing was signed.",
-            "Ask the owner to read the current plan and sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
+            "Ask the owner to read the current plan and sign a new approval: on ADLC's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
         )),
         _ => Ok(()),
     }
@@ -951,13 +951,13 @@ fn recheck_open(
     Ok(covered)
 }
 
-/// What the agent reads when the answered `question` call is not the core's exact
+/// What the agent reads when the answered `question` call is not ADLC's exact
 /// approval prompt.
-pub(crate) const CHANGED_PROMPT: &str = "Nothing was signed: this question is not the core's approval prompt. A rephrased question, other options or a page do not count. Call the `question` tool with the packet's `approvalPrompt` args unchanged. Call adlc_next with action next to see them again. This overrides any harness advice to draw a page or reword the question.";
+pub(crate) const CHANGED_PROMPT: &str = "Nothing was signed: this question is not ADLC's approval prompt. A rephrased question, other options or a page do not count. Call the `question` tool with the packet's `approvalPrompt` args unchanged. Call adlc_next with action next to see them again. This overrides any harness advice to draw a page or reword the question.";
 
-/// Accepts a chat approval only for the core's exact prompt and an authorized session.
+/// Accepts a chat approval only for ADLC's exact prompt and an authorized session.
 /// The forwarded nonce binds the prompt to the approval id, the covered digest and a hash
-/// of the arguments that the core issued, none of which appear in visible text.
+/// of the arguments that ADLC issued, none of which appear in visible text.
 struct ChatConfirm<'a> {
     repo: &'a Repo,
     run: &'a str,
@@ -967,8 +967,8 @@ struct ChatConfirm<'a> {
 }
 
 impl ChatConfirm<'_> {
-    /// Whether the answered arguments are the ones that the core issued last. The question
-    /// changes with the run, so the core compares a hash stored with the nonce and does
+    /// Whether the answered arguments are the ones that ADLC issued last. The question
+    /// changes with the run, so ADLC compares a hash stored with the nonce and does
     /// not build the text again.
     fn shows(&self, st: &state::RunState) -> bool {
         let dir = state::run_dir(&self.repo.common_dir, &st.run);
@@ -1071,7 +1071,7 @@ const TYPED_PENDING: &str = "approval-typed.json";
 /// The `judge` field of a `plan-approved` entry that the harness judge decided.
 const HARNESS_JUDGE: &str = "harness";
 const TYPED_WHAT: &str = "The owner's typed answer to the approval prompt";
-const TYPED_OTHERWISE: &str = "the core then signs nothing.";
+const TYPED_OTHERWISE: &str = "ADLC then signs nothing.";
 
 /// The packet that asks the harness judge whether the owner's cleaned answer approves the plan.
 fn typed_packet(answer: &str) -> String {
@@ -1221,7 +1221,7 @@ fn ask_typed(
         Ok(None) => return json!({"ok": true, "text": crate::forward::REFUSAL}),
         Err(refusal) => {
             return json!({"ok": true, "text": format!(
-                "The core did not sign the plan: {} {} Tell the owner this message word for word, without rewording it.",
+                "ADLC did not sign the plan: {} {} Tell the owner this message word for word, without rewording it.",
                 refusal.message, refusal.next
             )});
         }
@@ -1250,7 +1250,7 @@ fn ask_typed(
             json!({
                 "ok": true,
                 "text": format!(
-                    "The owner wrote `{quoted}` in the approval prompt. Only the judge can tell whether these words clearly approve the plan, so nothing is signed yet. Dispatch this to a subagent once: {dispatch}. Then {done} {{\"{id}\": \"<the subagent's reply text>\"}}. If the subagent fails, times out or refuses, pass empty text for {id}; the core then signs nothing. Do not ask the owner again before that done."
+                    "The owner wrote `{quoted}` in the approval prompt. Only the judge can tell whether these words clearly approve the plan, so nothing is signed yet. Dispatch this to a subagent once: {dispatch}. Then {done} {{\"{id}\": \"<the subagent's reply text>\"}}. If the subagent fails, times out or refuses, pass empty text for {id}; ADLC then signs nothing. Do not ask the owner again before that done."
                 ),
                 "dispatch": dispatch,
                 "packet": id,
@@ -1362,7 +1362,7 @@ pub(crate) fn settle_typed(
         TYPED_WHAT,
         TYPED_OTHERWISE,
     ) {
-        // The packet was lost, so the core wrote it again: the answer still waits.
+        // The packet was lost, so ADLC wrote it again: the answer still waits.
         Err(refusal) => return Some(Err(refusal)),
         Ok(crate::signals::harness_judge::Asked::Missing) => "the judge gave no reply",
         Ok(crate::signals::harness_judge::Asked::Reply(reply)) => match typed_verdict(&reply) {
@@ -1428,7 +1428,7 @@ fn signed_reply(
                 None => "Call adlc_next with action done: done publishes the approval again through the run's own publication route.".to_string(),
             };
             text(format!(
-                "The core signed the owner's plan approval and recorded it in commit {commit}, but publishing it failed: {} Do not ask the owner again and do not call approve. {next}",
+                "ADLC signed the owner's plan approval and recorded it in commit {commit}, but publishing it failed: {} Do not ask the owner again and do not call approve. {next}",
                 refusal.message
             ))
         }
@@ -1451,7 +1451,7 @@ fn signed_reply(
                 None => "Call adlc_next with action done.".to_string(),
             };
             text(format!(
-                "{approved} The core wrote the signed plan-approval statement {commit}.{quote} {next}"
+                "{approved} ADLC wrote the signed plan-approval statement {commit}.{quote} {next}"
             ))
         }
         Err(refusal) if refusal.code == "forward-mismatch" => text(crate::forward::REFUSAL.into()),
@@ -1459,13 +1459,13 @@ fn signed_reply(
             let refusal = refusal.for_owner();
             let mut reply = refusal.to_json();
             reply["text"] = json!(format!(
-                "The core did not sign the plan: {} {} Tell the owner this message word for word, without rewording it.",
+                "ADLC did not sign the plan: {} {} Tell the owner this message word for word, without rewording it.",
                 refusal.message, refusal.next
             ));
             reply
         }
         Err(refusal) => text(format!(
-            "The core did not sign the plan: {} {} Tell the owner this message word for word, without rewording it.",
+            "ADLC did not sign the plan: {} {} Tell the owner this message word for word, without rewording it.",
             refusal.message, refusal.next
         )),
     }
@@ -1491,7 +1491,7 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
             .as_str()
             .is_some_and(adlc_paths::tools::is_render_tool)
     {
-        // The core shows no approval page: only a confirmation page is read here.
+        // ADLC shows no approval page: only a confirmation page is read here.
         return crate::confirm::chat(repo, request);
     }
     if let Some(reply) = crate::engine::leader_wait::form_chat(repo, request) {
@@ -1641,7 +1641,7 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
             "There is no open plan approval, so nothing was signed. {refresh}"
         ));
     };
-    // Only the core's exact prompt counts. A rephrased question, other options or a
+    // Only ADLC's exact prompt counts. A rephrased question, other options or a
     // second question sign nothing (contract §7.1, "When it signs").
     // A damaged or missing record falls through to the nonce check, which refuses it.
     let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -1655,7 +1655,7 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
     if crate::forward::shows(&dir, &request["input"]) == Some(false) {
         if holder.is_some() {
             return text(format!(
-                "Nothing was signed: this question is not the core's approval prompt. A rephrased question, other options or a page do not count. {forward_refusal}"
+                "Nothing was signed: this question is not ADLC's approval prompt. A rephrased question, other options or a page do not count. {forward_refusal}"
             ));
         }
         return text(CHANGED_PROMPT.into());
@@ -1767,7 +1767,7 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
     let source = if typed {
         let not_signed = |error: Refusal| {
             refuse(format!(
-                "The core did not sign the plan: {} {}",
+                "ADLC did not sign the plan: {} {}",
                 error.message, error.next
             ))
         };
@@ -2341,7 +2341,7 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Pla
 }
 
 /// No path records a plan approval while `questions.json` lists a question without an answer:
-/// the core asks it before a new approval request (contract §8, "Plan approval").
+/// ADLC asks it before a new approval request (contract §8, "Plan approval").
 fn check_no_unanswered_question(plan: &plan::Plan, st: &state::RunState) -> Result<(), Refusal> {
     let questions = plan::questions(plan).map_err(planning::problems)?;
     let Some(question) = questions
@@ -2355,7 +2355,7 @@ fn check_no_unanswered_question(plan: &plan::Plan, st: &state::RunState) -> Resu
         "not-ready",
         format!("questions.json: Question {id} has no answer, so no plan approval is recorded."),
         format!(
-            "Call done so the core asks {id} before a new approval request. To drop the question, remove it from questions.json, then call done."
+            "Call done so ADLC asks {id} before a new approval request. To drop the question, remove it from questions.json, then call done."
         ),
     ))
 }
@@ -2503,7 +2503,7 @@ mod express_tests {
             };
             assert_eq!(confirm.shows(&st), shown, "{input}");
         }
-        // A prompt is checked against what the core issued, so a question that changes
+        // A prompt is checked against what ADLC issued, so a question that changes
         // with the run needs no rebuilt text.
         let moved = prompt_args("Approve again? One more file changed.");
         issued(&dir, Some("sha256:digest"), Some(&moved));

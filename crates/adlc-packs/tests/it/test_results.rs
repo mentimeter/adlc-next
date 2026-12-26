@@ -28,7 +28,7 @@ fn test_results_vectors_pass() {
         if cfg!(not(unix)) && setup == Some("symlink") {
             continue;
         }
-        // The core checks the path before the command runs.
+        // ADLC checks the path before the command runs.
         let prepared = (setup != Some("pre-existing"))
             .then(|| test_results::prepare(&file))
             .transpose();
@@ -137,7 +137,7 @@ fn runner_results_vectors_pass() {
         if cfg!(not(unix)) && setup == Some("symlink") {
             continue;
         }
-        // The core checks the path and marks the start before the command runs.
+        // ADLC checks the path and marks the start before the command runs.
         test_results::prepare(&file).unwrap();
         if let Some(lines) = case.value.get("results") {
             let lines: Vec<&str> = lines
@@ -299,7 +299,7 @@ fn runner_results_of_several_commands_prove_the_files_that_each_covers() {
     // A file that two commands cover needs its entry in the results of one of them.
     let frozen = [frozen_test("api/b.test.ts", &[0, 1], false)];
     test_results::prove_runner(top, &frozen, &runs).unwrap();
-    // A command that the core asked needs its results file, also when it covers no file.
+    // A command that ADLC asked needs its results file, also when it covers no file.
     std::fs::remove_file(&first).unwrap();
     let error = test_results::prove_runner(top, &frozen, &runs).unwrap_err();
     assert!(
@@ -315,7 +315,7 @@ fn runner_results_of_several_commands_prove_the_files_that_each_covers() {
 
 #[test]
 fn a_results_file_without_a_start_mark_is_refused() {
-    // Only `prepare` marks the start of the command. Without it, the core cannot tell that
+    // Only `prepare` marks the start of the command. Without it, ADLC cannot tell that
     // the file is from this run.
     let scratch = Scratch::new("runner-unmarked");
     let file = scratch.0.to_path_buf().join("test.results");
@@ -331,7 +331,7 @@ fn a_results_file_without_a_start_mark_is_refused() {
     assert!(
         error
             .message
-            .contains("the core cannot read the time of the results file"),
+            .contains("ADLC cannot read the time of the results file"),
         "{}",
         error.message
     );
@@ -339,7 +339,7 @@ fn a_results_file_without_a_start_mark_is_refused() {
 
 #[test]
 fn the_shipped_typescript_pack_names_its_runner_forms_in_the_manifest() {
-    // The core holds no runner name. The manifest names the commands, the reporter
+    // ADLC holds no runner name. The manifest names the commands, the reporter
     // arguments and the format.
     let text =
         std::str::from_utf8(manifest::builtin_file("typescript", "pack.json").unwrap()).unwrap();

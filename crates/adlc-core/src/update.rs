@@ -176,11 +176,11 @@ pub(crate) fn npm_next(target: &Target) -> String {
 }
 
 fn run(target: Target, yes: bool) -> Result<i32, Failure> {
-    // An eval measures the core that it started with, so nothing replaces it during the eval.
+    // An eval measures ADLC that it started with, so nothing replaces it during the eval.
     if crate::eval::process_env().is_some() {
         return Err(Failure::new(
             "An eval process cannot update adlc-next. Nothing changed.",
-            "Update the core outside the eval, then start the eval again.",
+            "Update ADLC outside the eval, then start the eval again.",
         ));
     }
     if !cfg!(unix) {
@@ -255,7 +255,7 @@ fn run(target: Target, yes: bool) -> Result<i32, Failure> {
     }
 }
 
-/// Whether this program was started under the name `adlc-next`, so the command names the core.
+/// Whether this program was started under the name `adlc-next`, so the command names ADLC.
 fn started_as_core() -> bool {
     std::env::args_os()
         .next()
@@ -497,7 +497,7 @@ fn refuses_older(own: &crate::writer::Writer, new: &crate::writer::Writer, termi
 /// Without a terminal, nobody confirms a step back, so update refuses a core older than the running one with
 /// `update-older`. "Older" follows the order of the run's writer (§13). The guard lets tool calls through, with
 /// a warning, for runs that a newer core saved, so a silent step back would turn that on. This is defense in
-/// depth, not a boundary: removing or replacing the core falls under the outage rule anyway. On a terminal the
+/// depth, not a boundary: removing or replacing ADLC falls under the outage rule anyway. On a terminal the
 /// person's yes or no decides, and the owner's click on the update page is the confirmation there.
 fn refuse_older(
     new: &crate::writer::Writer,
@@ -1007,7 +1007,7 @@ pub(crate) fn cargo_ready() -> Result<(), Failure> {
     Ok(())
 }
 
-/// Build exactly `commit` of the core into `folder` and return the new binary. A push after the commit was
+/// Build exactly `commit` of ADLC into `folder` and return the new binary. A push after the commit was
 /// read changes nothing. With a `limit`, the build's output goes to a file in `folder` instead of the
 /// terminal, and a build that runs longer is stopped.
 pub(crate) fn build_commit(
@@ -1626,7 +1626,7 @@ fn finish(target: &Path, line: &str) -> Result<i32, Failure> {
         }
     };
     say("✅", &format!("Installed {line} at {}.", target.display()));
-    // The core made these worktrees, so it removes the idle ones. Doctor then shows what is left.
+    // ADLC made these worktrees, so it removes the idle ones. Doctor then shows what is left.
     if let Ok(cwd) = std::env::current_dir() {
         let pruned = crate::worktree::prune_idle(&cwd, crate::worktree::now_secs());
         for text in crate::worktree::prune_report(&pruned) {

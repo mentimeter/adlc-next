@@ -63,7 +63,7 @@ fn planning_dirty_review_clean_before_test_command_question() {
         ],
     );
     support::planning::commit(&repo, &folder);
-    // A dirty spec.md is not the core's own run-field write, so `done` refuses it.
+    // A dirty spec.md is not ADLC's own run-field write, so `done` refuses it.
     let spec = repo.join(&folder).join("spec.md");
     let text = std::fs::read_to_string(&spec).unwrap();
     std::fs::write(&spec, format!("{text}\nExtra appendix text.\n")).unwrap();
@@ -580,7 +580,7 @@ fn draft_with_other_run_fields_passes_done_first() {
     let reply = ask(&mut serve, "done", json!({}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_ne!(reply["step"], "plan", "{reply}");
-    // The core committed its own run-field write, and nothing else.
+    // ADLC committed its own run-field write, and nothing else.
     assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
     let range = format!("{}..HEAD", before.trim());
     assert_eq!(
@@ -625,7 +625,7 @@ fn inline_shape_is_filled_last_and_counted_before_request_truncation() {
     assert!(brief.contains("change cut at"), "{brief}");
 }
 
-/// The core commits its own run-field write. When Git cannot commit, `done` keeps the refusal.
+/// ADLC commits its own run-field write. When Git cannot commit, `done` keeps the refusal.
 #[test]
 fn run_field_rewrite_refusal_has_cause_run_fields_updated() {
     let last = first_plan_done("timing-plan-rewrite", true);
@@ -671,7 +671,7 @@ fn first_plan_done(name: &str, commit: bool) -> Value {
     support::planning::write_plan(&repo, run);
     if commit {
         support::planning::commit(&repo, &format!(".adlc/changes/{run_folder}"));
-        // The core cannot commit its own run fields now, so `done` falls back to the refusal.
+        // ADLC cannot commit its own run fields now, so `done` falls back to the refusal.
         git(&repo, &["config", "commit.gpgsign", "true"]);
         git(&repo, &["config", "gpg.program", "false"]);
     }

@@ -20,7 +20,7 @@ const STEPS: [&str; 11] = [
 ];
 
 const BROAD_NEXT: [&str; 3] = [
-    "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies.",
+    "Run cp or mv on its own line, without a wrapper, so ADLC can check the links it copies.",
     "Write the path out without `$'…'` escapes.",
     "Run the commands separately, or without bash -c.",
 ];

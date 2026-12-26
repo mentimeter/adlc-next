@@ -1,10 +1,10 @@
 //! Running the measurement command of a practice (contract §11.2, "Practices",
 //! "Running a measurement").
 //!
-//! The core runs the practice's command once per side per trial. The `head` side runs in the
+//! ADLC runs the practice's command once per side per trial. The `head` side runs in the
 //! working tree. The `base` side runs in an export of the run base with the checkout's installed
 //! dependencies and the head's version of every proof file. The command writes one result file.
-//! The core reads only that file, and the pure verdict decides.
+//! ADLC reads only that file, and the pure verdict decides.
 use crate::{
     PackError,
     base_proof::{BaseExport, Temp, resolve_commit},
@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 
-/// The environment variables that the core sets for the measurement command.
+/// The environment variables that ADLC sets for the measurement command.
 pub const ENV_SIDE: &str = "ADLC_MEASURE_SIDE";
 pub const ENV_TRIAL: &str = "ADLC_MEASURE_TRIAL";
 pub const ENV_TARGETS: &str = "ADLC_MEASURE_TARGETS";
@@ -34,7 +34,7 @@ pub const NOTHING_TO_MEASURE: &str = "nothing to measure";
 /// The file name of a result inside `ADLC_MEASURE_OUT`'s folder.
 const RESULT_NAME: &str = "result.json";
 
-/// One result file that a command wrote, as the core read it.
+/// One result file that a command wrote, as ADLC read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultFile {
     pub side: &'static str,
@@ -350,7 +350,7 @@ pub fn judged_candidates(
 }
 
 /// The targets that a measurement gets: [`targets_of`] and the `extra` targets that records add,
-/// sorted and without repeats. The core and the gate both take the targets from here.
+/// sorted and without repeats. ADLC and the gate both take the targets from here.
 pub fn run_targets(
     measure: &Measure,
     changed: &Changes,
@@ -406,7 +406,7 @@ fn read_result(file: &Path) -> Result<(Vec<u8>, Measurement), String> {
         ));
     }
     let bytes =
-        std::fs::read(file).map_err(|e| format!("The core could not read the result file: {e}"))?;
+        std::fs::read(file).map_err(|e| format!("ADLC could not read the result file: {e}"))?;
     let text =
         std::str::from_utf8(&bytes).map_err(|_| "The result file is not UTF-8 text".to_owned())?;
     let measurement =
@@ -418,7 +418,7 @@ fn read_result(file: &Path) -> Result<(Vec<u8>, Measurement), String> {
 /// HEAD. `added` are the targets that the plan's records add.
 ///
 /// A command that fails, a result that is not valid and a tree that changes while a command
-/// runs give a verdict of `inconclusive`. The core never falls back to a head-only run when
+/// runs give a verdict of `inconclusive`. ADLC never falls back to a head-only run when
 /// the practice asks for the base side too.
 pub fn measure(
     top: &Path,
@@ -457,7 +457,7 @@ pub fn measure_with(
 /// working tree (it need not be a descendant of anything the run knows): the change that the
 /// command measures is the change from `base` to it, the head side runs in the checkout as it
 /// is, and the pack's own files come from the snapshot. A command may not change a tracked file
-/// of the checkout, as in the core's own measurement, and the core checks that against the
+/// of the checkout, as in ADLC's own measurement, and ADLC checks that against the
 /// state before it ran.
 #[allow(clippy::too_many_arguments)]
 pub fn measure_working_tree(
@@ -541,7 +541,7 @@ fn measure_inner(
             Ok(export) => Some(export),
             Err(failed) => {
                 return Ok(Ran::Inconclusive(format!(
-                    "The core could not build the base side of the measurement: {} {}",
+                    "ADLC could not build the base side of the measurement: {} {}",
                     failed.message, failed.next
                 )));
             }

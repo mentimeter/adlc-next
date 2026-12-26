@@ -1,6 +1,6 @@
 //! Models that the owner names for one run (contract §7.2, "Models for one run").
 //!
-//! `start` takes the owner's words for the model of a work role. The core matches the words
+//! `start` takes the owner's words for the model of a work role. ADLC matches the words
 //! with the model ids that the harness reports and picks the best match itself, without a
 //! question. Words without a role set the planner.
 use crate::answer_choice::Chosen;
@@ -14,7 +14,7 @@ pub const FIELD: &str = "models";
 /// The key of a name for which the owner named no role.
 pub const ANY_ROLE: &str = "*";
 
-/// The prefix of the core question about named models. Only older runs asked it.
+/// The prefix of ADLC's question about named models. Only older runs asked it.
 pub(crate) const PREFIX: &str = "model-";
 
 /// The longest name, in characters.
@@ -35,7 +35,7 @@ pub(crate) struct Named {
 #[derive(Debug, Default)]
 pub(crate) struct Parsed {
     pub named: Vec<Named>,
-    /// Parts that the core could not use, for the run log only.
+    /// Parts that ADLC could not use, for the run log only.
     pub unread: Vec<String>,
 }
 
@@ -202,7 +202,7 @@ pub(crate) fn best(found: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// True for the core question about named models, which only older runs asked.
+/// True for ADLC's question about named models, which only older runs asked.
 pub(crate) fn is_question(id: &str) -> bool {
     id.strip_prefix(PREFIX)
         .is_some_and(|rest| rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit()))

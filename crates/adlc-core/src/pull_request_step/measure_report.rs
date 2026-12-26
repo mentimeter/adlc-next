@@ -1,6 +1,6 @@
 //! The measurement report of a practice (contract §11.2, "The measurement report").
 //!
-//! The core renders one page from the stored `measure` record of the run. No model writes any
+//! ADLC renders one page from the stored `measure` record of the run. No model writes any
 //! part of it. The page is a pull request artifact named by `measure.report.artifact`. When
 //! the host refuses the artifact, the same table goes in a core-owned description section
 //! under `measure.report.heading`.
@@ -56,7 +56,7 @@ pub(crate) struct Page {
     /// changed files that raised it.
     pub skipped: Vec<(String, Vec<String>)>,
     pub rows: Vec<Row>,
-    /// The findings of the measurement command: data, scrubbed when the core stored them.
+    /// The findings of the measurement command: data, scrubbed when ADLC stored them.
     pub findings: Vec<String>,
     pub usd: Option<f64>,
     /// The link to the plan of the run, when the host can show it.
@@ -454,7 +454,7 @@ impl Page {
                 escape(link)
             );
         }
-        out.push_str("<p class=\"muted\">The core made this page from the stored results. No model wrote it.</p></main></body></html>\n");
+        out.push_str("<p class=\"muted\">ADLC made this page from the stored results. No model wrote it.</p></main></body></html>\n");
         out
     }
 

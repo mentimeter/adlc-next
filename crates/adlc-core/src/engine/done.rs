@@ -14,7 +14,7 @@ use crate::timing;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
-/// Puts back a run record that differs from the core's last write, and logs a `run-record`
+/// Puts back a run record that differs from ADLC's last write, and logs a `run-record`
 /// event with `moment: restore`. A failed restore changes nothing: the agent-write check
 /// refuses as before.
 /// The owner's text of an agent blocker at `step` of run `run`. Its `stop` choice names the
@@ -345,7 +345,7 @@ fn description(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
 struct SortedBlocker {
     /// The checked verdict, or `None` when no judge gave a usable answer.
     verdict: Option<crate::decision_judge::Verdict>,
-    /// Whether the cheap fallback judge gave a usable answer, when the core asked it.
+    /// Whether the cheap fallback judge gave a usable answer, when ADLC asked it.
     fallback: Option<bool>,
 }
 
@@ -353,7 +353,7 @@ impl Engine {
     /// Records the process group of each check command in the run folder. A
     /// group that a killed core left behind ends before the check (§13).
     /// Commits the run record of a finishing run with decisions, and logs the write.
-    /// Returns the new commit, if the core made one.
+    /// Returns the new commit, if ADLC made one.
     fn write_run_record(
         st: &mut RunState,
         repo: &Repo,
@@ -372,7 +372,7 @@ impl Engine {
         crate::run_usage::drain(&repo.common_dir, dir, &st.run)?;
         crate::run_stats::refresh(st, dir, &repo.top);
         crate::level_history::take_final(repo, st, dir);
-        // A record with no decision and no finding holds the run stats only. The core writes it
+        // A record with no decision and no finding holds the run stats only. ADLC writes it
         // also on a branch without the run folder, such as a `minimal` run's, so every finished
         // run counts in the stats. A failed write of such a record never stops the finish.
         let essential = crate::run_record::has_entries_without_stats(st);
@@ -572,7 +572,7 @@ impl Engine {
                 )
             };
             Ok(
-                match judge.ask(&packet, key, what, "the core then runs the step's checks.")? {
+                match judge.ask(&packet, key, what, "ADLC then runs the step's checks.")? {
                     harness_judge::Asked::Reply(reply) => crate::decision_judge::parse(
                         &reply,
                         crate::decision_judge::BLOCKER_VERDICTS,
@@ -802,7 +802,7 @@ impl Engine {
         }
         // Heavy commands take turns with the other runs of the repository (contract §7.2,
         // "Heavy checks: slots").
-        // A busy machine, by the host load that the core samples, gets fewer slots.
+        // A busy machine, by the host load that ADLC samples, gets fewer slots.
         let slots = adlc_packs::command::slots::Slots::for_run(
             &repo.common_dir,
             st.eval,
@@ -1033,8 +1033,8 @@ impl Engine {
                 Some(_) => {}
             }
         }
-        // A blocker report is not a completed step until the core sorts it (contract §7.2,
-        // "Refusals"). With no saved refusal at the open step, nothing blocks it, so the core
+        // A blocker report is not a completed step until ADLC sorts it (contract §7.2,
+        // "Refusals"). With no saved refusal at the open step, nothing blocks it, so ADLC
         // runs the step's checks as for a `done` without `reason`. Otherwise the judge sorts
         // it: `complete` runs the checks, `agent-fix` gives the work back to the agent, and
         // `owner-needed` opens the handover question. Without a usable answer the checks run;
@@ -1096,7 +1096,7 @@ impl Engine {
             {
                 checked_report = Some((
                     "checked",
-                    "No refusal was saved at the step, so the core ran its checks.".into(),
+                    "No refusal was saved at the step, so ADLC ran its checks.".into(),
                 ));
             } else {
                 let saved_refusal = last_refusal.as_ref().filter(|saved| saved.step == open.id);
@@ -1106,8 +1106,8 @@ impl Engine {
                 {
                     return Err(bad_request(&message, next));
                 }
-                // A saved refusal from a failed check settles through the check rule. The
-                // core does not dispatch the triage judge for it. On an unchanged checkout it
+                // A saved refusal from a failed check settles through the check rule.
+                // ADLC does not dispatch the triage judge for it. On an unchanged checkout it
                 // reuses the saved result and runs no check again.
                 let mut skip_triage = false;
                 if let Some(refusal) = saved_refusal
@@ -1154,7 +1154,7 @@ impl Engine {
                                         "event": "blocker-report",
                                         "step": open.id,
                                         "outcome": "flagged",
-                                        "reason": "The saved refusal is a failed check, so the core flagged it and continued.",
+                                        "reason": "The saved refusal is a failed check, so ADLC flagged it and continued.",
                                     }),
                                 );
                                 return Err(Refusal::new(
@@ -1167,7 +1167,7 @@ impl Engine {
                     } else {
                         checked_report = Some((
                             "checked",
-                            "The checkout changed since the saved refusal, so the core ran its checks."
+                            "The checkout changed since the saved refusal, so ADLC ran its checks."
                                 .into(),
                         ));
                         skip_triage = true;
@@ -1223,9 +1223,9 @@ impl Engine {
                         checked_report = Some((
                             "no-verdict",
                             if blocker_fallback == Some(false) {
-                                "Both the judge and the cheap fallback judge gave no usable answer, so the core ran the step's checks."
+                                "Both the judge and the cheap fallback judge gave no usable answer, so ADLC ran the step's checks."
                             } else {
-                                "The judge gave no usable answer, so the core ran the step's checks."
+                                "The judge gave no usable answer, so ADLC ran the step's checks."
                             }
                             .into(),
                         ));
@@ -1335,7 +1335,7 @@ impl Engine {
                     &question.packet,
                     crate::session_title::TOUR,
                     "The architecture tour question",
-                    "the core then publishes no tour.",
+                    "ADLC then publishes no tour.",
                 )? {
                     crate::signals::harness_judge::Asked::Reply(reply) => Some(reply),
                     crate::signals::harness_judge::Asked::Missing => None,
@@ -1411,7 +1411,7 @@ impl Engine {
                 }
             }
         }
-        // At pull-request, `text` is the description: the core checks it and saves the body
+        // At pull-request, `text` is the description: ADLC checks it and saves the body
         // file, and adds no try (contract §6, "`pull-request`: the body file").
         // A JSON object with `items` is the list for the issue comment, not a description
         // (contract §6, "`pull-request`: the issue comment").
@@ -1481,7 +1481,7 @@ impl Engine {
             return Ok(packet);
         }
         // Only at build, and only without an answer's `question`, is `text` a report.
-        // Elsewhere the core ignores `text` on done, as it always has.
+        // Elsewhere ADLC ignores `text` on done, as it always has.
         if open.id == "build"
             && self.table.signal_driven()
             && obj.get("question").is_none_or(Value::is_null)
@@ -1520,13 +1520,13 @@ impl Engine {
         if let Some(limit) = limit {
             announce(ReplyBudget::Work(limit));
         }
-        // Commit the pre-review answers that the review takes before the core records the
-        // checked HEAD. Otherwise the core's own commit inside the check moves HEAD and the
+        // Commit the pre-review answers that the review takes before ADLC records the
+        // checked HEAD. Otherwise ADLC's own commit inside the check moves HEAD and the
         // clean-after guard refuses it.
         if open.id == "review" {
             crate::review_step::commit_pre_review_answers(&repo.top, &dir, st.folder());
         }
-        // Only the core writes the run record, so the core puts back a changed copy before it
+        // Only ADLC writes the run record, so ADLC puts back a changed copy before it
         // records the checked HEAD (contract §7.2, "The run record").
         restore_run_record(&repo.top, &dir, st, open.id);
         let checked_head = if clean_before_check(&self.table, open.id) {
@@ -1941,7 +1941,7 @@ impl Engine {
             };
             if clean.head() != head {
                 // The review check commits the pre-review answers that it adopts. A single
-                // commit on top of the checked HEAD with the core's own subject is allowed.
+                // commit on top of the checked HEAD with ADLC's own subject is allowed.
                 let git_field = |args: &[&str]| -> Option<String> {
                     let mut command = adlc_evidence::git_read_command(&repo.top).ok()?;
                     command.args(args);
@@ -2160,8 +2160,8 @@ impl Engine {
                 ))
             }
             Outcome::Continue => {
-                // A failed push must not hide the review's next dispatch. The
-                // core keeps the new state, and the next review result
+                // A failed push must not hide the review's next dispatch.
+                // ADLC keeps the new state, and the next review result
                 // publishes again.
                 let publication = if crate::second_opinion_step::review_like(open.id) {
                     publish_run(repo, st, &mut publication_announced, announce).err()
@@ -2488,7 +2488,7 @@ impl Engine {
                         crate::planning::commit_paths_next(&run_id, paths)
                     }
                 };
-                // Label only a refusal caused by the core's own run-field write.
+                // Label only a refusal caused by ADLC's own run-field write.
                 let plan_clean_before = plan_prefix.as_deref().is_some_and(|prefix| {
                     crate::statements::require_clean_under_with(repo, open.id, prefix, commit_next)
                         .is_ok()
@@ -2506,8 +2506,8 @@ impl Engine {
                 })?;
                 if matches!(open.id, "plan" | "questions" | "plan-approval") {
                     let prefix = format!(".adlc/changes/{}", st.folder());
-                    // The core's own run-field write must not refuse a plan that was clean
-                    // before. The core commits `ticket.json` itself; a plan-approval ticket
+                    // ADLC's own run-field write must not refuse a plan that was clean
+                    // before. ADLC commits `ticket.json` itself; a plan-approval ticket
                     // is locked for the owner and is never committed here.
                     if plan_clean_before
                         && open.id != "plan-approval"

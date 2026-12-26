@@ -1,4 +1,4 @@
-//! Rules that the core adds to each finding request. The schema and the reviewer brief carry
+//! Rules that ADLC adds to each finding request. The schema and the reviewer brief carry
 //! the same severity rule, so every reviewer sees the examples.
 
 /// The severity rubric that the findings schema and every reviewer brief describe.

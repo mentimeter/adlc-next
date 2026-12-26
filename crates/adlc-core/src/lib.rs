@@ -1,4 +1,4 @@
-//! The core of `adlc-next`. It holds all logic; harness adapters only forward.
+//! ADLC of `adlc-next`. It holds all logic; harness adapters only forward.
 
 mod adoption;
 mod advisories;

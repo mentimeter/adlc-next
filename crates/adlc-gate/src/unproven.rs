@@ -1,4 +1,4 @@
-//! Frozen tests that `build` did not prove to run: the test command passed, and the core
+//! Frozen tests that `build` did not prove to run: the test command passed, and ADLC
 //! had no results that name the frozen test files (contract §10, §11.1). The gate comment
 //! names them. They do not fail the gate.
 use crate::{checks, git, report};
@@ -34,7 +34,7 @@ pub(crate) fn check(
         match evidence(reader, top, run, statement) {
             Ok(record) => lines.push(describe(&record, secret)),
             Err(why) => findings.push(format!(
-                "A passing {step} statement records tests of test-first that the core did not prove to run, but its unproven-tests evidence {why}; publish the run's original evidence ref, then retry verify."
+                "A passing {step} statement records tests of test-first that ADLC did not prove to run, but its unproven-tests evidence {why}; publish the run's original evidence ref, then retry verify."
             )),
         }
     }
@@ -80,7 +80,7 @@ fn describe(record: &UnprovenTests, secret: &Secret) -> String {
         .map(|command| report::quoted(&secret.scrub(command), 200))
         .collect();
     format!(
-        "Tests of test-first not proven at {}: {} passed, but the core had no per-file results for {}{more}. Only the exit code shows that their tests ran.",
+        "Tests of test-first not proven at {}: {} passed, but ADLC had no per-file results for {}{more}. Only the exit code shows that their tests ran.",
         record.step,
         commands.join(", "),
         files.join(", "),

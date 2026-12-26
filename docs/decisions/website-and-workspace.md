@@ -24,7 +24,7 @@ JavaScript package, and CI ran every job for every change, even a change to one 
   build time. Font files are never kept in git.
 - Mermaid diagrams in the documents become SVG at build time, with
   [beautiful-mermaid](https://www.npmjs.com/package/beautiful-mermaid). It needs no browser.
-- The home page draws the steps of each example change from the core's step rules, so it cannot drift from the core.
+- The home page draws the steps of each example change from ADLC's step rules, so it cannot drift from ADLC.
 - The build uses only the public npm registry. It needs no token.
 - The site deploys to [adlc.mentimeter.app](https://adlc.mentimeter.app). Search engines stay out until the launch.
   The [site README](../../apps/site/README.md#set-up-the-vercel-project) lists the setup steps.

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// The run's explained survivors as `{mutant, path, line, original, replacement, reason}`.
-/// Each text field is scrubbed like other text that the core shows. An agent wrote the text,
+/// Each text field is scrubbed like other text that ADLC shows. An agent wrote the text,
 /// so control, zero-width and bidirectional characters show as escapes: the text cannot hide
 /// or repaint what the owner reads. Status, the finished packet and the instructions all
 /// read this list.

@@ -313,7 +313,7 @@ pub(crate) fn busy_refusal(dir: &Path) -> Option<crate::refusal::Refusal> {
     Some(crate::refusal::Refusal::new(
         "run-busy",
         format!(
-            "A done call{step} has run for {minutes} min and holds the run, so the core does not take this request now."
+            "A done call{step} has run for {minutes} min and holds the run, so ADLC does not take this request now."
         ),
         "Wait for the done call to return, then send this request again. To end the check now, ask the owner to stop the run: call confirm with kind stop. A confirmed stop ends the running check.",
     ))
@@ -778,7 +778,7 @@ pub(crate) fn openchamber_wait(check: &Value) -> String {
 }
 
 /// The nudge of a turn end while a `done` call for `step` runs. It never asks for `done` or a
-/// commit. While a mutant is applied, it names the file and says that the core restores it.
+/// commit. While a mutant is applied, it names the file and says that ADLC restores it.
 pub(crate) fn nudge(step: &str, mutant: Option<&str>) -> String {
     let step = if step.is_empty() {
         String::new()
@@ -790,7 +790,7 @@ pub(crate) fn nudge(step: &str, mutant: Option<&str>) -> String {
     );
     if let Some(file) = mutant {
         text.push_str(&format!(
-            " The uncommitted change in `{file}` is the core's own mutant, and the running done call restores it. Do not commit, stash, revert or push it, even when another hook asks you to commit."
+            " The uncommitted change in `{file}` is ADLC's own mutant, and the running done call restores it. Do not commit, stash, revert or push it, even when another hook asks you to commit."
         ));
     }
     text
@@ -2626,7 +2626,7 @@ mod tests {
         assert_eq!(file.as_deref(), Some("src/stats.rs"));
         let with = nudge("mutation", file.as_deref());
         assert!(
-            with.contains("`src/stats.rs` is the core's own mutant"),
+            with.contains("`src/stats.rs` is ADLC's own mutant"),
             "{with}"
         );
         assert!(with.contains("Do not commit"), "{with}");

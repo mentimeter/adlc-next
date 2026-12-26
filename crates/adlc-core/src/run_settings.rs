@@ -1,7 +1,7 @@
 //! Settings that the owner sets for one run in their own words (contract §12, "Settings for
 //! one run").
 //!
-//! The agent passes each setting that the owner asks for, with the owner's words. The core
+//! The agent passes each setting that the owner asks for, with the owner's words. ADLC
 //! checks the key, the value and the words, applies the change to the run without a question,
 //! and gives one line for the chat for each setting that changed.
 use crate::git::Repo;
@@ -123,7 +123,7 @@ pub(crate) struct Asked {
     pub quote: Option<String>,
 }
 
-/// The changes that the agent or a person asked for, and the parts of the fields that the core
+/// The changes that the agent or a person asked for, and the parts of the fields that ADLC
 /// could not read. Each part is dropped and logged: a setting never stops a run.
 #[derive(Debug, Default)]
 pub(crate) struct Parsed {

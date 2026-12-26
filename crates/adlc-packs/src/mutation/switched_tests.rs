@@ -1361,8 +1361,8 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
         "the kept folder is used again"
     );
     let _ = fs::remove_dir_all(work_dir(&world.state));
-    // A folder that is not the core's own is made again, empty and private, before the
-    // build uses it: one that others can enter, and one without the core's owner file, such
+    // A folder that is not ADLC's own is made again, empty and private, before the
+    // build uses it: one that others can enter, and one without ADLC's owner file, such
     // as a folder that an agent made first with a planted build.
     let mut other = Value::Null;
     for (case, change) in [

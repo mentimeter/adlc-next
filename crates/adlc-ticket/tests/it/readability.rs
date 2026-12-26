@@ -66,7 +66,7 @@ fn words(n: usize) -> String {
 
 #[test]
 fn sentence_limit_and_abbreviations() {
-    // The target is 25 words; the core refuses only above 32.
+    // The target is 25 words; ADLC refuses only above 32.
     for count in [25, 26, 32] {
         assert!(
             check(&format!("{}.", words(count)), false).is_empty(),

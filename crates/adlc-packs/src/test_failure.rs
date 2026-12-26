@@ -2,7 +2,7 @@
 //! outside the change fails").
 //!
 //! The record only names what failed. It never makes a check pass, and the gate does not
-//! read it. The core reads it when the builder reports a test it may not change, so the
+//! read it. ADLC reads it when the builder reports a test it may not change, so the
 //! owner's question says what actually failed.
 use crate::PackError;
 use serde_json::{Value, json};
@@ -224,7 +224,7 @@ pub(crate) fn save(top: &Path, run_dir: &Path, mut failure: TestFailure) -> Resu
 }
 
 /// The record of the last failed `build` check, when it ran on `tree`. A missing, unreadable
-/// or older record gives `None`: the core then names no failed test.
+/// or older record gives `None`: ADLC then names no failed test.
 pub fn last(run_dir: &Path, tree: &str) -> Option<TestFailure> {
     let bytes = std::fs::read(run_dir.join(FILE)).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
@@ -328,7 +328,7 @@ pub fn before_change_instruction(run_dir: &Path) -> Option<String> {
         shown.push_str(&format!(" and {} more", names.len() - BEFORE_SHOWN));
     }
     Some(format!(
-        "At test-first, these tests failed too, and they are not tests of test-first: {shown}. They failed before the change. Do not change or skip them. When build fails only in them, the core asks the owner at once and spends no try."
+        "At test-first, these tests failed too, and they are not tests of test-first: {shown}. They failed before the change. Do not change or skip them. When build fails only in them, ADLC asks the owner at once and spends no try."
     ))
 }
 
@@ -360,7 +360,7 @@ pub(crate) fn save_before(run_dir: &Path, before: &BeforeChange) -> Result<(), P
 }
 
 /// The tests that failed at `test-first` outside the run's own tests. A missing or
-/// unreadable record gives `None`: the core then knows of no such test.
+/// unreadable record gives `None`: ADLC then knows of no such test.
 pub fn before_change(run_dir: &Path) -> Option<BeforeChange> {
     let bytes = std::fs::read(run_dir.join(BEFORE_FILE)).ok()?;
     BeforeChange::from_json(&serde_json::from_slice(&bytes).ok()?)

@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn npm_reads_packages_and_old_dependencies() {
-        // Test data lives outside src, so the core's sources stay free of package-manager paths.
+        // Test data lives outside src, so ADLC's sources stay free of package-manager paths.
         let v3 = include_str!("../../../adlc-next/tests/data/advisories/package-lock-v3.json");
         assert_eq!(
             pins(Kind::Npm, v3),

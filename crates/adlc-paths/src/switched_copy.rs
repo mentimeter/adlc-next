@@ -44,10 +44,10 @@ pub fn denied(root: &str, real: &Path) -> bool {
 }
 
 /// The reason of a denied write into a switched folder of this checkout.
-pub const REASON: &str = "This path is in the switched copy of a mutation run of this checkout: the core builds and runs mutants there, so no agent writes there (contract section 8, \"Writes outside the worktree\").";
+pub const REASON: &str = "This path is in the switched copy of a mutation run of this checkout: ADLC builds and runs mutants there, so no agent writes there (contract section 8, \"Writes outside the worktree\").";
 
 /// The next action of that denial.
-pub const NEXT: &str = "Leave the switched copy as it is. Change the source in the repository, then call done; the core updates the copy itself.";
+pub const NEXT: &str = "Leave the switched copy as it is. Change the source in the repository, then call done; ADLC updates the copy itself.";
 
 /// Whether a write of `raw`, read from `cwd` under `root`, lands in a switched folder of
 /// the checkout `root`. A home path starts at the home folder, as for any write outside the

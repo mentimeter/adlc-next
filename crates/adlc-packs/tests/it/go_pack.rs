@@ -72,7 +72,7 @@ fn the_checks_format_and_vet_the_changed_files_and_the_tools_have_a_version() {
         .map(|check| (check.id.as_str(), check.format, check.test_first.is_some()))
         .collect();
     // A format check runs at `test-first` without an opt-in. `go vet` does not opt in: its
-    // output has no `path:row:col: error:` lines for the core to read.
+    // output has no `path:row:col: error:` lines for ADLC to read.
     assert_eq!(checks, [("format", true, false), ("vet", false, false)]);
     let [check] = &pack.version_checks[..] else {
         panic!("{:?}", pack.version_checks);

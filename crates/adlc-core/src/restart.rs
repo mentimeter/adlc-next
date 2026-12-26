@@ -45,12 +45,12 @@ pub(crate) fn carried_runs(repo: &Repo, base: &str, head: &str) -> Result<Vec<St
         .collect())
 }
 
-/// The two routes that remove the folder `folder` of stopped run `id` from the branch: the core's
+/// The two routes that remove the folder `folder` of stopped run `id` from the branch: ADLC's
 /// page, and the owner's own commit in a session that cannot show the page. The stop notice and
 /// the refusals `retroactive-stopped-run` and `confirmation-kind` name them in the same words.
 pub(crate) fn removal_routes(id: &str, folder: &str) -> String {
     format!(
-        "In a session that can show the core's page, call confirm with kind remove-stopped-run, params.run `{id}` and a short reason, and follow the reply's instruction to ask the owner. After the owner confirms, the core removes only that folder in one commit. In a session that cannot show the page, the owner removes the folder in one commit: `git rm -r -- {folder}`, then `git commit -m \"chore: remove stopped run {id}\" -- {folder}`."
+        "In a session that can show ADLC's page, call confirm with kind remove-stopped-run, params.run `{id}` and a short reason, and follow the reply's instruction to ask the owner. After the owner confirms, ADLC removes only that folder in one commit. In a session that cannot show the page, the owner removes the folder in one commit: `git rm -r -- {folder}`, then `git commit -m \"chore: remove stopped run {id}\" -- {folder}`."
     )
 }
 
@@ -122,7 +122,7 @@ pub(crate) fn folder_removal(repo: &Repo, id: &str) -> Option<String> {
 }
 
 /// What the pull request check does while the branch holds a stopped run's folder, in the gate
-/// mode of the run base. `None` when the core cannot read the mode.
+/// mode of the run base. `None` when ADLC cannot read the mode.
 fn gate_sentence(mode: Option<adlc_gate::Mode>) -> String {
     match mode {
         Some(adlc_gate::Mode::Enforce) => "The gate of the run base is in enforce mode, so its pull request check fails while this folder is in the branch: the check accepts only one run folder.".into(),
@@ -130,7 +130,7 @@ fn gate_sentence(mode: Option<adlc_gate::Mode>) -> String {
             "The gate of the run base is in {} mode, so its pull request check reports this folder and does not fail.",
             if mode == adlc_gate::Mode::Warn { "warn" } else { "off" }
         ),
-        None => "The core cannot read the gate mode of the run base. In enforce mode, the pull request check fails while this folder is in the branch. In warn or off mode, it reports the folder and does not fail.".into(),
+        None => "ADLC cannot read the gate mode of the run base. In enforce mode, the pull request check fails while this folder is in the branch. In warn or off mode, it reports the folder and does not fail.".into(),
     }
 }
 

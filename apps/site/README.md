@@ -43,7 +43,7 @@ them and show their links.
 - A new rule, document, schema or post gets its page with no change to the site.
 - A ```` ```mermaid ```` block in a document becomes an SVG diagram at build time, with no browser. Its colors follow
   the light and dark theme.
-- The home page shows, for each example change, the steps that the core's rules give it. When the rules change, the
+- The home page shows, for each example change, the steps that ADLC's rules give it. When the rules change, the
   diagram changes in the next build.
 - A post has no front matter. Its file name gives the date and its first heading gives the title. The newest post
   comes first.

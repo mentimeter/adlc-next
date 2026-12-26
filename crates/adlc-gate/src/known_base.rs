@@ -1,4 +1,4 @@
-//! A passing `build` or `static-checks` that carries tests the core saw fail on the run base
+//! A passing `build` or `static-checks` that carries tests ADLC saw fail on the run base
 //! (contract §6, "Tests that fail on the run base"). The gate stays green and names the tests
 //! in a notice. Evidence that does not match its statement is a finding. A failing `mutation`
 //! statement can carry the same record; it never makes mutation pass.

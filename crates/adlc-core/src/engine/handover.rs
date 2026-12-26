@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-/// The refusal causes of a failed check command. Under `test.onFailure: "flag"` the core
+/// The refusal causes of a failed check command. Under `test.onFailure: "flag"` ADLC
 /// settles each of these instead of asking the owner about the check.
 pub(crate) const CHECK_CAUSES: &[&str] = &[
     adlc_packs::steps::TIMED_OUT_CAUSE,
@@ -36,7 +36,7 @@ pub(crate) const CHECK_CAUSES: &[&str] = &[
     "mutants-pending",
 ];
 
-/// A check cause that the agent cannot repair: the core flags it and continues at once.
+/// A check cause that the agent cannot repair: ADLC flags it and continues at once.
 const FLAG_AT_ONCE_CAUSES: &[&str] = &[
     adlc_packs::steps::TIMED_OUT_CAUSE,
     "test-timed-out",
@@ -58,7 +58,7 @@ pub(crate) fn check_cause(cause: &str) -> bool {
     CHECK_CAUSES.contains(&cause)
 }
 
-/// What the core does with a failed check.
+/// What ADLC does with a failed check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Settlement {
     /// Keep the repair path: tries, automatic rounds, or the owner question under `ask`.
@@ -111,7 +111,7 @@ const CAUSES: [(&str, &str); 23] = [
     ),
     (
         adlc_packs::steps::TIMED_OUT_CAUSE,
-        "the core stopped the test command at its time limit before any test failed",
+        "ADLC stopped the test command at its time limit before any test failed",
     ),
     (
         adlc_packs::steps::BEFORE_CHANGE_CAUSE,
@@ -171,7 +171,7 @@ const CAUSES: [(&str, &str); 23] = [
     // The code of a refusal from the run's evidence, such as a failed push of its refs.
     (
         "evidence",
-        "the core could not publish the run's evidence to origin",
+        "ADLC could not publish the run's evidence to origin",
     ),
 ];
 
@@ -195,7 +195,7 @@ const OUTPUT_CAUSES: [&str; 14] = [
 ];
 
 /// The causes whose result depends only on the checkout. A repeat on the same checkout
-/// gives the same result, so the core does not run it again (contract §7.2, "Rules for
+/// gives the same result, so ADLC does not run it again (contract §7.2, "Rules for
 /// `done`: an unchanged repeat").
 pub(crate) const REPEAT_CAUSES: [&str; 4] = [
     adlc_packs::steps::TIMED_OUT_CAUSE,
@@ -307,8 +307,8 @@ pub(crate) fn facts_now(
 /// A digest of the local files that git ignores in the checkout at `top`, without the run
 /// files, the packs' dependency and cache folders, tool-owned folders and the entries of the
 /// run's ignore baseline. A test command can read such files, so the repeat guards compare it
-/// with the checkout (contract §7.2, "Rules for `done`: an unchanged repeat"). `None` when the
-/// core cannot read them: the guards then run the checks.
+/// with the checkout (contract §7.2, "Rules for `done`: an unchanged repeat"). `None` when
+/// ADLC cannot read them: the guards then run the checks.
 pub(crate) fn ignored_digest(top: &Path, run_dir: &Path) -> Option<String> {
     adlc_evidence::ignore_baseline::local_ignored_digest(
         top,
@@ -496,7 +496,7 @@ pub(crate) fn excerpt(message: &str) -> (Vec<&str>, usize) {
                     "Signing file ",
                     "[Left out ",
                     "Failed tests of `",
-                    "The core saved the failed tests",
+                    "ADLC saved the failed tests",
                 ]
                 .iter()
                 .any(|start| trimmed.starts_with(start));
@@ -509,7 +509,7 @@ pub(crate) fn excerpt(message: &str) -> (Vec<&str>, usize) {
 
 /// The sentence that dates a quoted refusal and says whether the checkout changed since.
 pub(crate) fn since_text(facts: &RefusalFacts, current: Option<&str>, now: u64) -> String {
-    let when = format!("The core refused it {}.", ago_text(facts.at, now));
+    let when = format!("ADLC refused it {}.", ago_text(facts.at, now));
     match (facts.tree.as_deref(), current) {
         (Some(then), Some(now)) if then == now => {
             format!("{when} HEAD and the working tree did not change since then.")
@@ -601,7 +601,7 @@ fn legacy_owner_text(intro: &str, problems: &str, fixes: &str, retry: &str) -> S
 
 /// The message and next action of the latest refused `done` at `step` in the run log.
 ///
-/// A refusal before the core counts a try, such as `uncommitted-changes`, saves no state, but
+/// A refusal before ADLC counts a try, such as `uncommitted-changes`, saves no state, but
 /// its request and reply reach `log.jsonl`. The read looks back from the end of the log and
 /// stops at the first accepted reply that names another step and at the owner's last answer to
 /// this step's handover, so only a refusal since then counts. An
@@ -725,7 +725,7 @@ pub(crate) fn since_last_nudge(log: &str, session: &str, now: u64) -> Option<u64
 /// The adapter's reply limit for a request without a work frame (§8, "Reply limits").
 pub(crate) const REPLY_LIMIT_MS: u64 = 10_000;
 
-/// Whether the agent of `session` was blocked since its last reminder: the core refused one of
+/// Whether the agent of `session` was blocked since its last reminder: ADLC refused one of
 /// its calls other than `done` for a cause that is not an owner decision, or one such call took longer than the adapter's reply limit.
 /// Such a turn end spends no reminder (contract §7.2, "Rules for `done`: turn end"). A refused
 /// `done` keeps its own try count.

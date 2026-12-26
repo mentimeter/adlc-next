@@ -1,6 +1,6 @@
 //! The `ADLC run report` pull request artifact (contract §6, "`pull-request`: artifacts").
 //!
-//! The core renders one self-contained HTML page from run data only: the ticket at a commit,
+//! ADLC renders one self-contained HTML page from run data only: the ticket at a commit,
 //! the diff from the run base, its certificate chain and its review and mutation records. It
 //! links the spec and copies none of it, except the planned quality repairs as one line. No
 //! model writes any of it.
@@ -93,7 +93,7 @@ pub(crate) struct Report {
     /// The flaky passes and the failures that fail the same way on the run base, one line each
     /// (contract §7.2, "Tests outside the change").
     pub tests_outside_change: Vec<String>,
-    /// The failed checks that the core flagged and continued under `test.onFailure: "flag"`,
+    /// The failed checks that ADLC flagged and continued under `test.onFailure: "flag"`,
     /// with their failed tests, commands and failure detail.
     pub flagged_failures: Vec<adlc_evidence::ContinuedFailure>,
     /// The last `build` or `static-checks` check that resolved `test.selection: "auto"`, from
@@ -126,7 +126,7 @@ pub(crate) struct QuestionRow {
     pub text: String,
     pub answer: String,
     /// The owner answered. Any other answer, such as the agent's or a recommended answer
-    /// that the core recorded, is the agent's.
+    /// that ADLC recorded, is the agent's.
     pub by_user: bool,
     pub kind: AnswerKind,
 }
@@ -160,7 +160,7 @@ fn phase_label(step: &str) -> String {
 }
 
 /// The answered questions of `state`, each with the question as the run asked it: the
-/// planner's questions, the core's planning questions and the settle question. Approval
+/// planner's questions, ADLC's planning questions and the settle question. Approval
 /// requests are not questions. The last answer to a question counts.
 pub(crate) fn questions(state: &crate::state::RunState) -> Vec<QuestionRow> {
     use crate::settle_question as settle;
@@ -215,7 +215,7 @@ pub(crate) fn questions(state: &crate::state::RunState) -> Vec<QuestionRow> {
 
 /// Keep in `stats` only the settings that added work to the run: `pullRequest.artifacts` when
 /// the run made a code tour (`tour`), and `planReview.diagram` only at `every`. Below `every`
-/// the planner decides whether to draw a diagram, and the core cannot tell.
+/// the planner decides whether to draw a diagram, and ADLC cannot tell.
 pub(crate) fn keep_settings_that_added_work(stats: &mut Value, tour: bool) {
     if let Some(settings) = stats["slowSettings"].as_array_mut() {
         settings.retain(|setting| match setting["key"].as_str() {
@@ -604,7 +604,7 @@ impl Report {
 
     /// What is unusual in the run, one line each: an unplanned file, a step that did not pass,
     /// a review finding that the run did not fix or that is disputed, and a mutant
-    /// that survived. Below `every`, the core publishes the report only when this is not empty.
+    /// that survived. Below `every`, ADLC publishes the report only when this is not empty.
     pub(crate) fn exceptions(&self) -> Vec<String> {
         let mut out = Vec::new();
         let unplanned = self.files.iter().filter(|f| !f.planned).count();
@@ -788,7 +788,7 @@ impl Report {
         if !self.flagged_failures.is_empty() {
             let _ = write!(
                 out,
-                "<section class=\"warning\"><h2>⚠️ Flagged failures ({})</h2><p class=\"muted\">The core flagged these failed checks and continued. The gate stays red and CI decides.</p>",
+                "<section class=\"warning\"><h2>⚠️ Flagged failures ({})</h2><p class=\"muted\">ADLC flagged these failed checks and continued. The gate stays red and CI decides.</p>",
                 number(self.flagged_failures.len() as u64)
             );
             for record in &self.flagged_failures {
@@ -908,7 +908,7 @@ impl Report {
             None => return None,
             Some(None) => "Test selection: unavailable.".to_owned(),
             Some(Some((mode, _))) if mode == "related" => {
-                "Test selection: auto ran the related tests that the core picked.".to_owned()
+                "Test selection: auto ran the related tests that ADLC picked.".to_owned()
             }
             Some(Some((mode, reason))) if mode == "configured" => {
                 let sentence = reason
@@ -1964,7 +1964,7 @@ mod tests {
         assert!(!absent.contains("Test selection:"), "{absent}");
         let related = page(Some(Some(("related".into(), None))));
         assert!(
-            related.contains("Test selection: auto ran the related tests that the core picked."),
+            related.contains("Test selection: auto ran the related tests that ADLC picked."),
             "{related}"
         );
         let configured = page(Some(Some((

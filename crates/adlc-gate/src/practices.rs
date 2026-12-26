@@ -13,7 +13,7 @@ use adlc_signals::practice;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The most bytes of a result file that the gate reads, as the core limits a result file.
+/// The most bytes of a result file that the gate reads, as ADLC limits a result file.
 const MAX_RESULT: usize = adlc_evidence::measure::MAX_RESULT_BYTES;
 /// The most bytes of the record of a measurement.
 const MAX_RECORD: usize = 4 * 1024 * 1024;
@@ -307,7 +307,7 @@ pub(crate) fn check(
     notices
 }
 
-/// Whether a measurement of `measured` still stands for the `certified` tree. The core writes
+/// Whether a measurement of `measured` still stands for the `certified` tree. ADLC writes
 /// the run record after the last measurement, so the certified tree may differ from the
 /// measured one in the run's own folder, and in nothing else (contract §10, "Practices at the
 /// gate").

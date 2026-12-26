@@ -900,9 +900,11 @@ fn status_comment_names_base_commits_owner_and_no_test_first() {
         r.text
             .contains("Intent: from the pull request description.")
     );
-    assert!(r.text.contains(
-        "Tests were not written first. The core proved them against the base (base-proof)."
-    ));
+    assert!(
+        r.text.contains(
+            "Tests were not written first. ADLC proved them against the base (base-proof)."
+        )
+    );
     assert!(!r.text.contains("INJECT"));
     assert!(!r.text.contains("Forged subject"));
 }

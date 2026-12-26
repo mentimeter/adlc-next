@@ -1,5 +1,5 @@
 //! A passing `build` or `static-checks`, or a failing `mutation`, that failed only in tests
-//! that the core saw fail on the run base earlier in the run (contract §6, "Tests that fail
+//! that ADLC saw fail on the run base earlier in the run (contract §6, "Tests that fail
 //! on the run base"). The record rides on a `pass` statement of `build` or `static-checks`,
 //! or a `fail` statement of `mutation`. As a warning it keeps the gate green for a passing
 //! step and names the tests.
@@ -14,7 +14,7 @@ pub const KNOWN_BASE_FAILURES_SCHEMA: &str = "adlc.known-base-failures/1";
 /// The most bytes of each log that a record keeps.
 pub const KNOWN_BASE_FAILURES_LOG_BYTES: usize = 16 * 1024;
 
-/// The tests that failed at the head and that the core saw fail on the run base earlier.
+/// The tests that failed at the head and that ADLC saw fail on the run base earlier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KnownBaseFailures {
@@ -116,7 +116,7 @@ impl KnownBaseFailures {
         }
     }
 
-    /// The gate and the core also check the blob digest of the entry.
+    /// The gate and ADLC also check the blob digest of the entry.
     pub fn matches_statement(&self, statement: &Statement) -> bool {
         self.shape_problem().is_none()
             && valid_reference(statement)

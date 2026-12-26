@@ -310,7 +310,7 @@ fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
 }
 
 /// Starts `adlc-next mcp`, initializes it, and calls its `adlc_next` tool with the step's
-/// `mcp` arguments. The tool result's text is the core's reply.
+/// `mcp` arguments. The tool result's text is ADLC's reply.
 fn mcp_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
     let mut child = core::isolated_command(bin)
         .arg("mcp")

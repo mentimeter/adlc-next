@@ -746,7 +746,7 @@ fn approval_record_vectors_pass() {
         if case["ownerCheck"] == "not-verified" {
             approval::mark_not_verified(&state).unwrap();
         }
-        // The core's later check of the approved plan keeps the record and its source.
+        // ADLC's later check of the approved plan keeps the record and its source.
         assert!(matches!(
             approval::decide(&state, &covered, &[(question.as_str(), "approve")]).unwrap(),
             approval::State::Approved

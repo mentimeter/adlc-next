@@ -1,6 +1,6 @@
 //! The packages that hold or may read a changed file that is not a source file of the test
 //! command's pack (contract §11.1, "Related test selection", "Rust changes", "Data files").
-//! The core then selects the tests of these packages itself, and asks an agent only when it
+//! ADLC then selects the tests of these packages itself, and asks an agent only when it
 //! cannot tell.
 use crate::manifest::{self, Pack};
 use crate::mutation::related::{Why, nearest_package};
@@ -14,16 +14,16 @@ use std::{
 pub(crate) const SELECTION_BUDGET_WHY: Why = "the selection time budget is spent";
 /// Why a changed file gives no package command because it can change how the packages build.
 const BUILD_FILE: Why = "the file can change how the packages build";
-/// Why a changed file in the folder of the core gives no package command.
+/// Why a changed file in the folder of ADLC gives no package command.
 const RUN_FILE: Why = "the file is in the .adlc folder";
 /// Why a changed file that is not a source file gives no package command when the pack does not
 /// name its build files.
 const NO_BUILD_FILES: Why =
     "the file is no source file of the pack, and the pack names no build files";
-/// Why the core cannot tell which package holds or reads a changed file.
-const UNCLEAR_PACKAGE: Why = "the core cannot read the package that holds or reads the file";
+/// Why ADLC cannot tell which package holds or reads a changed file.
+const UNCLEAR_PACKAGE: Why = "ADLC cannot read the package that holds or reads the file";
 /// Why a scan for the source files that read a changed file is incomplete.
-const READERS_INCOMPLETE: Why = "the core cannot read every source file that may read the file";
+const READERS_INCOMPLETE: Why = "ADLC cannot read every source file that may read the file";
 
 /// The packages that hold or may read a changed file. `library` counts with the tested
 /// dependents of each package, `tests` counts the package alone, and `every` is true when a

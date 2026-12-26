@@ -1,7 +1,7 @@
-//! The sections that the core writes into the description for the review findings that the run
+//! The sections that ADLC writes into the description for the review findings that the run
 //! does not fix (contract §6, "`pull-request`: the follow-up sections").
 //!
-//! The agent never writes them. A finding's text is a reviewer's, so the core puts it on one
+//! The agent never writes them. A finding's text is a reviewer's, so ADLC puts it on one
 //! line with the markup escaped. The description check does not count these sections against any
 //! length rule.
 
@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, path::Path};
 
 /// The most characters of a finding's path in a link label.
 const MAX_PATH_CHARS: usize = 120;
-/// The most bytes of a diff that the core reads to move one line.
+/// The most bytes of a diff that ADLC reads to move one line.
 const MAX_DIFF_BYTES: usize = 1 << 20;
 /// The file types that GitHub renders. A link to one needs `?plain=1` to show its lines.
 const RENDERED: &[&str] = &["md", "rst", "adoc", "ipynb", "svg", "csv"];
@@ -44,7 +44,7 @@ pub(crate) const DECISION_TITLE: &str = "ADLC: needs your decision";
 /// "`pull-request`: the ADLC block").
 pub(crate) const ADLC_TITLE: &str = "ADLC";
 
-/// The titles of the core's sections, in the order that the footer shows them. The follow-ups
+/// The titles of ADLC's sections, in the order that the footer shows them. The follow-ups
 /// title is the title of an earlier footer's section and of the folded follow-ups.
 pub(crate) fn titles() -> [&'static str; 5] {
     [
@@ -56,7 +56,7 @@ pub(crate) fn titles() -> [&'static str; 5] {
     ]
 }
 
-/// The summary title of the folded group under the core's heading `heading`.
+/// The summary title of the folded group under ADLC's heading `heading`.
 pub(crate) fn folded_title(heading: &'static str) -> &'static str {
     if heading == ADLC_TITLE {
         title(Group::FollowUp)
@@ -65,7 +65,7 @@ pub(crate) fn folded_title(heading: &'static str) -> &'static str {
     }
 }
 
-/// Whether a heading title is the title of one of the core's sections.
+/// Whether a heading title is the title of one of ADLC's sections.
 pub(crate) fn is_title(heading: &str) -> bool {
     let key = super::body::heading_key(heading);
     titles()
@@ -208,7 +208,7 @@ fn map_line(hunks: &[(u32, u32, u32, u32)], line: u32) -> Option<u32> {
 enum Place {
     /// The line, after it moved to match the certified commit.
     Line(u32),
-    /// The file is there, but the core could not move the line.
+    /// The file is there, but ADLC could not move the line.
     File,
     /// The file is not in the certified commit.
     Missing,
@@ -479,7 +479,7 @@ fn compact_notice(
 
 /// The lines under a design change's entry: the approved words, what the code does, the fix
 /// that it needs and what that fix commits to. The verifier wrote all but the approved words,
-/// which the core matched in the approved plan.
+/// which ADLC matched in the approved plan.
 fn decision_lines(entry: &Unfixed) -> String {
     let Some(decision) = &entry.decision else {
         return String::new();
@@ -505,7 +505,7 @@ fn decision_lines(entry: &Unfixed) -> String {
 /// choices (contract §4, "Appendix checks at build").
 const CHECK_HINT: &str = "To keep a changed check as it is now, mark the pull request ready. To make it part of the plan, approve a revised plan. To build with the approved checks, start a new run.";
 
-/// The hint for the Appendix checks that the core could not compare with the approved plan.
+/// The hint for the Appendix checks that ADLC could not compare with the approved plan.
 const COMPARE_FAILED_HINT: &str = "To compare the checks again, call `next`. To restore the named state, fix it, then call `next`.";
 
 /// The severities of `entries`, in list order.
@@ -725,7 +725,7 @@ pub(crate) fn follow_ups_part(
     )
 }
 
-/// The sentence of the `pull-request` instruction about the core's sections, or `None` when the
+/// The sentence of the `pull-request` instruction about ADLC's sections, or `None` when the
 /// run has no finding that it does not fix and no held Appendix check (`checks`).
 pub(crate) fn instruction(dir: &Path, checks: &[crate::build_steps::HeldCheck]) -> Option<String> {
     let ids = crate::review_findings::ids(dir);
@@ -737,18 +737,16 @@ pub(crate) fn instruction(dir: &Path, checks: &[crate::build_steps::HeldCheck]) 
         .any(|check| check.key != crate::build_steps::COMPARE_FAILED_KEY);
     let listed = match (changed, failed) {
         (true, false) => "the Appendix checks that changed after the plan approval",
-        (false, true) => {
-            "the Appendix checks that the core could not compare with the approved plan"
-        }
+        (false, true) => "the Appendix checks that ADLC could not compare with the approved plan",
         (true, true) => {
-            "the Appendix checks that changed after the plan approval and the Appendix checks that the core could not compare with the approved plan"
+            "the Appendix checks that changed after the plan approval and the Appendix checks that ADLC could not compare with the approved plan"
         }
         (false, false) => "",
     };
     if ids.is_empty() {
         return (!checks.is_empty()).then(|| {
             format!(
-                " The core lists {listed} in the description, in the section \"{DECISION_TITLE}\". Do not write that section or list the checks yourself. The length rules skip it."
+                " ADLC lists {listed} in the description, in the section \"{DECISION_TITLE}\". Do not write that section or list the checks yourself. The length rules skip it."
             )
         });
     }
@@ -767,21 +765,21 @@ pub(crate) fn instruction(dir: &Path, checks: &[crate::build_steps::HeldCheck]) 
         .any(|(group, _)| *group == Group::Disputed);
     let disputed = if disputed {
         format!(
-            " The run report lists the disputed findings. When the core cannot publish the report, it adds them in the section \"{}\".",
+            " The run report lists the disputed findings. When ADLC cannot publish the report, it adds them in the section \"{}\".",
             title(Group::Disputed)
         )
     } else {
         String::new()
     };
     Some(format!(
-        " The core adds the review findings that the run did not fix ({}){what} to the description, in {place}.{disputed} Do not write those sections or list the findings yourself. The length rules skip them.",
+        " ADLC adds the review findings that the run did not fix ({}){what} to the description, in {place}.{disputed} Do not write those sections or list the findings yourself. The length rules skip them.",
         ids.join(", "),
     ))
 }
 
-/// The hidden line that opens the core's footer block.
+/// The hidden line that opens ADLC's footer block.
 pub(crate) const FOOTER_START: &str = "<!-- adlc-next:footer -->";
-/// The hidden line that closes the core's footer block.
+/// The hidden line that closes ADLC's footer block.
 pub(crate) const FOOTER_END: &str = "<!-- /adlc-next:footer -->";
 
 /// `body` with Unix line ends.
@@ -789,7 +787,7 @@ fn unix(body: &str) -> String {
     body.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// The byte range of the core's footer block in `body`: from its start marker to the end of its
+/// The byte range of ADLC's footer block in `body`: from its start marker to the end of its
 /// end marker. A missing end marker runs the block to the end of the body.
 fn footer_range(body: &str) -> Option<(usize, usize)> {
     let start = body.find(FOOTER_START)?;
@@ -799,7 +797,7 @@ fn footer_range(body: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-/// Where the core's sections start in a body that the core wrote before it marked its block:
+/// Where ADLC's sections start in a body that ADLC wrote before it marked its block:
 /// a `---` line whose next text line is one of its section headings or its run stats block.
 fn unmarked_core_start(body: &str) -> Option<usize> {
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
@@ -820,7 +818,7 @@ fn unmarked_core_start(body: &str) -> Option<usize> {
     found
 }
 
-/// `body` without the core's footer block: the author's text before it and after it.
+/// `body` without ADLC's footer block: the author's text before it and after it.
 pub(crate) fn strip(body: &str) -> String {
     let body = unix(body);
     let (before, after) = match footer_range(&body) {
@@ -838,7 +836,7 @@ pub(crate) fn strip(body: &str) -> String {
     }
 }
 
-/// `body` with the core's footer block set to `footer`. The block goes after the author's text,
+/// `body` with ADLC's footer block set to `footer`. The block goes after the author's text,
 /// or in place of an earlier block. The author's text does not change. An empty `footer` leaves
 /// no block. The markers keep an author's own `---` from being taken for the block.
 pub(crate) fn apply(body: &str, footer: &str) -> String {
@@ -1234,10 +1232,10 @@ mod tests {
             "{owner}"
         );
         assert_eq!(want.split_once("\n## ADLC: disputed").unwrap().1, rest);
-        // A check that the core could not compare is labelled and counted as the compare
+        // A check that ADLC could not compare is labelled and counted as the compare
         // failure, keeps its reason, and is not a "Changed check".
         let failed = crate::build_steps::HeldCheck {
-            line: "The core could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it.".into(),
+            line: "ADLC could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it.".into(),
             key: crate::build_steps::COMPARE_FAILED_KEY.into(),
         };
         let failed_only = sections(
@@ -1253,7 +1251,7 @@ mod tests {
             "{failed_only}"
         );
         assert!(
-            failed_only.contains("**Compare failure:** The core could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it."),
+            failed_only.contains("**Compare failure:** ADLC could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it."),
             "{failed_only}"
         );
         assert!(
@@ -1383,7 +1381,7 @@ mod tests {
         let old_block = block("## ADLC follow-ups\n\n- **R1** (low) src/a.rs:3: Old text.");
         let legacy =
             "Why it changes.\n\n---\n\n## ADLC follow-ups\n\n- **R1** (low) src/a.rs:3: Old.\n";
-        // Each case: a name, the open body, the footer, the body that the core wants.
+        // Each case: a name, the open body, the footer, the body that ADLC wants.
         let cases: Vec<(&str, String, &str, String)> = vec![
             (
                 "no block",

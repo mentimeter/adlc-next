@@ -1,4 +1,4 @@
-//! One short shape for every message that the core writes for the owner (contract §7.2,
+//! One short shape for every message that ADLC writes for the owner (contract §7.2,
 //! "The owner note"). The chat part holds a headline, at most two short lines and at most one
 //! action. Details hold logs, test names, settings, limits and other machinery, folded below
 //! the chat part or shown on the run page. Agent instructions never enter the note.
@@ -18,7 +18,7 @@ pub(crate) const LINES_MAX: usize = 2;
 /// The most words of one line.
 pub(crate) const LINE_WORDS_MAX: usize = 15;
 
-/// The names of the core builders of owner text. The owner-note vectors hold one row for each.
+/// The names of ADLC's builders of owner text. The owner-note vectors hold one row for each.
 #[allow(dead_code)]
 pub(crate) const BUILDERS: &[&str] = &[
     "handover.question",
@@ -318,13 +318,13 @@ impl OwnerNote {
         OwnerNote::new("ADLC needs your attention.")
             .line("ADLC could not write the message for this step.")
             .detail(format!(
-                "The core replaced an invalid owner note from builder `{builder}`. Problems: {}.",
+                "ADLC replaced an invalid owner note from builder `{builder}`. Problems: {}.",
                 problems.join("; ")
             ))
     }
 }
 
-/// Checks the chat part of a rendered note. Used by tests of the core builders.
+/// Checks the chat part of a rendered note. Used by tests of ADLC's builders.
 #[allow(dead_code)]
 pub(crate) fn validate_rendered(text: &str) -> Vec<String> {
     let chat = text
@@ -423,7 +423,7 @@ pub(crate) fn fold(chat: &str, details: &str) -> String {
 }
 
 /// Replaces the action line of a rendered note with a reply word, and marks the matching
-/// details line as recommended when it has one. Used when the core learns the recommended
+/// details line as recommended when it has one. Used when ADLC learns the recommended
 /// option after it built the note.
 pub(crate) fn replace_reply_action(rendered: &str, word: &str) -> String {
     let action = format!("**Next:** reply `{word}`.");

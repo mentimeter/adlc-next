@@ -52,7 +52,7 @@ fn a_go_test_command_has_a_form_with_the_folder_of_its_folder_option() {
         ("go -x test ./...", None),
         ("go -C", None),
         ("go -C backend vet ./...", None),
-        // The command sets an option that the form sets itself, or the core does not know it.
+        // The command sets an option that the form sets itself, or ADLC does not know it.
         ("go test -json ./...", None),
         ("go -C backend test -json ./...", None),
         ("go test -c ./...", None),

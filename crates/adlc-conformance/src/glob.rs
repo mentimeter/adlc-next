@@ -2,7 +2,7 @@
 //! harness-owned paths (contract section 8, issue #3).
 //!
 //! It is here only to check that the glob vectors agree with one another and
-//! with the token rules below. It is not the core's matcher; the core must
+//! with the token rules below. It is not ADLC's matcher; ADLC must
 //! pass the same vectors on its own.
 //!
 //! Tokens, read left to right:
@@ -109,7 +109,7 @@ pub fn matches(pattern: &str, path: &str) -> bool {
 }
 
 /// A matcher by plain recursion over the pattern bytes. It is slow on purpose: it shares no
-/// design with [`matches`] or the core matcher, so the exhaustive vectors can compare all three.
+/// design with [`matches`] or ADLC's matcher, so the exhaustive vectors can compare all three.
 /// The branches follow the grammar in order: `**/`, then `**`, then `*`, then a literal byte.
 pub fn matches_naive(pattern: &str, path: &str) -> bool {
     naive(pattern.as_bytes(), path.as_bytes())

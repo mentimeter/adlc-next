@@ -3,9 +3,9 @@
 //!
 //! At `pull-request`, the main agent reads the spec and the certified diff and returns a small
 //! JSON graph: modules, flows before and after the change, coupling notes and tour stops. It
-//! runs no subagent for this and writes no file. The core checks the graph against the diff,
+//! runs no subagent for this and writes no file. ADLC checks the graph against the diff,
 //! keeps it by the certified tree and renders the page itself, as HTML and inline SVG. The
-//! page says that a model wrote the explanation and the core did not verify it.
+//! page says that a model wrote the explanation and ADLC did not verify it.
 use super::run_report::escape;
 use crate::refusal::Refusal;
 use crate::settings::ArtifactsLevel;
@@ -27,7 +27,7 @@ const PACKET_FILE: &str = "artifacts/tour-packet.md";
 const REFUSED_FILE: &str = "artifacts/tour-refused.json";
 /// The judge's answer for the current tree, in the run folder.
 const VERDICT_FILE: &str = "artifacts/tour-judge.json";
-/// The answers that the core refuses for one tree before the run goes on without the tour.
+/// The answers that ADLC refuses for one tree before the run goes on without the tour.
 pub(crate) const MAX_TRIES: u64 = 2;
 /// The most changed files outside `.adlc/` that still count as a small change.
 const SMALL_CHANGE_FILES: usize = 1;
@@ -70,11 +70,11 @@ const TASK: &str = "Act as the architecture tour writer. Explain how this change
 - Draw the flows of data or calls between them: `before` for a flow that the change removes, `after` for one that it adds, `both` for one that stays.
 - Add a coupling note only for a new dependency between features, a decision split across modules, or a part of the change that goes beyond the spec. Use `warning` when a reviewer should look closely. No note is a good answer when there is none.
 - Add tour stops in reading order: the file, the lines and why the reader should look there. Add at most one stop for each changed section of the diff. No stop is a good answer when the picture says enough.
-- Use only paths in the diff or at the commit to explain. The core refuses any other path.
-- Write plain words. Leave out praise. Do not restate the spec: the core refuses text that repeats it.";
+- Use only paths in the diff or at the commit to explain. ADLC refuses any other path.
+- Write plain words. Leave out praise. Do not restate the spec: ADLC refuses text that repeats it.";
 
 /// The line before the shared diagram rules in the packet.
-const DIAGRAM_NOTE: &str = "The core draws the layout of the tour, so the rules about labels and content apply to your texts, and the rules about layout do not. The limits above stay.";
+const DIAGRAM_NOTE: &str = "ADLC draws the layout of the tour, so the rules about labels and content apply to your texts, and the rules about layout do not. The limits above stay.";
 
 /// The question that the judge answers when the rules cannot decide whether a change at
 /// `complex` or `most` wants a tour.
@@ -252,7 +252,7 @@ fn changed(top: &Path, base: &str, commit: &str) -> Vec<String> {
 /// changed no code.
 fn change_key(top: &Path, base: &str, commit: &str) -> Option<String> {
     use sha2::Digest;
-    // The core reads git with literal pathspecs, so the run folders leave in code: each `-z`
+    // ADLC reads git with literal pathspecs, so the run folders leave in code: each `-z`
     // record is a status field, then the path.
     let raw = git(
         top,
@@ -324,7 +324,7 @@ fn accepted(dir: &Path, key: &str) -> Option<Value> {
         .map(|kept| kept["graph"].clone())
 }
 
-/// How many answers the core refused for the change `key`.
+/// How many answers ADLC refused for the change `key`.
 fn refused(dir: &Path, key: &str) -> u64 {
     read_json(&dir.join(REFUSED_FILE))
         .filter(|kept| kept["key"] == key)
@@ -380,7 +380,7 @@ fn wants(top: &Path, dir: &Path, level: ArtifactsLevel, target: &Target) -> bool
 }
 
 /// Whether the run still waits for a tour of the certified tree: the run's level wants one,
-/// no graph is kept for the tree and the core has not refused too many answers.
+/// no graph is kept for the tree and ADLC has not refused too many answers.
 fn pending(ctx: &CheckCtx) -> Option<Target> {
     let level = run_level(ctx.top, ctx.state_dir, ctx.eval.is_some());
     if level == ArtifactsLevel::Off {
@@ -902,14 +902,12 @@ pub(crate) fn submit(top: &Path, dir: &Path, run: &str, graph: &Value) -> Result
     let refuse = |message: String, next: &str| Refusal::new("architecture-tour", message, next);
     let target = Target::read(top, dir, run).ok_or_else(|| {
         refuse(
-            "The core cannot read the run base or the commit to explain.".into(),
+            "ADLC cannot read the run base or the commit to explain.".into(),
             "Call done without `text`, then call next.",
         )
     })?;
     if accepted(dir, &target.key).is_some() {
-        return Ok(
-            "The core already keeps a tour of this commit. Call done without `text`.".into(),
-        );
+        return Ok("ADLC already keeps a tour of this commit. Call done without `text`.".into());
     }
     let spec = spec_text(top, &target.commit, &crate::state::folder_in_dir(dir, run));
     let limits = Limits {
@@ -950,7 +948,7 @@ pub(crate) fn submit(top: &Path, dir: &Path, run: &str, graph: &Value) -> Result
             .join(" ");
         if count >= MAX_TRIES {
             return Ok(format!(
-                "The core refused the tour again, so the run goes on without it: {list} Call done without `text`."
+                "ADLC refused the tour again, so the run goes on without it: {list} Call done without `text`."
             ));
         }
         return Err(refuse(
@@ -972,7 +970,7 @@ pub(crate) fn submit(top: &Path, dir: &Path, run: &str, graph: &Value) -> Result
         dir,
         &json!({"event": "architecture-tour", "result": "accepted"}),
     );
-    let mut notice = "The core accepted the tour.".to_owned();
+    let mut notice = "ADLC accepted the tour.".to_owned();
     // A pull request may already be open: publish the tour on it now. The recorded pull
     // request of this commit ties it to the commit. An earlier one, such as team review's,
     // ties it to no commit, because the commit may not be on the host yet.
@@ -1209,7 +1207,7 @@ pub(crate) fn render(
     });
     let _ = write!(
         out,
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}{LAYOUT}</style></head><body><main><header><p class=\"kicker\">Architecture tour</p><h1>{title}</h1><p class=\"meta\">Commit {commit_link}{pull_link}{size}</p><p class=\"lead\">{}</p><p class=\"ai\"><strong>Model-written explanation.</strong> The core checked paths and lines and drew the picture. It did not verify the claims. The run report, when published, holds recorded facts.</p></header>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}{LAYOUT}</style></head><body><main><header><p class=\"kicker\">Architecture tour</p><h1>{title}</h1><p class=\"meta\">Commit {commit_link}{pull_link}{size}</p><p class=\"lead\">{}</p><p class=\"ai\"><strong>Model-written explanation.</strong> ADLC checked paths and lines and drew the picture. It did not verify the claims. The run report, when published, holds recorded facts.</p></header>",
         e(&s(&graph["summary"]))
     );
     let _ = write!(
@@ -1976,7 +1974,7 @@ mod tests {
         write(".adlc/changes/review-verdicts.json", "{}\n");
         commit("Synthetic review answers");
         assert!(asked().is_none(), "same code, same tour");
-        // Review changes the code: the tree differs, so the core asks again.
+        // Review changes the code: the tree differs, so ADLC asks again.
         write("src/b.rs", "pub fn b() { let _ = 1; }\n");
         commit("Synthetic review fix");
         assert!(asked().is_some(), "a changed tree asks again");

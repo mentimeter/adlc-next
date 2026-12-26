@@ -14,7 +14,7 @@ const spawn = childProcess.spawn;
 
 test("separate plugins deliver one nudge per shared turn event", { timeout: 30000 }, async t => {
   const repo = process.cwd(), bin = process.env.ADLC_NEXT_BIN;
-  assert.ok(bin, "ADLC_NEXT_BIN must name the core binary");
+  assert.ok(bin, "ADLC_NEXT_BIN must name the adlc-next binary");
   const children = [];
   const mock = t.mock.method(childProcess, "spawn", (program, args, opts) => {
     assert.equal(program, bin);
@@ -144,7 +144,7 @@ test("a duplicate event does not cancel the scheduled wake", { timeout: 30000 },
     const original = timer;
     assert.deepEqual(await fake.drive(event), []);
     assert.equal(replies[1].duplicate, true);
-    assert.equal(original.cancelled, true, "the old timer must stop while the core checks the event");
+    assert.equal(original.cancelled, true, "the old timer must stop while ADLC checks the event");
     assert.notEqual(timer, original);
     assert.equal(timer.cancelled, false, "the duplicate must restore the shared wake");
     const delivered = new Promise(resolve => {

@@ -1,11 +1,11 @@
-//! Contract 6: the build step texts say that the checks at done are the core's own runs.
+//! Contract 6: the build step texts say that the checks at done are ADLC's own runs.
 use crate::fixture;
 use adlc_conformance::core::{self, Serve};
 use adlc_conformance::model_stub::Stub;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-const NOTE: &str = "The checks at done are the core's own runs, not yours. Owner or project rules about what you run locally do not apply to them and are no reason to delay done.";
+const NOTE: &str = "The checks at done are ADLC's own runs, not yours. Owner or project rules about what you run locally do not apply to them and are no reason to delay done.";
 
 fn ask(serve: &mut Serve, op: &str, mut input: Value) -> Value {
     input["id"] = json!(op);

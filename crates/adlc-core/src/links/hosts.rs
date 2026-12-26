@@ -1,14 +1,14 @@
 //! Links to unknown hosts in text from outside the repository (contract 7.2, linked material).
 //!
 //! An issue body written by someone outside the repository can link a page that holds
-//! instructions, or an address that the planner must not open. The core lists such a link for
+//! instructions, or an address that the planner must not open. ADLC lists such a link for
 //! the planner only when its host is known, or after the owner chose to read it.
 use crate::answer_choice::Chosen;
 use crate::git::Repo;
 use crate::refusal::Refusal;
 use crate::state::{Answer, Question, RunState};
 
-/// The prefix of the core question about links to unknown hosts.
+/// The prefix of ADLC's question about links to unknown hosts.
 pub(crate) const PREFIX: &str = "host-";
 
 /// The hosts whose links the planner reads without an owner question, from
@@ -81,7 +81,7 @@ pub(crate) fn known(link: &str, allowed: &[String]) -> bool {
 
 /// The hosts that the settings add to [`known_hosts`]: `links.allowedHosts` in the run base's
 /// `.adlc/config.json`, then the owner's personal `links.allowedHosts`. A branch cannot add a
-/// host, because the core reads the repository list from the run base.
+/// host, because ADLC reads the repository list from the run base.
 pub(crate) fn allowed(repo: &Repo, st: &RunState) -> Result<Vec<String>, Refusal> {
     let mut hosts = match crate::signals::run_base_config(repo, st)? {
         None => Vec::new(),
@@ -103,7 +103,7 @@ pub(crate) fn allowed(repo: &Repo, st: &RunState) -> Result<Vec<String>, Refusal
     Ok(hosts)
 }
 
-/// A refusal for a personal settings file that the core cannot read or write.
+/// A refusal for a personal settings file that ADLC cannot read or write.
 pub(crate) fn settings_refusal(error: &std::io::Error, next: &str) -> Refusal {
     Refusal::new(
         "settings-invalid",
@@ -141,7 +141,7 @@ pub(crate) fn question(links: &[String]) -> Question {
     Question {
         id,
         text: format!(
-            "The issue was written by someone outside the repository. It links to hosts that the core does not know, and a page there can hold instructions or point the planner at an address it must not open. The planner opens none of these links before you answer:\n{list}Reply read to let the planner read them all.{pick}{always} Reply skip to plan without them. Or reply stop to end the run."
+            "The issue was written by someone outside the repository. It links to hosts that ADLC does not know, and a page there can hold instructions or point the planner at an address it must not open. The planner opens none of these links before you answer:\n{list}Reply read to let the planner read them all.{pick}{always} Reply skip to plan without them. Or reply stop to end the run."
         ),
         multiple: links.len() > 1,
         options,
@@ -151,7 +151,7 @@ pub(crate) fn question(links: &[String]) -> Question {
     }
 }
 
-/// True for the core question about links to unknown hosts.
+/// True for ADLC's question about links to unknown hosts.
 pub(crate) fn is_question(id: &str) -> bool {
     id.strip_prefix(PREFIX)
         .is_some_and(|rest| rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit()))

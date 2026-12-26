@@ -806,7 +806,7 @@ fn file_id(_: &std::fs::Metadata) -> Option<(i128, u64)> {
 }
 
 /// The stamp of the config files of the repository at `repo`, a checkout top or a git folder
-/// (contract §9.2, "Config reads within a request"). `None` when the core cannot name each
+/// (contract §9.2, "Config reads within a request"). `None` when ADLC cannot name each
 /// file, or when a file includes another file: then a config answer lasts one read phase.
 pub fn config_stamp(repo: &Path) -> Option<ConfigStamp> {
     if cfg!(windows) || std::env::var_os("GIT_CONFIG").is_some() {

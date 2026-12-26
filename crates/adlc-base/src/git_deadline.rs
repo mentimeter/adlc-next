@@ -101,7 +101,7 @@ fn network(command: &Command) -> bool {
 /// cannot fill both pipes and stall. With a deadline, the child is killed and reaped when it
 /// expires. A network git (`ls-remote`, `fetch` or `push`) with a deadline or a limit starts in
 /// a process tree of its own ([`crate::process_tree`]): a kill ends its helpers too, and so does
-/// the end of the core. Without input, a deadline or a limit, it is a plain `Command::output`.
+/// the end of ADLC. Without input, a deadline or a limit, it is a plain `Command::output`.
 pub fn git_output(command: &mut Command, input: &[u8]) -> io::Result<Output> {
     run_git(command, input, None, git_deadline())
 }
@@ -156,9 +156,9 @@ pub fn run_git(
     if deadline.is_none() && limit.is_none() && input.is_empty() {
         return command.output();
     }
-    // A network git that the core may stop runs in a tree of its own, so a stop, or the end of
-    // the core, also ends the helpers that it starts. A git that the core waits for to the end
-    // stays in the core's process group: a push finishes, and git can prompt in a terminal.
+    // A network git that ADLC may stop runs in a tree of its own, so a stop, or the end of
+    // ADLC, also ends the helpers that it starts. A git that ADLC waits for to the end
+    // stays in ADLC's process group: a push finishes, and git can prompt in a terminal.
     let network = (deadline.is_some() || limit.is_some()) && network(command);
     if let Some(deadline) = deadline {
         if clock::now() >= deadline {

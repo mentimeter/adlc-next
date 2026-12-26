@@ -77,7 +77,7 @@ fn strings_up_to(alphabet: &str, max: usize) -> Vec<String> {
     all
 }
 
-/// Runs one exhaustive glob vector: the core matcher, the reference matcher and the naive
+/// Runs one exhaustive glob vector: ADLC's matcher, the reference matcher and the naive
 /// matcher must agree on every pattern and path of the space, and the counts must be the pinned
 /// ones. A count catches a change that makes all three matchers wrong in the same way.
 ///

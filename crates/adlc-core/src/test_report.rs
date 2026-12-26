@@ -215,7 +215,7 @@ pub(crate) fn build_base_evidence(
     crate::base_tests::handover_evidence(&dir, &targets, &tests)
 }
 
-/// The base verdict name of the tree at HEAD, when the core saved one.
+/// The base verdict name of the tree at HEAD, when ADLC saved one.
 fn current_base_verdict(repo: &Repo, dir: &Path) -> Option<String> {
     let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
         .ok()?
@@ -240,8 +240,8 @@ pub(crate) fn build_base_verdict_text(repo: &Repo, dir: &Path) -> Option<String>
             "the run base gives another failure line or result for the failed tests.".to_string()
         }
         _ => match reason {
-            Some(reason) => format!("the core has no usable base verdict: {reason}."),
-            None => "the core has no usable base result.".to_string(),
+            Some(reason) => format!("ADLC has no usable base verdict: {reason}."),
+            None => "ADLC has no usable base result.".to_string(),
         },
     };
     Some(format!("The base verdict is `{verdict}`: {sentence}"))
@@ -330,7 +330,7 @@ pub(crate) fn decorate_build_handover(
             scope_phrase(&scope)
         ));
     }
-    // The core never offers to carry a red test suite or a round that needs a plan change
+    // ADLC never offers to carry a red test suite or a round that needs a plan change
     // through the later phases.
     if can_continue && !red_suite && !plan_revision {
         options.push("continue".to_string());
@@ -391,7 +391,7 @@ pub(crate) fn decorate_build_handover(
 }
 
 /// Builds a [`adlc_evidence::ContinuedFailure`] record for a check step whose failure was
-/// continued, by the owner's `continue` or by the core under `test.onFailure: "flag"`.
+/// continued, by the owner's `continue` or by ADLC under `test.onFailure: "flag"`.
 pub(crate) fn continued_failure_record(
     repo: &Repo,
     st: &RunState,
@@ -471,8 +471,8 @@ pub(crate) fn continued_failure_record(
     })
 }
 
-/// The one message for the owner when the core carries a failed check through the remaining
-/// safe steps under `test.onFailure: "flag"` (contract §6, "Build failure: the core goes on").
+/// The one message for the owner when ADLC carries a failed check through the remaining
+/// safe steps under `test.onFailure: "flag"` (contract §6, "Build failure: ADLC goes on").
 /// It asks nothing and names the move command for a fix that reaches the default branch.
 pub(crate) fn continued_message(
     step: &str,
@@ -543,8 +543,8 @@ pub(crate) enum ReportOutcome {
     },
 }
 
-/// The owner's question for the builder's report that a test outside the change fails. The
-/// core asks only when the record of the last `build` check at HEAD names failed tests, and
+/// The owner's question for the builder's report that a test outside the change fails.
+/// ADLC asks only when the record of the last `build` check at HEAD names failed tests, and
 /// each of them is outside the run's change and outside the tests of `test-first`.
 pub(crate) fn report_text(
     repo: &Repo,
@@ -616,7 +616,7 @@ pub(crate) fn report_text(
     );
 
     let details = format!(
-        "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. An untouched test can still fail because of the change. The builder reports a hypothesis that its change does not cause this failure; treat that report as unverified, not a proven cause. It did not change those tests. It needs your decision before build can go on.\n\n{base_text}\n\n{git_context}\n\nReport (unverified hypothesis):\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test outside this run, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n{}",
+        "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When ADLC can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. An untouched test can still fail because of the change. The builder reports a hypothesis that its change does not cause this failure; treat that report as unverified, not a proven cause. It did not change those tests. It needs your decision before build can go on.\n\n{base_text}\n\n{git_context}\n\nReport (unverified hypothesis):\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test outside this run, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n{}",
         choices.join("\n")
     );
     let reply = recommended

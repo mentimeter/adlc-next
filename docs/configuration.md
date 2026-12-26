@@ -50,7 +50,7 @@ Commit the file before you start a run.
 - A scope can have a `name`. A scope can list in `dependents` the names of other scopes whose tests depend on it.
   After a review fix, the quick test rerun then also runs those scopes, and their dependents in turn.
   [The contract](contract.md#repository-test-settings) has the exact rule.
-- The core runs commands without a shell. Shell characters such as `|`, `&`, `;` and `>` are refused.
+- ADLC runs commands without a shell. Shell characters such as `|`, `&`, `;` and `>` are refused.
 - `test.results` is optional. It turns on per-test results for a shipped pack, for example
   `"results": { "typescript": "junit" }`. The value is `"junit"`, `"tap"` or `"libtest-json"`. The test command then
   writes results in that format to the file that
@@ -81,7 +81,7 @@ Commit the file before you start a run.
   stays red and CI decides. `"ask"` keeps every owner question. The run reads it from the run base only.
   [The contract](contract.md#repository-test-settings) has the exact rule.
 - `test.ownerAfterSeconds` is optional. It is the time, in seconds, that failed `build` checks may add up to. With
-  `test.onFailure: "flag"`, it is when the core flags the failure and goes on. With `"ask"`, it is when the core asks
+  `test.onFailure: "flag"`, it is when ADLC flags the failure and goes on. With `"ask"`, it is when ADLC asks
   the owner. The value is a whole number from 0 to 7200. The default is the step budget.
   The run reads it from the base branch only, so a change cannot raise its own limit.
   [The contract](contract.md#build-failure-the-owner-after-the-time-limit) has the exact rule.
@@ -100,34 +100,34 @@ Commit the file before you start a run.
   [The contract](contract.md#broad-tests-in-ci) and [the gate rule](contract.md#broad-tests-in-ci-at-the-gate) have
   the exact rules.
 - `test.selection` is optional. It sets how `build` picks its test commands.
-  - `"auto"`, the default: `build` runs the related tests (see `"related"`) only when the core picks them itself and
+  - `"auto"`, the default: `build` runs the related tests (see `"related"`) only when ADLC picks them itself and
     they can save time. It never asks an agent. It runs the configured commands instead when:
     - `test.broadTests` is `"ci"`;
-    - a configured command is an affected-style runner, such as a Turbo task, an Nx task or `vitest --changed`. The
-      core reads the command that a package script runs, not the name of the script;
-    - the core cannot pick the related tests itself, for example after a change to `Cargo.toml` or a docs-only
+    - a configured command is an affected-style runner, such as a Turbo task, an Nx task or `vitest --changed`.
+      ADLC reads the command that a package script runs, not the name of the script;
+    - ADLC cannot pick the related tests itself, for example after a change to `Cargo.toml` or a docs-only
       change;
     - the related tests are all the tests of the configured commands. Mutation still uses the related tests;
     - the related tests need more than 4 commands;
     - selecting the related tests takes longer than 1 s.
-    The core checks the config and command reasons before it does any selection work, and stops selection at 1 s.
+    ADLC checks the config and command reasons before it does any selection work, and stops selection at 1 s.
     The statement and the run report name the result and the reason.
   - `"configured"`: `build` runs the test commands above.
   - `"related"`: `build` runs only the tests that relate to the change:
-    - When the change touches only tests, the core limits the configured commands to those test files itself.
-    - When the change touches only Rust files, the core runs the changed packages and the tested packages that depend
+    - When the change touches only tests, ADLC limits the configured commands to those test files itself.
+    - When the change touches only Rust files, ADLC runs the changed packages and the tested packages that depend
       on them. These are the tests of the configured commands that link the change, run a program built from it, or name a
       changed file by its path.
-    - When the change touches TypeScript files, the core runs the tests that Vitest or Jest relates to them.
-    - When the change touches Python files of a `uv` workspace, the core runs pytest without the members that the
+    - When the change touches TypeScript files, ADLC runs the tests that Vitest or Jest relates to them.
+    - When the change touches Python files of a `uv` workspace, ADLC runs pytest without the members that the
       change cannot reach. When the change reaches every member, the whole command runs.
     - Otherwise an agent reads the change and returns a plan of test commands, each with a reason. This asks you
       nothing and spends no try.
     - `build` never falls back to the whole test suite, except that pytest runs the whole configured command when every
-      workspace member can reach the change or the core cannot read the members. A failed selected test is a real
+      workspace member can reach the change or ADLC cannot read the members. A failed selected test is a real
       failure, with no rerun.
     - The statement and the run record keep each selected command with its reason. The run report says how many
-      commands the core could not verify and how many ran zero tests.
+      commands ADLC could not verify and how many ran zero tests.
   - Each `build` check decides again for its own change. Mutation and the quick test reruns after a review fix use the
     related tests of the last passing `build` check, when it kept them.
   - The run reads the setting from the base branch only.
@@ -189,7 +189,7 @@ the pack checks:
   can cover itself, repeat a key, cover a lint check or make a cover cycle. A format check can cover only a format
   check. See [checks that cover other checks](contract.md#checks-that-cover-other-checks).
 - `{files}` in the command expands to the matching changed files.
-- Each entry accepts only `name`, `command`, `paths`, `kind` and `covers`. The core refuses an unknown field.
+- Each entry accepts only `name`, `command`, `paths`, `kind` and `covers`. ADLC refuses an unknown field.
 - A run reads the list from the base branch. An open run picks up a change to the list at its next check
   ([the run's config](contract.md#the-runs-config)).
 - `adlc-next doctor` prints one `covers:` line for each covers relation among the checks that run. It prints a
@@ -200,7 +200,7 @@ the pack checks:
   sizes. A `kept-builds:` line that ends with `; checkout gone, removed at next mutation call` names a folder that
   the next mutation call removes.
 
-`kind` is optional. It tells the core that the check runs the repository's formatter or linter, whatever the tool is:
+`kind` is optional. It tells ADLC that the check runs the repository's formatter or linter, whatever the tool is:
 
 ```json
 { "repositoryChecks": [
@@ -218,7 +218,7 @@ Python tools:
 ```
 
 Clippy has no `kind`: it compiles the code, so at `test-first` it would refuse a new test that calls code that does not
-exist yet. Without `kind`, it runs only at `static-checks`. `covers` tells the core that this check replaces the pack's
+exist yet. Without `kind`, it runs only at `static-checks`. `covers` tells ADLC that this check replaces the pack's
 `rust/check`, so the two do not both compile the code.
 
 ```json
@@ -271,11 +271,11 @@ Declare the repository's own checks instead. For example:
 
 - `adlc-next init` proposes format and lint checks from your CI workflows, as for any repository. It finds no test
   command in `deno.json`, so set `test.command` yourself.
-- `test.files` names the Deno test files, such as `math_test.ts`. Without it, the core treats them as source.
+- `test.files` names the Deno test files, such as `math_test.ts`. Without it, ADLC treats them as source.
 - `adlc-next doctor` and `init` print a `typescript: note:` line while the config has no format or lint check. The note
   also names `test.files` while the config has no such globs.
 
-When a static check fails, the core runs it on the base branch too. When it fails there in the same way, the run
+When a static check fails, ADLC runs it on the base branch too. When it fails there in the same way, the run
 asks you instead of the agent. The agent cannot fix a failure that the change did not cause. See
 [the contract](contract.md#static-checks-that-failed-on-the-base).
 
@@ -303,7 +303,7 @@ which holds every built-in rule pack that is not opt-in:
 - An organisation policy can lock a pack on. A locked pack cannot be left out, and none of its rules can be off.
 - The lint core is not a pack, so it is always on. It checks secrets, disable comments, ignores without a reason
   and workflow files. With `"use": []`, every changed file still gets these checks.
-  [Contract §11.3](contract.md#lint-core) lists the core.
+  [Contract §11.3](contract.md#lint-core) lists ADLC.
 - [Contract §11.2](contract.md#112-rule-pack) has the exact rules.
 
 #### Proof files in an external practice
@@ -311,11 +311,11 @@ which holds every built-in rule pack that is not opt-in:
 An [external pack](contract.md#external-rule-packs) can declare a practice with `files` and `plan`. Its `files.paths`
 globs name proof files that need records when the practice's signal is raised.
 
-At `plan`, the core checks the paths that the spec names against those records, before the owner approves them. It
+At `plan`, ADLC checks the paths that the spec names against those records, before the owner approves them. It
 checks the changed files again at build.
 
 - For a file that needs approval but has no measurement target of its own, use a `create`, `update` or `delete` record
-  with its `path` and no `target`. The record still needs the fields required for its action. The core checks the file
+  with its `path` and no `target`. The record still needs the fields required for its action. ADLC checks the file
   change, but the record adds no measurement target and does not cover an inventory item.
 - Use `files.registries` for scaffolding that can change without its own record, such as wiring files or unit tests of
   evaluation code. A registry also exempts inventory items with a path in it. Keep files that need individual approval
@@ -351,7 +351,7 @@ it in `packs.external`:
 #### Visual-check pack
 
 The `visual-check` pack is opt-in too. It compares screenshots of the run base and of the change. Its commands capture
-the screenshots as PNG files; the core compares the pixels and stores the files as evidence. Add it to `use`:
+the screenshots as PNG files; ADLC compares the pixels and stores the files as evidence. Add it to `use`:
 
 ```json
 {
@@ -372,12 +372,12 @@ the screenshots as PNG files; the core compares the pixels and stores the files 
 - A shot that differs between its own retakes is flaky. It gives a warning, not a failure.
 - When no capture applies, the run records that the check did not run, with the reason. It asks no person.
 - When a capture applies but fails, the run asks the owner: `retry`, `continue` without the check, or `stop`.
-- The core runs the command for the run base and for the change, once for each retake. It sets the variables in the
+- ADLC runs the command for the run base and for the change, once for each retake. It sets the variables in the
   table below.
 - The pull request description links the images of each changed shot.
 - [Contract §11.2, "Visual-check pack"](contract.md#visual-check-pack) has the exact rules.
 
-The core sets these variables for each capture command. You do not set them.
+ADLC sets these variables for each capture command. You do not set them.
 
 | Variable | Value | Default |
 |---|---|---|
@@ -501,14 +501,14 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 ```
 
 - `virt/mid` and `virt/frontier` are two families. The same alias is always one family.
-- The core cannot see the vendor behind an alias. So the statement lists the independence as assumed, not proven.
+- ADLC cannot see the vendor behind an alias. So the statement lists the independence as assumed, not proven.
 - Point each alias of one prefix at a different vendor. Otherwise the family rule claims an independence that is not
   real.
 - `adlc-next doctor` marks each role whose model is under a listed prefix. It also names a prefix that no model uses.
 
 #### Choose the families of a repository
 
-`models.families` lists the families that roles can resolve to. Choose families, not exact model ids. The core picks
+`models.families` lists the families that roles can resolve to. Choose families, not exact model ids. ADLC picks
 the models, so the repository follows each new release of the built-in defaults.
 
 ```json
@@ -530,8 +530,8 @@ the models, so the repository follows each new release of the built-in defaults.
 `adlc-next init` writes no `models` section, so a new repository follows the built-in defaults. Without
 `models.families`, `init` prints one `agent: models` line. The agent lists the models that it can reach and the
 families that you want, writes them to a file as `{"available": [...], "families": [...]}`, and runs
-`adlc-next init --agent-models <file>`. The core checks the answer and proposes `models.families`.
-`adlc-next init --agent-models <file> --apply-proposals` writes it. The core accepts the families only when the first
+`adlc-next init --agent-models <file>`. ADLC checks the answer and proposes `models.families`.
+`adlc-next init --agent-models <file> --apply-proposals` writes it. ADLC accepts the families only when the first
 model of each strength for them is in `available`, because roles resolve to that model.
 
 `adlc-next doctor` prints the allowed families. It also notes a `models` section that equals an earlier copy of the
@@ -542,36 +542,36 @@ built-in defaults. Remove such a section, or replace it with `families`.
 | Key | What it does |
 |---|---|
 | `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role, the allowed model families and the virtual family prefixes (see [model families](#model-families)). Without a section, the built-in defaults apply; `init` writes none. `adlc-next start --model <role>=<model>` sets the model of `planner`, `builder` or `fixer` for one run. See [models for one run](contract.md#models-for-one-run). |
-| `mutation.mode` | `off` or `on`: whether the mutation step runs mutants. With `off`, the step writes a [preview](contract.md#mutation-preview) of what it would run, and the run goes on without a mutation pass. The default is `off`. A personal `off` or `on` wins over it, and the owner can turn it off for one run. The core reads it from the run base when the run starts. See [mutation off](contract.md#mutation-off). |
-| `mutation.workers` | How many [workers](contract.md#mutation-parallel-workers) run mutants at the same time: from 1 to 8, or `auto` for half of the cores that the process may use. The default is 1, which turns workers off. Only packs that allow workers use them: the TypeScript pack in worker copies, and the Rust pack on its switched build. The core uses at most one worker per core. |
-| `mutation.runawayMinutes` | The estimated time, in whole minutes from 0 to 1440, above which a mutation run [pauses for the owner](contract.md#mutation-runaway-pause) before its first mutant. The owner replies `retry` or `continue`; mutation never ends the run. After `retry`, a run that takes this long beyond its estimate pauses again. After `continue`, the run does not pause again. The default is two step budgets (normally 50 minutes). Set 0 to pause every fresh run with pending mutants, with no later pause. The core reads this setting from the run's [config commit](contract.md#the-runs-config). |
-| `review.rounds` | Still valid, from 1 to 5, but it does not change a run. Review runs one round of reviewers and proves a fix by the core's checks. |
-| `review.autofix` | The team default of the [`review.autofix`](#personal-settings) level: `high`, `medium` or `low`. A personal value wins over it. The core reads it from the run base. |
+| `mutation.mode` | `off` or `on`: whether the mutation step runs mutants. With `off`, the step writes a [preview](contract.md#mutation-preview) of what it would run, and the run goes on without a mutation pass. The default is `off`. A personal `off` or `on` wins over it, and the owner can turn it off for one run. ADLC reads it from the run base when the run starts. See [mutation off](contract.md#mutation-off). |
+| `mutation.workers` | How many [workers](contract.md#mutation-parallel-workers) run mutants at the same time: from 1 to 8, or `auto` for half of the cores that the process may use. The default is 1, which turns workers off. Only packs that allow workers use them: the TypeScript pack in worker copies, and the Rust pack on its switched build. ADLC uses at most one worker per core. |
+| `mutation.runawayMinutes` | The estimated time, in whole minutes from 0 to 1440, above which a mutation run [pauses for the owner](contract.md#mutation-runaway-pause) before its first mutant. The owner replies `retry` or `continue`; mutation never ends the run. After `retry`, a run that takes this long beyond its estimate pauses again. After `continue`, the run does not pause again. The default is two step budgets (normally 50 minutes). Set 0 to pause every fresh run with pending mutants, with no later pause. ADLC reads this setting from the run's [config commit](contract.md#the-runs-config). |
+| `review.rounds` | Still valid, from 1 to 5, but it does not change a run. Review runs one round of reviewers and proves a fix by ADLC's checks. |
+| `review.autofix` | The team default of the [`review.autofix`](#personal-settings) level: `high`, `medium` or `low`. A personal value wins over it. ADLC reads it from the run base. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
 | `pullRequest.feedbackRounds` | The most feedback rounds that one run may take, from 1 to 20. The default is 10. See [a feedback round](contract.md#pull-request-a-feedback-round). |
-| `rounds.perCause` | The automatic agent rounds after planning for one cause, from 1 to 50. The default is 2. Each round gives the agent new tries in place of an owner question. The core reads it from the run base. See [the automatic retry](contract.md#rules-for-done-the-automatic-retry). |
-| `rounds.perRun` | The automatic agent rounds in one run, from 1 to 50. The default is 8. At the limit, the run ends with a report and no question. The core reads it from the run base. |
-| `rounds.maxCostUsd` | The run's cost in US dollars at which the core gives no more automatic rounds, a number above 0. There is no default. The core checks it only when the harness reports the whole cost; otherwise the end report says that the cost was not known. The core reads it from the run base. |
-| `setup.command` | A setup command of one line, such as a dependency install. The core reads it from the run base and runs it once for each checkout, before the first step that runs the project's commands. A failure refuses as a setup problem. See [the setup command](contract.md#repository-setupcommand). |
-| `pullRequest.titlePattern` | A regular expression of at most 200 characters that each pull request title must match. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
-| `pullRequest.titleRule` | A team rule for pull request titles, one line of at most 200 characters, for example "Name the area in the scope". It wins over a personal title rule. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
-| `commit.subjectPattern` | A regular expression of at most 200 characters that the subject of each commit of a run must match. `done` refuses a commit that breaks it before the commit leaves the machine. Merge commits are exempt. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
-| `pullRequest.earlyDraft` | `false` stops the run from opening a draft pull request before review. The `pull-request` step then opens the pull request ready, unless personal `pullRequest.draft` is `true`. The default is `true`. The core reads it from the run base. See [the early draft](contract.md#pull-request-the-early-draft). |
-| `premortem.specExamples` | `"shadow"` asks the premortem for up to 5 spec examples and counts the undecided ones in `adlc-next stats`. The run does not use them: no question, no refusal, nothing for the builder. The default is `"off"`. The core reads it from the run base. See [the premortem](contract.md#premortem). |
-| `pullRequest.artifacts` | The team's artifacts level: `off`, `complex`, `most` or `every`. It says how often a run publishes the run report and the architecture tour on the pull request's Artifacts tab. The default is `complex` with a GitHub origin and `off` without one. A personal value wins over it. The core reads it from the run base. Eval runs always use `off`. See [artifacts](contract.md#pull-request-artifacts). |
-| `screenshots.comment` | The pull request comment that starts the repository's own screenshot tool, such as `"[agent screenshots]"`. When the request or the spec asks for a screenshot, the core posts it once after the `pull-request` check passes. The core reads it from the run base. See [screenshots](contract.md#pull-request-screenshots). |
-| `publication.branchMirror` | `false` stops a run from publishing to the [branch mirror](contract.md#the-branch-mirror) when origin refuses `refs/adlc/*`. Then such a remote refuses `start`. The default allows the mirror. It steers only the core; the gate accepts either name. |
-| `publication.pushRunBranch` | When the core pushes the run branch after each `done`, so commits survive a lost container: `"cloud"` (the default) only in a Claude Code cloud session, `true` always, `false` never. The push is fast-forward only and never forced. See [the run branch at done](contract.md#the-run-branch-at-done). |
+| `rounds.perCause` | The automatic agent rounds after planning for one cause, from 1 to 50. The default is 2. Each round gives the agent new tries in place of an owner question. ADLC reads it from the run base. See [the automatic retry](contract.md#rules-for-done-the-automatic-retry). |
+| `rounds.perRun` | The automatic agent rounds in one run, from 1 to 50. The default is 8. At the limit, the run ends with a report and no question. ADLC reads it from the run base. |
+| `rounds.maxCostUsd` | The run's cost in US dollars at which ADLC gives no more automatic rounds, a number above 0. There is no default. ADLC checks it only when the harness reports the whole cost; otherwise the end report says that the cost was not known. ADLC reads it from the run base. |
+| `setup.command` | A setup command of one line, such as a dependency install. ADLC reads it from the run base and runs it once for each checkout, before the first step that runs the project's commands. A failure refuses as a setup problem. See [the setup command](contract.md#repository-setupcommand). |
+| `pullRequest.titlePattern` | A regular expression of at most 200 characters that each pull request title must match. ADLC reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
+| `pullRequest.titleRule` | A team rule for pull request titles, one line of at most 200 characters, for example "Name the area in the scope". It wins over a personal title rule. ADLC reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
+| `commit.subjectPattern` | A regular expression of at most 200 characters that the subject of each commit of a run must match. `done` refuses a commit that breaks it before the commit leaves the machine. Merge commits are exempt. ADLC reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
+| `pullRequest.earlyDraft` | `false` stops the run from opening a draft pull request before review. The `pull-request` step then opens the pull request ready, unless personal `pullRequest.draft` is `true`. The default is `true`. ADLC reads it from the run base. See [the early draft](contract.md#pull-request-the-early-draft). |
+| `premortem.specExamples` | `"shadow"` asks the premortem for up to 5 spec examples and counts the undecided ones in `adlc-next stats`. The run does not use them: no question, no refusal, nothing for the builder. The default is `"off"`. ADLC reads it from the run base. See [the premortem](contract.md#premortem). |
+| `pullRequest.artifacts` | The team's artifacts level: `off`, `complex`, `most` or `every`. It says how often a run publishes the run report and the architecture tour on the pull request's Artifacts tab. The default is `complex` with a GitHub origin and `off` without one. A personal value wins over it. ADLC reads it from the run base. Eval runs always use `off`. See [artifacts](contract.md#pull-request-artifacts). |
+| `screenshots.comment` | The pull request comment that starts the repository's own screenshot tool, such as `"[agent screenshots]"`. When the request or the spec asks for a screenshot, ADLC posts it once after the `pull-request` check passes. ADLC reads it from the run base. See [screenshots](contract.md#pull-request-screenshots). |
+| `publication.branchMirror` | `false` stops a run from publishing to the [branch mirror](contract.md#the-branch-mirror) when origin refuses `refs/adlc/*`. Then such a remote refuses `start`. The default allows the mirror. It steers only ADLC; the gate accepts either name. |
+| `publication.pushRunBranch` | When ADLC pushes the run branch after each `done`, so commits survive a lost container: `"cloud"` (the default) only in a Claude Code cloud session, `true` always, `false` never. The push is fast-forward only and never forced. See [the run branch at done](contract.md#the-run-branch-at-done). |
 | `planReview.team` | `true` opens each plan for team review before approval. |
-| `planReview.diagram` | The team's plan diagram level: `off`, `complex`, `most` or `every`. It says how often the planner lists the parts of the planned change for an architecture diagram, which the agent draws and shows in the chat before plan approval. The default is `complex`. A personal value wins over it. The core reads it from the run base. See [the plan diagram](contract.md#packet-field-plandiagram). |
+| `planReview.diagram` | The team's plan diagram level: `off`, `complex`, `most` or `every`. It says how often the planner lists the parts of the planned change for an architecture diagram, which the agent draws and shows in the chat before plan approval. The default is `complex`. A personal value wins over it. ADLC reads it from the run base. See [the plan diagram](contract.md#packet-field-plandiagram). |
 | `gate.mode` | `off`, `warn` or `enforce` for the pull request gate. It takes precedence over the `--mode` flag. |
 | `gate.allowExpress` | `true` lets the gate accept a plan that the express lane approved (`approval.express`), as an owner approval. The default is `false`. The gate reads it only from the run base or the organisation policy, so a pull request cannot turn it on. See [express approvals](contract.md#express-approvals). |
 | `gate.botAccounts` | Host logins, such as `dependabot[bot]`. The gate passes their dependency-only pull requests without a run. See [contract §10](contract.md#10-the-pull-request-gate). |
 | `gate.exemptPaths` | Relative path globs, such as `docs/**`. The gate passes a pull request without a run when every changed path matches. A path under `.adlc/`, a trust root and the signals of [exempt paths](contract.md#exempt-paths) keep the normal rules. The gate reads it only from the run base or the organisation policy. |
 | `policy` | The path of the organisation policy file, in this repository. |
-| `links.allowedHosts` | Hosts, such as `"docs.example.com"`, whose links in an outside issue body the planner reads without an owner question. At most 50 distinct host names, without a scheme, a port or a path. Each matches only that exact host. The core reads it from the run base, so a branch cannot add a host. See [links in outside text](contract.md#links-in-outside-text). |
-| `links.publicHosts` | Hosts, such as `"github.com"`, whose links the run record may hold. Each other link in the record becomes `[private link]`, so a link to a private host does not reach a public branch. At most 50 distinct host names; each matches only that exact host. Without the key, the record keeps every link. The core reads it from the run base. See [links that may not be committed](contract.md#links-that-may-not-be-committed). |
+| `links.allowedHosts` | Hosts, such as `"docs.example.com"`, whose links in an outside issue body the planner reads without an owner question. At most 50 distinct host names, without a scheme, a port or a path. Each matches only that exact host. ADLC reads it from the run base, so a branch cannot add a host. See [links in outside text](contract.md#links-in-outside-text). |
+| `links.publicHosts` | Hosts, such as `"github.com"`, whose links the run record may hold. Each other link in the record becomes `[private link]`, so a link to a private host does not reach a public branch. At most 50 distinct host names; each matches only that exact host. Without the key, the record keeps every link. ADLC reads it from the run base. See [links that may not be committed](contract.md#links-that-may-not-be-committed). |
 | `harnessOwned` | Path patterns that every step may write, such as `[".harness/notes/**"]`. Use it for a harness's own files and for agent notes. Add the folders to `.gitignore` too. See [agent notes](contract.md#agent-notes). |
 
 ## Personal settings
@@ -633,7 +633,7 @@ does not change. On the command line, use `adlc-next start --set <key>=<value>`.
 | `planReview.team` | `true`, `false` | `false` | Opens the plan for team review before approval. |
 | `planReview.diagram` | `off`, `complex`, `most`, `every` | `complex` | How often the planner lists the parts, flows and changes of the planned change for an architecture diagram. The agent draws the diagram from the list and shows it in the chat after the approval request and before the approval prompt. ○○○ `off` draws none. ●○○ `complex` and ●●○ `most` draw it only when the planner rates the change complex, or medium or more. ●●● `every` draws it for every plan. At a later approval request of the same run, the agent first asks whether to redraw it. Unset, the repository's value applies, and then `complex`. `adlc-next start --diagram <level>` sets it for one run. See [the plan diagram](contract.md#packet-field-plandiagram). |
 | `planReview.showSpec` | `off`, `chat`, `file`, `both` | `off` | Where the spec shows during plan approval, beside the approval prompt. `off` (Prompt only) shows only the prompt, `chat` (Chat) also shows the plan text in the chat, `file` (Open file) also opens the spec file, and `both` (Chat and file) shows the chat text and opens the file. For `off` and `file`, the chat shows only the notices, if any. Without an approval prompt, the plan text still shows in the chat. The approval prompt always holds a summary and a link to the full spec. See [plan approval in the chat](contract.md#plan-approval-in-the-chat). |
-| `approval.express` | `true`, `false` | `false` | Lets the core approve eligible plans without a person. The gate accepts this only if the repository sets `gate.allowExpress`. |
+| `approval.express` | `true`, `false` | `false` | Lets ADLC approve eligible plans without a person. The gate accepts this only if the repository sets `gate.allowExpress`. |
 | `review.autofix` | `high`, `medium`, `low` | `medium` | Which confirmed review findings the fixer fixes. `high` fixes high and critical findings, `medium` also medium findings, and `low` every finding. Findings below the level become follow-ups. It wins over the repository's `review.autofix`. A run keeps the level it started with. See [review rounds](contract.md#review-rounds). |
 | `mutation.mode` | `off`, `on` | `off` | Whether the mutation step runs mutants. Unset, the repository's `mutation.mode` applies, then `off`. With `off`, the step writes a preview of what it would run. The pull request says nothing about mutation. To turn mutation on, use `adlc-next settings set mutation.mode on`, or add `{"mutation":{"mode":"on"}}` to `.adlc/config.json`. To turn it off for one run, say "without mutation" or use `--set mutation.mode=off`. Use `normal` to remove that run override and return to the personal or repository value. A run keeps the mode it has at plan approval. See [mutation off](contract.md#mutation-off). |
 | `humanGates.level` | `strict`, `standard`, `autonomous` | `standard` | The level that your standing grant carries (`adlc-next grant --standing`). Without a standing grant, it loosens no gate. See [run grants](contract.md#run-grants). |
@@ -649,7 +649,7 @@ The file can also hold `links.allowedHosts`: the link hosts that you chose to al
 `{"links": {"allowedHosts": ["docs.example.com"]}}`. It is a record, not a setting, so `adlc-next settings` does not
 list it.
 
-The core adds a host when you reply `always allow <host>` to a link host question. Remove a host by hand. See
+ADLC adds a host when you reply `always allow <host>` to a link host question. Remove a host by hand. See
 [links in outside text](contract.md#links-in-outside-text).
 
 ## Environment variables
@@ -659,30 +659,30 @@ This table lists the common variables.
 
 | Variable | What it does |
 |---|---|
-| `ADLC_CURL` | The absolute path of curl, when the one on `PATH` is too old. The core runs this program for the advisory check. |
+| `ADLC_CURL` | The absolute path of curl, when the one on `PATH` is too old. ADLC runs this program for the advisory check. |
 | `ADLC_NEXT_BIN` | The absolute path of the binary, when OpenCode cannot find it on `PATH`. |
 | `ADLC_NEXT_HEAVY_SLOTS` | Optional. How many heavy check commands, such as tests, mutants and static checks, the runs of one repository run at the same time: a whole number from 1 to 256, or `off`. Unset or `auto` means half of the cores that the process may use, at least 1. The limit is always off in eval mode and in CI. See [heavy checks: slots](contract.md#heavy-checks-slots). |
-| `ADLC_NEXT_CARGO_TEST_WRAPPER` | Optional absolute path of an executable that runs configured Cargo test commands. The core passes the resolved Cargo path and its arguments to the wrapper without a shell. Set it before OpenCode starts. `adlc-next doctor` checks the value. |
-| `ADLC_NEXT_GH` | The absolute path of `gh`, when OpenCode cannot find it on `PATH` or the core does not trust its folder. The core uses it to read named issues and your `gh` login. |
-| `GH_TOKEN`, `GITHUB_TOKEN` | A GitHub token for the core. `GH_TOKEN` wins. Without either, the core uses your `gh` login. |
+| `ADLC_NEXT_CARGO_TEST_WRAPPER` | Optional absolute path of an executable that runs configured Cargo test commands. ADLC passes the resolved Cargo path and its arguments to the wrapper without a shell. Set it before OpenCode starts. `adlc-next doctor` checks the value. |
+| `ADLC_NEXT_GH` | The absolute path of `gh`, when OpenCode cannot find it on `PATH` or ADLC does not trust its folder. ADLC uses it to read named issues and your `gh` login. |
+| `GH_TOKEN`, `GITHUB_TOKEN` | A GitHub token for ADLC. `GH_TOKEN` wins. Without either, ADLC uses your `gh` login. |
 | `GITHUB_API_URL` | The API URL for GitHub Enterprise. |
 | `GH_CONFIG_DIR` | The folder of your `gh` login, when a custom `XDG_CONFIG_HOME` hides it. |
 | `ADLC_NEXT_SETTINGS` | Another path for the personal settings file. |
 | `ADLC_NEXT_REPOS` | Another path for the repository list of the dashboard. An empty value turns the list off. The default is `$XDG_STATE_HOME/adlc/repos.json`, else `~/.local/state/adlc/repos.json`, and `%LOCALAPPDATA%\adlc\repos.json` on Windows. See [the dashboard repository list](contract.md#dashboard-repository-list). |
-| `ADLC_NEXT_NOTIFIER` | Optional. A program that shows your notifications, such as those of `notify.waiting`. The core runs it with the title and the text as two arguments, without a shell, and gives it five seconds. When the harness shows notifications itself, the core does not run it. The default is `osascript` on macOS, and no notification elsewhere. See [notifications](contract.md#notifications). |
+| `ADLC_NEXT_NOTIFIER` | Optional. A program that shows your notifications, such as those of `notify.waiting`. ADLC runs it with the title and the text as two arguments, without a shell, and gives it five seconds. When the harness shows notifications itself, ADLC does not run it. The default is `osascript` on macOS, and no notification elsewhere. See [notifications](contract.md#notifications). |
 | `ADLC_NEXT_GRANT` | Optional. The absolute path of a signed [run grant](glossary.md) file, with its signature beside it as `<file>.sig`. `start` binds a valid grant to the new run. The default is no grant. See [run grants](contract.md#run-grants). |
-| `ADLC_NEXT_EVAL` | Optional. The absolute path of an eval config. It turns on eval mode: an unattended test run, in which the config answers the questions, the plan approval and the handovers. Unset or empty means off, the default. Only the process that starts the core can set it. See [eval mode](contract.md#turning-eval-mode-on). |
-| `ADLC_NEXT_HOOK_TIMEOUT_MS` | Optional. A shorter deadline, in milliseconds, for the core to answer a Claude Code hook. The default and the maximum is 45000. A larger value has no effect. See [hook.mjs](../adapters/claude-code/hook.mjs). |
+| `ADLC_NEXT_EVAL` | Optional. The absolute path of an eval config. It turns on eval mode: an unattended test run, in which the config answers the questions, the plan approval and the handovers. Unset or empty means off, the default. Only the process that starts ADLC can set it. See [eval mode](contract.md#turning-eval-mode-on). |
+| `ADLC_NEXT_HOOK_TIMEOUT_MS` | Optional. A shorter deadline, in milliseconds, for ADLC to answer a Claude Code hook. The default and the maximum is 45000. A larger value has no effect. See [hook.mjs](../adapters/claude-code/hook.mjs). |
 
 The pull request gate reads only `GITHUB_TOKEN`, not `GH_TOKEN`.
 
 Most of these variables are [route variables](contract.md#route-variables). Set them before you start the harness and
 keep them for the whole run. A run refuses `next`, `done`, `answer` and `approve` when one of them changed after
-`start`. Under Claude Code, the core also refuses a value that Claude Code did not start with.
+`start`. Under Claude Code, ADLC also refuses a value that Claude Code did not start with.
 
 Review and second-opinion always run as harness subagents. Their statements name the harness.
 
 The triage subagent decides signals that rules cannot decide. It runs only as a harness subagent, when the adapter
-can [run a triage subagent](contract.md#the-judge-through-the-harness). The core also reads the old role name
+can [run a triage subagent](contract.md#the-judge-through-the-harness). ADLC also reads the old role name
 `judge`, the old capability `judgeDispatch`, the old field `judgeReplies` and the old flag `--judge-reply`. When no
-triage subagent can answer, the core adds the unclear signals. Then more runs ask questions and need plan approval.
+triage subagent can answer, ADLC adds the unclear signals. Then more runs ask questions and need plan approval.

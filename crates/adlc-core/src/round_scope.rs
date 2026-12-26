@@ -607,7 +607,7 @@ pub(crate) fn changed_paths(diff: &adlc_signals::Diff) -> Vec<String> {
     paths
 }
 
-/// Whether a path is a manifest or lock file whose change the core cannot bound.
+/// Whether a path is a manifest or lock file whose change ADLC cannot bound.
 pub(crate) fn manifest_or_config(path: &str) -> bool {
     path == ".adlc/config.json"
         || path.ends_with("/.adlc/config.json")

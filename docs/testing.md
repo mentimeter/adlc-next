@@ -15,7 +15,7 @@ cargo fmt -p adlc-next
 cargo clippy -p adlc-next --tests -- -D warnings
 ```
 
-The core runs the commands in `.adlc/config.json` itself and puts the result in the run
+ADLC runs the commands in `.adlc/config.json` itself and puts the result in the run
 record.
 
 ## Time limits in tests
@@ -114,7 +114,7 @@ children.
 - Write a fake program with
   [`support::write_executable`](../crates/adlc-next/tests/support/mod.rs).
 - Put fake trusted tools in [`support::tool_dir`](../crates/adlc-next/tests/support/mod.rs),
-  outside the checkout. The core's trusted lookup skips a tool inside a checkout.
+  outside the checkout. ADLC's trusted lookup skips a tool inside a checkout.
 - Use [`support::write_opencode_stand_in`](../crates/adlc-next/tests/support/mod.rs) or
   [`support::opencode_beside_binary`](../crates/adlc-next/tests/support/mod.rs) for a stand-in
   OpenCode.

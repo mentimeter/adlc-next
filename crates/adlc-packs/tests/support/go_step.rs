@@ -209,9 +209,9 @@ fn build_proves_the_tests_of_test_first_from_the_json_results_of_go_test() {
     ) {
         return;
     }
-    // The configured command runs red at test-first and green at build; the core copies the
+    // The configured command runs red at test-first and green at build; ADLC copies the
     // JSON of `go test` into the results file. Each row: the layout, the command, and whether
-    // the core can name the test files of the results. In GOPATH mode it cannot, so the run
+    // ADLC can name the test files of the results. In GOPATH mode it cannot, so the run
     // records the test of test-first as unproven.
     for (layout, command, proven) in [
         (Layout::Root, "go test ./...", true),

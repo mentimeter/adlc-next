@@ -241,11 +241,11 @@ impl<'a> Lookup<'a> {
     }
 }
 
-/// The variable that holds the login shell's `PATH` for the core. When it is set, the core
+/// The variable that holds the login shell's `PATH` for ADLC. When it is set, ADLC
 /// does not start the login shell; an empty value adds no folder.
 pub const LOGIN_PATH_VARIABLE: &str = "ADLC_NEXT_LOGIN_PATH";
 
-/// The longest time the core waits for the login shell to print its `PATH`.
+/// The longest time ADLC waits for the login shell to print its `PATH`.
 #[cfg(unix)]
 const LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -273,7 +273,7 @@ fn read_login_path() -> Option<OsString> {
     None
 }
 
-/// The file names of the shells that the core starts for the login `PATH` when `/etc/shells`
+/// The file names of the shells that ADLC starts for the login `PATH` when `/etc/shells`
 /// does not list the shell.
 #[cfg(unix)]
 const LOGIN_SHELL_NAMES: [&str; 8] = ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"];
@@ -292,7 +292,7 @@ const LOGIN_SCRIPT: &str = concat!(
     "\\n' \"$PATH\""
 );
 
-/// Whether the core can start `shell` for the login `PATH`: an absolute path to an executable
+/// Whether ADLC can start `shell` for the login `PATH`: an absolute path to an executable
 /// file that `listed` (the lines of `/etc/shells`) holds, or whose file name is in
 /// [`LOGIN_SHELL_NAMES`].
 #[cfg(unix)]
@@ -340,7 +340,7 @@ fn read_login_path_with(
         return None;
     }
     // An interactive shell reads the same startup files as a terminal. With a controlling
-    // terminal, it would take the terminal's foreground, so the core then starts a login shell
+    // terminal, it would take the terminal's foreground, so ADLC then starts a login shell
     // that is not interactive.
     let interactive = std::fs::File::open("/dev/tty").is_err();
     let flags: &[&str] = if interactive {
@@ -429,7 +429,7 @@ mod tests {
         let scratch = adlc_conformance::fixture::Scratch::temp("login-path");
         let runs = "echo 'Using Node'\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n";
         // Name, the fake shell's file name, its mode, whether SHELL is relative, its script,
-        // the PATH that the core reads.
+        // the PATH that ADLC reads.
         for (name, file, mode, relative, script, expected) in [
             (
                 "startup noise",

@@ -126,7 +126,7 @@ fn listed(entries: &[&Entry]) -> String {
 /// 4. A collection, import or setup error: refuse.
 /// 5. Only failed tests outside the run files: refuse with `test-failed-outside-run`.
 /// 6. Only expected failures of the run that passed: refuse.
-/// 7. No summary line: refuse, because the core cannot tell what failed.
+/// 7. No summary line: refuse, because ADLC cannot tell what failed.
 pub(crate) fn refusal(
     output: &str,
     exit: i32,
@@ -215,7 +215,7 @@ pub(crate) fn refusal(
     Some(
         PackError::new(
             format!(
-                "{label} failed with exit code {exit}, but its output has no pytest summary line (`FAILED` or `ERROR`). So the core cannot tell whether a test of the run failed."
+                "{label} failed with exit code {exit}, but its output has no pytest summary line (`FAILED` or `ERROR`). So ADLC cannot tell whether a test of the run failed."
             ),
             "Tell the owner. The test command or the pytest config must keep the short test summary of failed tests and errors, so remove an option such as `--no-summary` or `-rN`. An exit code 2, 3 or 4 means that pytest stopped before the tests ran.",
         )

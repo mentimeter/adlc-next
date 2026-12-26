@@ -1,7 +1,7 @@
 //! The commit subject rules of a run (contract §6, "`pull-request`: the title and commit
 //! subjects"): the owner's `commit.subjectRule`, which the agent applies, and the repository's
-//! `commit.subjectPattern`, which the core checks before a commit leaves the machine. The
-//! commits that the core wrote itself do not count, one by one.
+//! `commit.subjectPattern`, which ADLC checks before a commit leaves the machine. The
+//! commits that ADLC wrote itself do not count, one by one.
 use crate::{refusal::Refusal, settings::Settings, state::RunState};
 use std::path::Path;
 
@@ -93,7 +93,7 @@ fn settled(top: &Path, dir: &Path, st: &RunState) -> Vec<String> {
 
 /// The commits from the run base to `HEAD` that are not settled and whose subject does not
 /// match `pattern`, as short id and subject. Merge commits are left out, and so is each commit
-/// that the core wrote itself ([`core_wrote`]). A commit under such a commit still counts.
+/// that ADLC wrote itself ([`core_wrote`]). A commit under such a commit still counts.
 pub(crate) fn violations(
     top: &Path,
     dir: &Path,
@@ -127,8 +127,8 @@ pub(crate) fn violations(
         .collect()
 }
 
-/// Whether the core wrote `commit` itself: it has the exact subject and the exact shape of a
-/// commit that the core makes. A commit with such a subject and any other change is the
+/// Whether ADLC wrote `commit` itself: it has the exact subject and the exact shape of a
+/// commit that ADLC makes. A commit with such a subject and any other change is the
 /// agent's, and so is any other commit.
 ///
 /// - The record commit and the restore commit of the run record (contract §7.2), by

@@ -285,7 +285,7 @@ pub(crate) fn record_child_call(
     )
 }
 
-/// A call id that the core keeps: not blank, and at most 256 bytes. The id is kept as sent.
+/// A call id that ADLC keeps: not blank, and at most 256 bytes. The id is kept as sent.
 pub(crate) fn call_id(call: Option<&str>) -> Option<&str> {
     call.filter(|call| !call.trim().is_empty() && call.len() <= 256)
 }
@@ -325,8 +325,8 @@ pub(crate) fn record_holder_start(dir: &Path, session: &str, tool: &str) -> io::
     )
 }
 
-/// Binds `session` as a child of the dispatch offered at `offer`, as a usage report that the
-/// core received at `now`. A record of another offer stays as it is, so a late report never
+/// Binds `session` as a child of the dispatch offered at `offer`, as a usage report that
+/// ADLC received at `now`. A record of another offer stays as it is, so a late report never
 /// binds a newer dispatch.
 pub(crate) fn record_child_of_offer(
     dir: &Path,
@@ -594,7 +594,7 @@ pub(crate) fn record_turn_end_as(
     let unbound = record.child.is_none() && record.started_at.is_some();
     // A background holder's turn end keeps an unbound record: its child may not have bound
     // yet. When a child of the holder already ended before it bound, the holder's turn end is
-    // the return, also when the core learned that child's parent only after its turn end. The
+    // the return, also when ADLC learned that child's parent only after its turn end. The
     // end of an unbound session alone never clears the record: only the bound child's does.
     let clears = record.child.as_deref() == Some(session)
         || (unbound
@@ -808,7 +808,7 @@ mod tests {
     /// An unbound record and a turn end: the bound child's end clears it, another session's
     /// end only notes it. A holder's turn end clears it unless the harness runs subagents in
     /// the background; there, it clears only when a session that ended earlier has the holder
-    /// as its recorded parent, also when the core learned that parent after its turn end.
+    /// as its recorded parent, also when ADLC learned that parent after its turn end.
     /// A released child's late end is ignored, so it cannot clear a later offer.
     #[test]
     fn turn_ends_of_an_unbound_record() {

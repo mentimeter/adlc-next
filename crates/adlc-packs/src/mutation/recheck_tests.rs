@@ -449,7 +449,7 @@ fn hints_need_a_selected_command_that_runs_every_saved_test() {
         ),
         ("another command", one.as_str(), two.as_str(), false),
         (
-            "a chain that the core did not build",
+            "a chain that ADLC did not build",
             one.as_str(),
             "cargo test && true",
             false,

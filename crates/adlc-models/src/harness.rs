@@ -1,4 +1,4 @@
-//! Harness naming facts supplied by the adapter, never inferred by the core.
+//! Harness naming facts supplied by the adapter, never inferred by ADLC.
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,7 +11,7 @@ pub struct Harness {
     /// The model the harness runs dispatches on when it cannot pick one per dispatch.
     pub session_model: Option<String>,
     /// The model ids that the harness can run, as gateway ids. A model that the owner names
-    /// for a run is matched against them. The core does not store the list.
+    /// for a run is matched against them. ADLC does not store the list.
     pub models: Vec<String>,
 }
 

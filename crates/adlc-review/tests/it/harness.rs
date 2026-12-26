@@ -1119,7 +1119,7 @@ fn an_unfinished_provider_round_asks_the_owner_to_restart_on_the_harness_route()
     let mut ctx = context(&repo, &config);
     ctx.provider = Some(&provider);
     assert_eq!(step::advance(&ctx).unwrap(), Action::Failed);
-    // The core no longer calls a provider. The round cannot finish on the harness route.
+    // ADLC no longer calls a provider. The round cannot finish on the harness route.
     ctx.provider = None;
     let Action::Owner(notice) = step::advance(&ctx).unwrap() else {
         panic!("expected an owner handover");
@@ -1182,7 +1182,7 @@ fn keyless_answers_with_secrets_or_diff_copies_are_refused_unchanged() {
         assert_eq!(
             std::fs::read(repo.top.join(path)).unwrap(),
             bytes,
-            "the core must not rewrite committed answers"
+            "ADLC must not rewrite committed answers"
         );
     }
 }
@@ -1489,7 +1489,7 @@ fn tests_reviewer_packet_names_tests_of_test_first_not_proven_at_build() {
         step::advance(&context(&repo, &config)).unwrap(),
         Action::Continue
     );
-    let rule = "Each entry in `unprovenTests` names test files of test-first in `files` that the core did not prove to run";
+    let rule = "Each entry in `unprovenTests` names test files of test-first in `files` that ADLC did not prove to run";
     for id in ["correctness", "tests"] {
         let packet =
             std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();

@@ -714,19 +714,19 @@ fn list_item_with_text(line: &str) -> bool {
         .unwrap_or(rest);
     !rest.trim().is_empty()
 }
-/// What the core read of the files in a change's scope, for the request judgment without a judge.
+/// What ADLC read of the files in a change's scope, for the request judgment without a judge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopeFacts {
     /// Each file in scope, as its path and its text.
     Read(Vec<(String, String)>),
-    /// The core could not read the scope. The text names the cause.
+    /// ADLC could not read the scope. The text names the cause.
     Unreadable(String),
 }
 
 const NO_SCOPE: &str = "judge not configured (unavailable); no file in scope to check for an outside dependency; add conservatively";
 
 /// The paths that a request names, in order and without repeats. A path holds a `.` or a `/`, is relative, has no
-/// `..` part and is not run data. The core checks which of them exist.
+/// `..` part and is not run data. ADLC checks which of them exist.
 pub fn request_paths(text: &str) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
     let mut add = |raw: &str| {
@@ -760,7 +760,7 @@ pub fn request_paths(text: &str) -> Vec<String> {
 /// - `outside-dependency` comes from the code facts in `scope`. A file that names an outside dependency raises it
 ///   as a rule. A read scope without such a file leaves it out.
 ///
-/// A scope that the core could not read, or that holds no file, has no facts. Then `outside-dependency` stays
+/// A scope that ADLC could not read, or that holds no file, has no facts. Then `outside-dependency` stays
 /// undecided, so the missing judgment adds it, and a raised signal records the cause. The raised signal comes first,
 /// so its reason is the one that the run keeps. Every other undecided signal stays and is added conservatively.
 ///

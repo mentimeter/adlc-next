@@ -753,7 +753,7 @@ pub(crate) enum ClosingBranch {
     Left,
     /// The branch is at the certified commit on origin.
     Certified,
-    /// Origin's branch held an update merge. The core pushed this merge of the certified
+    /// Origin's branch held an update merge. ADLC pushed this merge of the certified
     /// commit and that update merge (contract §9.3, "The run branch").
     Merged(String),
 }
@@ -838,7 +838,7 @@ pub(crate) fn publish_with(
         None => ClosingBranch::Left,
     };
     if let Some((name, certified, reference)) = &branch {
-        // An update merge on origin joins the certified commit in a merge that the core writes,
+        // An update merge on origin joins the certified commit in a merge that ADLC writes,
         // so the push stays a fast-forward and keeps the person's update.
         let tips: Vec<&String> = update_merges.iter().collect();
         match tips.as_slice() {
@@ -863,7 +863,7 @@ pub(crate) fn publish_with(
             _ => {
                 return Err(PublishError::BranchConflict(Error::new(
                     format!(
-                        "origin's push URLs hold different update merges of `{name}`, so the core cannot choose one."
+                        "origin's push URLs hold different update merges of `{name}`, so ADLC cannot choose one."
                     ),
                     format!(
                         "Ask the owner to bring every push URL of origin to the same `{name}`, then retry done."
@@ -879,7 +879,7 @@ pub(crate) fn publish_with(
     Ok((outcome, local))
 }
 
-/// The core only fast-forwards a branch mirror. A mirror that the local ref
+/// ADLC only fast-forwards a branch mirror. A mirror that the local ref
 /// does not contain refuses with a next action, before anything is pushed.
 fn mirror_fast_forward(
     repo: &Path,
@@ -899,7 +899,7 @@ fn mirror_fast_forward(
         Some(0) => Ok(()),
         Some(1) => Err(PublishError::BranchConflict(Error::new(
             format!(
-                "origin's branch mirror `{mirror}` is at `{oid}`, which the local `{local}` at `{head}` does not contain. The core only fast-forwards a branch mirror and never forces it."
+                "origin's branch mirror `{mirror}` is at `{oid}`, which the local `{local}` at `{head}` does not contain. ADLC only fast-forwards a branch mirror and never forces it."
             ),
             format!(
                 "Check who moved `{mirror}`. If its commits are obsolete, ask the owner to delete it with `git push origin :{mirror}`, then retry the operation."
@@ -921,7 +921,7 @@ fn mirror_ancestry_error(mirror: &str, detail: &str) -> PublishError {
     ))
 }
 
-/// What origin's run branch holds, compared with the commit `head` that the core would push.
+/// What origin's run branch holds, compared with the commit `head` that ADLC would push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OriginBranch {
     /// Origin has no such branch, or `head` continues it: a fast-forward push.
@@ -1094,7 +1094,7 @@ fn merge_certified(repo: &Path, certified: &str, tip: &str) -> Result<Option<Str
     Ok(Some(commit))
 }
 
-/// The message of the core's close-time merge.
+/// The message of ADLC's close-time merge.
 pub(crate) const UPDATE_MERGE_MESSAGE: &str =
     "Merge origin's update of the run branch into the certified commit";
 
@@ -1232,9 +1232,7 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
     let fetch = publisher.text(&["remote", "get-url", "origin"])?;
     let default_error = || refused("Cannot determine origin's default branch.");
     let on_default = || {
-        refused(
-            "The run is on origin's default branch; the core cannot push it for a pull request.",
-        )
+        refused("The run is on origin's default branch; ADLC cannot push it for a pull request.")
     };
     let default = remote_default(&publisher, &fetch)?.ok_or_else(default_error)?;
     if default == branch || tracking_default(repo)?.as_deref() == Some(branch) {
@@ -1266,9 +1264,9 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
 pub enum RunBranchPush {
     /// Nothing to push: no origin, or every push URL already holds HEAD.
     Current,
-    /// The core pushed HEAD.
+    /// ADLC pushed HEAD.
     Pushed,
-    /// Origin's branch holds an update merge, so the core pushed nothing. The core adds the
+    /// Origin's branch holds an update merge, so ADLC pushed nothing. ADLC adds the
     /// update at close (contract §9.1, "Update merges").
     UpdateMerge,
 }
@@ -1292,15 +1290,15 @@ pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<RunBranc
         || git::resolve_live(repo, "HEAD")?.as_deref() != Some(head)
     {
         return Err(Error::new(
-            "HEAD is detached, moved, or is not on the run branch, so the core did not push it.",
+            "HEAD is detached, moved, or is not on the run branch, so ADLC did not push it.",
             "Check out the run branch, then call done again.",
         ));
     }
     let (destinations, _) = push_destinations(&publisher, "origin")?;
     if is_default_branch(repo, branch, &destinations, &publisher)? {
         return Err(Error::new(
-            format!("`{branch}` is origin's default branch, so the core does not push it."),
-            "Run on a branch of its own. The core pushes only a run branch.",
+            format!("`{branch}` is origin's default branch, so ADLC does not push it."),
+            "Run on a branch of its own. ADLC pushes only a run branch.",
         ));
     }
     let mut differs = false;
@@ -1497,7 +1495,7 @@ pub enum PublicationProbe {
     Accepted,
     /// Origin accepted the probe ref but did not delete it. The text names the ref.
     Left(String),
-    /// The core cannot read a push destination of origin, or the probe push did
+    /// ADLC cannot read a push destination of origin, or the probe push did
     /// not finish in time. The text says why.
     Unreachable(String),
     /// Origin refused the probe push. The error names `refs/adlc/*` and the fix.
@@ -1585,7 +1583,7 @@ pub fn fetch_branch_tip(repo: &Path, branch: &str) -> Option<String> {
 /// the probe reads each push destination with `ls-remote`, pushes `HEAD` to a
 /// fresh `refs/adlc/probe/` ref with the same trusted git and pins as
 /// publication, then deletes that ref. Each git call has
-/// [`PUBLICATION_PROBE_LIMIT`]; the core kills git when it passes.
+/// [`PUBLICATION_PROBE_LIMIT`]; ADLC kills git when it passes.
 ///
 /// With `ssh` false, a push URL that uses SSH skips the probe, so the call
 /// never runs the SSH command.

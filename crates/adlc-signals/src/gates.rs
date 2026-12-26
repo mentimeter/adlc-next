@@ -500,8 +500,8 @@ pub const REVIEW_DECISION: &str = "reviewDecision";
 const REVIEW_HANDOVERS: &[&str] = &["handover-review", "handover-second-opinion"];
 
 /// The gate of a waiver of `step`, whose latest `not-run` statement gives `reason`.
-/// `waiverNotBuilt` only when this version does not build the step and the reason is the
-/// core's own text for it. Every other waiver is `waiver`, so a reason alone never moves
+/// `waiverNotBuilt` only when this version does not build the step and the reason is
+/// ADLC's own text for it. Every other waiver is `waiver`, so a reason alone never moves
 /// a waiver to the other gate.
 pub fn waiver_gate(step: &str, reason: &str) -> &'static str {
     if !crate::steps::BUILT.contains(&step) && reason == crate::steps::not_built(step) {

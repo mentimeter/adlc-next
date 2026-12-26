@@ -153,7 +153,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
     assert_eq!(
         reply,
-        json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"endChildren":[],"notice":format!("**ADLC stopped the run.**\n- Your commits and the run folder stay on the branch.\n- Nothing was removed.\n\n<details>\n<summary>Details</summary>\n\nStopping keeps run {run}'s commits and its folder. It removes nothing and certifies nothing. The branch holds its folder `.adlc/changes/{run_folder}/`. The core cannot read the gate mode of the run base. In enforce mode, the pull request check fails while this folder is in the branch. In warn or off mode, it reports the folder and does not fail. A new run here cannot check the earlier commits while the folder is in the branch. To remove it, ask the owner. In a session that can show the core's page, call confirm with kind remove-stopped-run, params.run `{run}` and a short reason, and follow the reply's instruction to ask the owner. After the owner confirms, the core removes only that folder in one commit. In a session that cannot show the page, the owner removes the folder in one commit: `git rm -r -- .adlc/changes/{run_folder}`, then `git commit -m \"chore: remove stopped run {run}\" -- .adlc/changes/{run_folder}`. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.\n\n</details>")})
+        json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"endChildren":[],"notice":format!("**ADLC stopped the run.**\n- Your commits and the run folder stay on the branch.\n- Nothing was removed.\n\n<details>\n<summary>Details</summary>\n\nStopping keeps run {run}'s commits and its folder. It removes nothing and certifies nothing. The branch holds its folder `.adlc/changes/{run_folder}/`. ADLC cannot read the gate mode of the run base. In enforce mode, the pull request check fails while this folder is in the branch. In warn or off mode, it reports the folder and does not fail. A new run here cannot check the earlier commits while the folder is in the branch. To remove it, ask the owner. In a session that can show ADLC's page, call confirm with kind remove-stopped-run, params.run `{run}` and a short reason, and follow the reply's instruction to ask the owner. After the owner confirms, ADLC removes only that folder in one commit. In a session that cannot show the page, the owner removes the folder in one commit: `git rm -r -- .adlc/changes/{run_folder}`, then `git commit -m \"chore: remove stopped run {run}\" -- .adlc/changes/{run_folder}`. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.\n\n</details>")})
     );
     assert!(
         !run_switches.exists(),
@@ -179,7 +179,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     assert!(stopped_at >= stopping, "{stopped_at} < {stopping}");
     expected.stopped_at = Some(stopped_at);
     expected.stopped_step = Some("stub-one".into());
-    // After the stop, the core commits the run record on the run branch.
+    // After the stop, ADLC commits the run record on the run branch.
     let written = saved
         .run_record
         .clone()
@@ -246,7 +246,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
 
 #[test]
 fn a_failed_record_write_keeps_the_stop_and_logs_the_reason() {
-    // The branch has no commit, so the core cannot commit the record.
+    // The branch has no commit, so ADLC cannot commit the record.
     let (path, _, run) = setup("stop-record-unborn");
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);
@@ -565,7 +565,7 @@ fn refuses_finished_and_stopped_without_confirmation() {
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);
     let resume = format!(
-        "Tell the owner that run {run} is stopped. To continue it, offer the resume page: the owner confirms kind resume with params.run `{run}` on the core's page in an OpenCode chat. Give the terminal command `adlc-next resume --run {run}` only when the owner asks. To begin again, call start <request>."
+        "Tell the owner that run {run} is stopped. To continue it, offer the resume page: the owner confirms kind resume with params.run `{run}` on ADLC's page in an OpenCode chat. Give the terminal command `adlc-next resume --run {run}` only when the owner asks. To begin again, call start <request>."
     );
     for (status, code, next) in [
         (

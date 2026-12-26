@@ -3,7 +3,7 @@
 //!
 //! A certified run's pull request got a merge conflict with the default branch. The author
 //! resolved it, by a merge or a rebase, and wrote new lines in the resolution. `next` on the
-//! run's branch then adopts the resolution instead of asking for a new run: the core appends a
+//! run's branch then adopts the resolution instead of asking for a new run: ADLC appends a
 //! `resolution` statement after the certificate and queues `build`, `static-checks`,
 //! `mutation` and `review`. Review has one reviewer, which reads only the resolution, and
 //! mutation checks only the lines that the resolution added. No plan approval runs again.

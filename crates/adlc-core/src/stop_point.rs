@@ -1,6 +1,6 @@
 //! One decision for each stop after planning (contract §7.2, "Rules for `done`: the
 //! automatic retry"). A stop is a step that the agent cannot pass on its own: its tries ran out, it
-//! reported a blocker, or its reminders were spent. The core first gives the agent a new round
+//! reported a blocker, or its reminders were spent. ADLC first gives the agent a new round
 //! for the cause. It asks the owner only for a typed [`Need`], and ends the run at a round limit.
 use crate::git::Repo;
 use crate::state::{Need, RunState};
@@ -38,7 +38,7 @@ impl StopPath {
     }
 }
 
-/// What the core does at a stop.
+/// What ADLC does at a stop.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Outcome {
     /// The agent gets a new round for the cause: new tries and new reminders.
@@ -58,7 +58,7 @@ pub(crate) struct Limit {
     pub value: f64,
 }
 
-/// Why the core ended a run at a stop: the reached limit, and the owner's sentence when a
+/// Why ADLC ended a run at a stop: the reached limit, and the owner's sentence when a
 /// dollar limit was set and the cost was not known.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Ending {
@@ -76,7 +76,7 @@ pub(crate) struct Cost {
 }
 
 /// The decision at a stop. `need` is set only when the owner alone can act on the cause.
-/// `cause_rounds` and `run_rounds` are the rounds that the core already gave. A dollar limit
+/// `cause_rounds` and `run_rounds` are the rounds that ADLC already gave. A dollar limit
 /// counts only for a complete cost: a partial cost is a lower bound, never enforced.
 pub(crate) fn decide(
     need: Option<Need>,
@@ -112,7 +112,7 @@ pub(crate) fn decide(
     Outcome::Round
 }
 
-/// The owner's sentence when a dollar limit is set and the cost is not known in full: the core
+/// The owner's sentence when a dollar limit is set and the cost is not known in full: ADLC
 /// did not check the limit.
 pub(crate) fn unchecked_cost_sentence(limits: RoundLimits, cost: Option<Cost>) -> Option<String> {
     let max = limits.max_cost_usd?;
@@ -121,7 +121,7 @@ pub(crate) fn unchecked_cost_sentence(limits: RoundLimits, cost: Option<Cost>) -
     }
     let max = crate::lower_bound::usd(max, true)?;
     Some(format!(
-        "The cost of the run was not known: the harness did not report all of it. So the core did not check the {max} limit of `rounds.maxCostUsd`."
+        "The cost of the run was not known: the harness did not report all of it. So ADLC did not check the {max} limit of `rounds.maxCostUsd`."
     ))
 }
 
@@ -156,7 +156,7 @@ pub(crate) fn cause_key(step: &str, cause: Option<&str>) -> String {
     format!("{step}:{}", cause.unwrap_or("tries"))
 }
 
-/// The rounds that the core already gave for `key`. A run saved before the round count
+/// The rounds that ADLC already gave for `key`. A run saved before the round count
 /// recorded only that it retried a step once, in `auto_retried`: that step's rounds are spent,
 /// so the run ends at the step as it did when it was saved.
 pub(crate) fn cause_rounds(st: &RunState, key: &str) -> u32 {
@@ -176,7 +176,7 @@ fn legacy(st: &RunState, step: &str) -> bool {
             .any(|key| key.split_once(':').is_some_and(|(s, _)| s == step))
 }
 
-/// All rounds that the core gave in the run. A step retried before the round count counts one.
+/// All rounds that ADLC gave in the run. A step retried before the round count counts one.
 pub(crate) fn run_rounds(st: &RunState) -> u32 {
     let legacy = st
         .auto_retried
@@ -205,7 +205,7 @@ pub(crate) fn limits(repo: &Repo, st: &RunState) -> RoundLimits {
 pub(crate) fn limit_sentence(limit: Limit) -> String {
     match limit.key {
         "rounds.maxCostUsd" => format!(
-            "The run cost reached {}, the limit of `rounds.maxCostUsd` in .adlc/config.json, so the core gave no more rounds.",
+            "The run cost reached {}, the limit of `rounds.maxCostUsd` in .adlc/config.json, so ADLC gave no more rounds.",
             crate::lower_bound::usd(limit.value, true).unwrap_or_default()
         ),
         "rounds.perRun" => format!(
@@ -213,7 +213,7 @@ pub(crate) fn limit_sentence(limit: Limit) -> String {
             limit.value
         ),
         _ => format!(
-            "The core already gave the agent {} automatic rounds for this cause, the limit of `rounds.perCause` in .adlc/config.json.",
+            "ADLC already gave the agent {} automatic rounds for this cause, the limit of `rounds.perCause` in .adlc/config.json.",
             limit.value
         ),
     }

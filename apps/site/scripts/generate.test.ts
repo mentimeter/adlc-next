@@ -217,7 +217,7 @@ test("the link check never reads outside the build output", () => {
 // The repository that this test file lives in.
 const REPO = join(import.meta.dirname, "..", "..", "..");
 
-test("each example change on the home page takes the steps that the core's rules give it", () => {
+test("each example change on the home page takes the steps that ADLC's rules give it", () => {
   const rules = readStepRules(readFileSync(join(REPO, STEPS_FILE), "utf8"));
   const steps = Object.fromEntries(factoryData(rules).examples.map((example) => [example.id, example.steps]));
   const cases: Array<[string, string[], string[]]> = [
@@ -235,11 +235,11 @@ test("each example change on the home page takes the steps that the core's rules
   assert.ok(steps.feature.indexOf("test-first") < steps.feature.indexOf("build"), "tests come before the build");
 });
 
-test("the step rules fail with the next action when the core's source changes shape", () => {
+test("the step rules fail with the next action when ADLC's source changes shape", () => {
   assert.throws(() => readStepRules("pub const ORDER: &[&str] = &[\"plan\"];"), /has no added_by match\. Update readStepRules/);
   const rules = { order: ["plan", "build"], built: ["plan", "build"], tail: ["pull-request"], afterMinimal: [], addedBy: {} };
   assert.throws(() => stepsFor(rules, ["no-such-signal"]), /is not a signal in .*Fix the example/);
-  // A step that this version does not build stays off the diagram, as the core leaves it out of a run.
+  // A step that this version does not build stays off the diagram, as ADLC leaves it out of a run.
   const partial = { order: ["plan", "mutation", "build"], built: ["plan", "build"], tail: ["pull-request"], afterMinimal: [], addedBy: { change: ["mutation"] } };
   assert.deepEqual(stepsFor(partial, ["change"]), ["plan", "build", "pull-request"]);
 });
@@ -268,7 +268,7 @@ test("llms.txt links every guide, in the sidebar order, and the contract", () =>
 test("a page's first paragraph becomes its search description, as plain text that fits a result", () => {
   const cases: Array<[string, string | undefined]> = [
     // [Markdown body, description]
-    ["## Heading\n\nThe [core](x.md) runs `every` check.\n\nMore.", "The core runs every check."],
+    ["## Heading\n\nThe [core](x.md) runs `every` check.\n\nMore.", "ADLC runs every check."],
     ["```sh\nls\n```\n\n| a | b |\n\nFirst prose.", "First prose."],
     ["- a list only\n", undefined],
     [`${"word ".repeat(60)}end.`, `${"word ".repeat(31).trim()}…`],

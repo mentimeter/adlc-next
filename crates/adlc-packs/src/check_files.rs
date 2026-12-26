@@ -6,7 +6,7 @@
 //! the approval's plan commit. A changed, added or removed file stops `build`
 //! before any check runs. So does a check whose files the scan cannot name.
 //! A file in the run's freeze record, such as a test that `test-first` wrote,
-//! keeps that freeze instead: the core checks it against the record.
+//! keeps that freeze instead: ADLC checks it against the record.
 
 use crate::{PackError, changes};
 use adlc_ticket::{Problem, spec::Check};
@@ -34,7 +34,7 @@ pub(crate) enum RunFile {
         owner: String,
         key: String,
     },
-    /// The core cannot compare the files that the check runs. This does not depend on a
+    /// ADLC cannot compare the files that the check runs. This does not depend on a
     /// change since the approval.
     Unverified(Problem),
 }
@@ -55,7 +55,7 @@ pub(crate) fn changed_run_files(
             problems.push(RunFile::Unverified(problem(
                 check,
                 format!(
-                    "Check {} runs a file that the core cannot name: {why}. The review sees each repository file that a check runs and that changed after the approval.",
+                    "Check {} runs a file that ADLC cannot name: {why}. The review sees each repository file that a check runs and that changed after the approval.",
                     check.number
                 ),
                 format!(
@@ -87,7 +87,7 @@ pub(crate) fn changed_run_files(
                 problems.push(RunFile::Unverified(problem(
                     check,
                     format!(
-                        "Check {} runs `{path}` through more links than the core follows.",
+                        "Check {} runs `{path}` through more links than ADLC follows.",
                         check.number
                     ),
                     format!(

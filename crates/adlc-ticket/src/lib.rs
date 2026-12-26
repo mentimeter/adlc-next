@@ -41,7 +41,7 @@ impl std::fmt::Display for Changed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "The ticket changed before the core's rewrite (expected {}, read {}). Restore the core's sealed copy, then call done again.",
+            "The ticket changed before ADLC's rewrite (expected {}, read {}). Restore ADLC's sealed copy, then call done again.",
             self.expected, self.actual
         )
     }
@@ -50,7 +50,7 @@ impl std::error::Error for Changed {}
 
 /// Updates only the run-owned ticket fields. Planning prose and decisions stay intact.
 /// `last_core_fields` comes from protected run state, never the planner's draft.
-/// `None` initializes fields before the core has recorded a baseline.
+/// `None` initializes fields before ADLC has recorded a baseline.
 pub fn set_run_fields(
     path: &std::path::Path,
     signals: &serde_json::Value,
@@ -129,7 +129,7 @@ pub fn set_run_fields(
                 .ok_or_else(invalid)?
                 .insert("issue".into(), issue["url"].clone());
         }
-        // The core records the stack parent; a planner's draft cannot set it.
+        // ADLC records the stack parent; a planner's draft cannot set it.
         if let Some(parent) = baseline.get("stackParent") {
             let mut stack = serde_json::json!({"parent": parent});
             // A run on an unmerged parent branch: the branch and its tip (contract §3, "The
@@ -147,7 +147,7 @@ pub fn set_run_fields(
                 .insert("stack".into(), stack);
         }
     }
-    // The core records a missing judge once; a planner's draft cannot set or drop it.
+    // ADLC records a missing judge once; a planner's draft cannot set or drop it.
     if let Some(judge) = baseline.get("judge") {
         ticket["judge"] = judge.clone();
     } else {

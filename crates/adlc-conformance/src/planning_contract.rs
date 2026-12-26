@@ -1,4 +1,4 @@
-//! Recommendation and away-answer contract checks shared with the core tests.
+//! Recommendation and away-answer contract checks shared with ADLC's tests.
 use crate::core::Serve;
 use crate::repo as fixture;
 use serde_json::{Value, json};

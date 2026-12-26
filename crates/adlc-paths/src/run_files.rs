@@ -186,9 +186,9 @@ pub fn run_files(start: &Path, command: &str) -> RunFiles {
             continue;
         }
         if found.unknown {
-            result.unknown.get_or_insert(format!(
-                "it runs `{word}` from a folder the core cannot name"
-            ));
+            result
+                .unknown
+                .get_or_insert(format!("it runs `{word}` from a folder ADLC cannot name"));
         }
         for folder in &found.folders {
             push(&mut result.paths, fold(&folder.join(path)));
@@ -289,7 +289,7 @@ impl Scan {
 
     fn file(&mut self, word: &str, split: bool) {
         if split || unreadable(word) {
-            self.unknown(format!("the core cannot read the file name `{word}`"));
+            self.unknown(format!("ADLC cannot read the file name `{word}`"));
         } else {
             self.words.push(word.to_string());
         }
@@ -364,7 +364,7 @@ impl Scan {
         }
         self.wrapper = "";
         if split || unreadable(word) {
-            self.unknown(format!("the core cannot read the program `{word}`"));
+            self.unknown(format!("ADLC cannot read the program `{word}`"));
             self.expect = Expect::Rest;
             return;
         }

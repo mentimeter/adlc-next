@@ -1,7 +1,7 @@
 //! The result file and the thresholds of a measurement (contract §11.2, "Measurement results
 //! and verdict").
 //!
-//! A repository's measurement command writes counts. The core never reads a score: it reads
+//! A repository's measurement command writes counts. ADLC never reads a score: it reads
 //! whole numbers and compares them with whole-number thresholds. Nothing here knows what a
 //! target or a label means.
 use serde_json::{Map, Value};
@@ -91,7 +91,7 @@ pub struct Observation {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Measurement {
     pub observations: Vec<Observation>,
-    /// The cost that the command reports. The core shows it and never trusts it as a limit.
+    /// The cost that the command reports. ADLC shows it and never trusts it as a limit.
     pub usd: Option<f64>,
 }
 

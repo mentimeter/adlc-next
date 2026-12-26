@@ -437,7 +437,7 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
         assert!(next.contains("stopped before certification"), "{next}");
         assert!(next.contains("kind remove-stopped-run"), "{next}");
     }
-    // The owner removes the folder on the core's page instead of writing the commit.
+    // The owner removes the folder on ADLC's page instead of writing the commit.
     f.root("holder");
     fs::write(f.path.join("unrelated.txt"), "Owner's work\n").unwrap();
     let ticket = f.path.join(&folder).join("ticket.json");
@@ -666,7 +666,7 @@ fn stop_and_restart_explain_the_folder_the_gate_mode_and_kept_findings() {
         assert!(notice.contains(&gate), "{name}: {notice}");
         // The notice names both removal routes, and the refusals name the same ones.
         let routes = &notice[notice
-            .find("In a session that can show the core's page")
+            .find("In a session that can show ADLC's page")
             .expect("the notice names the page route")..];
         let routes = &routes[..routes.find("-- ").unwrap()];
         assert!(

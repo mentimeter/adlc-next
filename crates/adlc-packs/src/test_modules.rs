@@ -1,7 +1,7 @@
 //! Inline test modules: the parts of an implementation file that count as tests.
 //!
-//! A pack names them with `testModules` in its manifest. The core finds each module with the pack's
-//! own tree-sitter grammar, never with text patterns. When a file cannot be parsed, the core cannot
+//! A pack names them with `testModules` in its manifest. ADLC finds each module with the pack's
+//! own tree-sitter grammar, never with text patterns. When a file cannot be parsed, ADLC cannot
 //! see the module, so callers treat the whole file as frozen.
 use crate::manifest::{self, Pack, TestModules};
 use adlc_mutator::grammar::Sandboxed;
@@ -41,7 +41,7 @@ pub enum Modules {
 }
 
 impl Modules {
-    /// The digest that the core freezes: the module texts, what encloses each module, and the
+    /// The digest that ADLC freezes: the module texts, what encloses each module, and the
     /// assertion names that the file defines or imports outside the modules.
     ///
     /// The input is the input of [`digest`], with two additions. After the bytes of a module
@@ -491,7 +491,7 @@ fn shadowed(
 /// Collect a line for each attribute outside the spans that can import macros.
 ///
 /// An attribute imports macros when its text, without whitespace, holds an entry of
-/// `macroImportAttributes`. The core reads two kinds of attribute:
+/// `macroImportAttributes`. ADLC reads two kinds of attribute:
 /// - an `attributeItem` node right before a node of a `macroImportItems` kind. The line is the
 ///   attribute text without whitespace, a space, the item kind, a space and the text of the
 ///   item's `name` field;
@@ -615,7 +615,7 @@ impl Reach<'_, '_> {
                     }
                 }
                 Err(()) => self.lines.push(format!(
-                    "{path}: mod {} has a module path that the core cannot follow",
+                    "{path}: mod {} has a module path that ADLC cannot follow",
                     declaration.name
                 )),
             }
@@ -624,7 +624,7 @@ impl Reach<'_, '_> {
 
     /// Read the module file `file`. `outer` tells whether the declaration imports its macros.
     fn module(&mut self, file: &str, outer: bool) {
-        // A module file that the core reached before adds a line instead of a second visit,
+        // A module file that ADLC reached before adds a line instead of a second visit,
         // so a cycle of module paths ends.
         if self.seen.iter().any(|seen| seen == file) {
             self.lines
@@ -775,7 +775,7 @@ fn join(folder: &str, relative: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// The files that `declaration` in the file at `path` can load. The core cannot tell a crate
+/// The files that `declaration` in the file at `path` can load. ADLC cannot tell a crate
 /// root or a `mod.rs` file from another file, so it reads the module beside the file and in the
 /// folder of the file's name. A path attribute adds its target from each of these folders.
 /// `Err` when a path attribute is not a plain string, is absolute or leaves the repository.

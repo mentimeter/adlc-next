@@ -1,6 +1,6 @@
 # Troubleshooting
 
-When the core refuses a step, it names the next action. Read it first.
+When ADLC refuses a step, it names the next action. Read it first.
 This page covers the problems that people meet most often.
 
 ## A run stopped
@@ -11,11 +11,11 @@ This page covers the problems that people meet most often.
 | The run waits for you (`⏳` in the title). | Answer in the prompt that the chat shows. For plan approval, you can also reply in chat. |
 | A step ran out of time. | Install dependencies and run the tests once before a run. Cold builds use up the time budget. Smaller requests fit best. |
 | A pack tool is missing (`pack-tools` or `setup`). | Follow the printed fix in the folder it names, or in the repository root when it names none. For TypeScript, run `npm ci` or your package manager's install. Then call `done` again, or reply `retry` if the run handed over to you. |
-| The agent says a rule stops it from calling `done`. | The checks at `done` are the core's own runs. Rules about what the agent runs locally do not apply to them. Tell the agent to call `done`. |
+| The agent says a rule stops it from calling `done`. | The checks at `done` are ADLC's own runs. Rules about what the agent runs locally do not apply to them. Tell the agent to call `done`. |
 | A command is denied in a step. | Run the program as a plain call from inside the worktree, without `bash -c`, `env` or another wrapper. Put longer code in a script file. |
 | A fetch of refs is refused. | Update git and check HTTPS access to the remote. Follow the next action in the error. |
-| You want to stop the run. | Tell the agent in the chat. It relays your words, or shows the core's page. As a last route, run `adlc-next stop` in a terminal, on the run's branch, and type `stop`. |
-| You stopped a run and want to continue it. | In an OpenCode chat, ask the agent to resume the run, and confirm on the core's page. Or run `adlc-next resume` in a terminal, on the run's branch, and type `resume`. The stopped step runs its checks again. |
+| You want to stop the run. | Tell the agent in the chat. It relays your words, or shows ADLC's page. As a last route, run `adlc-next stop` in a terminal, on the run's branch, and type `stop`. |
+| You stopped a run and want to continue it. | In an OpenCode chat, ask the agent to resume the run, and confirm on ADLC's page. Or run `adlc-next resume` in a terminal, on the run's branch, and type `resume`. The stopped step runs its checks again. |
 
 ## Read doctor's output
 
@@ -65,17 +65,17 @@ every line. In a terminal, doctor groups the lines under headings and marks each
 | `learn-ci:` | Whether the workflow that proposes learnings every week is in the repository. `absent` means it is not. | On `absent`, run `adlc-next init --learn-ci` if you want the workflow. On `warning`, remove the file and run `adlc-next init --learn-ci` again, or make the file readable. |
 | `static-check …` | The command for each pack check, and where it comes from. | Check your repository settings if it is not what you expect. |
 | `static-check-run …` | The result of each pack check command, run once. Doctor prints it only with `--run-static-checks`. `broken` means that the command failed but named no file and location, so `test-first` refuses it. | On `failed`, `broken` or `not run`, run the command that the line names and read its output. Follow the printed fix, then run `adlc-next doctor --run-static-checks` again. |
-| `external-pack:` | Each external rule pack that the committed config at `HEAD` names, with its version and digest. `refused` means that the core cannot use the pack. A required pack that is refused makes runs refuse. | On `refused`, correct the pack at the path that the line names, and commit it. On `warning`, follow the printed text. |
+| `external-pack:` | Each external rule pack that the committed config at `HEAD` names, with its version and digest. `refused` means that ADLC cannot use the pack. A required pack that is refused makes runs refuse. | On `refused`, correct the pack at the path that the line names, and commit it. On `warning`, follow the printed text. |
 | `base-tests:` | The result of the test command, run once on `HEAD`. Doctor prints it only with `--run-base-tests`. `failed` names the test targets that already fail before any change. `stopped` names the last test target that started, how many finished and whether a test failed before the stop. | On `failed`, fix those tests on the base branch in a separate pull request, or fix the machine. Read the log that the line names. Then run `adlc-next doctor --run-base-tests` again. On `stopped`, add `--scope <path>` to run only the test command that build selects for a change to that path. |
 | `human-gates:`, `human-gate …` | The human gate table that the repository settings and the organisation policy give: the level, the maximum, and one line for each gate with its decider. The `human-gates paths`, `floorPaths`, `grantKeys`, `remoteApproval`, `promptApproval`, `proxyAnswers` and `chatApproval` lines show the other keys that are set. A `human-gates obsolete:` line names a key that changes nothing, such as `promptRefreeze`; remove it. Doctor prints the table only when `humanGates` is set. | Check the table if it is not what you expect. On `human-gates: missing:`, follow the printed fix. On `human-gates obsolete:`, remove the key that the line names. |
-| `core:` | This `adlc-next` is older than the repository needs. Runs can refuse keys that it does not know. | Update the core: ask the agent, or run `adlc-next update --yes` with a release tag or a branch. |
-| `standing-grant:` | The standing grant of this clone: its ID, its scope, its level and when it ends. Doctor prints it only when a standing grant exists. A `warning` means that the grant is not valid, has expired, is not valid yet, or lasts too long. Runs then ignore it. | On `warning`, sign a new grant on the core's page (`confirm` kind `grant` with `standing` true), or run `adlc-next grant --standing` in a terminal. If the grant is not valid yet, check the clock of this machine first. |
+| `core:` | This `adlc-next` is older than the repository needs. Runs can refuse keys that it does not know. | Update ADLC: ask the agent, or run `adlc-next update --yes` with a release tag or a branch. |
+| `standing-grant:` | The standing grant of this clone: its ID, its scope, its level and when it ends. Doctor prints it only when a standing grant exists. A `warning` means that the grant is not valid, has expired, is not valid yet, or lasts too long. Runs then ignore it. | On `warning`, sign a new grant on ADLC's page (`confirm` kind `grant` with `standing` true), or run `adlc-next grant --standing` in a terminal. If the grant is not valid yet, check the clock of this machine first. |
 | `remote-key:` | Whether the SSH key that git signs with is in `humanGates.grantKeys` on the default branch. `adlc-next approve --remote` and the other `--remote` decisions sign with this key. Doctor prints it only when `gpg.format` is `ssh` and `user.signingkey` names a file. | A `note` needs no action unless you decide with `--remote`: local and chat approval do not read the list. On a `warning`, the base needs a listed owner key: add the public key there, or pass `--key` with a listed key. On `cannot read the public half`, pass `--key`. |
-| `remote-approval:` | Only a signed remote approval can approve a plan here: the core's remote-decision page in an OpenCode chat on the owner's clone, or `adlc-next approve --remote`. This is so when `humanGates.remoteApproval` is `required`, or in a cloud session where the base closes chat approval and the question prompt cannot approve. `ok` names the number of keys in `humanGates.grantKeys`. | On `warning`, add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the default branch. Or, when the owner accepts prompt approvals, set `humanGates.promptApproval` to `allowed` there. Or, when the owner accepts that the agent relays their chat approval, remove `chatApproval: off` there. |
+| `remote-approval:` | Only a signed remote approval can approve a plan here: ADLC's remote-decision page in an OpenCode chat on the owner's clone, or `adlc-next approve --remote`. This is so when `humanGates.remoteApproval` is `required`, or in a cloud session where the base closes chat approval and the question prompt cannot approve. `ok` names the number of keys in `humanGates.grantKeys`. | On `warning`, add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the default branch. Or, when the owner accepts prompt approvals, set `humanGates.promptApproval` to `allowed` there. Or, when the owner accepts that the agent relays their chat approval, remove `chatApproval: off` there. |
 | `proxy-answers:` | Whether the local default branch ref allows [proxy answers](glossary.md) (`humanGates.proxyAnswers`). In a non-eval run whose trusted base allows it, a proxy may answer an open planner question, not approve, stop, grant, waive or delegate. `off` means the base sets `off` or does not set the key. Doctor reads the local default branch ref, not the working tree. A run reads its trusted base. | On `config error`, follow the printed fix. If proxy answers are off, relay the question to the owner. Only the Claude Code `adlc_next` tool can send a proxy answer. To allow them in a dogfood repository, a maintainer sets `humanGates.proxyAnswers` to `allowed` on the base branch. See [proxy answers](contract.md#proxy-answers) for the limits. |
 | `proxy-answers: cannot read the base (no default branch ref), so it counts as off` | Doctor cannot find one default branch ref, or cannot read the refs. It treats proxy answers as off. | Run `git fetch origin`, then `git remote set-head origin --auto`. If the refs still cannot be read, repair the refs or repository. Run doctor again. |
 | `proxy-answers: cannot read <ref>, so it counts as off` | Doctor found the default branch ref, but cannot read it. It treats proxy answers as off. | Run `git fetch origin`. If the ref still cannot be read, repair the ref or repository. Run doctor again. |
-| `chat-approval:` | Whether the local default branch ref allows a relayed chat approval (`humanGates.chatApproval`), as the core reads it. `allowed` means that the agent may relay the owner's approval from the chat. In a Claude Code cloud session with a native question prompt, `ok` says the same. `off` means that the base sets `chatApproval` to `off`, or that `humanGates.remoteApproval` or `humanGates.ownerCountersign` is `required` there. The line then names that setting. Doctor reads the local default branch ref, not the working tree. A run reads its trusted base. | On `config error`, follow the printed fix. Chat approval is on by default. To turn it on again, remove `chatApproval: off` from `humanGates` on the default branch. Required remote approval or owner countersignature still prevents chat approval; use the required approval route. To turn chat approval off, set `chatApproval` to `off`. |
+| `chat-approval:` | Whether the local default branch ref allows a relayed chat approval (`humanGates.chatApproval`), as ADLC reads it. `allowed` means that the agent may relay the owner's approval from the chat. In a Claude Code cloud session with a native question prompt, `ok` says the same. `off` means that the base sets `chatApproval` to `off`, or that `humanGates.remoteApproval` or `humanGates.ownerCountersign` is `required` there. The line then names that setting. Doctor reads the local default branch ref, not the working tree. A run reads its trusted base. | On `config error`, follow the printed fix. Chat approval is on by default. To turn it on again, remove `chatApproval: off` from `humanGates` on the default branch. Required remote approval or owner countersignature still prevents chat approval; use the required approval route. To turn chat approval off, set `chatApproval` to `off`. |
 | `chat-approval: cannot read the base (no default branch ref), so it counts as off` | Doctor cannot find one default branch ref, or cannot read the refs. It treats chat approval as off. | Run `git fetch origin`, then `git remote set-head origin --auto`. If the refs still cannot be read, repair the refs or repository. Run doctor again. |
 | `chat-approval: cannot read <ref>, so it counts as off` | Doctor found the default branch ref, but cannot read it. It treats chat approval as off. | Run `git fetch origin`. If the ref still cannot be read, repair the ref or repository. Run doctor again. |
 | `model …` | The model for each role. | Check the model if it is not what you expect. |
@@ -114,7 +114,7 @@ If your recent commits show **Verified** on GitHub with the right email, signing
 ## An unattended run needs the owner
 
 An agent never approves for itself. Each owner decision needs the owner: their own words in the chat, their click on
-the core's page, or their command in a terminal. See [owner decisions](contract.md#owner-decisions).
+ADLC's page, or their command in a terminal. See [owner decisions](contract.md#owner-decisions).
 
 An unattended run reaches an owner gate in one of these ways:
 
@@ -122,7 +122,7 @@ An unattended run reaches an owner gate in one of these ways:
   that runs may settle without a person. Set it up with `adlc-next grant`.
 - With a grant, the [model approver](contract.md#the-model-approver) can approve a decision that the rules would take.
   It escalates every other decision to a person.
-- A person answers the gate in the chat or on the core's page. The terminal, for example `adlc-next approve` at plan
+- A person answers the gate in the chat or on ADLC's page. The terminal, for example `adlc-next approve` at plan
   approval, is the last route.
 
 A person must also be able to sign. Run `adlc-next doctor` in the same environment. A `git-signing: warning:` line
@@ -132,7 +132,7 @@ means `user.email` is not in `signing.emailDomain`, so the gate refuses the appr
 
 - Install `gh`, run `gh auth login`, and check that you can push to `origin`.
 - A custom `XDG_CONFIG_HOME` can hide your `gh` login. Set `GH_CONFIG_DIR` to the folder that holds it.
-- For GitHub Enterprise, set `GITHUB_API_URL`. The core does not pass `GH_ENTERPRISE_TOKEN` to `gh`. Set `GH_TOKEN`
+- For GitHub Enterprise, set `GITHUB_API_URL`. ADLC does not pass `GH_ENTERPRISE_TOKEN` to `gh`. Set `GH_TOKEN`
   or `GITHUB_TOKEN` instead.
 - The pull request gate reads only `GITHUB_TOKEN`.
 

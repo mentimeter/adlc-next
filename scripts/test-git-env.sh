@@ -14,7 +14,7 @@ absent="${TMPDIR:-${TMP:-/tmp}}/adlc-absent-git-config-${NEXTEST_RUN_ID:-$$}"
   # also when it reads no global config.
   printf 'XDG_CONFIG_HOME=%s\n' "$absent"
   printf 'GIT_CONFIG_NOSYSTEM=1\n'
-  # The core reads no folder from the login shell of the computer: a check program that the
+  # ADLC reads no folder from the login shell of the computer: a check program that the
   # test PATH misses stays missing. A test that needs the login PATH sets its own value.
   printf 'ADLC_NEXT_LOGIN_PATH=\n'
 } >> "$NEXTEST_ENV"

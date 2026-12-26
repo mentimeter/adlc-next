@@ -26,7 +26,7 @@ pub(crate) fn offers_revise_plan(facts: Option<&crate::state::RefusalFacts>) -> 
     facts.and_then(|facts| facts.cause.as_deref()) == Some(CAUSE)
 }
 
-/// The change request that the core records for the planner after the owner's `revise plan`
+/// The change request that ADLC records for the planner after the owner's `revise plan`
 /// at `build`. The problems are quoted data.
 pub(crate) fn plan_change_request(answer: &str, problems: &str) -> String {
     format!(
@@ -135,7 +135,7 @@ pub(crate) fn check(ctx: &CheckCtx) -> Result<Option<(String, String)>, Refusal>
     adlc_packs::trace::cause(CAUSE);
     Ok(Some((
         text.join("\n"),
-        "Bring the files in line with the approved records, commit, then call done. The plan is approved, so a record cannot change here. When the plan must change, call done with `reason` that says which record to add or change, and the core asks the owner.".into(),
+        "Bring the files in line with the approved records, commit, then call done. The plan is approved, so a record cannot change here. When the plan must change, call done with `reason` that says which record to add or change, and ADLC asks the owner.".into(),
     )))
 }
 

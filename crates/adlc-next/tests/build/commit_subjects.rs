@@ -57,7 +57,7 @@ fn every_commit_subject_in_packet_text_is_conventional() {
     }
     assert!(seen > 10, "the scan found only {seen} commit commands");
     assert!(broken.is_empty(), "{broken:#?}");
-    // The core fills these placeholders with its own messages.
+    // ADLC fills these placeholders with its own messages.
     for message in [adlc_paths::restore::MESSAGE, adlc_review::revert::MESSAGE] {
         assert!(conventional(message), "{message}");
     }

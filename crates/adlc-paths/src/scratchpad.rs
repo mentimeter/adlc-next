@@ -76,13 +76,13 @@ pub fn allows(
     inside && !has_git_part(&real) && !has_mutant_workers_part(&real) && !hard_linked(&real)
 }
 
-/// The start of the names of the core's own files and folders in the system temp folder,
+/// The start of the names of ADLC's own files and folders in the system temp folder,
 /// such as its locks, signer folders and mutant worker copies. The temp rule never allows
 /// a path with such a part.
 #[cfg(unix)]
 const CORE_TEMP_PREFIX: &str = "adlc-";
 
-/// The system temp folders that the guard knows: the one that the core process sees
+/// The system temp folders that the guard knows: the one that ADLC's process sees
 /// (`TMPDIR`) and `/tmp`, at their real places on disk.
 #[cfg(unix)]
 fn temp_folders() -> Vec<PathBuf> {
@@ -101,7 +101,7 @@ fn temp_folders() -> Vec<PathBuf> {
 }
 
 /// Whether a plain write of `raw`, read from `cwd` under `root`, lands inside the system
-/// temp folder, outside the repository, any git checkout and the core's own files
+/// temp folder, outside the repository, any git checkout and ADLC's own files
 /// (contract section 8, "Agent notes"). Such a write is work outside the run. With
 /// `directory`, the temp folder itself counts too.
 #[cfg(unix)]

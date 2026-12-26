@@ -77,7 +77,7 @@ impl ShowSpec {
 pub enum DescriptionChoice {
     /// The run rewrites the description by the guide.
     Update,
-    /// The run keeps the authors' text. The core still writes its footer block.
+    /// The run keeps the authors' text. ADLC still writes its footer block.
     Keep,
 }
 
@@ -244,7 +244,7 @@ fn placeholders_for(key: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 /// Whether the agent fills a text setting's template. Only the deterministic session and task
-/// title templates are filled by the core.
+/// title templates are filled by ADLC.
 pub(crate) fn text_is_agentic(key: &str) -> bool {
     matches!(
         key,
@@ -388,7 +388,7 @@ fn whoami() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// A concrete suggestion for `rule` from `text`, for a branch the core names in a message.
+/// A concrete suggestion for `rule` from `text`, for a branch ADLC names in a message.
 /// Returns `None` when a placeholder cannot be filled safely.
 pub(crate) fn branch_name_suggestion(rule: &str, top: &Path, text: &str) -> Option<String> {
     let rule = if rule.trim().is_empty() {
@@ -1566,7 +1566,7 @@ fn selected_raw<'a>(
     let Some(section) = value.get(section) else {
         return Ok(None);
     };
-    // A personal file from before the core stopped asking may hold `ask`. It reads as unset,
+    // A personal file from before ADLC stopped asking may hold `ask`. It reads as unset,
     // so the run keeps the description (contract §12).
     if definition.key == "pullRequest.description" && section.get(field) == Some(&json!("ask")) {
         return Ok(None);
@@ -2040,7 +2040,7 @@ pub(crate) fn fix_missing_mutation(
     Ok(Some(notice))
 }
 
-/// The one-time notice for a mutation mode that the core fixed after `start`.
+/// The one-time notice for a mutation mode that ADLC fixed after `start`.
 fn missing_mutation_notice(choice: &crate::state::MutationChoice) -> String {
     let from = match choice.source.as_str() {
         "eval" => "the eval policy",
@@ -2500,7 +2500,7 @@ impl Context {
     }
 }
 /// The one question about notifications at the first real `start` (contract §12,
-/// "Notifications"): `None` when the personal file sets `notify.waiting`, or the core cannot
+/// "Notifications"): `None` when the personal file sets `notify.waiting`, or ADLC cannot
 /// name the file or its own path, so no answer could be saved.
 pub(crate) fn notify_question() -> Option<Value> {
     let path = configured_path()?;

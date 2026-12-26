@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Why a changed test file passes on the run base. The reviewer assigns one class; the core
+/// Why a changed test file passes on the run base. The reviewer assigns one class; ADLC
 /// never assigns a class on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

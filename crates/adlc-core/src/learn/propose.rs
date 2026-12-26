@@ -483,7 +483,7 @@ pub fn skill_text(candidate: &Candidate) -> String {
 }
 
 /// The probe file contents: one that breaks the rule and one clean. The probes are
-/// language-neutral pseudo-code, so the core holds no language-specific code.
+/// language-neutral pseudo-code, so ADLC holds no language-specific code.
 fn probe_source(category: &str) -> (&'static str, &'static str) {
     match category {
         "accessibility" => (
@@ -1834,7 +1834,7 @@ mod tests {
     fn skill_templates_pass_the_sanitizer_for_every_mutation_rule() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
         let mut rules = BTreeSet::new();
-        // Every built-in pack with mutation rules, found by listing: the core names no pack.
+        // Every built-in pack with mutation rules, found by listing: ADLC names no pack.
         for pack in std::fs::read_dir(&root).unwrap() {
             let Ok(text) = std::fs::read_to_string(pack.unwrap().path().join("rules.json")) else {
                 continue;

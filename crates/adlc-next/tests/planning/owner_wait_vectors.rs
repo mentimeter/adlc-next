@@ -1,5 +1,5 @@
 //! Runs `conformance/vectors/planning/owner-wait.jsonl`: a packet that waits
-//! for the owner has no planner dispatch and ends with the core's one-line next
+//! for the owner has no planner dispatch and ends with ADLC's one-line next
 //! step, an eval answer names the policy, and a wake while the planner runs
 //! gets a quiet packet. Following the packet's text records every answer of one reply.
 use crate::planning_hygiene_vectors;
@@ -194,7 +194,7 @@ fn planner_questions_wait_for_the_owner_without_a_dispatch() {
         &planning_hygiene_vectors::case(FILE, "questions-shown-again"),
         &next,
     );
-    // The core asks its own questions with the planner questions.
+    // ADLC asks its own questions with the planner questions.
     for scenario in [
         "planner-and-description",
         "planner-description-and-own-call",
@@ -271,7 +271,7 @@ fn ask_vectors() {
     assert!(invalid.get("ask").is_none(), "{invalid}");
 }
 
-/// The core's questions that the vector scenario adds to the planner's `D1`. `pr-description`
+/// ADLC's questions that the vector scenario adds to the planner's `D1`. `pr-description`
 /// shows when the branch had a pull request before the run.
 fn core_questions(scenario: &str) -> Value {
     let description = json!({

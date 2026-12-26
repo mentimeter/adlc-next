@@ -1,4 +1,4 @@
-//! The owner resumes a stopped run at its stopped step, and the core refuses a resumption that
+//! The owner resumes a stopped run at its stopped step, and ADLC refuses a resumption that
 //! no longer matches the stop (contract §7.1, "Resume a stopped run: `adlc-next resume`").
 use crate::support;
 
@@ -338,7 +338,7 @@ fn a_resumption_refuses_what_no_longer_matches_the_stop() {
             code: "table-mismatch",
         },
         Case {
-            name: "a run that the core ended at a failure it could not fix",
+            name: "a run that ADLC ended at a failure it could not fix",
             folder: true,
             stop: true,
             after: |path, run| {

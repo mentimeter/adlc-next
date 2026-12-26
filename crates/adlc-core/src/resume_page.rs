@@ -1,7 +1,7 @@
 //! A resumption of a stopped run from chat: confirm kind `resume` (contract §7.1, "Resume a
 //! stopped run: `adlc-next resume`").
 //!
-//! The owner confirms on the core's page, in a top-level chat, the resumption that
+//! The owner confirms on ADLC's page, in a top-level chat, the resumption that
 //! `adlc-next resume` asks about in a terminal. The page shows the same text. The click runs the
 //! same checks in the checkout of the run's branch, and goes on only when the resumption's own
 //! text is still the one that the page showed.
