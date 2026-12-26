@@ -1,0 +1,14 @@
+[
+  {
+    "id": "D1",
+    "text": "The issue lists more work than one light change can hold, and part of it is already on main. Which part should this change ship?",
+    "options": [
+      {"label": "Two limits and stamps", "effect": "The token lookup and the file-settle age read the shared clock, and their two tests stop waiting. The core's and the CLI's millisecond stamps also read it. The rest waits for later changes."},
+      {"label": "All core and CLI reads", "effect": "Also moves every other direct clock read in the core, the diff reader and the CLI to the shared clock. Many more files, and still no change to the waits in separate-process tests."},
+      {"label": "Everything the issue lists", "effect": "Also adds a seam that tests in a separate process can use for the 15-second Git start check and the doctor limits, converts those tests, and adds the source check. Far larger than a light change."}
+    ],
+    "recommended": "Two limits and stamps",
+    "reason": "The issue allows several pull requests, and these two limits are the ones a test in the same process can move.",
+    "scopeOnly": true
+  }
+]
