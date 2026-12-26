@@ -26,6 +26,21 @@
   },
   "run": "T-01MASKA7HGGHG80SNEFWAGCYJ7",
   "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "Both harnesses start a new child session for a new planner dispatch. Done when 4 requires the released planner's later turn end to be ignored, so ignoring a remembered released session is the approved design; no Done when needs a reused session id to end a new dispatch.",
+          "status": "dismissed"
+        },
+        {
+          "by": "crates/adlc-core/src/dispatch_state.rs: turn_ends_of_an_unbound_record row \"background, a released child ended\", and child_turn_end_and_open_index_change_clear_the_record; record_child_handback saves the returned session under the dispatch lock before it clears dispatch.json.",
+          "item": 2,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
     "premortem.json": {
       "items": [
         {
