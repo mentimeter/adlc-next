@@ -1,0 +1,98 @@
+{
+  "decisions": [
+    {
+      "answer": "Light + plan approval.",
+      "answeredAt": 1798297496699,
+      "id": "D1",
+      "kind": "planning",
+      "question": "What should agreed decisions cost for the run level?",
+      "source": "context"
+    },
+    {
+      "answer": "Reuse the existing planApproval.owner-decision gate; no new gate.",
+      "answeredAt": 1798297496699,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Which gate settles that plan approval?",
+      "source": "context"
+    },
+    {
+      "answer": "One shared rule used by both the core and the gate.",
+      "answeredAt": 1798297496699,
+      "id": "D3",
+      "kind": "planning",
+      "question": "How should the code decide?",
+      "source": "context"
+    },
+    {
+      "answer": "Only spec-linked: a decision outside of the implementation shouldn't affect our tiering.",
+      "answeredAt": 1798297496699,
+      "id": "D4",
+      "kind": "planning",
+      "question": "Do agreed decisions that do not touch the code count?",
+      "source": "context"
+    },
+    {
+      "answer": "File issue, then start an adlc-next run.",
+      "answeredAt": 1798297496699,
+      "id": "D5",
+      "kind": "planning",
+      "question": "How do we start?",
+      "source": "context"
+    },
+    {
+      "answer": "Follow the gate setting",
+      "answeredAt": 1798297839709,
+      "askedAt": 1798297795677,
+      "id": "D6",
+      "kind": "planning",
+      "options": [
+        "Follow the gate setting",
+        "Always a person"
+      ],
+      "question": "Today the full level makes a person approve the plan, so the owner always sees the agreed decisions. With the existing owner-decision gate, the standard and autonomous presets let the rules approve instead. Who approves a light run's agreed decisions?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798297954649,
+      "id": "approval-4dd91cd1fbd7",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "final": "full",
+    "start": "light"
+  },
+  "run": "T-01MASE49YWVWMY2X664WK1XTWH",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D6",
+        "options": [
+          {
+            "effect": "The repository's planApproval.owner-decision value decides. Under standard or autonomous, the rules can approve, and the owner may not see the agreed decisions.",
+            "label": "Follow the gate setting"
+          },
+          {
+            "effect": "A light run with a linked agreed decision always waits for a person's plan approval, whatever the gate setting.",
+            "label": "Always a person"
+          }
+        ],
+        "reason": "It matches your choice to reuse the existing gate, and a relayed planner question works the same way.",
+        "recommended": "Follow the gate setting",
+        "text": "Today the full level makes a person approve the plan, so the owner always sees the agreed decisions. With the existing owner-decision gate, the standard and autonomous presets let the rules approve instead. Who approves a light run's agreed decisions?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
