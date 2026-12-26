@@ -1884,8 +1884,8 @@ judgments and for the retroactive relation (§7.1, "Retroactive mode: selecting 
 
 | Point | Judgments | The call that the agent repeats | Dispatch title |
 |---|---|---|---|
-| `start` | The retroactive relation, the request judgment, and the diff judgment of a retroactive run | `start`, with the same request | `start · judge` |
-| `done` | The diff judgment after `build`, after `minimal` or at the last step. At `pull-request`, the architecture tour question (§6, "`pull-request`: architecture tour") | `done` | `<step> · judge` |
+| `start` | The retroactive relation, the request judgment, and the diff judgment of a retroactive run | `start`, with the same request | `P0 Triage · Triage request`, or `P0 Triage · Check branch commits` for the relation |
+| `done` | The diff judgment after `build`, after `minimal` or at the last step. At `pull-request`, the architecture tour question (§6, "`pull-request`: architecture tour") | `done` | `<phase> · Triage diff`, or `<phase> · Decide code tour` for the tour question |
 
 1. The core writes the judge packet to `adlc-next/judge/<scope>/<id>.txt` under the Git common directory. The packet
    holds the task, the reply's JSON Schema and the data. `<id>` is the first 16 hex digits of the packet's SHA-256.
@@ -1896,15 +1896,15 @@ judgments and for the retroactive relation (§7.1, "Retroactive mode: selecting 
    to the subagent's reply text. It keeps earlier replies of the same call in the object.
 4. The core rebuilds the packet. It uses only the reply under that packet's id, and checks the reply itself.
 
-The same handoff carries two more packet-only roles after `done` settles. Their packets use the `done` scope, and
-their dispatch title is `<step> · <role>`:
+The same handoff carries two more packet-only roles after `done` settles. Their packets use the `done` scope. Their
+dispatch titles use the phase of the step: `<phase> · Approve for you` and `<phase> · Eval answer`.
 
 | Role | Packet | Without a reply |
 |---|---|---|
 | `approver` | The model approver's decision (§7.2, "The model approver") | The question stays for a person |
 | `eval-owner` | An owner-model question (§7.5, "Owner-model answers") | The questions policy's `otherwise` |
 
-A typed chat approval uses the same handoff, with the `done` scope and the title `plan-approval · judge`. The agent
+A typed chat approval uses the same handoff, with the `done` scope and the title `P1 Plan · Read approval`. The agent
 gets the dispatch from `approve --chat` and passes the reply in its next `done`. Without a reply, nothing is signed
 (§7.1, "Other typed answers go to the judge").
 
@@ -18420,9 +18420,13 @@ While `waitingFor` is `owner`, the packet has no planner `dispatch`. The agent s
 - The agent never searches the model list. It never substitutes another model or variant, even when a search does
   not show the model.
 - If the harness refuses that model, the agent calls `next` and relays the refusal.
-- The agent passes `dispatch.title` as the subagent tool's `description`.
+- The adapter always uses the core's title as the subagent tool's `description`. The agent's own `description` never
+  wins. The core answers an allowed `task` or `subagent` call with `title` for the dispatch that the call matches,
+  and the adapter puts that title in `description` (§8, "Tool titles"). A follow-up that names a `sessionID` gets no
+  title.
 - The title is `P<n> <Phase> · <action>`, from the step's phase and a short action for the step and role, such as
-  `P3 Test · Write tests`. See [phases in titles](#phases-in-titles).
+  `P3 Test · Write tests`. The judge at `start` has phase `P0 Triage`. See
+  [phases in titles](#phases-in-titles).
 - A reviewer's title is `P5 Review` and its reviewer ID as words, such as `P5 Review · Correctness`. This holds at every
   step, also for the pre-review that starts at `mutation`.
 - The `test-first` builder that continues through `build` (see [one builder across steps](#one-builder-across-steps))
@@ -18433,9 +18437,10 @@ While `waitingFor` is `owner`, the packet has no planner `dispatch`. The agent s
   One `start` or `done` can dispatch the same key again with a new packet, such as the relation judge after the base
   moves. The repeat gets ` (try N)` from its second dispatch. The core counts the earlier dispatches of the key among
   the judge replies that the call carries, so the first dispatch of each call chain has no mark.
-- A step or role without an action keeps `<step> · <role>`, with the reviewer ID as the role.
+- A role without an action shows the role as words, such as `P4 Build · Builder`. A step without a phase keeps
+  `<step> · <role>`, with the reviewer ID as the role.
 - A title fits 36 characters. The core shortens the action with `…`, never the marks. When the full phase leaves the
-  action and the marks too little room, the phase shows only its number, such as `P1 · Check branch commits (try 2)`.
+  action and the marks too little room, the phase shows only its number, such as `P0 · Check branch commits (try 2)`.
 - A missing description does not refuse the call.
 
 The core maps names from the adapter's `harness` report (§8). The agent never guesses a provider prefix or an agent
@@ -21174,6 +21179,19 @@ start" below. The adapter has these duties:
 | Forward completed questions and rendered pages | `adlc-next approve --chat` with the session, tool, arguments and result | Text that replaces the tool result, or `null` |
 | Under Claude Code, forward each completed `AskUserQuestion` call | `adlc-next hook post-tool-use` with the hook input | Text for the agent, or nothing |
 
+#### Tool titles
+
+An allowed `tool-before` reply carries `title` when the call is a `task` or `subagent` dispatch that matches the
+latest packet or refusal of the session (§7.2, "Packet field: `dispatch`"). The core matches the call by the
+dispatch's `brief` in the call's `prompt`. A call that names a `sessionID` is a follow-up and gets no title. The
+adapter puts `title` in the subagent tool's `description`:
+
+- The OpenCode adapter replaces `description` in the call's input before the tool runs.
+- The Claude Code `pre-tool-use` hook prints one `PreToolUse` `hookSpecificOutput` with `updatedInput`. It holds the
+  original tool input with `description` set to `title`. It carries no `permissionDecision`, so Claude Code's own
+  permission rules still apply.
+- No other call changes.
+
 #### Read-only status for the adapter
 
 `status-snapshot` is an adapter-only read. It accepts the same session and optional run id as `status`, and applies the
@@ -22184,7 +22202,7 @@ prints the core's output unchanged. The core holds the mapping:
 | Hook event | Claude Code event | Request to the core | Hook output |
 |---|---|---|---|
 | `session-start` | `SessionStart` | None | Context for the agent with the merged learnings, lines in `CLAUDE_ENV_FILE`, and the session-start record |
-| `pre-tool-use` | `PreToolUse` | `tool-before` | Nothing for `allow`; a `deny` decision with the reason and the next action |
+| `pre-tool-use` | `PreToolUse` | `tool-before` | Nothing for `allow`, or a `PreToolUse` `updatedInput` with the core's subagent title; a `deny` decision with the reason and the next action |
 | `post-tool-use` | `PostToolUse`, matcher `AskUserQuestion` | None; the core binds the prompt's answers itself | Nothing, or context for the agent that says what the core recorded |
 | `stop` | `Stop` | `turn-ended` | Nothing, or a `block` decision whose reason is the nudge |
 
@@ -22202,7 +22220,9 @@ prints the core's output unchanged. The core holds the mapping:
   a message that names both events, and it sends nothing to the core.
 - `/clear` and a second terminal start a session id that has no recorded parent. The run does not guard that
   session ("Guarded sessions").
-- `allow` prints nothing, so Claude Code still applies its own permission rules.
+- `allow` prints nothing, so Claude Code still applies its own permission rules. The exception is an allowed subagent
+  call with a `title` from `tool-before`: the hook prints `updatedInput` with that title and no permission decision,
+  so the rules still apply.
 - On `pre-tool-use`, input that is not one JSON object, a missing session or tool name, a wrong event name and a core
   refusal all deny the call.
 - Hook input over 1 MiB is not parsed. `pre-tool-use` denies the call with a reason, and other events exit 1 with a
@@ -34439,14 +34459,17 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | `second-opinion` | `verifier` | `Verify 2nd` |
 | `second-opinion` | `fixer` | `Fix 2nd` |
 | Any step | a reviewer | The reviewer ID as words, such as `Correctness`, in phase `P5 Review` |
-| Any step | `judge` | `Pick checks`. The judge at `start` takes the phase of `plan`. |
+| `start` | `judge` that triages the request | `Triage request`, in phase `P0 Triage` |
+| Any step | `judge` of the diff after a step | `Triage diff`, in the step's phase |
 | `build`, `static-checks` | `judge` that picks related tests | `Pick tests` |
-| `start` | `judge` of whether the request is about the branch's existing commits | `Check branch commits`, in phase `P1 Plan` |
-| Any step | `judge` of whether a reviewer needs an architecture tour | `Decide tour` |
+| `start` | `judge` of whether the request is about the branch's existing commits | `Check branch commits`, in phase `P0 Triage` |
+| Any step | `judge` of whether a reviewer needs an architecture tour | `Decide code tour` |
 | `pull-request` | `judge` that shortens review findings for the footer | `Shorten findings` |
 | `measure` | `judge` that picks the changed files a practice measurement needs | `Pick files` |
+| Any step | `tour` | `Write code tour` |
 | Any step | `approver` | `Approve for you` |
 | Any step | `eval-owner` | `Eval answer` |
+| Any step with a phase | any other role | The role as words, such as `P4 Build · Builder` |
 
 #### Task names
 

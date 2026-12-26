@@ -34,6 +34,7 @@ pub mod curl;
 pub mod dashboard;
 mod decision_judge;
 mod dispatch_state;
+mod dispatch_titles;
 mod dispatch_wait;
 pub mod doctor;
 pub mod doctor_view;

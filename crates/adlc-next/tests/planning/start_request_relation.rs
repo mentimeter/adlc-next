@@ -220,7 +220,7 @@ fn relation_packet(reply: &Value, request: &str) -> String {
     let dispatch = &reply["refusal"]["dispatch"];
     assert_eq!(dispatch["role"], "judge", "{reply}");
     assert_eq!(
-        dispatch["title"], "P1 Plan · Check branch commits",
+        dispatch["title"], "P0 Triage · Check branch commits",
         "{reply}"
     );
     let path = dispatch["brief"]

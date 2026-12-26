@@ -627,6 +627,15 @@ impl Engine {
                 if !remote.is_empty() && reply.is_object() {
                     reply["remoteDecisions"] = Value::Array(remote);
                 }
+                if matches!(
+                    req["op"].as_str(),
+                    Some("start" | "next" | "done" | "answer" | "approve" | "confirm" | "rebase")
+                ) && let (Some(session), Ok(repo)) =
+                    (req["session"].as_str(), git::discover(&self.cwd))
+                {
+                    let _ =
+                        crate::dispatch_titles::record_reply(&repo.common_dir, session, &reply);
+                }
                 reply
             })
         }))
@@ -981,6 +990,11 @@ impl Engine {
             }
         }
         if reply["decision"] == "allow" && matches!(tool, "task" | "subagent") {
+            if let Some(title) =
+                crate::dispatch_titles::title_for(&repo.common_dir, session, tool, args)
+            {
+                reply["title"] = json!(title);
+            }
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
                 let selecting = self.open_step(run, repo).is_some_and(|step| {

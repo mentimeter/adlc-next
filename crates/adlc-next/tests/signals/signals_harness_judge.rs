@@ -57,7 +57,7 @@ fn packet(reply: &Value) -> (std::path::PathBuf, String) {
     assert_eq!(refusal["code"], "judge-dispatch", "{reply}");
     let dispatch = &refusal["dispatch"];
     assert_eq!(dispatch["role"], "judge", "{reply}");
-    assert_eq!(dispatch["title"], "P1 Plan · Pick checks", "{reply}");
+    assert_eq!(dispatch["title"], "P0 Triage · Triage request", "{reply}");
     let brief = dispatch["brief"].as_str().unwrap();
     let path = brief
         .split_once("Read the file ")
@@ -105,6 +105,24 @@ fn a_clear_reply_through_the_harness_leaves_out_both_signals() {
     let mut serve = serve(&repo, &stub);
     let refused = start(&mut serve, "Edit README.md", json!({}));
     let (path, id) = packet(&refused);
+    let brief = refused["refusal"]["dispatch"]["brief"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let titled = serve
+        .ask(
+            &json!({
+                "id": "title",
+                "op": "tool-before",
+                "session": "harness-judge",
+                "tool": "subagent",
+                "args": {"description": "Run triage judge request", "prompt": brief},
+            })
+            .to_string(),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+    assert_eq!(titled["title"], "P0 Triage · Triage request", "{titled}");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("JSON Schema"), "{text}");
     assert!(text.contains("Edit README.md"), "{text}");
@@ -377,7 +395,7 @@ fn the_diff_judgment_at_done_goes_through_the_harness() {
     assert_eq!(refusal["code"], "judge-dispatch", "{refused}");
     assert_eq!(refusal["dispatch"]["role"], "judge", "{refused}");
     assert_eq!(
-        refusal["dispatch"]["title"], "P4 Build · Pick checks",
+        refusal["dispatch"]["title"], "P4 Build · Triage diff",
         "{refused}"
     );
     assert!(
@@ -388,6 +406,20 @@ fn the_diff_judgment_at_done_goes_through_the_harness() {
         "{refused}"
     );
     let brief = refusal["dispatch"]["brief"].as_str().unwrap();
+    let titled = serve
+        .ask(
+            &json!({
+                "id": "title",
+                "op": "tool-before",
+                "session": "harness-judge",
+                "tool": "subagent",
+                "args": {"description": "Run the judge", "prompt": brief},
+            })
+            .to_string(),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+    assert_eq!(titled["title"], "P4 Build · Triage diff", "{titled}");
     let path = brief
         .split_once("Read the file ")
         .and_then(|(_, rest)| rest.split_once(" and follow it."))

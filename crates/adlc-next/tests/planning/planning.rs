@@ -5300,8 +5300,15 @@ fn the_plan_step_planner_resumes_at_questions_in_the_dogfood_order() {
         model.hook("pre-tool-use", &hook)
     };
     // At plan: the agent starts the planner, which reads and hands back.
+    // The one dispatch that the packet offers names the call, whatever the agent wrote.
     let dispatch = json!({"description":"plan · planner","prompt":"Write the plan.","subagent_type":"general-purpose"});
-    assert_eq!(pre(&model, None, "Agent", dispatch), "");
+    let mut titled = dispatch.clone();
+    titled["description"] = json!("P1 Plan · Write plan");
+    let renamed: Value = serde_json::from_str(&pre(&model, None, "Agent", dispatch)).unwrap();
+    assert_eq!(
+        renamed,
+        json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":titled}})
+    );
     assert_eq!(
         pre(
             &model,
