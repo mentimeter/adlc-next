@@ -428,6 +428,9 @@ impl Engine {
             ));
             return;
         }
+        let show_spec = crate::settings::Settings::load()
+            .map(|settings| settings.with_run(&st.overrides).plan_review_show_spec)
+            .unwrap_or_default();
         let promptable = !super::no_approve_action(st);
         let mut approval_ready = true;
         let mut approval_shown = false;
@@ -442,7 +445,16 @@ impl Engine {
                             Ok(prepared) => {
                                 reply["ask"] = prepared.ask;
                                 reply["approvalPrompt"] = json!({"tool":"question","args":prepared.args,"id":prepared.id});
-                                reply["openSpec"] = json!({"path":prepared.open.to_string_lossy()});
+                                if show_spec.opens_file() {
+                                    reply["openSpec"] =
+                                        json!({"path":prepared.open.to_string_lossy()});
+                                }
+                                if !show_spec.shows_chat()
+                                    && let Ok(notices) = crate::approve::prompt_notices(&target, st)
+                                    && !notices.is_empty()
+                                {
+                                    reply["approvalNotices"] = json!(notices);
+                                }
                                 approval_shown = true;
                             }
                             Err(refusal) => {
@@ -505,8 +517,15 @@ impl Engine {
                 .iter()
                 .find(|q| q.id.starts_with("approval-"))
                 .map_or("the approval question", |q| q.id.as_str());
+            let shown = if show_spec.shows_chat() {
+                format!(
+                    "Post questions[{id}].text in chat once, then call the question tool with approvalPrompt.args exactly."
+                )
+            } else {
+                "If the packet has approvalNotices, post its text in chat once, as written, and add nothing. Then call the question tool with approvalPrompt.args exactly.".to_string()
+            };
             format!(
-                "The child run {} waits for the owner's plan approval. Post questions[{id}].text in chat once, then call the question tool with approvalPrompt.args exactly. Never answer it yourself and never call approve for it. If the owner chooses another option for a recommended answer, use each changed field's leaderCall in ask.additionalAsks. If the owner picks Change or asks for changes, use the Change option's leaderCall in ask. The run stays in its holder chat {holder}. After the prompt acts, send {holder} the one word `continue`; do not call next, done, answer or approve for this run here.",
+                "The child run {} waits for the owner's plan approval. {shown} Never answer it yourself and never call approve for it. If the owner chooses another option for a recommended answer, use each changed field's leaderCall in ask.additionalAsks. If the owner picks Change or asks for changes, use the Change option's leaderCall in ask. The run stays in its holder chat {holder}. After the prompt acts, send {holder} the one word `continue`; do not call next, done, answer or approve for this run here.",
                 st.run
             )
         } else if form_shown {

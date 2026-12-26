@@ -13311,14 +13311,25 @@ sends every answer. Without a waiver, the gate reports the step as not run (§10
 
 #### Plan approval in the chat
 
-The owner sees the plan approval in three parts:
+The personal setting `planReview.showSpec` chooses what shows beside the approval prompt:
 
-1. The approval reply text: the agent posts the approval question's `text` once, as written, and adds nothing (§7.2,
-   "The approval reply text").
-2. The spec opens, best effort (§7.2, "Packet field: `openSpec`"). For a repeat approval, the changes file opens.
-3. The approval prompt: when the adapter reports `approvalPrompt` (§8), the packet carries the harness's
-   question form (§7.2). The question explains itself, so the owner can decide when the agent did not post the reply
-   text. Only the owner's client answers it.
+| Choice | Chat plan text | Spec file |
+|---|---|---|
+| `off` (Prompt only) | no | no |
+| `chat` (Chat) | yes | no |
+| `file` (Open file) | no | yes |
+| `both` (Chat and file) | yes | yes |
+
+- With `approvalPrompt`, the approval reply text: the agent posts the approval question's `text` once, as written, and
+  adds nothing (§7.2, "The approval reply text"), only for `chat` and `both`.
+- With `approvalPrompt`, the spec opens, best effort (§7.2, "Packet field: `openSpec`"), only for `file` and `both`.
+  For a repeat approval, the changes file opens.
+- For `off` and `file`, the chat shows only the notices (§7.2, "Packet field: `approvalNotices`"). With no notice, the
+  chat shows nothing before the prompt.
+- Without `approvalPrompt`, the plan text still shows in the chat for every choice.
+- The approval prompt itself: when the adapter reports `approvalPrompt` (§8), the packet carries the harness's
+  question form (§7.2). The question explains itself, so the owner can decide when the agent did not post the reply
+  text. Only the owner's client answers it.
 
 The core shows no approval page. No text that the owner sees holds an approval id, a digest, a nonce or a run id, apart
 from the path in a link.
@@ -18606,8 +18617,9 @@ the parent sends the child `continue`. The parent does not adopt the run or call
 A top-level recorded leader chat that calls `status` with the child run while the run waits for the owner gets the
 same wait in the reply: `leaderWait` with the run and holder, `waitingFor`, `questions`, `ask` and an `instruction`.
 When the leader's adapter reports the needed capability on the `status` request, the reply also carries the same
-prompt a holder gets: `questionPrompt` for open planner questions at `questions`, or `approvalPrompt` with `openSpec`
-for the plan approval. The leader shows that prompt unchanged. The core records the owner's picks from the completed
+prompt a holder gets: `questionPrompt` for open planner questions at `questions`, or `approvalPrompt` for the plan
+approval, with `openSpec` when `planReview.showSpec` asks for the file and `approvalNotices` when the chat shows only
+notices. The leader shows that prompt unchanged. The core records the owner's picks from the completed
 question form itself, through the forwarded nonce, with `by: owner` and log source `leader-prompt`; the leader does
 not call `answer`. A pick in the approval prompt is the owner's click under §7.1; the plan approval is signed as a
 person's approval in the run's worktree under the run's gates, never as an agent-relayed or leader answer. After the
@@ -18859,7 +18871,8 @@ approval through the prompt.
 - the run is not an eval;
 - the checks before the prompt pass (§7.1, "Checks before the prompt").
 
-A recorded leader's `status` reply carries the same `approvalPrompt` and `openSpec` for the child run when the
+A recorded leader's `status` reply carries the same `approvalPrompt` for the child run, with `openSpec` when
+`planReview.showSpec` is `file` or `both` and `approvalNotices` when the chat shows only notices, when the
 leader's adapter reports `questions` and `approvalPrompt`, the holder does not use `nativeQuestion`, the run's
 worktree is available, the team review does not block approval and the checks before the prompt pass (§12, "Leader
 answers"). Its owner click signs the plan as a person's approval in the run's worktree, not as a leader answer. Typed
@@ -18943,8 +18956,8 @@ for changes, it uses the change flow.
 
 #### Packet field: `openSpec`
 
-`openSpec` is present with `approvalPrompt`. It holds `{"path": "<absolute path>"}`: the run's `spec.md`, or, for a
-repeat approval, the changes file that the prompt links.
+`openSpec` is present with `approvalPrompt` when `planReview.showSpec` is `file` or `both`. It holds
+`{"path": "<absolute path>"}`: the run's `spec.md`, or, for a repeat approval, the changes file that the prompt links.
 
 - When an `openchamber` tool exists, the instruction asks the agent to call it with the action `file.open` and
   `openSpec.path` as `parameters.path`. This action is read-only (§8, "Session discovery").
@@ -18952,6 +18965,14 @@ repeat approval, the changes file that the prompt links.
   `open`, `explorer.exe` or `xdg-open`. It opens nothing under CI or SSH, nothing for a relative path, and nothing when
   its `openSpec` option is `false`.
 - A failure is ignored and not tried again. Signing never depends on the file being open.
+- The plugin option `openSpec` can still turn file opening off.
+
+#### Packet field: `approvalNotices`
+
+`approvalNotices`, when present, holds the approval notices from `prompt_notices` (§7.2, "The approval reply text"),
+as they are. The field is present with `approvalPrompt` only when `planReview.showSpec` is `off` or `file` and there
+is at least one notice. The instruction asks the agent to post only this text in the chat before the prompt. With no
+notice, the field is absent and the chat shows nothing before the prompt.
 
 #### Packet field: `planDiagram`
 
@@ -18993,7 +19014,8 @@ artifacts"):
 #### The approval reply text
 
 The approval question's `text` in `questions` is the reply text. The agent posts it once, as written, before the
-prompt. It is Markdown, in this order:
+prompt when `planReview.showSpec` is `chat` or `both`, and without `approvalPrompt` for every choice. It is Markdown,
+in this order:
 
 1. The ticket title, as a heading.
 2. The sections above the spec's `---` line, in spec order: `Intent`, `Done when`, `Behavior choices`,
@@ -33988,6 +34010,7 @@ Examples for each level:
 | `review.autofix` | `high`, `medium`, `low` | `medium` |
 | `mutation.mode` | `off`, `on` | `off` |
 | `planReview.diagram` | `off`, `complex`, `most`, `every` | `complex` |
+| `planReview.showSpec` | `off`, `chat`, `file`, `both` | `off` |
 
 - `pullRequest.hold`: `true` finishes the run after certification, without a pull request.
 - `worktree.mode`: the core reads it. Not built yet: the behaviour of each mode.
@@ -33995,6 +34018,9 @@ Examples for each level:
 - `planReview.team`: the core opens the plan for team review before approval.
 - `planReview.diagram`: how often the planner draws the plan diagram (§7.2, "Packet field: `planDiagram`"). Unset,
   the run base's `planReview.diagram` applies, then `complex`.
+- `planReview.showSpec`: where the spec shows during plan approval, beside the approval prompt (§7.2, "Plan approval in
+  the chat"). `off` shows only the prompt, `chat` shows the plan text in the chat, `file` opens the spec file, and
+  `both` shows the chat text and opens the file.
 - `approval.express`: the core may approve a plan without risk (§6).
 - `review.autofix`: the autofix level, the lowest severity that the review verifier checks and the fixer fixes (§6,
   "Review: rounds"). `start` fixes it for the run.

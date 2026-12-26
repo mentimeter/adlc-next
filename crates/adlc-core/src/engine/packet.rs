@@ -1278,8 +1278,28 @@ impl Engine {
                         json!({"tool": "question", "args": request.args, "id": request.id});
                     // The reply text leaves out the Appendix and the tests, so the spec opens
                     // for the owner, or the changes file of a repeat approval, best effort
-                    // (contract §7.2, "Packet field: `openSpec`").
-                    packet["openSpec"] = json!({"path": request.open.to_string_lossy()});
+                    // (contract §7.2, "Packet field: `openSpec`"), only when the personal
+                    // setting asks for the file.
+                    let show_spec = settings.plan_review_show_spec;
+                    if show_spec.opens_file() {
+                        packet["openSpec"] = json!({"path": request.open.to_string_lossy()});
+                    }
+                    // Unless the setting asks for the chat text, the chat shows only the
+                    // approval notices before the prompt (contract §7.2, "Packet field:
+                    // `approvalNotices`").
+                    if !show_spec.shows_chat() {
+                        let instruction = packet["instruction"].as_str().unwrap_or_default();
+                        packet["instruction"] = json!(instruction.replacen(
+                            crate::planning::APPROVAL_PLAN_TEXT_INSTRUCTION,
+                            crate::planning::APPROVAL_NOTICES_INSTRUCTION,
+                            1,
+                        ));
+                        if let Ok(notices) = crate::approve::prompt_notices(repo, st)
+                            && !notices.is_empty()
+                        {
+                            packet["approvalNotices"] = json!(notices);
+                        }
+                    }
                 }
                 Err(refusal) => {
                     approval_ready = false;
