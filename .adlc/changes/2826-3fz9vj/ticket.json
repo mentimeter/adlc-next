@@ -37,12 +37,6 @@
     },
     "text": "Run adlc-next on GitHub issue #2826 (test: run time-limit tests on a swappable clock and start each budget at its command) in mentimeter/adlc-next.\n\nFollow the adlc-next skill: call the adlc_next tool with this session id, action start, and the request set to the start request for issue #2826. The issue was labelled accepted, so you may start from the issue text in the repository you work in. Note that part of this issue is already on main (#2837 moved packs, lint, mutator and base to a shared clock); the issue still lists the core, signals and CLI clock reads and the fixed waits that tests cannot yet change. Do not ask the owner questions on my behalf: if a run waits for the owner (for example plan approval), stop and report that clearly so the lead chat can relay it to the owner.\n\nDo not merge the pull request yourself. When the pull request is ready, report the pull request URL and the state of its checks.\n\nThis is one of a batch of adlc-next runs in parallel. Work only in this run's worktree."
   },
-  "retractions": [
-    {
-      "id": "behavior-change",
-      "reason": "In production the shared clock returns the system clock (crates/adlc-base/src/clock.rs), so the product behaves the same; only tests can move time, and every limit keeps its production value."
-    }
-  ],
   "schema": "adlc.ticket/1",
   "scope": [
     "crates",
