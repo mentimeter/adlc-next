@@ -38,6 +38,16 @@
   },
   "run": "T-01MASBKGWFW6TMPR47YNP046XV",
   "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "crates/adlc-core/src/state.rs: state::tests::the_previous_signals_digest_ends_once_the_file_matches (planning questions reply row)",
+          "item": 1,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
     "premortem.json": {
       "items": [
         {
