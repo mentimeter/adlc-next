@@ -1,0 +1,46 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-second-opinion-1",
+      "verdict": "dismissed",
+      "reason": "The cited delete belongs to wake.aborted, not to completion of wake. It invalidates the current owner and clears the timer synchronously before awaiting the abort report. No delete runs when the abort reply arrives. Normal wake replies and delivery reports check owns() after their awaits, and observe also awaits each execution event before reading the next one. A controlled test of the actual turnEnded function held the abort reply, started a newer wake, then resolved the abort while the newer wake was pending. The newer reply still armed its timer. The proposed guard cannot be inserted as written: the cited abort callback has no owner local, and comparing against an earlier wake owner would change the intent of aborting the current wake. The focused adapter tests and configured fake-core test passed; direct unfiltered invocations failed in the separate real-core fixture at setup, not on the claimed race.",
+      "checked": {
+        "paths": ["adapters/opencode/undo.mjs", "adapters/opencode/test/turn-identity.test.mjs", ".adlc/changes/2894-yawffd/spec.md"],
+        "commands": [
+          {"command": "node /private/var/folders/qf/bkk7tbws25qc07dw1q5sgmp80000gn/T/opencode/yawffd-wake-probe.mjs abort", "exit": 0},
+          {"command": "node --test adapters/opencode/test/turn-identity.test.mjs adapters/opencode/test/leader-notice.test.mjs", "exit": 1},
+          {"command": "ADLC_NEXT_BIN=\"$PWD/target/debug/adlc-next\" node --test adapters/opencode/test/turn-identity.test.mjs adapters/opencode/test/leader-notice.test.mjs", "exit": 1},
+          {"command": "node --test --test-name-pattern='leader notice|delivered wake|failed wake|duplicate event|duplicate reporter|refused scheduled wake' adapters/opencode/test/turn-identity.test.mjs adapters/opencode/test/leader-notice.test.mjs", "exit": 0},
+          {"command": "cargo nextest run -p adlc-next opencode_plugin_tests_with_the_fake_core", "exit": 0}
+        ]
+      }
+    },
+    {
+      "id": "R1-second-opinion-2",
+      "verdict": "confirmed",
+      "reason": "A controlled adapter test of turnEnded showed that a delivery report without wakeAfterMs cancels an armed timer, and a report with wakeAfterMs replaces it. In the core the reachable overlap is an owner-away wake: turn_ended_for_run sets wakeAfterMs and adds leaderNotice in the same reply when an eligible planner question is still open. Decision holds return before adding a notice and the spacing branch is after the owner-wait branch, so those examples do not establish the overlap. On an acknowledged wait leader_notice does not change turn_wakes, but the adapter drops the timer anyway. Removing the report-path clear works for that case: arm already clears before setting a valid replacement. When the report does arm a resend, the core separately inserts over the previous session wake and would reject that wake's old identity even if the adapter kept its timer. Merely removing clear cannot preserve both in that case. The configured fake-core test and the leader-wait vectors passed; neither tests this overlap. The direct unfiltered Node runs failed in a separate real-core fixture before exercising this condition.",
+      "checked": {
+        "paths": ["adapters/opencode/undo.mjs", "adapters/opencode/test/turn-identity.test.mjs", "adapters/opencode/test/leader-notice.test.mjs", "crates/adlc-core/src/engine/adapter.rs", "crates/adlc-core/src/engine/leader_wait.rs", "crates/adlc-core/src/away.rs", "crates/adlc-next/tests/owner/remote_run.rs", "conformance/vectors/planning/leader-wait.jsonl", "docs/contract.md", ".adlc/changes/2894-yawffd/spec.md"],
+        "commands": [
+          {"command": "node /private/var/folders/qf/bkk7tbws25qc07dw1q5sgmp80000gn/T/opencode/yawffd-wake-probe.mjs report", "exit": 0},
+          {"command": "node --test adapters/opencode/test/turn-identity.test.mjs adapters/opencode/test/leader-notice.test.mjs", "exit": 1},
+          {"command": "ADLC_NEXT_BIN=\"$PWD/target/debug/adlc-next\" node --test adapters/opencode/test/turn-identity.test.mjs adapters/opencode/test/leader-notice.test.mjs", "exit": 1},
+          {"command": "node --test --test-name-pattern='leader notice|delivered wake|failed wake|duplicate event|duplicate reporter|refused scheduled wake' adapters/opencode/test/turn-identity.test.mjs adapters/opencode/test/leader-notice.test.mjs", "exit": 0},
+          {"command": "cargo nextest run -p adlc-next opencode_plugin_tests_with_the_fake_core", "exit": 0},
+          {"command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder", "exit": 0}
+        ]
+      }
+    },
+    {
+      "id": "R1-second-opinion-3",
+      "verdict": "confirmed",
+      "reason": "The leader-wait vector suite passes. In the new-wait row the first wait uses all three notices, but after opening the distinct second wait the runner checks only the initial notice and the first scheduled resend. It does not report delivery of that resend or consume the next generation. The secondNotices check compares the vector to a literal rather than counting replies. This proves a partial restart but would not catch a missing third notice or exhaust log on the new wait. The fix can use the same order as resend-idle: report the second notice, fire the newly armed wake, check the third notice against the second wait key, report its delivery, then assert no next timer and check the exhaust event for that key. The schema needs the new expectation if it comes from the vector. This is a test coverage finding, not evidence that the core currently drops the third notice.",
+      "checked": {
+        "paths": ["conformance/vectors/planning/leader-wait.jsonl", "crates/adlc-next/tests/owner/remote_run.rs", "crates/adlc-schema/src/lib.rs", "crates/adlc-core/src/engine/adapter.rs", "crates/adlc-core/src/engine/leader_wait.rs", "docs/contract.md", ".adlc/changes/2894-yawffd/spec.md"],
+        "commands": [
+          {"command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder", "exit": 0}
+        ]
+      }
+    }
+  ]
+}
