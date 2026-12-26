@@ -22,7 +22,7 @@ prompts. Today leads create unlinked children, a lost wake is never sent again, 
 ## Behavior choices
 
 - The core never uses the starting session to find a lead, to allow an action or as the owner's consent.
-- A planner or builder that holds the run gets a fix only when the check in outcome 2 shows a lasting gap.
+- A planner or other helper agent that holds the run gets a fix only when the check in outcome 2 shows a lasting gap.
 - A child without the question tool still returns the ask block to its lead unchanged.
 - The core sends a wake again only after the plugin reported a delivery. Claude Code reports none, so its lead asks
   with `status`.
@@ -50,13 +50,13 @@ prompts. Today leads create unlinked children, a lost wake is never sent again, 
 
 ## Outside states
 
-- OpenChamber — child made with `ownWork`, so `metadata.openchamber.kind` is `operator-child` with a parent: the plugin sends the lead link. Test: `adapters/opencode/test/session-capabilities.test.mjs`
-- OpenCode — starting message holds `metadata.sessionOrigin.sessionID`: the plugin sends it as the starting session. Test: `adapters/opencode/test/session-capabilities.test.mjs`
-- OpenChamber — starting message holds `metadata.openchamber.promptedBy.sessionID`: the plugin sends it as the starting session. Test: `adapters/opencode/test/session-capabilities.test.mjs`
+- OpenChamber — child session marked as a lead's child with a parent: the plugin sends the lead link. Test: `adapters/opencode/test/session-capabilities.test.mjs`
+- OpenCode — starting message records the session that created it: the plugin sends it as the starting session. Test: `adapters/opencode/test/session-capabilities.test.mjs`
+- OpenChamber — starting message records the session that prompted it: the plugin sends it as the starting session. Test: `adapters/opencode/test/session-capabilities.test.mjs`
 - OpenCode — starting message without origin metadata: the plugin sends nothing and the core shows no notice. Test: `adapters/opencode/test/session-capabilities.test.mjs`
 - OpenCode — the synthetic message fails and the queued prompt works: the plugin reports a delivery. Test: `adapters/opencode/test/leader-notice.test.mjs`
 - OpenCode — both delivery routes fail: the plugin reports a failed delivery. Test: `adapters/opencode/test/leader-notice.test.mjs`
-- Claude Code — the hook ignores `leaderNotice` and sends no delivery report: the core sets no resend. Test: `crates/adlc-next/tests/owner/remote_run.rs`
+- Claude Code — the hook ignores the wake and sends no delivery report: the core sets no resend. Test: `crates/adlc-next/tests/owner/remote_run.rs`
 
 ---
 
