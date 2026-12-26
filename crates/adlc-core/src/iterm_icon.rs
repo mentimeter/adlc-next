@@ -60,6 +60,15 @@ impl Ordered {
         }
     }
 
+    fn entry_equals(&self, key: &str, value: &Value) -> bool {
+        self.0
+            .iter()
+            .find(|(name, _)| name == key)
+            .is_some_and(|(_, raw)| {
+                serde_json::from_str::<Value>(raw.get()).is_ok_and(|found| found == *value)
+            })
+    }
+
     fn remove_if_equals(&mut self, key: &str, value: &Value) -> bool {
         let Some(index) = self.0.iter().position(|(name, _)| name == key) else {
             return false;
@@ -259,9 +268,20 @@ pub fn install(folder: &Path) -> io::Result<Vec<String>> {
     }
     let names_mentimeter =
         |file: &JsonFile| matches!(file, JsonFile::Obj(object) if object.contains("mentimeter"));
-    if !names_mentimeter(&icons) && !names_mentimeter(&colors) {
-        add_entry(icons, &icons_path, &icons_value())?;
-        add_entry(colors, &colors_path, &colors_value())?;
+    let icons_entry = icons_value();
+    let colors_entry = colors_value();
+    let own_entry = |file: &JsonFile, value: &Value| matches!(file, JsonFile::Obj(object) if object.entry_equals("mentimeter", value));
+    let icons_named = names_mentimeter(&icons);
+    let colors_named = names_mentimeter(&colors);
+    let icons_own = own_entry(&icons, &icons_entry);
+    let colors_own = own_entry(&colors, &colors_entry);
+    // A file that skipped a past install, or lost the write after the other file succeeded,
+    // leaves an entry that setup wrote. Setup adds the missing entry on a later run.
+    if !icons_named && (!colors_named || colors_own) {
+        add_entry(icons, &icons_path, &icons_entry)?;
+    }
+    if !colors_named && (!icons_named || icons_own) {
+        add_entry(colors, &colors_path, &colors_entry)?;
     }
     let image_path = folder.join(IMAGE_FILE);
     match std::fs::symlink_metadata(&image_path) {

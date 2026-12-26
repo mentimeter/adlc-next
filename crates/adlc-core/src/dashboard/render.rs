@@ -877,13 +877,17 @@ pub fn tab_escapes(previous: Option<&TabReport>, next: &TabReport) -> String {
             ));
         }
     }
-    let spinner = |report: Option<&TabReport>| {
-        report.map(|report| matches!(report.state, "blocked" | "working"))
+    let spinning = |report: &TabReport| {
+        matches!(report.state, "blocked" | "working")
+            || report
+                .children
+                .iter()
+                .any(|child| matches!(child.state, "blocked" | "working"))
     };
-    let before = spinner(previous);
-    let after = spinner(Some(next));
+    let before = previous.is_some_and(spinning);
+    let after = spinning(next);
     if before != after {
-        if after == Some(true) {
+        if after {
             out.push_str("\x1b]9;4;3\x07");
         } else {
             out.push_str("\x1b]9;4;0\x07");

@@ -919,7 +919,7 @@ fn tab_escapes() {
     );
     // A failed run sends no spinner.
     let failed = tab_row(Failed, "T-failed", 0, now);
-    let error = render::tab_report(&[failed], 0);
+    let error = render::tab_report(&[failed.clone()], 0);
     assert_eq!(
         render::tab_escapes(Some(&idle_report), &error),
         concat!(
@@ -928,6 +928,18 @@ fn tab_escapes() {
             "\x1b]7501;state=error:app=adlc:msg=MSBmYWlsZWQ=\x1b\\",
         )
     );
+    // A working run keeps the spinner on while another run fails, on the first report and
+    // when the failure appears next to the work.
+    let work_failed = render::tab_report(&[failed, work], 0);
+    assert_eq!(work_failed.state, "error");
+    let spinning = concat!(
+        "\x1b]7501;state=error:id=T-failed:title=QWRkIG5vdGU=\x1b\\",
+        "\x1b]7501;state=working:id=T-work:title=Rml4IGJ1Zw==\x1b\\",
+        "\x1b]7501;state=error:app=adlc:msg=MSBmYWlsZWQ=\x1b\\",
+        "\x1b]9;4;3\x07",
+    );
+    assert_eq!(render::tab_escapes(None, &work_failed), spinning);
+    assert_eq!(render::tab_escapes(Some(&error), &work_failed), spinning);
     // A clear report clears each run that left, then the root and the spinner.
     let clear = render::tab_report(&[], 0);
     assert_eq!(

@@ -978,6 +978,61 @@ fn iterm_icon_install() {
         );
         assert_icon_png(&folder.join("graphic_mentimeter.png"));
     }
+    // A later install adds a missing entry after a skipped file is fixed.
+    {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-install-repair");
+        let folder = scratch.path.as_path();
+        fs::write(folder.join("graphic_icons.json"), "not json").unwrap();
+        let notes = install(folder).unwrap();
+        assert!(notes.join("\n").contains("graphic_icons.json"), "{notes:?}");
+        assert_eq!(
+            iterm_json(&folder.join("graphic_colors.json")),
+            serde_json::json!({"mentimeter": "#5769E7"})
+        );
+        fs::write(folder.join("graphic_icons.json"), "{}").unwrap();
+        let notes = install(folder).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            iterm_json(&folder.join("graphic_icons.json")),
+            serde_json::json!({"mentimeter": ["adlc-next", "adlc"]})
+        );
+        assert_eq!(
+            iterm_json(&folder.join("graphic_colors.json")),
+            serde_json::json!({"mentimeter": "#5769E7"})
+        );
+        assert_icon_png(&folder.join("graphic_mentimeter.png"));
+    }
+    // A file that holds the installed entry is joined by the other entry when it is missing.
+    for (present, content, other, expected) in [
+        (
+            "graphic_icons.json",
+            r#"{"mentimeter": ["adlc-next", "adlc"]}"#,
+            "graphic_colors.json",
+            serde_json::json!({"mentimeter": "#5769E7"}),
+        ),
+        (
+            "graphic_colors.json",
+            r##"{"mentimeter": "#5769E7"}"##,
+            "graphic_icons.json",
+            serde_json::json!({"mentimeter": ["adlc-next", "adlc"]}),
+        ),
+    ] {
+        let scratch = adlc_conformance::target_scratch!("iterm-icon-install-partial");
+        let folder = scratch.path.as_path();
+        fs::write(folder.join(present), content).unwrap();
+        let notes = install(folder).unwrap();
+        assert!(notes.is_empty(), "{present}: {notes:?}");
+        assert_eq!(
+            fs::read_to_string(folder.join(present)).unwrap(),
+            content,
+            "{present}"
+        );
+        assert_eq!(
+            iterm_json(&folder.join(other)),
+            expected,
+            "{present}: {other}"
+        );
+    }
     // An image that is not the embedded PNG is left alone.
     {
         let scratch = adlc_conformance::target_scratch!("iterm-icon-install-image");
