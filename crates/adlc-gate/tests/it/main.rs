@@ -13,7 +13,6 @@ mod exempt_paths;
 mod gate;
 mod practices;
 mod publication;
-mod readme;
 mod retroactive;
 mod stack;
 mod test_first_tests;

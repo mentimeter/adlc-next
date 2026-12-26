@@ -144,9 +144,31 @@ pub(crate) fn harness_packet(packet: &Packet, fixed: &[Finding], answer: &str) -
 }
 
 /// The fix reviewer resolution for `tier`: the builder, then the fix reviewer at that tier.
-pub(crate) fn resolution(config: &ModelsConfig, tier: FixTier) -> adlc_models::Resolution {
+pub fn resolution(config: &ModelsConfig, tier: FixTier) -> adlc_models::Resolution {
     let builder = adlc_models::resolve(config, &adlc_models::Role::Builder);
     adlc_models::resolve_fix_reviewer(config, tier.strength(), &builder)
+}
+
+/// How the core reviews a fix diff: `final-low` for the final Low loop, `unavailable`
+/// without a fixed finding or a route that can run the reviewer, `skipped` for a minimal
+/// diff, else `ran` (contract §6, "Review: the fix review").
+pub fn review_action(
+    final_low: bool,
+    has_fixed: bool,
+    delta: &FixDelta,
+    can_run: bool,
+) -> &'static str {
+    if final_low {
+        "final-low"
+    } else if !has_fixed {
+        "unavailable"
+    } else if delta.minimal() {
+        "skipped"
+    } else if can_run {
+        "ran"
+    } else {
+        "unavailable"
+    }
 }
 
 /// Ask the provider to review the fix. The answer is a findings reply for `packet`.

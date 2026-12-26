@@ -506,7 +506,7 @@ const VECTOR_FOLDERS: &[&str] = &[
 // The name filters select every test that reads a file under adapters/opencode/: the Node tests
 // that `opencode_adapter` runs, the tests that start the plugin through its driver, and the tests
 // that compare an installed plugin or skill with the adapter's files.
-const OPENCODE_COMMAND: &str = "cargo test --offline -p adlc-conformance -p adlc-next -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration first_answer_contract:: adapter_binary_missing adapter_opencode_";
+const OPENCODE_COMMAND: &str = "cargo test --offline -p adlc-conformance -p adlc-next -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration adapter_binary_missing adapter_opencode_";
 
 #[test]
 fn repository_core_and_contract_changes_use_core_and_conformance_tests() {

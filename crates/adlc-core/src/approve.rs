@@ -2539,6 +2539,8 @@ mod express_tests {
 
     #[test]
     fn size_must_be_standard() {
+        let (_scratch, repo, st, settings) = fixture(|_, _| {});
+        let folder = repo.top.join(".adlc/changes").join(st.folder());
         for (size, eligible) in [
             ("quick", false),
             ("small", false),
@@ -2549,7 +2551,11 @@ mod express_tests {
             ("standard", true),
             ("deep", false),
         ] {
-            let (_scratch, repo, st, settings) = fixture(|ticket, _| ticket["size"] = json!(size));
+            let mut ticket: Value = serde_json::from_str(TICKET).unwrap();
+            ticket["id"] = json!(st.run);
+            ticket["decisions"] = json!([]);
+            ticket["size"] = json!(size);
+            fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
             assert!(check_plan_and_answers(&repo, &st).is_ok());
             assert_eq!(
                 express_eligible(&repo, &st, &settings, &[])

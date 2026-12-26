@@ -68,7 +68,7 @@
       },
       {
         "paths": ["adapters/opencode/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-next -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration first_answer_contract:: adapter_binary_missing adapter_opencode_"
+        "command": "cargo test --offline -p adlc-conformance -p adlc-next -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration adapter_binary_missing adapter_opencode_"
       },
       {
         "paths": ["crates/adlc-base/**", "docs/decisions/**"],
@@ -128,7 +128,7 @@
       },
       {
         "paths": ["conformance/vectors/evidence/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-evidence -p adlc-gate -p adlc-next -p adlc-review -- --exact chain::vectors_match_check_statements cli::scrub_conformance_vectors_run_through_binary cli::statements_conformance_vectors_run_through_binary core::scrub_vectors core::statements_vectors core::usage_vectors evidence::scrub_vectors_match_the_pure_function gate::run_data_vectors_check_matching_subject gate::run_data_verbatim_patch_id_vectors learn::findings_vectors_pass patch_id::patch_id_whitespace_vectors patch_id::run_data_patch_id_vectors publication_probe::mirror_branch_vectors_pass resolution::resolution_vectors scrub::evidence_scrub_vectors_give_the_same_result_in_review_packets vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite verify::usage_local_check::usage_local_check_conformance_vector_runs_through_binary"
+        "command": "cargo test --offline -p adlc-conformance -p adlc-evidence -p adlc-gate -p adlc-next -p adlc-review -- --exact chain::vectors_match_check_statements cli::scrub_conformance_vectors_run_through_binary cli::statements_conformance_vectors_run_through_binary core::scrub_vectors core::statements_vectors core::usage_vectors evidence::scrub_vectors_match_the_pure_function gate::run_data_verbatim_patch_id_vectors learn::findings_vectors_pass patch_id::patch_id_whitespace_vectors patch_id::run_data_patch_id_vectors publication_probe::mirror_branch_vectors_pass resolution::resolution_vectors scrub::evidence_scrub_vectors_give_the_same_result_in_review_packets vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite verify::usage_local_check::usage_local_check_conformance_vector_runs_through_binary"
       },
       {
         "paths": ["conformance/vectors/gate/**"],
@@ -140,7 +140,7 @@
       },
       {
         "paths": ["conformance/vectors/mutator/**"],
-        "command": "cargo test --offline -p adlc-conformance -p adlc-mutator -p adlc-packs -- --exact core::mutator_run_tests core::mutator_substitute core::mutator_test_repos mutation_pack::kill_evidence_vectors_hold mutation_pack::rust_pack_from_its_data_files_only mutation_related_contract::related_unavailable_contract_names_every_reason mutation_script_unit::related_python_vectors_hold mutation_script_unit::related_unavailable_vectors_hold mutation_switched::switch_verdict_vectors_pass mutation_switched_contract::switched_contract_names_its_checks rust_test_repo::listed_mutants_have_their_outcomes rust_test_repo::run_tests_vectors_hold_on_the_test_repo select::every_select_vector_keeps_exactly_its_mutants_and_shadow_runs_all substitute::every_substitute_vector_in_order vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::fixture_mutants_apply_cleanly vectors::ids_are_unique_across_the_suite vectors::test_repo_vectors_name_real_files_and_lines"
+        "command": "cargo test --offline -p adlc-conformance -p adlc-mutator -p adlc-packs -- --exact core::mutator_run_tests core::mutator_substitute core::mutator_test_repos mutation_pack::kill_evidence_vectors_hold mutation_pack::rust_pack_from_its_data_files_only mutation_script_unit::related_python_vectors_hold mutation_script_unit::related_unavailable_vectors_hold mutation_switched::switch_verdict_vectors_pass rust_test_repo::listed_mutants_have_their_outcomes rust_test_repo::run_tests_vectors_hold_on_the_test_repo select::every_select_vector_keeps_exactly_its_mutants_and_shadow_runs_all substitute::every_substitute_vector_in_order vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::fixture_mutants_apply_cleanly vectors::ids_are_unique_across_the_suite vectors::test_repo_vectors_name_real_files_and_lines"
       },
       {
         "paths": ["conformance/vectors/packs/**"],

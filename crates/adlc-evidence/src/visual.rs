@@ -455,6 +455,15 @@ pub struct StoredShots {
 /// Identical retakes are stored once. Every file must decode first, so the ref never holds
 /// a broken image. Above [`MAX_RUN_SHOT_BYTES`] in total, nothing is stored.
 pub fn store_shots(repo: &Path, ticket: &str, captures: &[Capture]) -> Result<StoredShots, Error> {
+    store_shots_with_cap(repo, ticket, captures, MAX_RUN_SHOT_BYTES)
+}
+
+fn store_shots_with_cap(
+    repo: &Path,
+    ticket: &str,
+    captures: &[Capture],
+    max_run_bytes: usize,
+) -> Result<StoredShots, Error> {
     let mut distinct: Vec<&Vec<u8>> = Vec::new();
     for bytes in captures.iter().flat_map(|c| c.base.iter().chain(&c.head)) {
         decode_png(bytes)?;
@@ -463,11 +472,11 @@ pub fn store_shots(repo: &Path, ticket: &str, captures: &[Capture]) -> Result<St
         }
     }
     let total: usize = distinct.iter().map(|bytes| bytes.len()).sum();
-    if total > MAX_RUN_SHOT_BYTES {
+    if total > max_run_bytes {
         return Ok(StoredShots {
             entries: vec![],
             notice: Some(format!(
-                "The screenshots hold {total} bytes, more than the limit of {MAX_RUN_SHOT_BYTES} per run, so the core stored no image. The visual-check record still holds each outcome and digest."
+                "The screenshots hold {total} bytes, more than the limit of {max_run_bytes} per run, so the core stored no image. The visual-check record still holds each outcome and digest."
             )),
         });
     }
@@ -592,6 +601,51 @@ mod tests {
         }
         for bad in ["", ".hidden", "a/b", "Button", "a b", &"x".repeat(65)] {
             assert!(!valid_shot_name(bad), "{bad}");
+        }
+    }
+
+    fn solid_png(rgba: [u8; 4]) -> Vec<u8> {
+        let (width, height) = (4u32, 3u32);
+        let data = rgba.repeat((width * height) as usize);
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&data).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn above_the_run_cap_no_image_is_stored() {
+        let repo = crate::git::fixtures::Repo::new();
+        let captures: Vec<Capture> = (0..12u8)
+            .map(|i| Capture {
+                name: format!("shot-{i}"),
+                base: vec![solid_png([2 * i, 0, 0, 255])],
+                head: vec![solid_png([2 * i + 1, 0, 0, 255])],
+            })
+            .collect();
+        let cap = solid_png([0, 0, 0, 255]).len() * 2;
+        let stored =
+            store_shots_with_cap(&repo.0, "T-00000000000000000000000001", &captures, cap).unwrap();
+        assert!(stored.entries.is_empty());
+        assert!(stored.notice.unwrap().contains("stored no image"));
+        assert!(crate::git::fixtures::git(&repo.0, &["for-each-ref", "refs/adlc/"]).is_empty());
+        // The comparison still names every outcome and digest.
+        let shots = compare(&captures, 1, Tolerance::default(), |_| vec![]).unwrap();
+        assert_eq!(shots.len(), 12);
+        for capture in &captures {
+            let shot = shots.iter().find(|shot| shot.name == capture.name).unwrap();
+            assert_eq!(shot.outcome, ShotOutcome::Changed);
+            assert_eq!(
+                shot.base,
+                [format!("sha256:{}", crate::sha::hex(&capture.base[0]))]
+            );
+            assert_eq!(
+                shot.head,
+                [format!("sha256:{}", crate::sha::hex(&capture.head[0]))]
+            );
         }
     }
 }
