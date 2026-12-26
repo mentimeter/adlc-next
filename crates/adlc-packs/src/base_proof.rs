@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 mod deps;
+mod files;
 mod run_a;
 mod tree;
 /// A raw export of a base commit with the checkout's installed dependencies.
@@ -105,8 +106,9 @@ impl Decision {
             )),
             Self::Refuse("base-proof-passes-on-base") => Err(PackError::new(
                 "The tests pass on the base, so they prove nothing.",
-                "Add or strengthen a test that fails without the change, commit it, then call done.",
-            )),
+                passes_on_base_next(),
+            )
+            .with_cause("base-proof-passes-on-base")),
             Self::Refuse("base-proof-no-test-report") => Err(PackError::new(
                 "Run A ran no tests, and Run B failed without a reported test failure. That proves nothing about the change.",
                 "The base has no runnable control for the new tests. Add a test to an existing test file that the command collects, or keep a changed test file that the base has, then call done.",
@@ -275,6 +277,11 @@ pub fn decide(
     }
 }
 
+/// The next action of a pass-on-base refusal: a directed repair of the proof.
+fn passes_on_base_next() -> &'static str {
+    "Strengthen the existing test in place so that it fails without the change, or otherwise add a test that fails without the change. Each test that you add or strengthen must name the `Done when` line of the approved spec that it checks. Never delete or skip a test. Commit it, then call done."
+}
+
 /// Structured evidence only: command output remains in the run's log files.
 #[derive(Debug)]
 pub struct Proof {
@@ -298,6 +305,8 @@ pub struct Proof {
     head_failures: Vec<String>,
     /// The log of the head failure.
     head_failure_log: Option<String>,
+    /// The per-file base results and named `Done when` lines, when a test proof ran.
+    base_results: Option<Vec<files::FileResult>>,
 }
 impl Proof {
     pub fn evidence(&self) -> Value {
@@ -321,6 +330,27 @@ impl Proof {
         if !self.head_failures.is_empty() {
             evidence["headFailures"] = self.head_failures.iter().map(|name| scrub(name)).collect();
             evidence["headFailureLog"] = json!(self.head_failure_log.as_deref().map(scrub));
+        }
+        if let Some(results) = &self.base_results {
+            evidence["baseResults"] = json!(
+                results
+                    .iter()
+                    .take(200)
+                    .map(|entry| {
+                        let mut value = json!({
+                            "path": scrub(&entry.path),
+                            "result": entry.result.as_str(),
+                        });
+                        if !entry.done_when.is_empty() {
+                            value["doneWhen"] = json!(entry.done_when);
+                        }
+                        if let Some(label) = entry.label {
+                            value["label"] = json!(label);
+                        }
+                        value
+                    })
+                    .collect::<Vec<_>>()
+            );
         }
         evidence
     }
@@ -356,9 +386,17 @@ pub(crate) fn test_first(
     let mut tree = tree::Tree::new(ctx.top, &base, &head, tests)?;
     record_export_time(ctx, "test-first", "run-a", adlc_base::clock::since(export));
     tree.validate_tests(tests)?;
-    let narrowed = crate::test_targets::for_changed_tests_at(ctx.top, selected, tests, &base);
+    let (narrowed, b_mapping) =
+        crate::test_targets::for_changed_tests_mapped_at(ctx.top, selected, tests, &base);
     let narrowed_commands = narrowed.commands();
     let b_commands: Vec<String> = narrowed_commands.iter().map(|c| (*c).to_owned()).collect();
+    let b_command_files: Vec<files::CommandFiles> = b_mapping
+        .iter()
+        .map(|entry| files::CommandFiles {
+            files: entry.files.clone(),
+            narrowed: entry.narrowed,
+        })
+        .collect();
     let resolved = run_a::resolve(
         ctx.top,
         &tree.path(),
@@ -384,6 +422,14 @@ pub(crate) fn test_first(
         .map(|group| group.red_b.as_str())
         .collect();
     let b_refs: Vec<&str> = b_commands.iter().map(String::as_str).collect();
+    let a_command_files: Vec<files::CommandFiles> = resolved
+        .groups
+        .iter()
+        .map(|group| files::CommandFiles {
+            files: group.files.clone(),
+            narrowed: group.narrowed,
+        })
+        .collect();
     let runs = run_ab(
         ctx,
         "test-first",
@@ -393,11 +439,15 @@ pub(crate) fn test_first(
             a: &a_commands,
             b: &b_refs,
             red_b: &red_commands,
+            a_mapping: &a_command_files,
+            b_mapping: &b_command_files,
             build_only: resolved.control == run_a::Control::BuildOnly,
             cached_a: None,
         },
     )?;
     tree.validate_tests(tests)?;
+    let mut base_results = runs.base_results;
+    fill_done_when(ctx, &mut base_results);
     Ok(Proof {
         base,
         head,
@@ -417,6 +467,7 @@ pub(crate) fn test_first(
         },
         head_failures: Vec::new(),
         head_failure_log: None,
+        base_results: Some(base_results),
     })
 }
 
@@ -486,6 +537,15 @@ fn jest_reports_failed_test(output: &str) -> bool {
         && failed_count("Tests:")
 }
 
+/// The result of the commands in a tree: the last command that ran, the log id of that
+/// command, and every command that ran.
+struct TreeRun {
+    last: RunResult,
+    first_stderr_line: Option<String>,
+    last_id: String,
+    commands: Vec<files::CommandRun>,
+}
+
 /// Run the selected commands in turn, as one command joined with `&&`. The result is
 /// that of the first command that does not pass, or of the last one, with the log id
 /// of that command: `id` for the first, `{id}-{n}` after.
@@ -496,12 +556,24 @@ fn run_in_tree(
     id: &str,
     commands: &[&str],
 ) -> Result<(RunResult, Option<String>, String), PackError> {
+    let run = run_in_tree_recorded(ctx, step, tree, id, commands)?;
+    Ok((run.last, run.first_stderr_line, run.last_id))
+}
+
+fn run_in_tree_recorded(
+    ctx: &Ctx,
+    step: &str,
+    tree: &tree::Tree,
+    id: &str,
+    commands: &[&str],
+) -> Result<TreeRun, PackError> {
     let owned: Vec<String> = commands
         .iter()
         .map(|command| (*command).to_owned())
         .collect();
     let settled = crate::test_overlap::settle(ctx, step, &owned);
     let mut last = None;
+    let mut records = Vec::new();
     for (index, command) in commands.iter().enumerate() {
         let remaining = ctx
             .deadline
@@ -513,13 +585,27 @@ fn run_in_tree(
         }
         let run_id = steps::command_id(id, index);
         let (result, first_stderr_line) = run_one_in_tree(ctx, step, tree, id, &run_id, command)?;
+        records.push(files::CommandRun {
+            index,
+            command: (*command).to_owned(),
+            exit: result.exit,
+            ran_tests: result.ran_tests,
+            output: log_output(ctx, step, &run_id),
+        });
         let passed = result.exit == Exit::Code(0);
         last = Some((result, first_stderr_line, run_id));
         if !passed {
             break;
         }
     }
-    last.ok_or_else(|| error("No test command was selected."))
+    let (last, first_stderr_line, last_id) =
+        last.ok_or_else(|| error("No test command was selected."))?;
+    Ok(TreeRun {
+        last,
+        first_stderr_line,
+        last_id,
+        commands: records,
+    })
 }
 
 /// Run a test command in the base export, with the packs' build and cache folders outside
@@ -671,6 +757,8 @@ struct Runs {
     red_new: Option<Vec<String>>,
     /// A build-only Run B failed where a build-only Run A passed, after zero-test Run A.
     build_differs: bool,
+    /// The per-file base results of the changed test files.
+    base_results: Vec<files::FileResult>,
 }
 impl Runs {
     fn named(&self) -> Named<'_> {
@@ -729,6 +817,8 @@ struct AbCommands<'a> {
     a: &'a [&'a str],
     b: &'a [&'a str],
     red_b: &'a [&'a str],
+    a_mapping: &'a [files::CommandFiles],
+    b_mapping: &'a [files::CommandFiles],
     build_only: bool,
     cached_a: Option<&'a RunCache>,
 }
@@ -744,6 +834,8 @@ fn run_ab(
         a: commands,
         b: b_commands,
         red_b,
+        a_mapping,
+        b_mapping,
         build_only,
         cached_a,
     } = runs;
@@ -752,7 +844,8 @@ fn run_ab(
     {
         // The export is untouched: no command ran in it. Run B overlays the tests on it.
         tree.overlay(tests)?;
-        let (b, _, _) = run_in_tree(ctx, step, tree, "run-b", b_commands)?;
+        let b_run = run_in_tree_recorded(ctx, step, tree, "run-b", b_commands)?;
+        let b = b_run.last;
         let build_differs = if !ran_tests && b.exit != Exit::Code(0) && !b.reported_test_failure {
             zero_test_build_difference(ctx, step, tree, tests, commands, b_commands)?
         } else {
@@ -765,33 +858,41 @@ fn run_ab(
             no_test_ran: false,
             ran_tests,
         };
-        let runs = Runs {
+        let decision = decide(
+            true,
+            tests.len(),
             a,
             b,
-            kind: "",
+            Named::default(),
+            ZeroTest {
+                ran_tests,
+                build_differs,
+            },
+        );
+        let mut base_results = files::cached(tests, ran_tests, a_mapping);
+        if decision == Decision::Refuse("base-proof-passes-on-base") {
+            return Err(passes_on_base_error(&base_results, exit_code(a.exit)));
+        }
+        let kind = decision.accepted()?;
+        let failing = files::failed_in(&b_run.commands, b_mapping);
+        files::label_not_proof(&mut base_results, &failing);
+        return Ok(Runs {
+            a,
+            b,
+            kind,
             failed_a: None,
             failed_b: None,
             flaky: Vec::new(),
             red_new: None,
             build_differs,
-        };
-        return Ok(Runs {
-            kind: decide(
-                true,
-                tests.len(),
-                a,
-                b,
-                Named::default(),
-                ZeroTest {
-                    ran_tests,
-                    build_differs,
-                },
-            )
-            .accepted()?,
-            ..runs
+            base_results,
         });
     }
-    let (mut a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
+    let a_run = run_in_tree_recorded(ctx, step, tree, "run-a", commands)?;
+    let mut a = a_run.last;
+    let first_stderr_line = a_run.first_stderr_line.clone();
+    let a_id = a_run.last_id.clone();
+    let a_records = a_run.commands;
     if build_only {
         a.ran_tests = false;
     }
@@ -1011,7 +1112,10 @@ fn run_ab(
     } else {
         b_commands
     };
-    let (b, _, b_id) = run_in_tree(ctx, step, tree, "run-b", b_runs)?;
+    let b_run = run_in_tree_recorded(ctx, step, tree, "run-b", b_runs)?;
+    let b = b_run.last;
+    let b_id = b_run.last_id.clone();
+    let b_records = b_run.commands;
     let build_differs = if failed_a.is_none()
         && a.exit == Exit::Code(0)
         && !a.ran_tests
@@ -1090,7 +1194,13 @@ fn run_ab(
             }
         }
     }
-    let runs = Runs {
+    let mut base_results = files::attribute(tests, &a_records, a_mapping);
+    let b_failing = if failed_a.is_none() {
+        files::failed_in(&b_records, b_mapping)
+    } else {
+        BTreeSet::new()
+    };
+    let mut runs = Runs {
         a,
         b,
         kind: "",
@@ -1099,6 +1209,7 @@ fn run_ab(
         flaky,
         red_new,
         build_differs,
+        base_results: Vec::new(),
     };
     let decision = decide(
         true,
@@ -1127,10 +1238,41 @@ fn run_ab(
         );
         return Err(error);
     }
-    Ok(Runs {
-        kind: decision.accepted()?,
-        ..runs
-    })
+    if decision == Decision::Refuse("base-proof-passes-on-base") {
+        return Err(passes_on_base_error(&base_results, exit_code(a.exit)));
+    }
+    let kind = decision.accepted()?;
+    files::label_not_proof(&mut base_results, &b_failing);
+    runs.kind = kind;
+    runs.base_results = base_results;
+    Ok(runs)
+}
+
+/// The pass-on-base refusal with the per-file base results and the directed repair next.
+fn passes_on_base_error(results: &[files::FileResult], exit: Option<i32>) -> PackError {
+    let listing = results
+        .iter()
+        .map(|entry| {
+            let detail = match entry.result {
+                files::BaseFileStatus::Passes => files::NOT_PROOF,
+                files::BaseFileStatus::Fails => "fails on base",
+                files::BaseFileStatus::Unknown => "unknown",
+            };
+            format!("`{}`: {detail}", entry.path)
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let command = exit.map_or_else(
+        || "no exit code".to_owned(),
+        |code| format!("exit code {code}"),
+    );
+    PackError::new(
+        format!(
+            "The tests pass on the base, so they prove nothing. Run A result: {command}. Changed tests: {listing}."
+        ),
+        passes_on_base_next(),
+    )
+    .with_cause("base-proof-passes-on-base")
 }
 
 /// Run build-only commands of the same Rust packages on the overlay and on the base. A
@@ -1546,6 +1688,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         base_failures: Vec::new(),
         head_failures: Vec::new(),
         head_failure_log: None,
+        base_results: None,
     };
     let head_run = if let Some(work) = &ctx.retroactive {
         if work.intent_source == "request" && work.extra_work {
@@ -1806,10 +1949,21 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     }
     // Run B and Run C2 roll the changed test files over the tree. The test command runs
     // only those files when the runner can narrow to them.
-    let narrowed =
-        crate::test_targets::for_changed_tests_at(ctx.top, &selected, &proof.tests, &proof.base);
+    let (narrowed, b_mapping) = crate::test_targets::for_changed_tests_mapped_at(
+        ctx.top,
+        &selected,
+        &proof.tests,
+        &proof.base,
+    );
     let narrowed_commands = narrowed.commands();
     let b_commands: Vec<String> = narrowed_commands.iter().map(|c| (*c).to_owned()).collect();
+    let b_command_files: Vec<files::CommandFiles> = b_mapping
+        .iter()
+        .map(|entry| files::CommandFiles {
+            files: entry.files.clone(),
+            narrowed: entry.narrowed,
+        })
+        .collect();
     let export = adlc_base::clock::now();
     let mut tree = tree::Tree::new(ctx.top, &proof.base, &proof.head, &proof.tests)?;
     record_export_time(ctx, "base-proof", "run-a", adlc_base::clock::since(export));
@@ -1849,6 +2003,14 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         &a_commands,
         resolved.control.as_str(),
     )?;
+    let a_command_files: Vec<files::CommandFiles> = resolved
+        .groups
+        .iter()
+        .map(|group| files::CommandFiles {
+            files: group.files.clone(),
+            narrowed: group.narrowed,
+        })
+        .collect();
     let runs = run_ab(
         ctx,
         "base-proof",
@@ -1858,6 +2020,8 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             a: &a_commands,
             b: &b_refs,
             red_b: &red_commands,
+            a_mapping: &a_command_files,
+            b_mapping: &b_command_files,
             build_only: resolved.control == run_a::Control::BuildOnly,
             cached_a: Some(&cache_a),
         },
@@ -2053,7 +2217,38 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         proof.head_failures = named;
         proof.head_failure_log = Some(log);
     }
+    let mut base_results = runs.base_results;
+    fill_done_when(ctx, &mut base_results);
+    proof.base_results = Some(base_results);
     Ok(proof)
+}
+
+/// Record the `Done when` line numbers that the changed test files name in comments.
+fn fill_done_when(ctx: &Ctx, results: &mut [files::FileResult]) {
+    let spec_path = ctx
+        .top
+        .join(".adlc")
+        .join("changes")
+        .join(ctx.folder)
+        .join("spec.md");
+    let count = std::fs::read_to_string(spec_path)
+        .ok()
+        .and_then(|text| adlc_ticket::spec::parse(&text).ok())
+        .map(|spec| spec.done_when().len())
+        .unwrap_or(0);
+    if count == 0 {
+        return;
+    }
+    for entry in results {
+        let path = ctx.top.join(&entry.path);
+        let regular = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file());
+        if regular
+            && let Ok(bytes) = std::fs::read(&path)
+            && let Ok(text) = String::from_utf8(bytes)
+        {
+            entry.done_when = files::named_done_when(&text, count);
+        }
+    }
 }
 /// Whether every narrowed command changed from the configured commands, including when one
 /// command split into several.

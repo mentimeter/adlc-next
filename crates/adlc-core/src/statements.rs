@@ -331,6 +331,37 @@ pub(crate) fn base_failure_lines(top: &Path, run: &str) -> Vec<String> {
     lines
 }
 
+/// The ADLC block line for each changed test file that passed on the base and is not
+/// proof of the change (contract §6, "`base-proof`: outcomes").
+pub(crate) fn passes_on_base_lines(dir: &Path) -> Vec<String> {
+    let Some(bytes) = std::fs::read(dir.join("base-proof.json")).ok() else {
+        return Vec::new();
+    };
+    let Ok(proof) = serde_json::from_slice::<Value>(&bytes) else {
+        return Vec::new();
+    };
+    let files: Vec<String> = proof["baseResults"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["label"].as_str() == Some("passes on base, not proof"))
+        .filter_map(|entry| entry["path"].as_str())
+        .map(|path| {
+            format!(
+                "`{}` (passes on base, not proof)",
+                adlc_evidence::scrub(path, &[])
+            )
+        })
+        .collect();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    vec![format!(
+        "⚠️ Changed tests that do not prove the change: {}.",
+        files.join(", ")
+    )]
+}
+
 /// The ADLC block line of a build that passed with known base failures.
 pub(crate) fn known_base_failure_line(record: &adlc_evidence::KnownBaseFailures) -> String {
     let all = known_failures(record);

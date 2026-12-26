@@ -188,19 +188,145 @@ fn test_files_come_from_pack_globs_not_names() {
 }
 #[test]
 fn tests_that_pass_on_base_are_refused_with_next_action() {
+    let next = "Strengthen the existing test in place so that it fails without the change, or otherwise add a test that fails without the change. Each test that you add or strengthen must name the `Done when` line of the approved spec that it checks. Never delete or skip a test. Commit it, then call done.";
     let s = Scenario::new(CARGO, true);
     write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n");
     support::commit(&s.top);
-    assert_eq!(
-        s.refused("The tests pass on the base, so they prove nothing."),
-        "Add or strengthen a test that fails without the change, commit it, then call done."
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-passes-on-base"), "{error}");
+    assert!(error.message.contains("`tests/new.rs`: unknown"), "{error}");
+    assert!(
+        error.message.contains("Run A result: exit code 0"),
+        "{error}"
     );
+    assert_eq!(error.next, next);
     // A retry on the same base tree with the same command reuses the passing Run A.
     let run_a = s.state.join("output/base-proof/run-a.log");
     std::fs::remove_file(&run_a).unwrap();
-    s.refused("The tests pass on the base, so they prove nothing.");
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert!(error.message.contains("`tests/new.rs`: unknown"), "{error}");
     assert!(!run_a.exists(), "the cached Run A ran again");
     assert!(s.state.join("output/base-proof/run-b.log").exists());
+
+    // A changed test that exists on the base passes there, and the refusal names it.
+    let s = Scenario::new(CARGO, true);
+    write(
+        &s.top,
+        "tests/old.rs",
+        "#[test]\nfn old() { assert_eq!(synthetic_proof::answer(), 1); /* changed */ }\n",
+    );
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-passes-on-base"), "{error}");
+    assert!(
+        error
+            .message
+            .contains("`tests/old.rs`: passes on base, not proof"),
+        "{error}"
+    );
+
+    // A configured command that the core cannot attribute to a file records the command
+    // result, exit code 0, and marks the file unknown.
+    let s = scripted("exit 0");
+    write(
+        &s.top,
+        "tests/old.rs",
+        "#[test]\nfn old() { assert_eq!(synthetic_proof::answer(), 1); /* changed */ }\n",
+    );
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-passes-on-base"), "{error}");
+    assert!(error.message.contains("`tests/old.rs`: unknown"), "{error}");
+    assert!(
+        error.message.contains("Run A result: exit code 0"),
+        "{error}"
+    );
+
+    // The builder strengthens the existing test in place and names its Done when line. The
+    // next try proves, and the evidence records the per-file result and the named line.
+    let s = Scenario::new(CARGO, true);
+    write(
+        &s.top,
+        &format!(".adlc/changes/{RUN}/spec.md"),
+        "# Answer\n\n## Intent\nReturn two.\n\n## Done when\n1. The answer is two.\n\n## Out of scope\nNone.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test --offline --quiet`\n",
+    );
+    write(
+        &s.top,
+        "tests/old.rs",
+        "// Done when 1\n#[test]\nfn old() { assert_eq!(synthetic_proof::answer(), 1); }\n",
+    );
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-passes-on-base"), "{error}");
+    assert!(
+        error
+            .message
+            .contains("`tests/old.rs`: passes on base, not proof"),
+        "{error}"
+    );
+    write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 2 }\n");
+    write(
+        &s.top,
+        "tests/old.rs",
+        "// Done when 1\n#[test]\nfn old() { assert_eq!(synthetic_proof::answer(), 2); }\n",
+    );
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["baseResults"][0]["path"], "tests/old.rs");
+    assert_eq!(proof["baseResults"][0]["result"], "passes");
+    assert_eq!(proof["baseResults"][0]["doneWhen"], json!([1]));
+    assert!(proof["baseResults"][0].get("label").is_none(), "{proof}");
+
+    // Mixed: one changed file passes on the base and another fails in Run B. The run proves,
+    // and the passing file is labelled as not proof in the evidence.
+    let s = Scenario::new(CARGO, true);
+    write(
+        &s.top,
+        &format!(".adlc/changes/{RUN}/spec.md"),
+        "# Answer\n\n## Intent\nReturn two.\n\n## Done when\n1. The answer is two.\n\n## Out of scope\nNone.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test --offline --quiet`\n",
+    );
+    write(
+        &s.top,
+        "tests/old.rs",
+        "// Done when 1\n#[test]\nfn old() { assert_eq!(synthetic_proof::answer(), 1); }\n",
+    );
+    write(
+        &s.top,
+        "tests/new.rs",
+        "// Done when 1\n#[test]\nfn added() { assert_eq!(synthetic_proof::answer(), 2); }\n",
+    );
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "test-report", "{proof}");
+    let results = proof["baseResults"].as_array().unwrap();
+    let old = results
+        .iter()
+        .find(|entry| entry["path"] == "tests/old.rs")
+        .unwrap();
+    assert_eq!(old["result"], "passes", "{old}");
+    assert_eq!(old["label"], "passes on base, not proof", "{old}");
+    assert_eq!(old["doneWhen"], json!([1]), "{old}");
+    let new = results
+        .iter()
+        .find(|entry| entry["path"] == "tests/new.rs")
+        .unwrap();
+    assert_eq!(new["result"], "unknown", "{new}");
+
+    // A configured command that proves the change but names no file records the
+    // command-level result and marks the changed file unknown.
+    let s = scripted("if grep -q 'changed' tests/old.rs; then exit 1; fi");
+    write(
+        &s.top,
+        "tests/old.rs",
+        "#[test]\nfn old() { assert_eq!(synthetic_proof::answer(), 1); /* changed */ }\n",
+    );
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "no-test-report", "{proof}");
+    assert_eq!(proof["runA"], 0, "{proof}");
+    assert!(proof["runB"].is_number(), "{proof}");
+    assert_eq!(proof["baseResults"][0]["path"], "tests/old.rs", "{proof}");
+    assert_eq!(proof["baseResults"][0]["result"], "unknown", "{proof}");
 }
 #[test]
 fn red_base_is_refused_not_counted_as_proof() {
@@ -330,6 +456,7 @@ fn verified_config_only_proof_passes_without_claiming_a_test() {
     assert_eq!(proof["kind"], "config-only-no-test");
     assert!(proof["runA"].is_null() && proof["runB"].is_null() && proof["runC"].is_null());
     assert!(proof.get("runATests").is_none() && proof.get("runAControl").is_none());
+    assert!(proof.get("baseResults").is_none());
     assert_eq!(proof["testPathCount"], 0);
     assert!(!s.state.join("output/base-proof").exists());
     ctx.frozen_at = Some(head);

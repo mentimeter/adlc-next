@@ -3527,9 +3527,26 @@ A nonzero exit whose log does not name each failed test refuses `base-proof-repa
 
 Next: "Make each repair test check the commits' behavior; base-proof writes only tests. If the commits are wrong, call
 done with `reason`." Run A and Run B still decide the base proof, so a repair set that passes on the base refuses
-`base-proof-passes-on-base`. The builder brief for a repair run is: "Write the repair tests that the approved plan
-names, in those files. They check what the commits do: they must pass at HEAD and fail on the base. Change only test
-files..." The step action in child session titles is `Write tests`.
+`base-proof-passes-on-base`. The builder brief for a repair run whose plan names repair tests is: "Write the repair tests
+that the approved plan names, in those files. They check what the commits do: they must pass at HEAD and fail on the
+base. Change only test files..." The step action in child session titles is `Write tests`.
+
+When Run A and Run B both pass, the refusal has cause `base-proof-passes-on-base`. Its message gives the command-level
+Run A exit code and the base result of each changed test file: `passes on base, not proof`, `fails on base` or
+`unknown`. A file gets a result only where the runner attributes it: a narrowed command selects the file, or the
+runner output names the file. Otherwise the file is `unknown`, and the evidence holds only the command-level result in
+`runA`. The refusal counts a try, and the step budget and Run A and Run B caching stay unchanged.
+
+The builder brief for a pass-on-base refusal says, in this order: strengthen the existing test in place so that it
+fails on the base; otherwise add a test; each test that the agent adds or strengthens names the `Done when` line of the
+approved spec that it checks; never delete or skip a test. A test names a `Done when` line in a comment in its test file,
+as `Done when <n>`, where `<n>` is its 1-based number in the approved spec's `## Done when` list. The evidence records the
+per-file base result and the numbers each changed test file names.
+
+When the run proves and a changed test file passed on the base and Run B did not fail it, the proof stands. The
+evidence labels that file `passes on base, not proof`, and the pull request lists it with the same words. This is a
+label only. A file that passed on the base and whose changed test fails in Run B is part of the proof and gets no
+label.
 
 - **Run A** uses the base alone. The core resolves its commands against the base tree, per target and test file. A
   changed test that the base has runs narrowed as "Supported narrowing" (§11.1) says. When the base has the target and
@@ -3647,7 +3664,7 @@ proof. Other intent sources never use Run C.
 | Passes and ran zero tests | Fails with a reported test failure | Proof, `test-report` |
 | Passes and ran zero tests | Fails without a reported test failure, and a build-only Run B fails where a build-only Run A passed | Proof that the tests need the change, `no-test-report` |
 | Passes and ran zero tests | Any other failure | Refused `base-proof-no-test-report`. The next action names the missing control and says to add a test to an existing test file that the command collects, or to keep a changed test file that the base has |
-| Passes | Passes | Refused: "The tests pass on the base, so they prove nothing." Add or strengthen a failing test |
+| Passes | Passes | Refused `base-proof-passes-on-base`; name each changed file's base result or `unknown`, with the Run A exit code. The next action directs the builder to strengthen the existing test in place first, else add a test, name its `Done when` line, and never delete or skip a test |
 | Fails with a reported test failure, and its whole log names the failed tests, then passes a rerun of those tests alone and a rerun of the failed Run A command | As for a passing Run A | Proof as for a passing Run A, with `flaky-test` evidence; see [a red base](#base-proof-a-red-base) |
 | Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. The run opens `handover-base-proof` at once, with no try. The refusal and the question name each failed test of Run A, at most 200, its log, and say that no test run at HEAD changes this result |
 | Fails with a reported test failure, and its whole log names the failed tests outside the change | Fails at least one named test that the branch adds or edits and that is no known base failure, and each such test passes or does not exist alone on the plain base | Proof, `new-failure-on-red-base`; see [a red base](#base-proof-a-red-base) |
@@ -3664,6 +3681,9 @@ proof. Other intent sources never use Run C.
 | Run C applies, C1 fails with named head failures, C2 fails each head failure and one more named test | As for the numbered rows | Proof; the head failures are recorded and `build` must make each pass |
 | Run C applies, C1 fails with named head failures, C2 fails no new named test | Not proof | Refused `base-proof-red-at-head`; the head failures stay recorded and the builder makes each new test fail on its own |
 | Run C applies, C1 fails and its log names no failed test | Not run | Refused `base-proof-red-at-head`; today's next action to start again |
+
+When a proof row holds and a changed test file passed on the base, the evidence and the pull request label that file
+`passes on base, not proof` unless Run B failed tests in that file. The label never changes the proof result.
 
 A failed test is a **known base failure** when it is outside the change and the run's known-base-failure record names it by target and name. The record keeps each test that the core saw fail on the exact run base in this run, with its target, name, step, log and failure lines. Its sources are Run A of `base-proof` on each try, the exported base check at `test-first` and the base runs of `build` and `static-checks`. One failure on the run base is enough, and the failure lines do not have to match. The setting `test.onFailure` selects `flag` (the default) or `ask`; `test.knownBaseFailures` reads `warn` as `flag` and `ask` as `ask`. With `ask`, each case keeps the earlier behaviour.
 
@@ -25717,11 +25737,16 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | `runATests` | Optional. Whether Run A ran at least one test, or null when Run A did not run |
 | `runAControl` | Optional. The Run A control tier: `narrowed`, `runnable-control`, `build-only` or `configured`; null when Run A did not run |
 | `runC` | Optional. `{"base":<C1 exit>,"withTests":<C2 exit>}`, or null when not run |
+| `baseResults` | Optional. One entry for each changed test file, in `testPaths` order, at most 200: `{"path":<path>,"result":<result>,"doneWhen":[<line>,…],"label":<label>}`. Omitted for `no-tests-required` and `config-only-no-test` |
 | `kind` | `test-report`, `no-test-report`, `new-failure-on-red-base`, `no-tests-required` or `config-only-no-test` |
 | `baseFailures` | Only with kind `new-failure-on-red-base`. The failed tests of Run A, scrubbed ([a red base](#base-proof-a-red-base)) |
 | `headFailures` | Optional. The failed tests at the head that `build` must fix, scrubbed ([a red head](#base-proof-run-c)) |
 | `headFailureLog` | Optional. The log of the head failure |
 
+- In `baseResults`, `result` is `passes`, `fails` or `unknown`. A file is `unknown` when the runner does not attribute
+  a result to it; the command-level result is then `runA`. `doneWhen` is present only when the file names one or more
+  `Done when` lines in comments, as `Done when <n>` in the approved spec. `label` is present only when it is
+  `passes on base, not proof`, for a passing file that another changed test proves.
 - Raw command output is not in this JSON.
 - A passing `base-proof` statement can also carry one `flaky-test` evidence entry when a red-base rerun made the
   base green (§6, "`base-proof`: a red base").

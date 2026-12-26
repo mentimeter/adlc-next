@@ -34,6 +34,10 @@ impl Control {
 pub(crate) struct Group {
     pub(crate) a: String,
     pub(crate) red_b: String,
+    /// The changed test files that this Run A command covers.
+    pub(crate) files: Vec<String>,
+    /// Whether the runner form selected those files, so its result belongs to them.
+    pub(crate) narrowed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -62,7 +66,8 @@ pub(crate) fn resolve(
         .cloned()
         .collect();
     if !present.is_empty() {
-        let resolved = test_targets::for_changed_tests_at(top, selected, &present, base_commit);
+        let (resolved, mapped) =
+            test_targets::for_changed_tests_mapped_at(top, selected, &present, base_commit);
         let mut commands: Vec<String> =
             resolved.commands().into_iter().map(str::to_owned).collect();
         add_nextest_zero_options(top, base_root, &present, base_files, &mut commands);
@@ -71,7 +76,14 @@ pub(crate) fn resolve(
         } else {
             Control::Narrowed
         };
-        let groups = map_groups(&commands, head_narrowed, None);
+        let meta: Vec<(Vec<String>, bool)> = (0..commands.len())
+            .map(|index| {
+                mapped.get(index).map_or((Vec::new(), false), |entry| {
+                    (entry.files.clone(), entry.narrowed)
+                })
+            })
+            .collect();
+        let groups = map_groups(&commands, head_narrowed, None, &meta);
         return Ok(Resolved {
             groups,
             control,
@@ -87,6 +99,8 @@ pub(crate) fn resolve(
             .map(|command| Group {
                 a: command.clone(),
                 red_b: command.clone(),
+                files: Vec::new(),
+                narrowed: false,
             })
             .collect();
         return Ok(Resolved {
@@ -119,7 +133,7 @@ pub(crate) fn resolve(
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
-            let groups = map_groups(&commands, &union_commands, Some(tests));
+            let groups = map_groups(&commands, &union_commands, Some(tests), &[]);
             return Ok(Resolved {
                 groups,
                 control: Control::Runnable,
@@ -139,6 +153,8 @@ pub(crate) fn resolve(
             .map(|command| Group {
                 red_b: command.clone(),
                 a: command,
+                files: Vec::new(),
+                narrowed: false,
             })
             .collect();
         return Ok(Resolved {
@@ -156,6 +172,8 @@ pub(crate) fn resolve(
         .map(|command| Group {
             a: command.clone(),
             red_b: command.clone(),
+            files: Vec::new(),
+            narrowed: false,
         })
         .collect();
     Ok(Resolved {
@@ -235,10 +253,16 @@ fn is_cargo_test(command: &str) -> bool {
     rest.first().is_some_and(|word| word == "test")
 }
 
-fn map_groups(commands: &[String], head: &[String], _added: Option<&[String]>) -> Vec<Group> {
+fn map_groups(
+    commands: &[String],
+    head: &[String],
+    _added: Option<&[String]>,
+    meta: &[(Vec<String>, bool)],
+) -> Vec<Group> {
     commands
         .iter()
-        .map(|command| {
+        .enumerate()
+        .map(|(index, command)| {
             let base = command.strip_suffix(" --no-tests=pass").unwrap_or(command);
             let red_b = if let Some(found) = head
                 .iter()
@@ -260,6 +284,11 @@ fn map_groups(commands: &[String], head: &[String], _added: Option<&[String]>) -
             Group {
                 a: command.clone(),
                 red_b,
+                files: meta
+                    .get(index)
+                    .map(|(files, _)| files.clone())
+                    .unwrap_or_default(),
+                narrowed: meta.get(index).is_some_and(|(_, narrowed)| *narrowed),
             }
         })
         .collect()

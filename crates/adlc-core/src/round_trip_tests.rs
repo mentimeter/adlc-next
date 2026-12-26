@@ -173,6 +173,58 @@ fn footer_rows() -> Vec<String> {
             ));
         }
     }
+    // A changed test file that passes on the base and is not proof is listed in the footer.
+    let dir = runs.join("run-passes-on-base");
+    std::fs::create_dir_all(&dir).unwrap();
+    let st: crate::state::RunState = serde_json::from_value(json!({
+        "run": RUN, "request": "Synthetic request", "session": "s-1", "open": 0,
+        "status": "open", "flail": {}, "waiting_for": "agent", "questions": [],
+        "answers": [],
+    }))
+    .unwrap();
+    crate::state::save_atomic(&dir, &st).unwrap();
+    std::fs::write(
+        dir.join("base-proof.json"),
+        json!({
+            "schema": "adlc.base-proof/1",
+            "kind": "test-report",
+            "baseResults": [
+                {"path": "tests/a.rs", "result": "passes", "label": "passes on base, not proof"},
+                {"path": "tests/b.rs", "result": "fails"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    match guide::body_with_footer(
+        &top,
+        &dir,
+        RUN,
+        None,
+        "Synthetic change.\n",
+        false,
+        &[],
+        None,
+        &[],
+    ) {
+        Ok(full) => {
+            let line = "`tests/a.rs` (passes on base, not proof)";
+            if !full.contains(line) {
+                failures.push(format!("passes on base: the footer lacks {line}: {full}"));
+            }
+            let report = body::check(&full, &body::Rules::default());
+            if !report.refusals.is_empty() {
+                failures.push(format!(
+                    "passes on base: the check refuses {}. The description:\n{full}",
+                    body::list(&report.refusals)
+                ));
+            }
+        }
+        Err(refusal) => failures.push(format!(
+            "passes on base: ADLC could not build the footer: {} {}",
+            refusal.message, refusal.next
+        )),
+    }
     failures
 }
 

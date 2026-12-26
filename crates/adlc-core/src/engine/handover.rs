@@ -99,7 +99,7 @@ pub(crate) fn settle(
 /// The refusal causes that the handover text names, most specific first, each with the
 /// clause that says what went wrong. A request can note several causes: the first one in
 /// this list wins.
-const CAUSES: [(&str, &str); 22] = [
+const CAUSES: [(&str, &str); 23] = [
     // The build checks passed, and only the proof files do not match the approved records.
     (
         crate::file_reconcile::CAUSE,
@@ -132,6 +132,10 @@ const CAUSES: [(&str, &str); 22] = [
     (
         "base-proof-base-red",
         "the tests of the base commit fail without the change",
+    ),
+    (
+        "base-proof-passes-on-base",
+        "the changed tests pass on the base",
     ),
     (
         "test-timed-out",

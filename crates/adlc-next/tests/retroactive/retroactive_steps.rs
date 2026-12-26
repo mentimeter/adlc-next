@@ -283,12 +283,49 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
                     "{reply}"
                 );
                 assert!(
+                    reply["refusal"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Run A result: exit code 0. Changed tests:"),
+                    "{reply}"
+                );
+                assert!(
                     reply["refusal"]["next"]
                         .as_str()
                         .unwrap()
                         .contains("fails without the change"),
                     "{reply}"
                 );
+                let packet = run.call(&["next"]);
+                assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+                let brief = packet["dispatch"]["brief"].as_str().unwrap_or_default();
+                for part in [
+                    "Strengthen the existing test in place",
+                    "add a test",
+                    "`Done when` line",
+                    "Never delete or skip a test",
+                ] {
+                    assert!(brief.contains(part), "{part}: {packet}");
+                }
+                assert_eq!(run.state()["flail"]["base-proof"], 1, "{reply}");
+                // Strengthening the existing test makes the next try prove.
+                run.repo.commit(
+                    "tests/expected.rs",
+                    "// Done when 1\n#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+                );
+                let proved = run.call(&["done"]);
+                assert_eq!(proved["step"], "build", "{proved}");
+                let proof = run.evidence("base-proof", "base-proof");
+                assert_eq!(proof["runA"], 0, "{proof}");
+                assert!(proof["runB"].is_number(), "{proof}");
+                assert_ne!(proof["runB"], 0, "{proof}");
+                let file = proof["baseResults"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|entry| entry["path"] == "tests/expected.rs")
+                    .unwrap();
+                assert_eq!(file["doneWhen"], json!([1]), "{proof}");
             }
             "repair missing" => {
                 assert_eq!(
@@ -351,7 +388,9 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
                 );
             }
         }
-        assert_eq!(run.state()["flail"]["base-proof"], 1, "{label}");
+        if label != "passes on base" {
+            assert_eq!(run.state()["flail"]["base-proof"], 1, "{label}");
+        }
     }
 }
 
