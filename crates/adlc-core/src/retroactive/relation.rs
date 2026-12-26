@@ -503,7 +503,7 @@ mod tests {
             assert!(refusal.message.contains("retroactive relation"), "{scope}");
             assert_eq!(
                 refusal.dispatch.as_ref().unwrap()["title"],
-                "P1 Plan · Check branch commits",
+                "P0 Triage · Check branch commits",
                 "{scope}"
             );
             let brief = refusal.dispatch.as_ref().unwrap()["brief"]
@@ -538,7 +538,7 @@ mod tests {
                 .expect_err("a new packet asks for a new dispatch");
             assert_eq!(
                 again.dispatch.as_ref().unwrap()["title"],
-                "P1 · Check branch commits (try 2)",
+                "P0 · Check branch commits (try 2)",
                 "{scope}"
             );
         }

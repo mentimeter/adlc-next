@@ -704,6 +704,44 @@ fn the_core_names_a_scratch_folder_for_a_governed_session() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+#[test]
+fn subagent_calls_take_the_core_title_even_with_another_description() {
+    let mut model = Model::builtin("tool-before-dispatch-title");
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request": "Synthetic change"}),
+    ));
+    let dispatch = &started["dispatch"];
+    assert_eq!(dispatch["title"], "P1 Plan · Write plan", "{started}");
+    let brief = dispatch["brief"].as_str().unwrap();
+    let prompt = format!("Working directory: /repo\n\n{brief}\nAppended task.");
+    for (tool, description) in [
+        ("subagent", "The agent's own name"),
+        ("task", "Run triage judge request"),
+    ] {
+        let reply = model.one(Call::send_with(
+            "tool-before",
+            json!({
+                "session": "s-1",
+                "tool": tool,
+                "args": {"description": description, "prompt": prompt},
+            }),
+        ));
+        assert_eq!(reply["decision"], "allow", "{tool}: {reply}");
+        assert_eq!(reply["title"], "P1 Plan · Write plan", "{tool}: {reply}");
+    }
+    // A follow-up to an existing child session is not a new dispatch.
+    let follow = model.one(Call::send_with(
+        "tool-before",
+        json!({
+            "session": "s-1",
+            "tool": "subagent",
+            "args": {"description": "Follow up", "prompt": prompt, "sessionID": "child"},
+        }),
+    ));
+    assert!(follow.get("title").is_none(), "{follow}");
+}
+
 /// The guard uses the scratchpad only where it checks real places on disk.
 #[cfg(unix)]
 #[test]

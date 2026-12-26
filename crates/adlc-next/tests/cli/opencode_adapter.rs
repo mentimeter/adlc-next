@@ -264,6 +264,7 @@ fn opencode_plugin_tests_with_the_fake_core() {
         "adapters/opencode/test/model-base.test.mjs",
         "adapters/opencode/test/nonce-capacity.test.mjs",
         "adapters/opencode/test/nonce-forward.test.mjs",
+        "adapters/opencode/test/subagent-title.test.mjs",
     ] {
         let test = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")

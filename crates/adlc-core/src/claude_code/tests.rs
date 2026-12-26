@@ -102,6 +102,22 @@ fn an_allowed_call_prints_nothing_so_claude_code_still_asks_for_permission() {
         json!({"ok":true,"decision":"allow"}),
     );
     assert_eq!(output, HookOutput::silent());
+    let (output, _) = run(
+        "pre-tool-use",
+        json!({"session_id":"s-1","tool_name":"Agent","tool_input":{
+                "description":"the agent's own name","prompt":"p","subagent_type":"general-purpose"}}),
+        json!({"ok":true,"decision":"allow","title":"P1 Plan · Write plan"}),
+    );
+    let out = stdout(&output);
+    assert_eq!(
+        out,
+        json!({"hookSpecificOutput":{
+            "hookEventName":"PreToolUse",
+            "updatedInput":{
+                "description":"P1 Plan · Write plan","prompt":"p","subagent_type":"general-purpose"
+            }
+        }})
+    );
 }
 
 #[test]

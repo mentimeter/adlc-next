@@ -118,8 +118,9 @@ function onPath() {
 }
 
 // True for the only replies the core gives the tool guard: empty output, one PreToolUse deny
-// decision, or a message for the person alone. A message carries no permission decision, so
-// Claude Code's own permission check still applies to the call.
+// decision, a PreToolUse updatedInput with no permission decision, or a message for the person
+// alone. A message or updatedInput carries no permission decision, so Claude Code's own
+// permission check still applies to the call.
 function guardReply(stdout) {
   const text = (stdout ?? "").trim();
   if (text === "") return true;
@@ -130,7 +131,9 @@ function guardReply(stdout) {
       return true;
     }
     const out = reply?.hookSpecificOutput;
-    return out?.hookEventName === "PreToolUse" && out.permissionDecision === "deny";
+    if (out?.hookEventName !== "PreToolUse") return false;
+    if (out.permissionDecision === "deny") return true;
+    return out.permissionDecision === undefined && typeof out.updatedInput === "object" && out.updatedInput !== null;
   } catch {
     return false;
   }

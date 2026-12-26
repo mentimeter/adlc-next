@@ -2070,7 +2070,7 @@ const HEX_SESSION_LIMIT: usize = 125;
 
 /// Session ids are free text, so the file name is the id in hex. A longer id
 /// gets `sha256-` and the hex SHA-256 of the id, which is never a hex name.
-fn session_file(common_dir: &Path, session: &str) -> PathBuf {
+pub(crate) fn session_file(common_dir: &Path, session: &str) -> PathBuf {
     let name: String = if session.len() <= HEX_SESSION_LIMIT {
         session.bytes().map(|b| format!("{b:02x}")).collect()
     } else {

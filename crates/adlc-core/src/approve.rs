@@ -1476,6 +1476,14 @@ fn signed_reply(
 /// The reply is `{"ok": true, "text": <text for the agent> | null}`; `null`
 /// means the call was not an approval prompt, so the harness keeps its result.
 pub fn chat(repo: &Repo, request: &Value) -> Value {
+    let reply = chat_reply(repo, request);
+    if let Some(session) = request["session"].as_str() {
+        let _ = crate::dispatch_titles::record_reply(&repo.common_dir, session, &reply);
+    }
+    reply
+}
+
+fn chat_reply(repo: &Repo, request: &Value) -> Value {
     if request["input"]["questions"]
         .as_array()
         .is_some_and(|questions| {

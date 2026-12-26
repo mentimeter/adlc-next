@@ -21,14 +21,18 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("review", "fixer", "Fix"),
     ("second-opinion", "verifier", "Verify 2nd"),
     ("second-opinion", "fixer", "Fix 2nd"),
-    ("*", "judge", "Pick checks"),
+    // The triage judge at `start`. P0 has no step, so the start judge has its own title.
+    ("start", "judge", "Triage request"),
+    ("*", "judge", "Triage diff"),
     // The judge that picks related tests at `build` and `static-checks`. A title key only: its
     // dispatch role is `judge`, so this key keeps its title apart from the judge of the diff.
     ("*", RELATED_TESTS, "Pick tests"),
     // The judge at `start` of whether the request is about the branch's existing commits.
     ("*", RELATION, "Check branch commits"),
     // The judge of whether a reviewer needs an architecture tour.
-    ("*", TOUR, "Decide tour"),
+    ("*", TOUR, "Decide code tour"),
+    // The writer of the Visual code tour text.
+    ("*", "tour", "Write code tour"),
     // The judge that shortens review findings for the pull request footer.
     ("*", FOOTER_SUMMARY, "Shorten findings"),
     // The judge of which changed files a practice measurement needs.
@@ -83,6 +87,9 @@ const REVIEW_PHASE: &str = "P5 Review";
 /// The title of the builder that writes the tests and then continues through build in one
 /// session (contract, "One builder across steps").
 const JOINED_BUILDER: &str = "P3–P4 · Tests + code";
+
+/// The step name that the judge at `start` uses in its title. `P0 Triage` has no step.
+pub(crate) const START_STEP: &str = "start";
 
 /// The most characters of a child session title. It shows in a narrow sidebar.
 const CHILD_WIDTH: usize = 36;
@@ -397,7 +404,8 @@ fn fitted(width: usize, prefix: &str, label: &str, suffix: &str) -> String {
 
 /// `P<n> <Phase> · <action>`, then the marks. `role` is the dispatch role, such as `builder`
 /// or `reviewer.security`. A reviewer is always in the review phase, whatever step starts it.
-/// A step or role without a label keeps `<step> · <role>`.
+/// The judge at `start` is in phase `P0 Triage`, which has no step. A role without an action
+/// uses its role as words; a step without a phase keeps `<step> · <role>`.
 pub(crate) fn dispatch_title(step: &str, role: &str, marks: Marks) -> String {
     let (phase, action) = match role.strip_prefix("reviewer.") {
         Some(reviewer) => (
@@ -409,7 +417,11 @@ pub(crate) fn dispatch_title(step: &str, role: &str, marks: Marks) -> String {
             }),
         ),
         None => (
-            phase(step),
+            if step == START_STEP {
+                Some("P0 Triage".to_owned())
+            } else {
+                phase(step)
+            },
             ACTIONS
                 .iter()
                 .find(|(at, who, _)| (*at == step || *at == "*") && *who == role)
@@ -430,6 +442,10 @@ pub(crate) fn dispatch_title(step: &str, role: &str, marks: Marks) -> String {
                 _ => &phase,
             };
             fitted(CHILD_WIDTH, &format!("{phase}{SEP}"), &action, &suffix)
+        }
+        (Some(phase), None) => {
+            let role = role.strip_prefix("reviewer.").unwrap_or(role);
+            fitted(CHILD_WIDTH, &format!("{phase}{SEP}"), &sentence(role), "")
         }
         _ => {
             let role = role.strip_prefix("reviewer.").unwrap_or(role);
@@ -604,18 +620,35 @@ mod tests {
         for (step, role, marks, expected) in [
             ("plan", "planner", none, "P1 Plan · Write plan"),
             ("premortem", "premortem", none, "P1 Plan · List risks"),
-            ("plan", "judge", none, "P1 Plan · Pick checks"),
-            ("plan", "judge", retry, "P1 Plan · Pick checks (try 2)"),
-            ("plan", RELATION, none, "P1 Plan · Check branch commits"),
-            ("plan", RELATION, retry, "P1 · Check branch commits (try 2)"),
+            ("start", "judge", none, "P0 Triage · Triage request"),
             (
-                "plan",
+                "start",
+                "judge",
+                retry,
+                "P0 Triage · Triage request (try 2)",
+            ),
+            ("plan", "judge", none, "P1 Plan · Triage diff"),
+            ("plan", "judge", retry, "P1 Plan · Triage diff (try 2)"),
+            ("start", RELATION, none, "P0 Triage · Check branch commits"),
+            (
+                "start",
+                RELATION,
+                retry,
+                "P0 · Check branch commits (try 2)",
+            ),
+            (
+                "start",
                 RELATION,
                 both,
-                "P1 · Check branch commi… (r2, try 3)",
+                "P0 · Check branch commi… (r2, try 3)",
             ),
-            ("review", TOUR, none, "P5 Review · Decide tour"),
-            ("review", TOUR, retry, "P5 Review · Decide tour (try 2)"),
+            ("review", TOUR, none, "P5 Review · Decide code tour"),
+            (
+                "review",
+                TOUR,
+                retry,
+                "P5 Review · Decide code tour (try 2)",
+            ),
             (
                 "pull-request",
                 FOOTER_SUMMARY,
@@ -630,7 +663,7 @@ mod tests {
             ),
             ("measure", MEASURE_FILES, none, "P5 Review · Pick files"),
             ("build", BLOCKER_JUDGE, none, "P4 Build · Sort blocker"),
-            ("plan", LONG_CHAT_JUDGE, none, "P1 Plan · Choose session"),
+            ("start", LONG_CHAT_JUDGE, none, "P0 Triage · Choose session"),
             (
                 "plan-approval",
                 "judge",
@@ -649,7 +682,7 @@ mod tests {
                 retry,
                 "P1 Plan · Eval answer (try 2)",
             ),
-            ("build", "judge", none, "P4 Build · Pick checks"),
+            ("build", "judge", none, "P4 Build · Triage diff"),
             ("build", RELATED_TESTS, none, "P4 Build · Pick tests"),
             (
                 "static-checks",
@@ -728,8 +761,10 @@ mod tests {
             ("review", "fixer", none, "P5 Review · Fix"),
             ("second-opinion", "verifier", none, "P5 Review · Verify 2nd"),
             ("second-opinion", "fixer", none, "P5 Review · Fix 2nd"),
-            ("pull-request", "tour", none, "pull-request · tour"),
-            ("mutation", "fixer", none, "mutation · fixer"),
+            ("review", "tour", none, "P5 Review · Write code tour"),
+            ("mutation", "fixer", none, "P4 Build · Fixer"),
+            ("pull-request", "builder", none, "P5 Review · Builder"),
+            ("build", "custom-role", none, "P4 Build · Custom role"),
             ("stub-one", "builder", retry, "stub-one · builder"),
         ] {
             assert_eq!(dispatch_title(step, role, marks), expected);
