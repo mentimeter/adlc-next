@@ -1,0 +1,1 @@
+{"checks":[{"check":"repository/format","command":"rustfmt --check --edition 2024 {files}","ms":91,"step":"test-first"}],"configDigest":"sha256:b50c1a5502cd0cce6a26dd762315370ed85326ed6ebac9d00be5f02f42b3c649","schema":"adlc.static-overlap/2","step":"test-first","tree":"eeab2d11b66e4f495493b3316e913d737044242b"}
