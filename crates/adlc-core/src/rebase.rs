@@ -1,7 +1,7 @@
 //! Moves an open run with no commits past its base onto the newest commit of origin's
 //! default branch (contract 7.2, "Move a run onto a newer base: `rebase`").
 //!
-//! The core fetches and moves the branch itself, with trusted git. The agent never runs
+//! ADLC fetches and moves the branch itself, with trusted git. The agent never runs
 //! a fetch or a rebase. Every check runs before the first write, and each one refuses.
 
 use crate::{
@@ -432,7 +432,7 @@ pub(crate) fn rebase(
     reply["steps"] = json!(signals.derived.steps);
     reply["signals"] = json!(signals.signals.ids());
     reply["text"] = json!(format!(
-        "The core moved run {} on branch {branch} from {} onto {}, the tip of {tracking}. {}{}Call next.",
+        "ADLC moved run {} on branch {branch} from {} onto {}, the tip of {tracking}. {}{}Call next.",
         st.run,
         short(&from),
         short(&to),

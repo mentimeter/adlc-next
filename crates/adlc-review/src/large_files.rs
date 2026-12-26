@@ -149,7 +149,7 @@ pub fn advisory(top: &Path, base: &str, from: &str, to: &str) -> Option<Advisory
         return None;
     }
     let paths: Vec<String> = modified.iter().map(|(path, _, _)| path.clone()).collect();
-    // If the core cannot read the marks, no path is marked.
+    // If ADLC cannot read the marks, no path is marked.
     let marked = adlc_signals::generated_or_vendored(top, base, &paths).unwrap_or_default();
     let blob = |id: &str| crate::snapshot::read(top, &["cat-file", "blob", id]).ok();
     let files: Vec<Grown> = modified

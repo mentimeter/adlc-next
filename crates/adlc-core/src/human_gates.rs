@@ -333,7 +333,7 @@ pub(crate) fn may_overlap(pattern: &str, planned: &str) -> bool {
 }
 
 /// Why a policy decision of this run no longer holds for the change as it is now, or
-/// `None` while each holds. The core checks again at each `done` after the plan:
+/// `None` while each holds. ADLC checks again at each `done` after the plan:
 /// - a plan approval by the policy, when a `paths` entry now caps one of the plan's
 ///   approval gates for a path that the run changed;
 /// - a decision after the plan by the policy since that approval, when the run now
@@ -1348,7 +1348,7 @@ mod tests {
     const PLAN_TICKET: &str =
         include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
-    /// Calls `done`, and commits the run folder and retries once when the core asks.
+    /// Calls `done`, and commits the run folder and retries once when ADLC asks.
     fn plan_done(engine: &Engine, top: &std::path::Path, run: &str) -> Value {
         let done = json!({"op":"done","session":"plan"});
         let reply = engine.handle(&done);
@@ -1952,7 +1952,7 @@ mod tests {
                 "{label}"
             );
             assert_eq!(without_you(&repo, &st).as_deref(), without, "{label}");
-            // The pull request description lists each leader answer in the core's block.
+            // The pull request description lists each leader answer in ADLC's block.
             let dir = top.join("pr-body");
             std::fs::create_dir_all(&dir).unwrap();
             crate::state::save_atomic(&dir, &st).unwrap();

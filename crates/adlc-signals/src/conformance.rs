@@ -88,7 +88,7 @@ fn judge_error(kind: &str) -> ProviderError {
 }
 /// The rules of `baseConfig` in `v`, with the cap of `policyConfig`, the organisation policy
 /// that the base config names (contract §12, "Organisation cap"). A policy with invalid signal
-/// rules gives the closed cap, as in the core.
+/// rules gives the closed cap, as in ADLC.
 fn base_rules(v: &Value) -> Result<RepoRules, ConfigError> {
     let base = RepoRules::from_config_json(v.get("baseConfig").map(Value::to_string).as_deref())?;
     Ok(match v.get("policyConfig") {
@@ -731,7 +731,7 @@ pub fn reply(v: &Value) -> Value {
     }
 }
 
-/// The practice rules of a vector, as the core builds them from a pack.
+/// The practice rules of a vector, as ADLC builds them from a pack.
 fn practice_rules(v: &Value) -> Vec<practice::Rule> {
     v["rules"]
         .as_array()

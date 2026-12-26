@@ -3,7 +3,7 @@
 //!
 //! A control block is a fenced code block with the info string `adlc-review` in
 //! a base `REVIEW.md`. Its globs are relative to that file's folder. A block
-//! that the core cannot read applies nothing and gets a notice.
+//! that ADLC cannot read applies nothing and gets a notice.
 //!
 //! The security floor is fixed here: no control changes the severity of, excludes
 //! or caps a finding that a security or contract reviewer raised.

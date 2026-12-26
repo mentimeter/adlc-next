@@ -180,6 +180,10 @@ pub fn judging_delegation<'a>(
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a unique temporary folder name reads the system clock"
+    )]
     fn new() -> Result<Self, Error> {
         // scratch: allow: production code; a private folder for the allowed-signers file.
         let temp = std::env::temp_dir();

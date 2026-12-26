@@ -1,6 +1,6 @@
 # Pull request guide
 
-The core writes this file for the `pull-request` step. Read it before you write the title and the description.
+ADLC writes this file for the `pull-request` step. Read it before you write the title and the description.
 The sections after the guide hold the facts of this run: the template, the spec link, the caveats and the owner's
 rules.
 
@@ -79,12 +79,12 @@ Say what is proven and what is open:
 - Do not write about the run's mutation result: not that it passed, did not complete, was off or ran no mutants. The
   description says nothing about it. Do not claim that mutation passed.
   The description check catches common contradictions, not every possible paraphrase.
-- When the caveats name review findings that the run did not fix, do not list them. The core puts the design
+- When the caveats name review findings that the run did not fix, do not list them. ADLC puts the design
   changes in the section "ADLC: needs your decision" and the other findings in one follow-ups list in the "ADLC"
-  section. The run report lists the disputed findings; without a published report, the core adds the section "ADLC:
+  section. The run report lists the disputed findings; without a published report, ADLC adds the section "ADLC:
   disputed". The length rules skip these sections. Never write a section with one of these titles. The "ADLC" section
-  also holds the run's duration and links the run report. All go in the core's footer block at the end, between the
-  hidden `adlc-next:footer` markers. Never edit that block; the core replaces it.
+  also holds the run's duration and links the run report. All go in ADLC's footer block at the end, between the
+  hidden `adlc-next:footer` markers. Never edit that block; ADLC replaces it.
 
 ## Artifacts
 
@@ -115,8 +115,8 @@ history in folded `<details>` blocks below the main text. Fold a test command in
 
 ## Check the description
 
-Call done with `text` set to the whole description. The core checks it and names each problem with its rule, its line
-and the fix. When no rule refuses, the core saves the text as the run's body file. Then run `gh pr create` or
+Call done with `text` set to the whole description. ADLC checks it and names each problem with its rule, its line
+and the fix. When no rule refuses, ADLC saves the text as the run's body file. Then run `gh pr create` or
 `gh pr edit` with `--body-file` and the path that the instruction names.
 
 These rules refuse the description:
@@ -129,12 +129,12 @@ These rules refuse the description:
 | `lead` | The first line that is not a heading is not prose. |
 | `relative-link` | A visible link that is not `https:`, `http:`, `mailto:` or `#`. |
 | `unclosed-details` | A `<details>` block that never closes. |
-| `draft-banner` | The draft warning that the core put at the top of the early draft. |
+| `draft-banner` | The draft warning that ADLC put at the top of the early draft. |
 | `test-command` | A visible test command. |
 | `test-file-list` | More than two test file names under Testing or Evidence. A line with a review finding id does not count. |
 | `evidence` | An evidence outcome of the spec with no visible heading of its words and text under it. The facts name each one. |
 | `review-findings` | A review finding that the run did not fix, whose ID no visible line or entry in a core follow-up section names. |
-| `core-sections` | A section with the title of one of the core's sections, "ADLC" included, or a folded "ADLC run stats" block, in your text. |
+| `core-sections` | A section with the title of one of ADLC's sections, "ADLC" included, or a folded "ADLC run stats" block, in your text. |
 
 These rules give a notice only:
 

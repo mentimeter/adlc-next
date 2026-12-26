@@ -1,7 +1,7 @@
 //! Labelled calibration sets for review findings (contract §11.2, "Review calibration set").
 //!
 //! Each case holds findings as the review reported them before and after a change, with a
-//! label for each finding. [`score`] measures each side with the core's finding merge and the
+//! label for each finding. [`score`] measures each side with ADLC's finding merge and the
 //! lint repeat rule. It calls no model and reads no file.
 
 use crate::{

@@ -88,7 +88,7 @@ pub struct Decision {
     /// Saved state from before this field reads as empty. A new reply must give it.
     #[serde(default)]
     pub checked: Checked,
-    /// Set on the copy of a verdict that the core records for a merged source
+    /// Set on the copy of a verdict that ADLC records for a merged source
     /// finding. It names the finding id that the verifier judged.
     #[serde(
         default,
@@ -105,10 +105,10 @@ pub struct Decision {
     )]
     pub provider_check: Option<ProviderCheck>,
     /// The checked witness of a `design-change` verdict. Absent on every other verdict, and on
-    /// a design change whose witness the core did not accept.
+    /// a design change whose witness ADLC did not accept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub witness: Option<Witness>,
-    /// Why the core did not accept the witness of a `design-change` verdict. The finding is
+    /// Why ADLC did not accept the witness of a `design-change` verdict. The finding is
     /// then not fixed, with no decision for the owner.
     #[serde(
         default,
@@ -121,7 +121,7 @@ pub struct Decision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict_item: Option<String>,
     /// The verifier's verdict on the finding's tag. Absent on a finding without a tag, and
-    /// when the reply gave none or gave one the core cannot read. Only `confirmed` records
+    /// when the reply gave none or gave one ADLC cannot read. Only `confirmed` records
     /// the tag.
     #[serde(
         default,
@@ -131,7 +131,7 @@ pub struct Decision {
     pub tag_verdict: Option<TagVerdict>,
 }
 impl Decision {
-    /// A `design-change` verdict whose witness the core accepted: a decision for the owner.
+    /// A `design-change` verdict whose witness ADLC accepted: a decision for the owner.
     pub fn owner_decision(&self) -> bool {
         self.verdict == Verdict::DesignChange && self.witness.is_some()
     }
@@ -167,8 +167,8 @@ struct ReplyDecision {
     /// finding stays not fixed, with no decision.
     #[serde(default)]
     witness: Option<Value>,
-    /// Read as any value: a tag verdict that does not match its schema is not a refusal. The
-    /// core records no tag for it.
+    /// Read as any value: a tag verdict that does not match its schema is not a refusal.
+    /// ADLC records no tag for it.
     #[serde(default, rename = "tagVerdict")]
     tag_verdict: Option<Value>,
 }
@@ -184,7 +184,7 @@ pub enum Plan<'a> {
     Approved(&'a Covered),
     /// The run has no plan that the owner approved as it stands.
     None,
-    /// The core could not read the plan or its approval.
+    /// ADLC could not read the plan or its approval.
     Unreadable,
 }
 /// What the approved quote of a `design-change` witness matched.
@@ -305,7 +305,7 @@ pub fn parse_verdicts_with_items(
         .collect())
 }
 
-/// Read the verifier's verdict on a finding's tag. A reply without one, one the core cannot
+/// Read the verifier's verdict on a finding's tag. A reply without one, one ADLC cannot
 /// read, or one with a blank reason has no tag verdict. A finding without a tag takes none.
 fn check_tag_verdict(raw: Option<&Value>, finding: &Finding) -> Option<TagVerdict> {
     finding.tag?;
@@ -378,7 +378,7 @@ fn matching_round_item<'a>(items: &'a [RoundItem], quote: &str) -> Option<&'a Ro
         .find(|item| contains_words(&spaced(&item.text), &quote))
 }
 
-/// The witness of a `design-change` verdict, or why the core does not accept it. The core
+/// The witness of a `design-change` verdict, or why ADLC does not accept it. ADLC
 /// accepts a witness only when each field holds text, no field is too long and `approved`
 /// quotes the covered plan.
 pub fn check_witness(witness: Option<&Value>, plan: Plan) -> std::result::Result<Witness, String> {
@@ -449,7 +449,7 @@ pub fn check_witness_with_items(
         }
         Plan::None => Err("the run has no approved plan to quote".into()),
         Plan::Unreadable => {
-            Err("the core could not read the approved plan to compare the quote".into())
+            Err("ADLC could not read the approved plan to compare the quote".into())
         }
     }
 }

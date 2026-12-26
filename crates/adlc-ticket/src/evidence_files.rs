@@ -1,7 +1,7 @@
 //! The plan rules against evidence files (contract §4, "No evidence files").
 //!
 //! A run saves no evidence files, such as screenshots, recordings or logs that show a result.
-//! The core's own records are the only records of a run. So the plan rules refuse:
+//! ADLC's own records are the only records of a run. So the plan rules refuse:
 //!
 //! - a check that only lists or tests a file that the run writes, with `ls`, `stat`, `test` or
 //!   `[`: it passes once the file exists, so it proves nothing about the behaviour;
@@ -83,7 +83,7 @@ const EVIDENCE_NEXT: &str =
 
 fn evidence_message(path: &str) -> String {
     format!(
-        "The plan names `{path}`, a path in a folder for evidence files. A run saves no evidence files, such as screenshots, recordings or logs; the core keeps the run's records."
+        "The plan names `{path}`, a path in a folder for evidence files. A run saves no evidence files, such as screenshots, recordings or logs; ADLC keeps the run's records."
     )
 }
 

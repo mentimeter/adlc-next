@@ -115,7 +115,7 @@ fn stop_from(
         )
         .for_owner());
     }
-    // Time only the core's work, not the person's confirmation.
+    // Time only ADLC's work, not the person's confirmation.
     crate::timing::scope(|| stop_confirmed(repo, &dir, &st.run, eval, source))
 }
 

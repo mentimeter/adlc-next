@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
+import { loadPlugin } from "./load-plugin.mjs";
 
 const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
 const spawn = childProcess.spawn;
@@ -82,4 +83,69 @@ test("forwards each session's current tools and its separate OpenChamber leader"
     syncBuiltinESMExports();
   }
   assert.equal(disposed, true);
+});
+
+test("forwards the session that started the child and keeps it across retries", async t => {
+  const requests = [], closed = [];
+  const mock = t.mock.method(childProcess, "spawn", (_bin, args, opts) => {
+    const child = spawn(process.execPath, [fixture, "capture", ...args], opts);
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = (chunk, ...rest) => { requests.push(JSON.parse(chunk)); return write(chunk, ...rest); };
+    closed.push(new Promise(resolve => child.once("close", resolve)));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const fake = fakeContext(process.cwd());
+  const originalGet = fake.ctx.session.get;
+  const sessions = new Map([["worker", { metadata: { openchamber: { kind: "operator-child", parentID: "leader" } } }]]);
+  fake.ctx.session.get = async input => ({ ...await originalGet(input), ...sessions.get(input.sessionID) });
+  const messages = new Map();
+  fake.ctx.session.context = async input => structuredClone(messages.get(input.sessionID) ?? []);
+  const last = op => requests.findLast(r => r.op === op);
+  const starts = () => requests.filter(r => r.op === "start");
+  let cleanup;
+  try {
+    cleanup = await (await loadPlugin()).setup(fake.ctx);
+    const start = async (metadata, tool = {}) => {
+      messages.set("worker", [
+        { type: "user", id: "start-message", text: "Synthetic change", ...(metadata ? { metadata } : {}) },
+        { type: "assistant", id: "m-1" },
+      ]);
+      return fake.drive({ session: "worker", args: { action: "start", request: "Synthetic change", ...tool } });
+    };
+    // OpenCode records the creating session on the first message.
+    await start({ sessionOrigin: { sessionID: "opencode-origin" } });
+    assert.equal(last("start").startOrigin, "opencode-origin");
+    // OpenChamber records the prompting session on the first message.
+    await start({ openchamber: { promptedBy: { sessionID: "openchamber-origin" } } });
+    assert.equal(last("start").startOrigin, "openchamber-origin");
+    // When both records are present, the OpenCode session origin wins.
+    await start({ sessionOrigin: { sessionID: "opencode-origin" }, openchamber: { promptedBy: { sessionID: "openchamber-origin" } } });
+    assert.equal(last("start").startOrigin, "opencode-origin");
+    // A judge or triage retry starts again with the same first message and keeps the origin.
+    const beforeRetry = starts().length;
+    messages.set("worker", [
+      { type: "user", id: "start-message", text: "Synthetic change", metadata: { sessionOrigin: { sessionID: "opencode-origin" } } },
+      { type: "assistant", id: "m-1" },
+    ]);
+    await fake.drive({ session: "worker", args: { action: "start", request: "Synthetic change", judgeReplies: { packet: "{}" }, triageReplies: { packet: "{}" } } });
+    assert.equal(starts().length, beforeRetry + 1);
+    assert.equal(last("start").startOrigin, "opencode-origin");
+    assert.ok(last("start").judgeReplies && last("start").triageReplies, JSON.stringify(last("start")));
+    // The origin is sent on start only, never on a follow-up call.
+    await fake.drive({ session: "worker", args: { action: "next" } });
+    assert.equal("startOrigin" in last("next"), false, JSON.stringify(last("next")));
+    // No metadata and empty messages send no origin.
+    await start();
+    assert.equal("startOrigin" in last("start"), false, JSON.stringify(last("start")));
+    messages.set("worker", [{ type: "assistant", id: "m-1" }]);
+    await fake.drive({ session: "worker", args: { action: "start", request: "Synthetic change" } });
+    assert.equal("startOrigin" in last("start"), false, JSON.stringify(last("start")));
+  } finally {
+    fake.stop();
+    await cleanup?.();
+    await Promise.all(closed);
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
 });

@@ -117,11 +117,11 @@ pub struct Ran {
     pub exit: Exit,
     pub tail: String,
     pub took: Duration,
-    /// Everything the command wrote to its standard error, from the core's own memory and
+    /// Everything the command wrote to its standard error, from ADLC's own memory and
     /// not from the log file. `None` when that output reached [`LOG_BYTES`], so it is cut.
     pub stderr: Option<String>,
-    /// Whether a process still held the command's output open [`OUTPUT_SETTLE`] after the
-    /// core saw the command exit. Such a process can write below the command's last line.
+    /// Whether a process still held the command's output open [`OUTPUT_SETTLE`] after
+    /// ADLC saw the command exit. Such a process can write below the command's last line.
     pub late_output: bool,
 }
 impl Ran {
@@ -673,9 +673,9 @@ pub(crate) fn run_test_watched_with_env(
     ))
 }
 
-/// The test commands that the core joined into one selection, by the text that names them.
-/// Only the core adds an entry, after it checked each command, so no configured or agent
-/// text can name a chain that the core did not build.
+/// The test commands that ADLC joined into one selection, by the text that names them.
+/// Only ADLC adds an entry, after it checked each command, so no configured or agent
+/// text can name a chain that ADLC did not build.
 static CHAINS: std::sync::Mutex<Vec<(String, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
 
 /// The separator in the text of a chain. A checked selection command has no shell words, so
@@ -1022,7 +1022,7 @@ fn execute(
         stdout_copy: STDOUT_COPY
             .with(|cell| cell.borrow().clone())
             .map(|path| {
-                // `create_new`: the core refuses a results file that exists before the command.
+                // `create_new`: ADLC refuses a results file that exists before the command.
                 File::options()
                     .write(true)
                     .create_new(true)
@@ -1100,7 +1100,7 @@ fn execute(
         running: Some(running::begin(command, limits, waited)),
     };
     let (wake, woken) = mpsc::channel::<()>();
-    // A watch on each output, so the core can ask the system whether a process still
+    // A watch on each output, so ADLC can ask the system whether a process still
     // holds it, apart from the progress of the reader threads.
     let (stdout_pipe, stdout_end) = OutputEnd::share(child.stdout.take().expect("piped stdout"));
     let (stderr_pipe, stderr_end) = OutputEnd::share(child.stderr.take().expect("piped stderr"));
@@ -1302,8 +1302,8 @@ fn execute(
     ))
 }
 
-/// Read a file that the core wrote in the run folder. A link or another kind of file at the
-/// path is an error, so the core never reads a file that a link names.
+/// Read a file that ADLC wrote in the run folder. A link or another kind of file at the
+/// path is an error, so ADLC never reads a file that a link names.
 pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
     if !std::fs::symlink_metadata(path)?.is_file() {
         return Err(std::io::Error::other("Expected a regular file"));
@@ -1511,7 +1511,7 @@ mod chain_tests {
             let _ = std::fs::remove_file(dir.join("marker"));
             let commands: Vec<String> = commands.iter().map(|c| (*c).to_owned()).collect();
             let text = chain(&commands);
-            // One command names itself and is no chain; several are a chain of the core.
+            // One command names itself and is no chain; several are a chain of ADLC.
             assert_eq!(
                 chain_parts(&text).is_some(),
                 commands.len() > 1,
@@ -1526,7 +1526,7 @@ mod chain_tests {
             assert_eq!(ran.passed(), *passes, "{commands:?}");
             assert_eq!(dir.join("marker").exists(), *last_ran, "{commands:?}");
         }
-        // Text that the core did not build is no chain, even with the same separator.
+        // Text that ADLC did not build is no chain, even with the same separator.
         assert!(chain_parts("true && touch marker-other").is_none());
     }
 }

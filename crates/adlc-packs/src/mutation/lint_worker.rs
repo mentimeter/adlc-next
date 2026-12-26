@@ -1,4 +1,4 @@
-//! New-test lint for the mutation step, run in a child process that the core can kill.
+//! New-test lint for the mutation step, run in a child process that ADLC can kill.
 //!
 //! The parent selects the files and records progress. The worker prepares the linters, reads
 //! the files and runs the rules. It reports each clean file on stdout, one JSON object per
@@ -334,7 +334,7 @@ fn parse(input: &[u8], top: PathBuf) -> Result<(Work, Duration, Duration), PackE
     let request: Value = serde_json::from_slice(input).map_err(|_| bad())?;
     if request["version"] != crate::binary_version() {
         return Err(worker_error(
-            "The lint worker is a different adlc-next version from the core that started it.",
+            "The lint worker is a different adlc-next version from the one that started it.",
         ));
     }
     let millis = |name: &str| request[name].as_u64().map(Duration::from_millis);

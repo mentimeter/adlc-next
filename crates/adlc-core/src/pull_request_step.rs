@@ -39,7 +39,7 @@ pub(crate) use team_host::{PlanPull, team_host_error};
 pub const COMMIT_SUBJECT_LINE: &str = "Write each commit subject as `type(scope): summary`.";
 
 /// The lines that end the `pull-request` instruction: the guide file, the body file, the
-/// repository's title rule and the owner's title rule. The core writes the guide first. These
+/// repository's title rule and the owner's title rule. ADLC writes the guide first. These
 /// lines are never cut.
 pub(crate) fn tail(
     top: &Path,
@@ -82,11 +82,11 @@ pub(crate) fn tail(
 }
 
 /// The id of the owner question whether to keep the description of the branch's pull request.
-/// The core no longer asks it. A run that asked it earlier still records its answer.
+/// ADLC no longer asks it. A run that asked it earlier still records its answer.
 pub const DESCRIPTION_QUESTION: &str = "pr-description";
 
 /// The instruction when the run keeps the description of the branch's pull request.
-const KEPT_DESCRIPTION: &str = "The run keeps the pull request description as its authors wrote it. Do not edit their text. Call done without `text`: the core writes its footer block after their text into the body file and names the `gh pr edit` command to run. Keep the head at the certified commit and do not merge.";
+const KEPT_DESCRIPTION: &str = "The run keeps the pull request description as its authors wrote it. Do not edit their text. Call done without `text`: ADLC writes its footer block after their text into the body file and names the `gh pr edit` command to run. Keep the head at the certified commit and do not merge.";
 
 /// The pull request that the owner read found for a retroactive run, from run state.
 fn earlier_pull_request(state: &Value) -> Option<&Value> {
@@ -105,9 +105,9 @@ fn answered_choice(answers: &[crate::state::Answer]) -> Option<DescriptionChoice
 }
 
 /// Whether the run keeps the description of the branch's earlier pull request (contract §6,
-/// "`pull-request`: an earlier description"). The run keeps it and adds only the core's footer
+/// "`pull-request`: an earlier description"). The run keeps it and adds only ADLC's footer
 /// block, unless the personal `pullRequest.description` is `update`. An `update` answer of a
-/// run that asked before the core stopped asking also updates it. The core never asks. In an
+/// run that asked before ADLC stopped asking also updates it. ADLC never asks. In an
 /// eval run, the run updates it.
 fn keeps_description(
     state: &Value,
@@ -220,7 +220,7 @@ fn decisions_text(ids: &[String], checks: &[HeldCheck], on_base: bool) -> Option
             .filter(|line| !line.is_empty())
             .collect();
         parts.push(format!(
-            "Appendix checks that the core could not compare with the approved plan: {}. Next action: call `next` to compare the checks again, or restore the named state",
+            "Appendix checks that ADLC could not compare with the approved plan: {}. Next action: call `next` to compare the checks again, or restore the named state",
             lines.join(" ")
         ));
     } else if !checks.is_empty() {
@@ -374,7 +374,7 @@ fn brief(dir: &Path, fallback: String, draft: Option<bool>) -> String {
         None => String::new(),
     };
     format!(
-        "The run already opened pull request #{} ({}). Read the pull request guide that the lines at the end name, and write the title and the description by its rules. Keep the current title when it meets them, and pass it to `--title`. Call done with `text` set to the description: the core checks it and saves it as the body file. Fix each problem that it names. Then run `gh pr edit {} --title \"…\" --body-file <body file>`{ready}. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done without `text` so the core can check the open pull request.",
+        "The run already opened pull request #{} ({}). Read the pull request guide that the lines at the end name, and write the title and the description by its rules. Keep the current title when it meets them, and pass it to `--title`. Call done with `text` set to the description: ADLC checks it and saves it as the body file. Fix each problem that it names. Then run `gh pr edit {} --title \"…\" --body-file <body file>`{ready}. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done without `text` so ADLC can check the open pull request.",
         pull.number, pull.url, pull.number,
     )
 }
@@ -403,7 +403,7 @@ pub trait PullRequests {
     fn review_page(&self, _number: u64, _page: u8) -> Result<Vec<Value>, Refusal> {
         Err(host_error("This host cannot read reviews."))
     }
-    /// The login of the user of the core's GitHub token, for the push notice.
+    /// The login of the user of ADLC's GitHub token, for the push notice.
     fn viewer_login(&self) -> Result<String, Refusal> {
         Err(host_error("This host cannot read the token's user."))
     }
@@ -924,8 +924,8 @@ pub(crate) fn submit_issue_comment(
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .ok_or_else(|| {
             refuse(
-                "The core has not found the open pull request yet.",
-                "Call done without `text`, so the core checks the pull request, then send the list.",
+                "ADLC has not found the open pull request yet.",
+                "Call done without `text`, so ADLC checks the pull request, then send the list.",
             )
         })?;
     let pull = PullRequest {
@@ -947,7 +947,7 @@ pub(crate) fn submit_issue_comment(
 pub fn step() -> Step {
     Step {
         id: "pull-request",
-        instruction: "Write the pull request title and description. First read the pull request guide that the lines at the end name: it holds the repository's template, the spec link, the caveats to state and the owner's rules. Title: follow the repository's title format, from its contributing docs or recent merged titles; without one, use `type(scope): summary`, lowercase and imperative, with no final period. Then apply the repository's title rule, then the owner's title rule, when lines name them; the repository's format and its title rule win over the owner's rule. Try once; do not ask. Description: follow the guide. Call done with `text` set to the description. The core checks it and saves it as the body file that the lines at the end name. Fix each problem that it names and call done with `text` again. Then run `gh pr create --head <branch> --title \"…\" --body-file <body file>`, using the run's branch. For an empty description, run `gh pr edit N --body-file <body file>`. Never write a CI-skip marker; describe it in words instead. Never take a screenshot or build a page, server or browser script for one; the guide says who takes it. Keep the head at the certified commit. Do not merge. Call done without `text` so the core can check the open pull request. Keep any existing title or description unless it has a marker or breaks the guide's rules; ask the owner before changing either for any other reason. If the owner wrote text with a marker, ask before editing it.",
+        instruction: "Write the pull request title and description. First read the pull request guide that the lines at the end name: it holds the repository's template, the spec link, the caveats to state and the owner's rules. Title: follow the repository's title format, from its contributing docs or recent merged titles; without one, use `type(scope): summary`, lowercase and imperative, with no final period. Then apply the repository's title rule, then the owner's title rule, when lines name them; the repository's format and its title rule win over the owner's rule. Try once; do not ask. Description: follow the guide. Call done with `text` set to the description. ADLC checks it and saves it as the body file that the lines at the end name. Fix each problem that it names and call done with `text` again. Then run `gh pr create --head <branch> --title \"…\" --body-file <body file>`, using the run's branch. For an empty description, run `gh pr edit N --body-file <body file>`. Never write a CI-skip marker; describe it in words instead. Never take a screenshot or build a page, server or browser script for one; the guide says who takes it. Keep the head at the certified commit. Do not merge. Call done without `text` so ADLC can check the open pull request. Keep any existing title or description unless it has a marker or breaks the guide's rules; ask the owner before changing either for any other reason. If the owner wrote text with a marker, ask before editing it.",
         may_write: &[],
         why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
         check,
@@ -1197,7 +1197,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         let body_file = crate::path_text::run_path(&ctx.state_dir.join(guide::BODY_FILE));
         let body_file = body_file.display();
         let describe = format!(
-            "Call done with `text` set to the description; the core checks it and saves it as `{body_file}`. Then run"
+            "Call done with `text` set to the description; ADLC checks it and saves it as `{body_file}`. Then run"
         );
         // A run on an unmerged parent branch targets that branch (contract §6, "`pull-request`").
         let base_flag = crate::signals::active_stack(ctx.top, ctx.state_dir, &head)
@@ -1231,7 +1231,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 }],
             });
         }
-        // The core's close-time merge of an update from the default branch keeps the certified
+        // ADLC's close-time merge of an update from the default branch keeps the certified
         // change (contract §9.3, "The run branch").
         if pr.head_sha != certified
             && !crate::run_merge::updates_certified(ctx.top, &pr.head_sha, certified)
@@ -1321,7 +1321,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 ),
             ));
         }
-        // The core owns the footer block at the end of the description. It replaces only that
+        // ADLC owns the footer block at the end of the description. It replaces only that
         // block, and never asks, also when the run keeps the authors' text (contract §6,
         // "`pull-request`: the footer block").
         let report = artifacts::published_url(ctx.state_dir, run_report::NAME, certified);
@@ -1344,9 +1344,9 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             std::fs::write(&file, &wanted)
                 .map_err(|_| host_error("Make the run folder writable, then call done."))?;
             return Ok(not_ready(
-                "The pull request description does not end with the core's current footer block.",
+                "The pull request description does not end with ADLC's current footer block.",
                 format!(
-                    "The core wrote the description with its footer block to `{body_file}`. It changed only the footer block. Run `gh pr edit {} --body-file {body_file}`, then call done.",
+                    "ADLC wrote the description with its footer block to `{body_file}`. It changed only the footer block. Run `gh pr edit {} --body-file {body_file}`, then call done.",
                     pr.number
                 ),
             ));
@@ -1375,7 +1375,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                         .map_err(|_| host_error("Make the run folder writable, then call done."))?;
                     return Ok(not_ready(
                         format!(
-                            "The core could not post the screenshot comment on pull request {}: {}",
+                            "ADLC could not post the screenshot comment on pull request {}: {}",
                             pr.number, error.message
                         ),
                         format!(
@@ -1943,7 +1943,7 @@ mod tests {
                 &checks,
                 false,
             ),
-            "Run `gh pr create --draft --head x`. The core lists the Appendix checks that changed after the plan approval in the description, in the section \"ADLC: needs your decision\". Do not write that section or list the checks yourself. The length rules skip it. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves Appendix checks that changed after the plan approval for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
+            "Run `gh pr create --draft --head x`. ADLC lists the Appendix checks that changed after the plan approval in the description, in the section \"ADLC: needs your decision\". Do not write that section or list the checks yourself. The length rules skip it. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves Appendix checks that changed after the plan approval for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
         );
         crate::review_findings::tests::write_state(
             &dir,
@@ -1961,7 +1961,7 @@ mod tests {
         );
         assert_eq!(
             instruction(&dir, "Open it.".into(), false, &[], &[], false),
-            "Open it. The core adds the review findings that the run did not fix (R2, R1) to the description, in the section \"ADLC\". The run report lists the disputed findings. When the core cannot publish the report, it adds them in the section \"ADLC: disputed\". Do not write those sections or list the findings yourself. The length rules skip them."
+            "Open it. ADLC adds the review findings that the run did not fix (R2, R1) to the description, in the section \"ADLC\". The run report lists the disputed findings. When ADLC cannot publish the report, it adds them in the section \"ADLC: disputed\". Do not write those sections or list the findings yourself. The length rules skip them."
         );
         // A design change for the owner keeps the pull request a draft, whatever the setting.
         crate::review_findings::tests::write_state(
@@ -1984,7 +1984,7 @@ mod tests {
                 &[],
                 false
             ),
-            "Run `gh pr create --draft --head x`. The core adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\" and \"ADLC\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
+            "Run `gh pr create --draft --head x`. ADLC adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\" and \"ADLC\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
         );
         // The owner kept the design change as built: the pull request was ready at the last
         // feedback round, which knew R1. The instruction leaves the draft state alone, also for
@@ -2049,12 +2049,12 @@ mod tests {
                 );
             }
         }
-        // A check that the core could not compare still holds the draft, but the instruction
+        // A check that ADLC could not compare still holds the draft, but the instruction
         // gives its reason and a next action, and never says that the checks changed after the
         // plan approval.
         let failed_dir = crate::testutil::temp_dir("pull-request-compare-failed");
         let failed = HeldCheck {
-            line: "The core could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it.".into(),
+            line: "ADLC could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it.".into(),
             key: crate::build_steps::COMPARE_FAILED_KEY.into(),
         };
         let text = instruction(
@@ -2070,7 +2070,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("The core could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it."),
+            text.contains("ADLC could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit dddd: git cannot find it."),
             "{text}"
         );
         assert!(

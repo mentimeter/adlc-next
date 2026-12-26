@@ -353,12 +353,12 @@ pub(crate) fn known_base_failure_line(record: &adlc_evidence::KnownBaseFailures)
     }
     let mut line = if record.step == "build" {
         format!(
-            "⚠️ Build passed with a warning: {count} {} failed on the run base `{base}` and also failed at HEAD: {tests}. The core saw each test fail on the run base earlier in the run. The CI of this pull request runs these tests again. Fix those tests on the base branch.",
+            "⚠️ Build passed with a warning: {count} {} failed on the run base `{base}` and also failed at HEAD: {tests}. ADLC saw each test fail on the run base earlier in the run. The CI of this pull request runs these tests again. Fix those tests on the base branch.",
             if count == 1 { "test" } else { "tests" }
         )
     } else {
         format!(
-            "⚠️ Step `{}` passed with a warning: {count} {} failed on the run base `{base}` and also failed at HEAD: {tests}. The core saw each test fail on the run base earlier in the run. The CI of this pull request runs these tests again. Fix those tests on the base branch.",
+            "⚠️ Step `{}` passed with a warning: {count} {} failed on the run base `{base}` and also failed at HEAD: {tests}. ADLC saw each test fail on the run base earlier in the run. The CI of this pull request runs these tests again. Fix those tests on the base branch.",
             record.step,
             if count == 1 { "test" } else { "tests" }
         )
@@ -406,11 +406,11 @@ pub(crate) fn base_failure_line(record: &adlc_evidence::BaseFailures) -> String 
         )
     } else if record.step == "build" {
         format!(
-            "⚠️ Build failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command or its failed tests there and compared the failures. The build passes with this record. Fix those tests on the base branch."
+            "⚠️ Build failed, only in tests that fail the same way on the run base `{base}`: {tests}. ADLC ran the same command or its failed tests there and compared the failures. The build passes with this record. Fix those tests on the base branch."
         )
     } else {
         format!(
-            "⚠️ Step `{}` failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command or its failed tests there and compared the failures. The step passes with this record. Fix those tests on the base branch.",
+            "⚠️ Step `{}` failed, only in tests that fail the same way on the run base `{base}`: {tests}. ADLC ran the same command or its failed tests there and compared the failures. The step passes with this record. Fix those tests on the base branch.",
             record.step
         )
     };
@@ -960,7 +960,7 @@ fn start_nested_next(repo: &Repo, changed: &[String], next: &str) -> Option<Stri
 }
 
 /// Planning may leave unrelated work alone, but its own run folder must be
-/// committed after the core has written the ticket's run fields.
+/// committed after ADLC has written the ticket's run fields.
 pub fn require_clean_under(
     repo: &Repo,
     step: &str,
@@ -1664,7 +1664,7 @@ fn record_test_scope(
 }
 
 /// Record that CI runs the broad tests of this run, so the narrow local run is never
-/// silent (contract §9, "Broad tests evidence"). The core rebuilds it from the run's config.
+/// silent (contract §9, "Broad tests evidence"). ADLC rebuilds it from the run's config.
 fn record_broad_tests(
     repo: &Repo,
     st: &RunState,
@@ -1910,7 +1910,7 @@ fn record_test_selection_value(
     )?);
     notices.push(match mode {
         adlc_packs::auto_selection::Mode::Related => format!(
-            "Step `{step}` ran the related tests that the core picked (`test.selection` is `auto`)."
+            "Step `{step}` ran the related tests that ADLC picked (`test.selection` is `auto`)."
         ),
         adlc_packs::auto_selection::Mode::Configured(fallback) => format!(
             "Step `{step}` ran the configured test commands (`test.selection` is `auto`): {}.",
@@ -1950,14 +1950,14 @@ fn record_flaky(
         .flat_map(|rerun| rerun.failed.iter().map(|target| format!("`{target}`")))
         .collect();
     notices.push(format!(
-        "Step `{step}` passed only when the core reran the failed test files {} once. The run records a flaky pass; the `tests` reviewer and the gate comment name it. Fix the flaky test in a separate change.",
+        "Step `{step}` passed only when ADLC reran the failed test files {} once. The run records a flaky pass; the `tests` reviewer and the gate comment name it. Fix the flaky test in a separate change.",
         failed.join(", ")
     ));
     Ok(flaky_entries(step, tree, &record))
 }
 
 /// Record the frozen test files that this step's tests did not prove to run, so the pass on
-/// the exit code alone is visible (contract §11.1, "Frozen tests that the core did not
+/// the exit code alone is visible (contract §11.1, "Frozen tests that ADLC did not
 /// prove"). The pack saved the record for the tree that the statement certifies.
 fn record_unproven(
     repo: &Repo,
@@ -2031,7 +2031,7 @@ fn unproven_notice(step: &str, record: &adlc_evidence::UnprovenTests) -> String 
         more => format!(" and {more} more"),
     };
     format!(
-        "Step `{step}` passed on the exit code of the test command. The core did not prove that the tests of test-first in {}{more} ran: it has no per-file results from {} for them. The run records this; the `tests` reviewer and the gate comment name it.",
+        "Step `{step}` passed on the exit code of the test command. ADLC did not prove that the tests of test-first in {}{more} ran: it has no per-file results from {} for them. The run records this; the `tests` reviewer and the gate comment name it.",
         quoted(&record.files[..shown]),
         quoted(&record.commands)
     )
@@ -2968,7 +2968,7 @@ fn record_inner(
                 }
                 let base = proof["base"].as_str().unwrap_or_default();
                 notices.push(format!(
-                    "Step `base-proof` proved the change on a red run base `{base}`: {}. The core recorded each base failure in `{}`. The run goes on.",
+                    "Step `base-proof` proved the change on a red run base `{base}`: {}. ADLC recorded each base failure in `{}`. The run goes on.",
                     tests.join(", "),
                     adlc_packs::base_failures::KNOWN_FILE,
                 ));
@@ -3104,7 +3104,7 @@ pub(crate) fn on_base_notice(step: &str, record: &adlc_evidence::BaseFailures) -
         )
     };
     format!(
-        "{what}, only in tests that fail the same way on the run base `{}`: {tests}. The core ran the same command or its failed tests there and compared the failures. The run goes on and {result}. Fix those tests on the base branch in a separate pull request.",
+        "{what}, only in tests that fail the same way on the run base `{}`: {tests}. ADLC ran the same command or its failed tests there and compared the failures. The run goes on and {result}. Fix those tests on the base branch in a separate pull request.",
         record.base
     )
 }
@@ -3124,12 +3124,12 @@ pub(crate) fn known_on_base_notice(record: &adlc_evidence::KnownBaseFailures) ->
     }
     if record.step == "mutation" {
         return format!(
-            "Mutation is incomplete: its test command fails without mutants, only in tests that are known base failures on the run base `{}`: {tests}. The core saw each test fail on the run base earlier in the run. The run records `mutation` as failed, so the gate stays red and the pull request stays a draft. Fix those tests on the base branch in a separate pull request.",
+            "Mutation is incomplete: its test command fails without mutants, only in tests that are known base failures on the run base `{}`: {tests}. ADLC saw each test fail on the run base earlier in the run. The run records `mutation` as failed, so the gate stays red and the pull request stays a draft. Fix those tests on the base branch in a separate pull request.",
             record.base
         );
     }
     format!(
-        "Step `{}` passed with a warning: {count} {} failed on the run base `{}` and also failed at HEAD: {tests}. The core saw each test fail on the run base earlier in the run. The run goes on, the gate names them in a notice, and the CI of the pull request runs these tests again. Fix those tests on the base branch in a separate pull request.",
+        "Step `{}` passed with a warning: {count} {} failed on the run base `{}` and also failed at HEAD: {tests}. ADLC saw each test fail on the run base earlier in the run. The run goes on, the gate names them in a notice, and the CI of the pull request runs these tests again. Fix those tests on the base branch in a separate pull request.",
         record.step,
         if count == 1 { "test" } else { "tests" },
         record.base
@@ -3199,7 +3199,7 @@ mod tests {
         };
         assert_eq!(
             super::unproven_notice("build", &record),
-            "Step `build` passed on the exit code of the test command. The core did not prove that the tests of test-first in `src/a.test.ts` ran: it has no per-file results from `turbo run test`, `nx test` for them. The run records this; the `tests` reviewer and the gate comment name it."
+            "Step `build` passed on the exit code of the test command. ADLC did not prove that the tests of test-first in `src/a.test.ts` ran: it has no per-file results from `turbo run test`, `nx test` for them. The run records this; the `tests` reviewer and the gate comment name it."
         );
         record.files = (10..23).map(|n| format!("src/t{n}.test.ts")).collect();
         let notice = super::unproven_notice("static-checks", &record);
@@ -3359,7 +3359,7 @@ mod tests {
             assert_eq!(stored, record, "{step}");
         }
         // Run-time path gaps: each row has the gaps value and the notice it adds, or `None`
-        // when the core refuses the value.
+        // when ADLC refuses the value.
         let ok = json!([{"command":"example-test ok", "reason":"Changed behavior", "tests":[], "verified":true,"count":3,"warning":null}]);
         for (name, gaps, expected) in [
             (
@@ -3429,7 +3429,7 @@ mod tests {
                 "related",
                 Mode::Related,
                 tree.clone(),
-                "Step `build` ran the related tests that the core picked (`test.selection` is `auto`)."
+                "Step `build` ran the related tests that ADLC picked (`test.selection` is `auto`)."
                     .to_owned(),
             ),
             (
@@ -3464,13 +3464,13 @@ mod tests {
                 "core cannot select",
                 configured(
                     Fallback::CoreCannotSelect,
-                    "the core cannot pick the related tests itself",
+                    "ADLC cannot pick the related tests itself",
                 )
                 .0,
                 tree.clone(),
                 configured(
                     Fallback::CoreCannotSelect,
-                    "the core cannot pick the related tests itself",
+                    "ADLC cannot pick the related tests itself",
                 )
                 .1,
             ),
@@ -3520,7 +3520,7 @@ mod tests {
                 "tree in any letter case",
                 Mode::Related,
                 tree.to_uppercase(),
-                "Step `build` ran the related tests that the core picked (`test.selection` is `auto`)."
+                "Step `build` ran the related tests that ADLC picked (`test.selection` is `auto`)."
                     .to_owned(),
             ),
         ];

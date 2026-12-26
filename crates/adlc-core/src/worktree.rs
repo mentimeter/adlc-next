@@ -1,8 +1,8 @@
 //! New work in its own worktree (contract 7.1, "New work in a worktree").
 //!
-//! The core decides whether a `/adlc-next <request>` is new work that should move. In OpenChamber,
-//! the agent moves the session with OpenChamber's own worktree action, and the core only prepares
-//! the checkout. Elsewhere the core creates or reuses a managed worktree, and the agent moves the
+//! ADLC decides whether a `/adlc-next <request>` is new work that should move. In OpenChamber,
+//! the agent moves the session with OpenChamber's own worktree action, and ADLC only prepares
+//! the checkout. Elsewhere ADLC creates or reuses a managed worktree, and the agent moves the
 //! session there: OpenCode with its session move tool, Claude Code with `EnterWorktree`. The reply
 //! keeps a command that opens the harness there, for an agent that cannot move a session.
 
@@ -13,7 +13,7 @@ use crate::state::{self, RunStatus};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The file in a worktree's own git folder that marks it as made by adlc-next.
 pub const MARKER: &str = "adlc-next-worktree";
@@ -61,7 +61,7 @@ pub enum Work {
     ThisBranch,
 }
 
-/// The one question the core asks before it moves a request.
+/// The one question ADLC asks before it moves a request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Choice {
@@ -71,7 +71,7 @@ pub enum Choice {
     BranchOrNew,
     /// The named pull request is closed but not merged.
     ClosedPr,
-    /// The named pull request could not be read, with the core-owned reason.
+    /// The named pull request could not be read, with ADLC-owned reason.
     UnreadablePr(String),
 }
 
@@ -139,12 +139,12 @@ impl Move {
     }
 }
 
-/// The harness that runs the core, as far as worktrees go.
+/// The harness that runs ADLC, as far as worktrees go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Host {
     /// OpenChamber creates worktrees and moves sessions with its own action.
     OpenChamber,
-    /// Any other harness: the core creates the worktree.
+    /// Any other harness: ADLC creates the worktree.
     Other,
 }
 
@@ -183,7 +183,7 @@ pub enum PrRoute {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Marker {
-    /// Seconds since the Unix epoch when the core last handed the worktree off.
+    /// Seconds since the Unix epoch when ADLC last handed the worktree off.
     claimed: u64,
     /// The commit that the hand-off checked out.
     base: String,
@@ -234,7 +234,7 @@ fn facts(cwd: &Path) -> Result<Facts, Here> {
 }
 
 /// Reads whether a request on a branch other than the default says what it is for. Only
-/// complete, plain directions count. Anything else is unclear, and the core asks.
+/// complete, plain directions count. Anything else is unclear, and ADLC asks.
 pub fn about(request: &str) -> Option<Work> {
     let text = request
         .split_whitespace()
@@ -305,7 +305,7 @@ pub fn decide(cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decisi
     decide_on(Host::Other, cwd, mode, request, now)
 }
 
-/// [`decide`] for `host`. In OpenChamber, the core creates no worktree.
+/// [`decide`] for `host`. In OpenChamber, ADLC creates no worktree.
 pub fn decide_on(host: Host, cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decision {
     if let Ok(repo) = crate::git::discover(cwd) {
         match decide_pr_on(host, &repo, mode, request, now, false, "") {
@@ -955,7 +955,7 @@ fn joined(first: Option<String>, second: Option<String>) -> Option<String> {
     }
 }
 
-/// New work in OpenChamber: the core only fetches. OpenChamber creates the worktree.
+/// New work in OpenChamber: ADLC only fetches. OpenChamber creates the worktree.
 fn new_move(repo: &crate::git::Repo, branch: &str) -> Result<Move, String> {
     let _lock = lock(repo)?;
     let (base, notice) = fetched_base(repo, branch)?;
@@ -1229,9 +1229,10 @@ fn fetch(top: &Path, branch: &str) -> Result<(), String> {
         .env("GIT_TERMINAL_PROMPT", "0");
     // The evidence runner starts the fetch in a process tree of its own. At the limit it ends
     // the fetch and the helpers that it started, such as `git-remote-https`.
-    let output = adlc_evidence::with_git_deadline(Some(Instant::now() + FETCH_LIMIT), || {
-        adlc_evidence::git_output(&mut command, &[])
-    });
+    let output =
+        adlc_evidence::with_git_deadline(Some(adlc_base::clock::now() + FETCH_LIMIT), || {
+            adlc_evidence::git_output(&mut command, &[])
+        });
     match output {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => Err(format!("git fetch exited with {}", output.status)),
@@ -1266,7 +1267,7 @@ fn output(command: &mut Command) -> Option<String> {
 }
 
 /// Worktree writes use the person's git, as the person would, so the repository's own
-/// checkout hooks run. The global and system attributes files stay out: the core compares the
+/// checkout hooks run. The global and system attributes files stay out: ADLC compares the
 /// files it writes here with the trusted reader, which reads neither file, so a person's `eol`
 /// or `binary` attribute cannot make the copy differ on one computer only.
 fn run_git(dir: &Path, args: &[&str]) -> Result<(), String> {
@@ -1360,7 +1361,7 @@ pub fn undo_command(branch: &str) -> String {
     format!("git switch {}", quote(branch))
 }
 
-/// The harness that the core runs under, as far as opening a worktree goes. Claude Code's
+/// The harness that ADLC runs under, as far as opening a worktree goes. Claude Code's
 /// session-start hook and its MCP server entry set `ADLC_NEXT_HARNESS` to `claude-code`. Any
 /// other value, or none, is OpenCode.
 pub fn harness() -> Harness {
@@ -1465,7 +1466,7 @@ fn fresh_start_setup(detached: bool, refresh: bool) -> String {
 }
 
 /// The reply text for separate work after a failed OpenChamber move: a new session in the
-/// worktree that the core prepared gets the request and its fields.
+/// worktree that ADLC prepared gets the request and its fields.
 pub fn new_session_text(hand_off: &HandOff, request: &str) -> String {
     let short = &hand_off.base[..hand_off.base.len().min(12)];
     let how = if hand_off.reused { "reused" } else { "created" };
@@ -1493,7 +1494,7 @@ pub fn new_session_text(hand_off: &HandOff, request: &str) -> String {
     text
 }
 
-/// The `command` reply text for a hand-off to a worktree that the core prepared.
+/// The `command` reply text for a hand-off to a worktree that ADLC prepared.
 pub fn hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> String {
     let short = &hand_off.base[..hand_off.base.len().min(12)];
     let how = if hand_off.reused { "reused" } else { "created" };
@@ -1830,9 +1831,7 @@ pub fn doctor_line(common_dir: &Path, now: u64) -> String {
 
 /// Whole seconds since the Unix epoch.
 pub fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs())
+    adlc_base::clock::now_ms() / 1000
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
-//! The files that go with a request that the core hands off to its own worktree (contract
+//! The files that go with a request that ADLC hands off to its own worktree (contract
 //! §7.1, "A branch with an open run").
 //!
 //! A request often comes with files: screenshots, JSON logs, exported traces. The new
 //! worktree is a fresh checkout, so it does not hold the untracked files of this checkout, and
-//! the new run does not know the files outside the repository. The core copies the files that
+//! the new run does not know the files outside the repository. ADLC copies the files that
 //! the request or the start's `context` names by path into a private folder of the system temp
 //! folder, `<temp>/adlc/<hand-off id>/`, outside every worktree, so no run commits them. The
 //! new run's request lists their paths as data. Every part is best effort: a failure names the
@@ -12,7 +12,7 @@
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// The largest file that the core copies. A larger one is named, not copied.
+/// The largest file that ADLC copies. A larger one is named, not copied.
 pub(crate) const SIZE_LIMIT: u64 = 20 * 1024 * 1024;
 
 /// The most paths that one hand-off checks.
@@ -27,7 +27,7 @@ pub(crate) struct HandOffFiles {
     pub folder_error: Option<String>,
     /// Each copied file: where it was, and its copy.
     pub copied: Vec<(PathBuf, PathBuf)>,
-    /// Each named file that the core did not copy, with the reason.
+    /// Each named file that ADLC did not copy, with the reason.
     pub not_copied: Vec<(PathBuf, String)>,
 }
 
@@ -368,8 +368,11 @@ fn make_private(path: &Path) -> Result<(), String> {
     }
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let uid = euid();
-    if !metadata.is_dir() || metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
+    let user_number = euid();
+    if !metadata.is_dir()
+        || metadata.uid() != user_number
+        || metadata.permissions().mode() & 0o077 != 0
+    {
         return Err(format!(
             "{} is a link, belongs to another user or is open to others",
             path.display()

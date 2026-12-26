@@ -6,7 +6,7 @@ use std::{
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
@@ -20,6 +20,10 @@ pub const ISOLATED_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 60
 
 struct Capture(PathBuf);
 impl Capture {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a unique temporary folder name reads the system clock"
+    )]
     fn new() -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // scratch: allow: Capture removes this folder in Drop, also on Windows.
@@ -73,15 +77,20 @@ pub fn output(command: &mut Command, input: &[u8], timeout: Duration) -> io::Res
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let mut child = spawned?;
-    let started = Instant::now();
+    let started = adlc_base::clock::now();
+    let deadline = started + timeout;
     let (status, timed_out) = loop {
         match child.try_wait() {
             Ok(Some(status)) => break (status, false),
-            Ok(None) if started.elapsed() >= timeout => {
+            Ok(None) if adlc_base::clock::since(started) >= timeout => {
                 child.kill()?;
                 break (child.wait()?, true);
             }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                let pause = adlc_base::clock::poll_slice(Duration::from_millis(10).min(remaining));
+                thread::sleep(pause);
+            }
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();

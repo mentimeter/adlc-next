@@ -422,6 +422,37 @@ fn start_without_request_on_default_branch_is_refused_with_switch_command() {
 }
 
 #[test]
+fn start_without_request_on_default_branch_suggests_branch_from_type_rule() {
+    let mut f = Fixture::new("existing-default-type-rule");
+    std::fs::write(f.repo.join("export.txt"), "rows\n").unwrap();
+    git(&f.repo, &["add", "export.txt"]);
+    git(
+        &f.repo,
+        &["commit", "--quiet", "-m", "feat(core): export rows (#2907)"],
+    );
+    git(&f.repo, &["branch", "-m", "main"]);
+    let settings_dir = adlc_conformance::target_scratch!("existing-default-type-rule-settings");
+    let settings = settings_dir.join("settings.json");
+    std::fs::write(
+        &settings,
+        r#"{"branch":{"nameRule":"{type}/{ticket-id}-{title-30}"}}"#,
+    )
+    .unwrap();
+    f.serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &f.repo,
+        &[("ADLC_NEXT_SETTINGS", settings.to_str().unwrap())],
+    )
+    .unwrap();
+    let reply = f.ask("start", json!({}));
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Move them to a branch with `git switch -c feat/2907-export-rows`, then call start again.",
+        "{reply}"
+    );
+}
+
+#[test]
 fn intent_source_request_is_bound_by_approval() {
     let mut f = Fixture::new("existing-request-approval");
     let (run, reply) = f.approval();

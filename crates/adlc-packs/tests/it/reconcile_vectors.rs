@@ -243,8 +243,8 @@ fn an_inventory_command_runs_the_pack_files_of_the_run_base() {
         r#"printf '{{"schema":"adlc.inventory/1","items":[{{"id":"scenario:%s","path":"evals/a.txt","digest":"sha256:{digest}"}}]}}' "$ADLC_INVENTORY_SIDE" > "$ADLC_INVENTORY_OUT"
 "#
     );
-    // (name, the core knows the pack folder, a part of the error, or none when the command works)
-    // (name, the command, the core knows the pack folder, a part of the error, or none when the command works)
+    // (name, ADLC knows the pack folder, a part of the error, or none when the command works)
+    // (name, the command, ADLC knows the pack folder, a part of the error, or none when the command works)
     for (name, command, pack_dir, part) in [
         (
             "an edited pack script is not run",
@@ -277,7 +277,7 @@ fn an_inventory_command_runs_the_pack_files_of_the_run_base() {
             Some("goes above the folder of its side"),
         ),
         (
-            "the same edit counts when the core does not know the folder",
+            "the same edit counts when ADLC does not know the folder",
             "sh .adlc-packs/p/inventory.sh",
             "",
             Some("exited with code 9 on the head side"),

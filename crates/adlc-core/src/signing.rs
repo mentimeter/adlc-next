@@ -68,7 +68,7 @@ fn load_config(top: &Path, allow_unparsable: bool) -> Result<Settings, Refusal> 
 }
 /// The `start` notice for a run whose statements git signs when git has no supported signing
 /// key (contract §12, "Signing").
-pub(crate) const NO_KEY_NOTICE: &str = "Git has no signing key here, so this run will not be certified: the core writes its statements unsigned. Tell the owner now: to get a certified run, they run adlc-next doctor, fix git signing as it says, and start the run again after the fix.";
+pub(crate) const NO_KEY_NOTICE: &str = "Git has no signing key here, so this run will not be certified: ADLC writes its statements unsigned. Tell the owner now: to get a certified run, they run adlc-next doctor, fix git signing as it says, and start the run again after the fix.";
 
 /// Whether git names a signing key in a format that adlc-next supports, as doctor checks it.
 pub(crate) fn git_has_signing_key(top: &Path) -> bool {

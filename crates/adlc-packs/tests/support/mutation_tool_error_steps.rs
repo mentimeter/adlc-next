@@ -104,7 +104,7 @@ struct Row {
     /// Whether the packs are the built-in packs.
     trusted: bool,
     time: Time,
-    /// Whether the core requires tests for the run, beside the ticket.
+    /// Whether ADLC requires tests for the run, beside the ticket.
     tests_required: bool,
     /// The count of calls. Each call gives the same result and leaves the same files.
     calls: usize,

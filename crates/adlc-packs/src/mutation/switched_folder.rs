@@ -4,7 +4,7 @@
 //! A run's state is in the Git folder, so its switched copy and build are in the system
 //! temporary folder. The folder holds `owner.json`, which names the checkout and the state
 //! folder of its run. The write guard reads the checkout, so it denies agent writes there.
-//! The run folder records the folder in [`RECORD`]. The core removes the folder when the
+//! The run folder records the folder in [`RECORD`]. ADLC removes the folder when the
 //! run is stopped or finished, and a mutation call removes each folder whose run folder is
 //! gone.
 use super::*;
@@ -16,12 +16,12 @@ pub const RECORD: &str = "switched-folder.json";
 /// What [`claim`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Claim {
-    /// The folder was the core's own already: its owner and the run's record name it.
+    /// The folder was ADLC's own already: its owner and the run's record name it.
     Kept,
-    /// The folder was not the core's own, such as one that an agent made first. The core
+    /// The folder was not ADLC's own, such as one that an agent made first. ADLC
     /// made it again, empty, and claimed it.
     Fresh,
-    /// The core could not claim the folder. The switched build is not used, because the
+    /// ADLC could not claim the folder. The switched build is not used, because the
     /// guard could not protect it.
     Failed,
 }
@@ -65,7 +65,7 @@ pub(crate) fn claim(top: &Path, state: &Path, dir: &Path) -> Claim {
     if written { claim } else { Claim::Failed }
 }
 
-/// Whether `dir` is a switched folder of the core in the system temporary folder: its name
+/// Whether `dir` is a switched folder of ADLC in the system temporary folder: its name
 /// has [`PREFIX`], its parent is that folder, and it is a folder, not a link. Only such a
 /// folder is ever removed.
 fn is_switched_folder(dir: &Path) -> bool {
@@ -82,7 +82,7 @@ fn is_switched_folder(dir: &Path) -> bool {
 
 /// The real place of the system temporary folder.
 fn temp_folder() -> PathBuf {
-    // scratch: allow: reads the place of the temp folder to find the core's own folders there.
+    // scratch: allow: reads the place of the temp folder to find ADLC's own folders there.
     let temp = std::env::temp_dir();
     temp.canonicalize().unwrap_or(temp)
 }
@@ -137,7 +137,7 @@ pub fn remove(run_dir: &Path) {
     let _ = fs::remove_file(record);
 }
 
-/// Removes each switched folder of the core whose run folder is gone, such as after a run
+/// Removes each switched folder of ADLC whose run folder is gone, such as after a run
 /// folder was removed. A folder without a readable owner stays, and so does a folder whose
 /// run folder cannot be checked, such as on a drive that is not there now.
 pub(crate) fn sweep() {

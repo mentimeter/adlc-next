@@ -165,7 +165,7 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
         0o755,
     );
     // A watchdog bounds this regression on the unfixed implementation: after 20 s it kills the
-    // detached child, even if the core is stuck joining its readers.
+    // detached child, even if ADLC is stuck joining its readers.
     let pid_file = top.join("detached.pid");
     for _ in 0..3 {
         let _ = std::fs::remove_file(&pid_file);
@@ -203,7 +203,7 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        // The event: the core returned while the detached child still held the output pipes.
+        // The event: ADLC returned while the detached child still held the output pipes.
         let held = pid.as_ref().is_some_and(|pid| {
             Command::new("/bin/kill")
                 .args(["-0", pid])
@@ -223,7 +223,7 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
         assert_eq!(result.unwrap().exit, Exit::TimedOut);
         assert!(
             held && elapsed < Duration::from_secs(15),
-            "output readers held the core until the detached child ended ({elapsed:?})"
+            "output readers held ADLC until the detached child ended ({elapsed:?})"
         );
         return;
     }

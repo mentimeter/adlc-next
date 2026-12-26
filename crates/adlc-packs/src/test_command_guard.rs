@@ -15,7 +15,7 @@ pub(crate) fn timeout_error(
     let _ = available_ms;
     PackError::new(
         format!(
-            "The test command `{command}` ran for {} s on this tree in this run, and the core stopped it at the step time limit ({} s). The core did not start it again on the same tree with the same command and budget.",
+            "The test command `{command}` ran for {} s on this tree in this run, and ADLC stopped it at the step time limit ({} s). ADLC did not start it again on the same tree with the same command and budget.",
             ms as f64 / 1000.0,
             budget_ms as f64 / 1000.0
         ),
@@ -29,7 +29,7 @@ pub(crate) fn timeout_error(
 pub(crate) fn fit_error(command: &str, ms: u64, remaining_ms: u64) -> PackError {
     PackError::new(
         format!(
-            "The test command `{command}` took {} s the last time it ran in this run, and only {} s of the step budget was left. The core did not start it.",
+            "The test command `{command}` took {} s the last time it ran in this run, and only {} s of the step budget was left. ADLC did not start it.",
             ms as f64 / 1000.0,
             remaining_ms as f64 / 1000.0
         ),

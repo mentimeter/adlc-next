@@ -873,7 +873,7 @@ pub fn render(reply: &Value) -> String {
         }
         if unrecorded > 0 {
             out.push_str(&format!(
-                "acted_on: - for {COVERED_CHECK}: {unrecorded} runs have items without a valid cover record. The core keeps the record at build.\n"
+                "acted_on: - for {COVERED_CHECK}: {unrecorded} runs have items without a valid cover record. ADLC keeps the record at build.\n"
             ));
         }
         if no_record {
@@ -1012,7 +1012,7 @@ fn render_steps(reply: &Value, out: &mut String) {
             ));
         }
         if core_partial {
-            out.push_str("+ Some lines have no core time. The core time is a lower bound.\n");
+            out.push_str("+ Some lines have no core time. Core time is a lower bound.\n");
         }
     }
     let run_time = &reply["runTime"];

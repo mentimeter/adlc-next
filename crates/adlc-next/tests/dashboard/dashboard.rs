@@ -1094,7 +1094,7 @@ fn adapter_driver_disables_repository_registration_without_the_rust_harness() {
     std::fs::write(records.join(format!("{name}.json")), "{}").unwrap();
     let driver =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/test/drive.mjs");
-    // The driver gives the core it starts its whole environment, so it starts with an empty one.
+    // The driver gives ADLC it starts its whole environment, so it starts with an empty one.
     let mut child = adlc_conformance::core::clean_command("node")
         .arg(driver)
         .current_dir(&path)
@@ -1131,7 +1131,7 @@ fn adapter_driver_disables_repository_registration_without_the_rust_harness() {
 }
 
 /// An agent session sets harness and session variables, and can add git config with
-/// `GIT_CONFIG_COUNT`. A test process started in such a session must not hand them to the core
+/// `GIT_CONFIG_COUNT`. A test process started in such a session must not hand them to ADLC
 /// that the OpenCode driver starts. Each case runs the driver test in a child test process that
 /// has one of them set.
 #[test]

@@ -3,8 +3,8 @@
 //! Closing a file alone does not free its lock while another handle to the same open file
 //! exists. A child process that another thread forks holds a copy of every handle until it
 //! starts its program. So a guard that only closes its file can leave the lock held after it
-//! drops, and the next `lock` or `try_lock` finds the lock busy. Every file lock guard in the
-//! core holds a [`Held`], which unlocks explicitly when it drops.
+//! drops, and the next `lock` or `try_lock` finds the lock busy. Every file lock guard in
+//! ADLC holds a [`Held`], which unlocks explicitly when it drops.
 use std::fs::File;
 
 /// A file whose lock this process holds. The drop unlocks the file, then closes it.

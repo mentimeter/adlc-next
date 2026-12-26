@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const FIELD_LIMIT: usize = 2_000;
 const PRIVATE: &str = "<private>";
@@ -394,7 +394,7 @@ fn harness(hide: &Hide) -> String {
 }
 
 fn opencode_version() -> Option<String> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(5);
     let mut command = Command::new("opencode");
     for name in SECRET_ENV {
         command.env_remove(name);
@@ -428,14 +428,24 @@ fn opencode_version() -> Option<String> {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => {
-                    return receive
-                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                        .ok()
-                        .flatten();
+                    return loop {
+                        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                        if remaining.is_zero() {
+                            break None;
+                        }
+                        match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+                            Ok(version) => break version,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+                        }
+                    };
                 }
                 Ok(Some(_)) => return None,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
+                Ok(None) if adlc_base::clock::now() < deadline => {
+                    let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                    std::thread::sleep(adlc_base::clock::poll_slice(
+                        Duration::from_millis(20).min(remaining),
+                    ));
                 }
                 _ => break,
             }

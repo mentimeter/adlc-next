@@ -1392,7 +1392,7 @@ fn package_form_runs_the_selected_command_when_the_dependents_are_unclear_or_eve
 }
 
 /// Each row: the change to the fixture, the changed files, and the package command that
-/// `build` selects for them, or a part of the reason that the core asks an agent.
+/// `build` selects for them, or a part of the reason that ADLC asks an agent.
 #[test]
 fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
     type Row<'a> = (
@@ -1804,7 +1804,7 @@ fn build_selects_the_packages_of_rust_changes_or_asks_an_agent() {
             (Err(part), Err(why)) => assert!(why.contains(part), "{name}: {why}"),
             _ => panic!("{name}: {got:?}"),
         }
-        // No row runs a test: the core only selects the command here.
+        // No row runs a test: ADLC only selects the command here.
         assert!(
             !calls(top).iter().any(|call| call.starts_with("test")),
             "{name}"

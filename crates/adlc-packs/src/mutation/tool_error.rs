@@ -1,5 +1,5 @@
-//! A built-in mutator that fails to initialize the same way twice is a tool error of the
-//! core, not a failure of the change. No mutant ran, so the result is never a pass.
+//! A built-in mutator that fails to initialize the same way twice is a tool error of
+//! ADLC, not a failure of the change. No mutant ran, so the result is never a pass.
 //!
 //! Only the load of a built-in pack's mutator counts: the read of its embedded assets and
 //! the engine's load of them. Nothing in the checkout feeds either. Every other failure

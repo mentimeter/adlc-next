@@ -66,7 +66,7 @@ fn usage_entry(
     Value::Object(entry)
 }
 
-/// The usage entries of one step: harness roles first, then the core's billed calls.
+/// The usage entries of one step: harness roles first, then ADLC's billed calls.
 /// `step` is the step's entry of the harness summary.
 fn step_usage(step: &Value, calls: &[(&CallKey, &Totals)]) -> Vec<Value> {
     let mut entries = Vec::new();
@@ -133,7 +133,7 @@ fn step_usage(step: &Value, calls: &[(&CallKey, &Totals)]) -> Vec<Value> {
     entries
 }
 
-/// Readers of the `stats` section. Each one reads a record that the core wrote before it left
+/// Readers of the `stats` section. Each one reads a record that ADLC wrote before it left
 /// out the defaults, and a slim record (contract §7.2, "Run stats").
 pub(crate) mod read {
     use serde_json::Value;
@@ -372,7 +372,7 @@ pub(crate) fn heavy_load(dir: &Path) -> bool {
 
 /// The `stats` section for a run whose log is `entries`, up to `now`. `None` when the log holds
 /// no step of P1 to P5 before its first feedback round. `steps` covers the log up to the first
-/// feedback round, and `feedbackRounds` each round after it. `writer` is the core build that
+/// feedback round, and `feedbackRounds` each round after it. `writer` is the adlc-next build that
 /// takes the section, as run state's `writer` names it: with it, the section gets `cores`.
 pub fn build(
     dir: &Path,
@@ -484,8 +484,8 @@ pub fn after_round(
 
 /// Sets `feedbackRounds` of `section` from the log, and leaves it out when the log has no
 /// round. A round that holds its usage in `section` stays as it is. The last round finishes
-/// now, so it takes its usage: the harness messages of its steps, and the core calls of its
-/// steps that `section` does not hold yet. Spend lines have no time, so the core counts a
+/// now, so it takes its usage: the harness messages of its steps, and ADLC's calls of its
+/// steps that `section` does not hold yet. Spend lines have no time, so ADLC counts a
 /// call by its step, role and model.
 fn set_rounds(
     section: &mut Map<String, Value>,
@@ -540,7 +540,7 @@ fn set_rounds(
     }
 }
 
-/// The core calls that the steps of `section` and `rounds` hold: input and output tokens and
+/// ADLC's calls that the steps of `section` and `rounds` hold: input and output tokens and
 /// cost, by step, role and model.
 fn held_core_calls(section: &Map<String, Value>, rounds: &[Value]) -> BTreeMap<CallKey, Totals> {
     let steps = section
@@ -573,7 +573,7 @@ fn held_core_calls(section: &Map<String, Value>, rounds: &[Value]) -> BTreeMap<C
     held
 }
 
-/// The core calls of `all` beyond those that `held` counts. A call with nothing new is left
+/// ADLC's calls of `all` beyond those that `held` counts. A call with nothing new is left
 /// out.
 fn new_calls(
     all: BTreeMap<CallKey, Totals>,
@@ -685,10 +685,10 @@ pub(crate) fn log_slow_settings(repo: &crate::git::Repo, st: &RunState, dir: &Pa
     );
 }
 
-/// Takes the section into `st`, for the record. The core takes it once, when the run first
+/// Takes the section into `st`, for the record. ADLC takes it once, when the run first
 /// finishes, with the planned scope of the checkout at `top`. After a feedback round finishes
 /// the run again, the first section stays: it covers the steps up to the first finish. Only
-/// its `feedbackRounds` follow the log. A record that the core took back is not committed, so
+/// its `feedbackRounds` follow the log. A record that ADLC took back is not committed, so
 /// a later finish takes the section again.
 pub(crate) fn refresh(st: &mut RunState, dir: &Path, top: &Path) {
     let Ok(log) = std::fs::read_to_string(dir.join("log.jsonl")) else {

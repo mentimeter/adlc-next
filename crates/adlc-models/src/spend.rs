@@ -144,7 +144,7 @@ fn each_line(
 }
 
 /// The totals of the run and of each step. A line whose model is `harness` counts nowhere, as in
-/// [`by_call`]: the core saw no model call, so its unknown cost does not make a total incomplete.
+/// [`by_call`]: ADLC saw no model call, so its unknown cost does not make a total incomplete.
 pub fn summary(path: &Path) -> io::Result<SpendSummary> {
     let mut result = SpendSummary::default();
     each_line(path, |entry, step, usage| {
@@ -162,7 +162,7 @@ pub type CallKey = (String, String, String);
 
 /// The totals per step, role and model. A line with no `role` or `model` counts under an empty
 /// name. A line whose model is `harness` is a judgment check that a harness subagent answered:
-/// the core saw no model call, so it counts nowhere.
+/// ADLC saw no model call, so it counts nowhere.
 pub fn by_call(path: &Path) -> io::Result<BTreeMap<CallKey, Totals>> {
     let mut result = BTreeMap::<CallKey, Totals>::new();
     each_line(path, |entry, step, usage| {

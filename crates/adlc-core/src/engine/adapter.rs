@@ -1,9 +1,10 @@
 //! Adapter requests and capability names (contract 8).
 use super::*;
 
-pub const ADAPTER_OPS: [&str; 7] = [
+pub const ADAPTER_OPS: [&str; 8] = [
     "command",
     "turn-ended",
+    "leader-notice",
     "tool-after",
     "usage",
     "session-reverted",
@@ -23,7 +24,7 @@ pub const NUDGE_SPACING_MS: u64 = 60_000;
 /// takes still reaches the handover.
 pub const DECISION_HOLD_MS: u64 = 10 * 60_000;
 /// The sentence that every reminder after the first adds.
-pub const OWN_QUESTION: &str = "A question that you ask the owner in your own words does not pause the run. Only the core's questions and confirmations wait for the owner.";
+pub const OWN_QUESTION: &str = "A question that you ask the owner in your own words does not pause the run. Only ADLC's questions and confirmations wait for the owner.";
 /// The sentence that a repeated reminder with no change adds beside `OWN_QUESTION`.
 pub const NO_CHANGE: &str =
     "Nothing changed since the last reminder, so write no message to the owner about it.";
@@ -222,10 +223,10 @@ pub fn parse_harness(value: Option<&Value>) -> Result<Option<adlc_models::Harnes
 
 /// The whole spent-nudges question when the holder's own record for the step
 /// has expired (#569). Every line is short. `retry` and `stop` mean what they
-/// mean in the usual text. The core never stops a child.
+/// mean in the usual text. ADLC never stops a child.
 fn expired_spent_nudges_text(step: &str, role: &str) -> String {
     let details = format!(
-        "The agent ended its turn at step `{step}` after {NUDGE_LIMIT} reminders without calling done.\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\nReply with one choice:\n\n- `retry`: give the agent {NUDGE_LIMIT} more reminders. The next packet can offer to dispatch that {role} again.\n- `stop`: end the run. The core does not stop a {role} that is still running."
+        "The agent ended its turn at step `{step}` after {NUDGE_LIMIT} reminders without calling done.\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\nReply with one choice:\n\n- `retry`: give the agent {NUDGE_LIMIT} more reminders. The next packet can offer to dispatch that {role} again.\n- `stop`: end the run. ADLC does not stop a {role} that is still running."
     );
     crate::owner_message::OwnerNote::new("ADLC needs your decision about a silent agent.")
         .line("The agent stopped after three reminders without finishing.")
@@ -263,7 +264,7 @@ fn refused_spent_nudges_text(
 ) -> String {
     let facts = refusal.facts.clone().unwrap_or_default();
     let mut intro = format!(
-        "The agent called done at step `{step}` and the core refused it. Then the agent ended its turn {NUDGE_LIMIT} times without another try."
+        "The agent called done at step `{step}` and ADLC refused it. Then the agent ended its turn {NUDGE_LIMIT} times without another try."
     );
     if refusal.facts.is_some() {
         intro.push(' ');
@@ -280,13 +281,13 @@ fn refused_spent_nudges_text(
     )
 }
 
-/// The spent-nudges question when the agent's last `done` at the step was refused before the
-/// core counted a try, such as for uncommitted changes. The run log keeps that refusal and
+/// The spent-nudges question when the agent's last `done` at the step was refused before
+/// ADLC counted a try, such as for uncommitted changes. The run log keeps that refusal and
 /// its time.
 fn early_refused_spent_nudges_text(step: &str, message: &str, at: u64, now: u64) -> String {
     handover::owner_text(
         &format!(
-            "The agent called done at step `{step}`, and the core refused it before counting a try. That refusal is from {}. After {NUDGE_LIMIT} reminders, the step is still blocked.",
+            "The agent called done at step `{step}`, and ADLC refused it before counting a try. That refusal is from {}. After {NUDGE_LIMIT} reminders, the step is still blocked.",
             handover::ago_text(at, now)
         ),
         message,
@@ -317,6 +318,7 @@ struct WakeCommit {
     /// The session's wake before this turn end.
     prior_wake: Option<state::TurnWake>,
     identity: Option<(String, Option<u64>)>,
+    scheduled: bool,
     request: Value,
     staged: bool,
     persisted: bool,
@@ -325,27 +327,142 @@ struct WakeCommit {
 /// The reply key that marks a wake that counts as a turn end. It never reaches the adapter.
 const WAKE_KIND: &str = "wakeKind";
 
-fn prepare_turn_wake(st: &mut RunState, session: &str, plan: Option<&WakePlan>, reply: &mut Value) {
+fn wake_remaining(wake: &state::TurnWake, now: u64) -> u64 {
+    wake.deadline.saturating_sub(now).min(wake.delay)
+}
+
+fn set_reply_wake(reply: &mut Value, wake: &state::TurnWake, now: u64) {
+    reply["wakeAfterMs"] = json!(wake_remaining(wake, now));
+    reply["wakeId"] = json!(wake.turn_id);
+    reply["wakeGeneration"] = json!(wake.generation);
+}
+
+fn clear_reply_wake(reply: &mut Value) {
+    if let Some(fields) = reply.as_object_mut() {
+        fields.remove("wakeAfterMs");
+        fields.remove("wakeId");
+        fields.remove("wakeGeneration");
+    }
+}
+
+fn push_queued_wakes(wake: &state::TurnWake, out: &mut Vec<state::TurnWake>) {
+    let mut next = wake.queued.as_deref();
+    while let Some(queued) = next {
+        out.push(queued.clone());
+        next = queued.queued.as_deref();
+    }
+}
+
+fn take_turn_wakes(st: &mut RunState, session: &str) -> Vec<state::TurnWake> {
+    let Some(mut wake) = st.turn_wakes.remove(session) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut next = wake.queued.take();
+    out.push(wake);
+    while let Some(mut queued) = next {
+        let more = queued.queued.take();
+        out.push(*queued);
+        next = more;
+    }
+    out
+}
+
+fn make_wake_identities_unique(wakes: &mut [state::TurnWake], reserved: Option<(&str, u64)>) {
+    let mut seen: Vec<(String, u64)> = Vec::new();
+    if let Some((id, generation)) = reserved {
+        seen.push((id.to_owned(), generation));
+    }
+    for wake in wakes {
+        while seen
+            .iter()
+            .any(|(id, generation)| *id == wake.turn_id && *generation == wake.generation)
+        {
+            wake.generation = wake.generation.saturating_add(1);
+        }
+        seen.push((wake.turn_id.clone(), wake.generation));
+    }
+}
+
+fn store_turn_wakes(st: &mut RunState, session: &str, mut wakes: Vec<state::TurnWake>) {
+    wakes.sort_by_key(|wake| {
+        (
+            wake.deadline,
+            u8::from(wake.kind.as_deref() != Some("leader-notice")),
+        )
+    });
+    let mut queued: Option<Box<state::TurnWake>> = None;
+    for mut wake in wakes.into_iter().rev() {
+        wake.queued = queued;
+        queued = Some(Box::new(wake));
+    }
+    if let Some(primary) = queued {
+        st.turn_wakes.insert(session.to_owned(), *primary);
+    } else {
+        st.turn_wakes.remove(session);
+    }
+}
+
+fn prepare_turn_wake(
+    st: &mut RunState,
+    session: &str,
+    plan: Option<&WakePlan>,
+    prior: Option<&state::TurnWake>,
+    reply: &mut Value,
+) {
     st.turn_wakes.remove(session);
     let kind = reply
         .as_object_mut()
         .and_then(|fields| fields.remove(WAKE_KIND))
         .and_then(|kind| kind.as_str().map(str::to_owned));
-    if let Some(plan) = plan
-        && let Some(ms) = reply.get("wakeAfterMs").and_then(Value::as_u64)
-    {
-        st.turn_wakes.insert(
-            session.to_owned(),
-            state::TurnWake {
-                turn_id: plan.turn_id.clone(),
-                generation: plan.generation,
-                deadline: now_millis().saturating_add(ms),
-                delay: ms,
-                kind,
-            },
-        );
-        reply["wakeId"] = json!(plan.turn_id);
-        reply["wakeGeneration"] = json!(plan.generation);
+    let Some(plan) = plan else {
+        return;
+    };
+    let now = now_millis();
+    let mut wakes = Vec::new();
+    let mut reserved = None;
+    let mut reply_wake_ms = reply.get("wakeAfterMs").and_then(Value::as_u64);
+    if let Some(prior) = prior {
+        reserved = Some((prior.turn_id.clone(), prior.generation));
+        push_queued_wakes(prior, &mut wakes);
+        // A leader-notice turn re-reads the owner-away wake from the run state. Keep the
+        // carried away wake with its identity, at its current deadline, while it is active.
+        if prior.kind.as_deref() == Some("leader-notice") && wakes.iter().any(|w| w.kind.is_none())
+        {
+            if let Some(ms) = reply_wake_ms {
+                for wake in wakes.iter_mut().filter(|wake| wake.kind.is_none()) {
+                    wake.deadline = now.saturating_add(ms);
+                    wake.delay = ms;
+                }
+                reply_wake_ms = None;
+            } else {
+                wakes.retain(|wake| wake.kind.is_some());
+            }
+        }
+    }
+    if let Some(ms) = reply_wake_ms {
+        wakes.push(state::TurnWake {
+            turn_id: plan.turn_id.clone(),
+            generation: plan.generation,
+            deadline: now.saturating_add(ms),
+            delay: ms,
+            kind,
+            queued: None,
+        });
+    }
+    if wakes.is_empty() {
+        clear_reply_wake(reply);
+        return;
+    }
+    make_wake_identities_unique(
+        &mut wakes,
+        reserved
+            .as_ref()
+            .map(|(id, generation)| (id.as_str(), *generation)),
+    );
+    store_turn_wakes(st, session, wakes);
+    if let Some(primary) = st.turn_wakes.get(session) {
+        set_reply_wake(reply, primary, now);
     }
 }
 
@@ -446,24 +563,34 @@ fn cap_stop_hook_repeats(
 }
 
 /// Adds `leaderNotice` to a turn-ended reply while a child holder waits for the owner, once
-/// for each wait. Returns whether it added one.
+/// for each wait, and again on the scheduled wakes of a wait that the leader has not received.
+/// Returns whether it added one.
 fn add_leader_notice(
     repo: &crate::git::Repo,
     dir: &Path,
     st: &RunState,
     scheduled: bool,
+    leader_wake: bool,
     reply: &mut Value,
 ) -> bool {
-    if scheduled {
+    if scheduled && !leader_wake {
         return false;
     }
     let Some(notice) = super::leader_wait::turn_notice(repo, st) else {
         return false;
     };
-    if notice["wait"]
-        .as_str()
-        .is_some_and(|wait| super::leader_wait::notice_shown(dir, wait))
-    {
+    let Some(wait) = notice["wait"].as_str() else {
+        return false;
+    };
+    if super::leader_wait::acknowledged(dir, wait) {
+        return false;
+    }
+    let notices = super::leader_wait::notice_count(dir, wait);
+    if scheduled {
+        if notices == 0 || notices >= 3 {
+            return false;
+        }
+    } else if notices > 0 {
         return false;
     }
     reply["leaderNotice"] = notice;
@@ -471,7 +598,11 @@ fn add_leader_notice(
 }
 
 fn stage_turn_reply(st: &mut RunState, session: &str, commit: &mut WakeCommit, reply: &mut Value) {
-    prepare_turn_wake(st, session, commit.plan.as_ref(), reply);
+    let prior = commit
+        .scheduled
+        .then_some(commit.prior_wake.as_ref())
+        .flatten();
+    prepare_turn_wake(st, session, commit.plan.as_ref(), prior, reply);
     if st.status == RunStatus::Open
         && let Some((id, generation)) = &commit.identity
         && reply.get("nudge").and_then(Value::as_str).is_some()
@@ -716,6 +847,7 @@ impl Engine {
                     "Pass the command's arguments as a string, or leave them out to resume.",
                 )),
             }),
+            "leader-notice" => Some(self.leader_notice(session, obj)),
             "turn-ended" => Some(match self.turn_ended(session, obj) {
                 Err(refusal)
                     if refusal.code == "state-io"
@@ -1408,6 +1540,91 @@ impl Engine {
         Ok(json!({"ok": true}))
     }
 
+    /// The adapter reports whether one leader notice reached the leader chat. While the same
+    /// wait is open and the leader has not called `status`, the reply arms the holder's wake for
+    /// the next notice, up to three notices per wait.
+    fn leader_notice(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+        let wait = obj
+            .get("wait")
+            .and_then(Value::as_str)
+            .filter(|wait| !wait.trim().is_empty())
+            .ok_or_else(|| {
+                bad_request(
+                    "`wait` must be non-empty text.",
+                    "Pass the wait key from `leaderNotice`, then repeat the report.",
+                )
+            })?
+            .to_owned();
+        let delivered = obj
+            .get("delivered")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                bad_request(
+                    "`delivered` must be true or false.",
+                    "Report whether the wake reached the leader chat, then repeat the request.",
+                )
+            })?;
+        let harness = obj.get("harness").and_then(Value::as_str);
+        let silent = json!({"ok": true});
+        let Ok(repo) = git::discover(&self.cwd) else {
+            return Ok(silent);
+        };
+        let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
+            return Ok(silent);
+        };
+        if st.session != session {
+            return Ok(silent);
+        }
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        // A busy lock belongs to a short operation on the run. Wait for it so the delivery
+        // report is logged and the resend wake is armed instead of lost.
+        let _lock = match state::lock(&dir) {
+            Ok(lock) => lock,
+            Err(_) if !dir.exists() => return Ok(silent),
+            Err(error) => return Err(error),
+        };
+        let Ok(mut current) = state::load(&repo.common_dir, &st.run) else {
+            return Ok(silent);
+        };
+        if current.session != session {
+            return Ok(silent);
+        }
+        super::leader_wait::log_delivery(&dir, session, &wait, delivered, harness);
+        let mut reply = silent;
+        let same_wait = super::leader_wait::turn_notice(&repo, &current)
+            .and_then(|notice| notice["wait"].as_str().map(|value| value == wait))
+            .unwrap_or(false);
+        if same_wait && !super::leader_wait::acknowledged(&dir, &wait) {
+            let notices = super::leader_wait::notice_count(&dir, &wait);
+            if notices < 3 {
+                let delay = 60_000;
+                let now = now_millis();
+                let mut wakes = take_turn_wakes(&mut current, session);
+                // Replace an earlier leader resend wake with this report's wake, while any
+                // wake of another kind keeps its own deadline and identity.
+                wakes.retain(|wake| wake.kind.as_deref() != Some("leader-notice"));
+                wakes.push(state::TurnWake {
+                    turn_id: "leader-notice".into(),
+                    generation: notices as u64,
+                    deadline: now.saturating_add(delay),
+                    delay,
+                    kind: Some("leader-notice".into()),
+                    queued: None,
+                });
+                make_wake_identities_unique(&mut wakes, None);
+                store_turn_wakes(&mut current, session, wakes);
+                if let Some(primary) = current.turn_wakes.get(session) {
+                    set_reply_wake(&mut reply, primary, now);
+                }
+            } else {
+                super::leader_wait::log_exhausted(&dir, &wait, session);
+            }
+        }
+        let request = Value::Object(obj.clone());
+        persist(&dir, &current, &request, &reply, None)?;
+        Ok(reply)
+    }
+
     fn turn_ended(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
         let silent = json!({"ok":true,"nudge":null});
         let repo = match git::discover(&self.cwd) {
@@ -1672,6 +1889,7 @@ impl Engine {
                         deadline: now_millis().saturating_add(ms),
                         delay: ms,
                         kind: None,
+                        queued: None,
                     },
                 );
             }
@@ -1690,6 +1908,7 @@ impl Engine {
             prior_wake: prior_wake.clone(),
             plan,
             identity,
+            scheduled,
             request,
             staged: false,
             persisted: false,
@@ -1702,7 +1921,11 @@ impl Engine {
             && !commit.persisted
             && (commit.plan.is_some() || prior_wake.is_some())
         {
-            prepare_turn_wake(&mut st, session, commit.plan.as_ref(), reply);
+            let prior = commit
+                .scheduled
+                .then_some(commit.prior_wake.as_ref())
+                .flatten();
+            prepare_turn_wake(&mut st, session, commit.plan.as_ref(), prior, reply);
             state::save_atomic(&dir, &st).map_err(|error| state_io(&dir, &error))?;
         }
         if let Ok(Value::Object(fields)) = &mut result {
@@ -1735,7 +1958,7 @@ impl Engine {
         if st.status != RunStatus::Open {
             return Ok(titled(st, silent, None));
         }
-        // The step's nudge is for the main agent. A builder that the core told to return gets
+        // The step's nudge is for the main agent. A builder that ADLC told to return gets
         // none; the main agent takes the run back with `next`.
         if self.builder_handed_back(st, repo, dir, session) {
             return Ok(silent);
@@ -1748,6 +1971,7 @@ impl Engine {
             personal.is_some_and(|settings| settings.notify_waiting),
         );
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
+        let leader_wake = scheduled && commit.wake_kind.as_deref() == Some("leader-notice");
         let now = now_millis();
         let log = crate::state::read_log_tail(dir).unwrap_or_default();
         // The owner has a decision open: a pending confirmation of this session or its parents,
@@ -1772,7 +1996,7 @@ impl Engine {
         if let Some(since) = decision.filter(|_| !decision_due) {
             let mut reply = titled_open(st, silent);
             let hold = DECISION_HOLD_MS - now.saturating_sub(since) + 1_000;
-            // An earlier wake that the core set, such as a dispatch expiry, stays armed.
+            // An earlier wake that ADLC set, such as a dispatch expiry, stays armed.
             let armed = commit
                 .prior_wake
                 .as_ref()
@@ -1804,10 +2028,13 @@ impl Engine {
         // A refusal that blocked the agent, or a core call that missed its reply limit, spends
         // no reminder.
         let blocked = handover::blocked_since_last_nudge(&log, session);
-        // A wake that the core set for the end of the spacing or of a decision hold is the turn
+        // A wake that ADLC set for the end of the spacing or of a decision hold is the turn
         // end that it held back. Other wakes keep their own rules.
-        let wake_turn_end =
-            scheduled && matches!(commit.wake_kind.as_deref(), Some("spacing" | "decision"));
+        let wake_turn_end = scheduled
+            && matches!(
+                commit.wake_kind.as_deref(),
+                Some("spacing" | "decision" | "leader-notice")
+            );
         let mut taken = Vec::new();
         let away = (|| {
             let Some(_) = self.away_wake(st, repo)? else {
@@ -1855,7 +2082,7 @@ impl Engine {
                         st,
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")}),
                     );
-                    add_leader_notice(repo, dir, st, scheduled, &mut reply);
+                    add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply);
                     stage_turn_reply(st, session, commit, &mut reply);
                     notifications.persist(
                         repo,
@@ -1887,7 +2114,7 @@ impl Engine {
                         "{saved}Away answers could not be taken: {} {} Call adlc_next with action next.", error.message, error.next
                     )}),
                 );
-                add_leader_notice(repo, dir, st, scheduled, &mut reply);
+                add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply);
                 stage_turn_reply(st, session, commit, &mut reply);
                 notifications.persist(
                     repo,
@@ -1910,7 +2137,7 @@ impl Engine {
                 reply["wakeAfterMs"] = json!(wake);
             }
             let mut reply = titled_open(st, reply);
-            add_leader_notice(repo, dir, st, scheduled, &mut reply);
+            add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply);
             stage_turn_reply(st, session, commit, &mut reply);
             notifications.persist(repo, dir, st, &Value::Object(obj.clone()), &mut reply, None)?;
             finish_turn_reply(dir, st, session, commit)?;
@@ -1977,7 +2204,7 @@ impl Engine {
                     .expect("current route change")
                     .notified = true;
                 let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
-                add_leader_notice(repo, dir, st, scheduled, &mut reply);
+                add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply);
                 stage_turn_reply(st, session, commit, &mut reply);
                 persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
                 finish_turn_reply(dir, st, session, commit)?;
@@ -1992,14 +2219,14 @@ impl Engine {
             let attended = obj.get("attended").and_then(Value::as_bool) != Some(false);
             if attended && let Some(nudge) = crate::native_question::reask_nudge(st, &step, dir) {
                 let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
-                add_leader_notice(repo, dir, st, scheduled, &mut reply);
+                add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply);
                 stage_turn_reply(st, session, commit, &mut reply);
                 persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
                 finish_turn_reply(dir, st, session, commit)?;
                 return Ok(reply);
             }
             let mut reply = titled_open(st, silent);
-            if add_leader_notice(repo, dir, st, scheduled, &mut reply) {
+            if add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply) {
                 stage_turn_reply(st, session, commit, &mut reply);
                 persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
                 finish_turn_reply(dir, st, session, commit)?;
@@ -2881,7 +3108,7 @@ mod done_running_tests {
         }
     }
 
-    /// A mutation check applied a mutant: the turn end names the file as the core's mutant and
+    /// A mutation check applied a mutant: the turn end names the file as ADLC's mutant and
     /// asks for no commit of it. Without a mutant, the text has no such note.
     #[test]
     fn a_turn_end_during_a_mutant_says_the_core_restores_it() {
@@ -2914,7 +3141,7 @@ mod done_running_tests {
         let nudge = reply["nudge"].as_str().expect("a wait nudge");
         assert!(
             nudge.contains(
-                "The uncommitted change in `src/stats.rs` is the core's own mutant, and the running done call restores it. Do not commit, stash, revert or push it"
+                "The uncommitted change in `src/stats.rs` is ADLC's own mutant, and the running done call restores it. Do not commit, stash, revert or push it"
             ),
             "{nudge}"
         );
@@ -3922,7 +4149,7 @@ mod done_running_tests {
             assert_eq!(reply["ok"], true, "{reply}");
             let check = &reply["runningCheck"];
             assert_eq!(check["step"], "build", "{reply}");
-            // No earlier passing check of `build` is recorded, so the core gives no estimate.
+            // No earlier passing check of `build` is recorded, so ADLC gives no estimate.
             assert!(check.get("estimate").is_none(), "{reply}");
             // A cancel never ends the process that asks: only another core process can.
             let cancel = ask(&engine, json!({"op":"cancel","session":"s-1"}));

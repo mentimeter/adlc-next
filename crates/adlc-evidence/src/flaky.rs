@@ -1,6 +1,6 @@
 //! A flaky pass at `build`, `static-checks` or `base-proof`: a test command failed, then a
 //! rerun of only the failed tests passed, or for `base-proof` a whole rerun after that also
-//! passed (contract §6, §11.1). Shared by the core, the review packet and the gate.
+//! passed (contract §6, §11.1). Shared by ADLC, the review packet and the gate.
 use crate::{Error, EvidenceRef};
 use serde::{Deserialize, Serialize};
 use std::path::Path;

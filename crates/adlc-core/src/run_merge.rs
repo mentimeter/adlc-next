@@ -1,5 +1,5 @@
 //! The run's local history stays linear: a merge commit past the run base refuses `run-merge`
-//! (contract §7.2, "Rules for `done`: a merge in an open run"). Only the core adds an update
+//! (contract §7.2, "Rules for `done`: a merge in an open run"). Only ADLC adds an update
 //! from the default branch, after the certificate (contract §9.1, "Update merges").
 use crate::refusal::Refusal;
 use std::path::Path;
@@ -45,7 +45,7 @@ pub(crate) fn refusal(merge: &str, before: &str) -> Refusal {
             "The run branch holds the merge commit {merge}. A merge, such as a git pull of the default branch, puts code that is not part of the change into the run's diff, so review would check it."
         ),
         format!(
-            "Ask the owner to reset the run branch to the commit before the merge with `git reset --keep {before}`, then make again any commit that came after the merge. To take a newer base during build, the owner moves the run with adlc-next move. The core adds an update from the default branch itself when the run closes."
+            "Ask the owner to reset the run branch to the commit before the merge with `git reset --keep {before}`, then make again any commit that came after the merge. To take a newer base during build, the owner moves the run with adlc-next move. ADLC adds an update from the default branch itself when the run closes."
         ),
     )
 }
@@ -61,7 +61,7 @@ fn since(dir: &Path) -> Result<Option<String>, Refusal> {
     Ok(crate::signals::load(dir)?.and_then(|signals| signals.base))
 }
 
-/// Whether `commit` is an update merge over the certified commit `certified`: the core's
+/// Whether `commit` is an update merge over the certified commit `certified`: ADLC's
 /// close-time merge, or a person's update of origin's branch after the certificate (contract
 /// §9.3, "The run branch"). It fetches origin's default branch when origin answers in time.
 pub(crate) fn updates_certified(top: &Path, commit: &str, certified: &str) -> bool {

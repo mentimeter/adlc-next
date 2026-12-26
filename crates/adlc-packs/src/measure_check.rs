@@ -1,7 +1,7 @@
 //! The check that the pull request gate repeats on a signed measurement (contract §10,
 //! "Practices at the gate").
 //!
-//! The core signs the record of a measurement and each result file by digest. The gate takes
+//! ADLC signs the record of a measurement and each result file by digest. The gate takes
 //! the thresholds from the base pack, the targets from the change and the records, and the
 //! counts from the result files, and computes the verdict again. A record that says otherwise
 //! was not made by the rules of the base. The check is pure: no command, no model, no clock.

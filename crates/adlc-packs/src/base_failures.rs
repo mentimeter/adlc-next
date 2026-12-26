@@ -1,7 +1,7 @@
 //! Test failures that fail the same way on the run base (contract §6, "Tests that fail the
 //! same way on the run base").
 //!
-//! The core verifies a failed test command on an export of the run base, cheapest evidence
+//! ADLC verifies a failed test command on an export of the run base, cheapest evidence
 //! first: it reruns only the failed tests on the base, then, when the budget allows, runs
 //! `--no-fail-fast` once more on the checked tree to complete the report. A failure is
 //! verified only when both runs give a complete report and every failed test of the tree
@@ -22,13 +22,13 @@ use adlc_evidence::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
-/// The record of the last check whose failures the core verified on the run base.
+/// The record of the last check whose failures ADLC verified on the run base.
 pub const FILE: &str = "base-test-failures.json";
 /// The base verdict of the last failed `build` or `static-checks` check.
 pub const VERDICT_FILE: &str = "base-verdict.json";
 /// The schema of [`VERDICT_FILE`].
 pub const VERDICT_SCHEMA: &str = "adlc.base-verdict/1";
-/// The record of the tests that the core saw fail on the exact run base in this run.
+/// The record of the tests that ADLC saw fail on the exact run base in this run.
 pub const KNOWN_FILE: &str = "known-base-failures.json";
 /// The record of a checked step that passed with known base failures, for its statement
 /// evidence. The file name is kept for compatibility with earlier runs.
@@ -725,7 +725,7 @@ fn completion_command(command: &str, output: &str) -> Option<String> {
     no_fail_fast(command)
 }
 
-/// The complete report of a fail-fast `command` that failed with `output`: the core runs
+/// The complete report of a fail-fast `command` that failed with `output`: ADLC runs
 /// `command` with `--no-fail-fast` on the tree. It returns that command, its exit code, its
 /// output and its failed tests, which must hold each failed test of the first run. `None`
 /// when the first run is no fail-fast report, or the second run gives no complete report.
@@ -768,7 +768,7 @@ fn complete_run(
         .then_some((full, exit, full_output, tests))
 }
 
-/// Whether the core holds the whole output of a run that failed with an exit code.
+/// Whether ADLC holds the whole output of a run that failed with an exit code.
 fn complete(ran: &Ran) -> Option<i32> {
     match ran.exit {
         Exit::Code(code) if code != 0 && !ran.late_output && ran.stderr.is_some() => Some(code),
@@ -827,7 +827,7 @@ pub(crate) struct VerifyOutcome {
     /// Whether every failed test is a known base failure that the base passed or failed
     /// with other lines in this check.
     pub(crate) seen_on_base: bool,
-    /// A sentence for the refusal when the core skipped evidence, such as the completion run.
+    /// A sentence for the refusal when ADLC skipped evidence, such as the completion run.
     pub(crate) note: Option<String>,
 }
 
@@ -1208,7 +1208,7 @@ impl Verifier {
             let expected = Duration::from_millis(ms);
             if expected > remaining {
                 let note = format!(
-                    "The core skipped the `--no-fail-fast` completion run `{full}`: its last run took {} s, and only {} s of the step budget was left.",
+                    "ADLC skipped the `--no-fail-fast` completion run `{full}`: its last run took {} s, and only {} s of the step budget was left.",
                     seconds(expected),
                     seconds(remaining)
                 );
@@ -1697,7 +1697,7 @@ impl Verifier {
     /// Save the record of a check at `step` whose failures are known base failures.
     pub(crate) fn save_known(self, ctx: &Ctx, step: &str) -> Result<(), PackError> {
         let Some(Some((_, base, base_tree))) = self.export else {
-            return Err(error("The core has no export of the run base."));
+            return Err(error("ADLC has no export of the run base."));
         };
         let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
             .map_err(|e| PackError::new(e.message, e.next))?
@@ -1715,15 +1715,15 @@ impl Verifier {
         )
     }
 
-    /// The commands that the core verified, in run order.
+    /// The commands that ADLC verified, in run order.
     pub(crate) fn verified(&self) -> usize {
         self.verified.len()
     }
 
-    /// Save the record of a check at `step` whose failed commands the core all verified.
+    /// Save the record of a check at `step` whose failed commands ADLC all verified.
     pub(crate) fn save(self, ctx: &Ctx, step: &str) -> Result<(), PackError> {
         let Some(Some((_, base, base_tree))) = self.export else {
-            return Err(error("The core has no export of the run base."));
+            return Err(error("ADLC has no export of the run base."));
         };
         let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
             .map_err(|e| PackError::new(e.message, e.next))?

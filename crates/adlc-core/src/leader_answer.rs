@@ -1,11 +1,11 @@
 //! Leader answers (contract §12, "Leader answers"). A leader chat may answer an unsigned wait
 //! of a child run in place of the owner, but only when three things hold: the run's trusted
-//! base sets `humanGates.leaderAnswers` to `allowed`, the owner clicked the core's
+//! base sets `humanGates.leaderAnswers` to `allowed`, the owner clicked ADLC's
 //! `leader-answers` page for this run in the leader chat, and the leader chat is the one that
-//! the child run's harness reports. The core records each answer as `leader`, with the leader
+//! the child run's harness reports. ADLC records each answer as `leader`, with the leader
 //! session and its reason, and never as the owner's.
 //!
-//! The opt-in comes only from the owner's click on the core's page. A run setting, a personal
+//! The opt-in comes only from the owner's click on ADLC's page. A run setting, a personal
 //! setting, the start context, an issue, a comment, a child session and the leader's own words
 //! cannot turn it on. Any session of the run's tree can turn it off without a click.
 use crate::{
@@ -124,7 +124,7 @@ impl LeaderMark {
     }
 }
 
-/// The owner's opt-in for one run, written only by the core after the owner's click.
+/// The owner's opt-in for one run, written only by ADLC after the owner's click.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OptIn {
@@ -228,9 +228,9 @@ fn read(common: &Path, run: &str) -> Option<(OptIn, String)> {
         .map(|record| (record, adlc_evidence::sha256(&bytes)))
 }
 
-/// Whether the core wrote `record` after the owner's click: the confirmations folder keeps
+/// Whether ADLC wrote `record` after the owner's click: the confirmations folder keeps
 /// the digest of the record that the click wrote, and the leader chat requested a page of
-/// that generation. Both folders are the core's; the guard denies agent writes to them.
+/// that generation. Both folders are ADLC's; the guard denies agent writes to them.
 fn bound(repo: &Repo, record: &OptIn, digest: &str) -> bool {
     record.generation > 0
         && crate::confirm::leader_answers_mark(repo, &record.run).as_deref() == Some(digest)
@@ -251,7 +251,7 @@ fn live(record: &OptIn, st: &RunState, leader_now: Option<&str>, now: u64) -> bo
 
 /// Whether the owner's opt-in lets `leader` answer for the run now. An opt-in stops counting
 /// when it expires, when the run's holder or the holder's leader link changes, or when the
-/// run stops: the core then removes it, so the owner must click again. `locked` says whether
+/// run stops: ADLC then removes it, so the owner must click again. `locked` says whether
 /// the caller holds the run lock; without it, the removal takes the lock.
 fn opted_in(repo: &Repo, st: &RunState, leader: &str, locked: bool) -> bool {
     let Some((record, digest)) = read(&repo.common_dir, &st.run) else {
@@ -308,7 +308,7 @@ pub(crate) fn guard_denial(
         repo,
         "leader-answers",
         "the owner's leader-answers opt-ins",
-        "Only the owner's click on the core's leader-answers page turns leader answers on. Request confirm with kind leader-answers in the leader chat.",
+        "Only the owner's click on ADLC's leader-answers page turns leader answers on. Request confirm with kind leader-answers in the leader chat.",
         tool,
         args,
     )
@@ -316,8 +316,8 @@ pub(crate) fn guard_denial(
         crate::launch_env::core_folder_denial(
             repo,
             "confirmations",
-            "the core's confirmation records",
-            "Request the confirmation with confirm, and let the owner answer the core's page.",
+            "ADLC's confirmation records",
+            "Request the confirmation with confirm, and let the owner answer ADLC's page.",
             tool,
             args,
         )
@@ -842,8 +842,8 @@ pub(crate) fn native_opt_in(
 }
 
 /// The owner's answer to the native opt-in prompt of `session`, from the `PostToolUse` hook.
-/// `None` when the prompt is not an opt-in prompt. The answer acts only when the prompt is the
-/// core's own prompt for the session's pending opt-in, a person can have answered it, and the
+/// `None` when the prompt is not an opt-in prompt. The answer acts only when the prompt is
+/// ADLC's own prompt for the session's pending opt-in, a person can have answered it, and the
 /// tool's result holds it.
 pub(crate) fn native_opt_in_answer(
     repo: &Repo,
@@ -869,7 +869,7 @@ pub(crate) fn native_opt_in_answer(
         return nothing("this chat has no pending leader opt-in.");
     };
     if native_args(&pending["question"])["questions"] != *asked || completed["shown"] != *asked {
-        return nothing("the prompt is not the core's current opt-in prompt.");
+        return nothing("the prompt is not ADLC's current opt-in prompt.");
     }
     if let Some(reason) = crate::native_question::unattended_reason(completed) {
         return nothing(&reason);

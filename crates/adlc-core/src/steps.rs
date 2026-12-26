@@ -15,7 +15,7 @@ pub struct DispatchInput {
 pub struct Dispatch {
     pub role: String,
     /// The gateway model that the step names for this dispatch, such as the cheap reviewer
-    /// model of a review eval trial. `None` lets the core resolve the role's model.
+    /// model of a review eval trial. `None` lets ADLC resolve the role's model.
     pub model: Option<String>,
     pub effort: Option<String>,
     pub brief: &'static str,
@@ -156,7 +156,7 @@ pub enum Outcome {
     /// Mutation did not complete because a confirmed ADLC tool error stopped it.
     MutationToolError(adlc_evidence::MutationToolError),
     /// `build` or `static-checks` failed, or mutation's baseline failed, only in tests that
-    /// fail the same way on the run base. The core records a passing statement for the
+    /// fail the same way on the run base. ADLC records a passing statement for the
     /// checked step, a failing statement for mutation, and the run goes on (contract §6,
     /// "Tests that fail the same way on the run base").
     FailedOnBase {
@@ -164,7 +164,7 @@ pub enum Outcome {
         next: String,
     },
     /// Mutation could not complete its baseline on a tree whose `build` failed and continued
-    /// after the owner chose `continue`. The core records a `fail` statement with
+    /// after the owner chose `continue`. ADLC records a `fail` statement with
     /// `build-failure-continued` evidence and goes on (contract §6, "Build failure: fix or
     /// continue").
     ContinuedFailure {
@@ -184,7 +184,7 @@ pub enum Outcome {
         questions: Vec<Question>,
     },
     /// The measurement of a practice that measures at `static-checks` fails when the closing
-    /// `measure` step measures the final tree. The core queues `static-checks` again for the
+    /// `measure` step measures the final tree. ADLC queues `static-checks` again for the
     /// builder and asks nobody (contract §11.2, "The `measure` step").
     RequeueStaticChecks {
         message: String,
@@ -414,7 +414,7 @@ impl StepTable {
     }
 
     /// What this table would do with the open run in `run_dir`, without a change to it
-    /// (contract §7.1, "Update the core: `adlc-next update`"). `adlc-next update` asks the new
+    /// (contract §7.1, "Update ADLC: `adlc-next update`"). `adlc-next update` asks the new
     /// build for this before it replaces the old one, so it can warn about each open run.
     pub fn preview(&self, run_dir: &Path) -> Preview {
         let saved: Option<Value> = std::fs::read(run_dir.join("step-table.json"))
@@ -446,7 +446,7 @@ impl StepTable {
     }
 
     /// Decides whether a run bound to `saved` may move to this table (contract 13).
-    /// Anything the core cannot read or prove is `Unproven`.
+    /// Anything ADLC cannot read or prove is `Unproven`.
     fn carry_forward(&self, run_dir: &Path, saved: &Value) -> Carry {
         let Some(saved) = saved.as_object() else {
             return Carry::Unproven;
@@ -579,7 +579,7 @@ impl StepTable {
                 return Some(Err(Refusal::new(
                     "run-busy",
                     format!(
-                        "This binary changed a step that run {run} uses. Another operation holds the run, so the core did not take the run back to that step."
+                        "This binary changed a step that run {run} uses. Another operation holds the run, so ADLC did not take the run back to that step."
                     ),
                     "Repeat the request when the other operation finishes.",
                 )));
@@ -653,7 +653,7 @@ impl StepTable {
             Err(error) => Err(Refusal::new(
                 "table-mismatch",
                 format!(
-                    "This run can go back to step `{step}` of the `{}` step table of this binary, but the core could not save the move: {error}.",
+                    "This run can go back to step `{step}` of the `{}` step table of this binary, but ADLC could not save the move: {error}.",
                     self.name
                 ),
                 "Make the run folder and its log.jsonl writable, then repeat the request.",
@@ -685,12 +685,12 @@ impl StepTable {
             ),
         };
         let used = &run_ids[back..run_ids.len().min(open + 1)];
-        // A signed plan approval is the owner's authority: the core never opens it again here.
+        // A signed plan approval is the owner's authority: ADLC never opens it again here.
         if used.iter().any(|id| id == "plan-approval") {
             return None;
         }
         let (reopened, schedule) = if self.signal_driven() {
-            // Only a schedule that the core saved moves; the digest in state.json proves it.
+            // Only a schedule that ADLC saved moves; the digest in state.json proves it.
             let bytes = std::fs::read(run_dir.join("signals.json")).ok()?;
             if !crate::signals::digest_saved(&bytes, st) {
                 return None;
@@ -768,7 +768,7 @@ impl StepTable {
                 Refusal::new(
                     "table-mismatch",
                     format!(
-                        "This run can move to the `{}` step table of this binary, but the core could not save the move: {error}.",
+                        "This run can move to the `{}` step table of this binary, but ADLC could not save the move: {error}.",
                         self.name
                     ),
                     "Make the run folder and its log.jsonl writable, then repeat the request.",
@@ -794,7 +794,7 @@ impl StepTable {
     }
 }
 
-/// The code of the reply after the core took a run back to a changed step. Callers that
+/// The code of the reply after ADLC took a run back to a changed step. Callers that
 /// hold the run's state load it again.
 pub(crate) const WENT_BACK: &str = "step-table-went-back";
 
@@ -877,7 +877,7 @@ enum Carry {
         steps: Vec<String>,
         back: Option<usize>,
     },
-    /// The core cannot prove that the passed steps keep their meaning.
+    /// ADLC cannot prove that the passed steps keep their meaning.
     Unproven,
 }
 
@@ -1167,7 +1167,7 @@ pub fn stubs() -> StepTable {
             id: "stub-one",
             instruction: "Write a short note in `.adlc/changes/{folder}/stub-one.md`, then call `done`.",
             may_write: &[".adlc/changes/{folder}/stub-one.md"],
-            why: "A placeholder step. It proves the loop: the core hands out a step, the agent works, the core checks the work before it moves on.",
+            why: "A placeholder step. It proves the loop: ADLC hands out a step, the agent works, ADLC checks the work before it moves on.",
             check: stub_one,
             dispatch: None,
         },

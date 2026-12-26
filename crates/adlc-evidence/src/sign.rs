@@ -151,12 +151,12 @@ impl Approver {
 /// this run, so the owner chooses; the agent changes neither.
 const GIT_SIGNING_NEXT: &str = "Git signing failed. Do not change git config or .adlc/config.json yourself. Ask the owner to choose one fix, then retry: (1) The owner sets user.signingkey and gpg.format for a GPG or SSH key that can sign on this machine. In the global git config this affects all of the owner's repositories. In the clone's git config it affects every worktree of the clone, because linked worktrees share one config. (2) The owner sets signing.mode to unsigned in .adlc/config.json and commits it. This affects every run of every person in the repository, and the gate reports unsigned statements as unsigned, never certified.";
 
-/// The trailer of a statement that the core wrote unsigned because git could not sign it
+/// The trailer of a statement that ADLC wrote unsigned because git could not sign it
 /// (contract §12, "Signing").
 const FALLBACK_TRAILER: &str = "Adlc-Signing-Fallback: git";
 
 thread_local! {
-    /// Whether a git signing failure made the core write a statement unsigned in this request.
+    /// Whether a git signing failure made ADLC write a statement unsigned in this request.
     static FELL_BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -166,7 +166,7 @@ pub fn take_signing_fallback() -> bool {
     FELL_BACK.with(|cell| cell.replace(false))
 }
 
-/// Whether `commit` is a statement that the core wrote unsigned because git could not sign.
+/// Whether `commit` is a statement that ADLC wrote unsigned because git could not sign.
 pub fn signing_fell_back(repo: &Path, commit: &str) -> Result<bool, Error> {
     let message = match crate::memo::message(repo, commit) {
         Some(Ok(Some(message))) => message,

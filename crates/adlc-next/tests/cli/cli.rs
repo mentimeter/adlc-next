@@ -333,7 +333,7 @@ fn missing_table_binding_is_unknown_not_a_planning_run() {
 }
 
 /// `adlc-next update` asks the new build what it does with each open run before it replaces
-/// the old one. The answer changes no run (contract §7.1, "Update the core: `adlc-next update`").
+/// the old one. The answer changes no run (contract §7.1, "Update ADLC: `adlc-next update`").
 #[test]
 fn the_new_build_names_what_it_does_with_each_open_run() {
     let repo = scratch_repo("cli-open-runs");
@@ -678,8 +678,8 @@ fn usage_errors_exit_2() {
     }
 }
 
-/// `start` with no request text is the contract's `start` with no request: it reaches the
-/// core, which checks the branch for unchecked commits. A branch with none is refused, not started.
+/// `start` with no request text is the contract's `start` with no request: it reaches
+/// ADLC, which checks the branch for unchecked commits. A branch with none is refused, not started.
 #[test]
 fn start_without_a_request_reaches_the_core() {
     let repo = scratch_repo("cli-start-empty");
@@ -2044,7 +2044,7 @@ esac
 
         /// A copy of the binary that can run but cannot be read. Update cannot keep this build,
         /// so each row does not read and hash the 150 MB binary again. The kept build is covered
-        /// by the core update tests.
+        /// by the update tests.
         fn unreadable_old(&self) -> PathBuf {
             use std::os::unix::fs::PermissionsExt;
             let shadow = self.root.join("unreadable-adlc-next");
@@ -2177,7 +2177,7 @@ esac
             self.run_on_terminal_as(&self.installed, args, input)
         }
 
-        /// [`Self::run_on_terminal`], starting the core by `program`.
+        /// [`Self::run_on_terminal`], starting ADLC by `program`.
         fn run_on_terminal_as(
             &self,
             program: &std::path::Path,
@@ -2328,7 +2328,7 @@ esac
                 }
             }
         }
-        // An eval process never replaces the core that it measures.
+        // An eval process never replaces the adlc-next binary that it measures.
         bed.reset();
         let assets = bed.archive_release(NEW_VERSION);
         bed.releases(&[(NEW_VERSION, &assets)]);
@@ -2512,7 +2512,7 @@ esac
         assert!(!bed.log().contains("release download"), "{}", bed.log());
 
         // `--yes` installs without a question for the newest release. Named releases and
-        // branches are covered by the core update tests and the terminal prompt table below.
+        // branches are covered by the update tests and the terminal prompt table below.
         let (name, args) = ("yes-newest", vec!["update", "--yes"]);
         bed.reset();
         let assets = bed.archive_release(NEW_VERSION);
@@ -2702,7 +2702,7 @@ fn hook_denies_input_over_the_cap_without_judging_it() {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    // The core drains the input, so the whole write succeeds.
+    // ADLC drains the input, so the whole write succeeds.
     stdin.write_all(big.as_bytes()).unwrap();
     drop(stdin);
     let out = child.wait_with_output().unwrap();
@@ -2726,9 +2726,9 @@ fn hook_stops_when_its_parent_dies() {
     if !made.is_ok_and(|status| status.success()) {
         return;
     }
-    // The shell starts the core with a stdin that never ends, prints its pid and exits.
+    // The shell starts ADLC with a stdin that never ends, prints its pid and exits.
     let script = r#"sleep 20 > "$1" 2>/dev/null & "$2" hook stop < "$1" > /dev/null 2>&1 & echo $!; sleep 1"#;
-    // The shell gives the core its whole environment, so it starts with an empty one.
+    // The shell gives ADLC its whole environment, so it starts with an empty one.
     let out = adlc_conformance::core::clean_command("sh")
         .args(["-c", script, "sh"])
         .arg(&fifo)
@@ -2753,7 +2753,7 @@ fn hook_stops_when_its_parent_dies() {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    assert!(gone, "the core kept running after its parent died");
+    assert!(gone, "ADLC kept running after its parent died");
 }
 
 #[cfg(unix)]
@@ -2769,7 +2769,7 @@ fn hook_stops_when_its_parent_is_gone_before_it_starts() {
     }
     let stderr = repo.join("core-stderr");
     // The shell prints the pid of a subshell and exits. The subshell waits until the shell is gone,
-    // so the core that it becomes starts with a parent that is already gone. It keeps its pid.
+    // so the adlc-next process that it becomes starts with a parent that is already gone. It keeps its pid.
     let script = r#"
 sleep 20 2>/dev/null 1<> "$1" &
 outer=$$
@@ -2819,13 +2819,13 @@ echo $!
     }
     let text = std::fs::read_to_string(&stderr).unwrap_or_default();
     match parent {
-        None => panic!("the core did not start or ended without its stop message: {text:?}"),
+        None => panic!("ADLC did not start or ended without its stop message: {text:?}"),
         Some(parent) if parent == "1" => {
-            panic!("the core kept running although its parent was gone when it started")
+            panic!("ADLC kept running although its parent was gone when it started")
         }
-        // Another reaper keeps the core's parent alive, so the core has nothing to stop for.
+        // Another reaper keeps ADLC's parent alive, so ADLC has nothing to stop for.
         Some(_) if !in_ci => {}
-        Some(parent) => panic!("the core was adopted by process {parent}, not by process 1"),
+        Some(parent) => panic!("ADLC was adopted by process {parent}, not by process 1"),
     }
 }
 

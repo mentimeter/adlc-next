@@ -132,7 +132,7 @@ fn the_server_answers_initialize_list_and_call_as_the_spec_says() {
     assert!(properties.contains_key("triageReplies"), "{schema}");
     assert!(replies[1]["result"].get("nextCursor").is_none());
 
-    // The session has no session-start record, so the core refuses; the reply is still a
+    // The session has no session-start record, so ADLC refuses; the reply is still a
     // tool result with text content.
     let call = &replies[2]["result"];
     assert_eq!(call["isError"], false, "{call}");

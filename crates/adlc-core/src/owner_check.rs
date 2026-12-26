@@ -1,5 +1,5 @@
 //! The check that a relayed plan-approval answer holds the owner's own words (contract §7.1,
-//! "The owner check of a relayed answer"). Under Claude Code, the core reads the texts that the
+//! "The owner check of a relayed answer"). Under Claude Code, ADLC reads the texts that the
 //! person typed in the chat that holds the run. A relayed `reply` that is in none of them is
 //! refused. A harness that gives no such texts keeps the relay rule: the answer counts, and the
 //! record marks it as not verified.
@@ -10,7 +10,7 @@ use crate::{git::Repo, refusal::Refusal, state::RunState};
 pub(crate) enum OwnerCheck {
     /// The owner's messages hold the relayed words.
     Verified,
-    /// The core could not read the owner's messages. The reason says why.
+    /// ADLC could not read the owner's messages. The reason says why.
     NotVerified(String),
 }
 

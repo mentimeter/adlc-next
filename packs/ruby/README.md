@@ -1,6 +1,6 @@
 # Ruby pack
 
-The Ruby pack lets the core check, lint and mutate Ruby code. It owns `.rb` files. [`pack.json`](pack.json) lists its
+The Ruby pack lets ADLC check, lint and mutate Ruby code. It owns `.rb` files. [`pack.json`](pack.json) lists its
 commands and file globs. The contract rules for every pack are in
 [contract 11.1](../../docs/contract.md#111-language-pack).
 
@@ -33,7 +33,7 @@ bundle exec rubocop --version
 
 - The syntax check parses each file with the Ruby interpreter (CRuby). A mutant that does not parse counts as unviable,
   not as killed.
-- The core starts commands without a shell.
+- ADLC starts commands without a shell.
 
 The pack has no format check and no linter check. Add your formatter and linter, such as RuboCop, as repository checks
 with `"kind": "format"` and `"kind": "lint"`. Both also run at `test-first`. See
@@ -97,7 +97,7 @@ Set your test command and, if needed, add your formatter and linter:
 A repository can opt in to per-test results with `"test": { "results": { "ruby": "junit" } }` in `.adlc/config.json`.
 Then `build` refuses when a test of `test-first` did not run, or was skipped or filtered out.
 
-The core runs `test.command` without a shell, so write the reporter setting in a script. The core sets
+ADLC runs `test.command` without a shell, so write the reporter setting in a script. ADLC sets
 `ADLC_NEXT_TEST_RESULTS` to the file that the script must write. With the
 [rspec_junit_formatter](https://github.com/sj26/rspec_junit_formatter) gem, a script such as `bin/ci-test` can run:
 
@@ -105,7 +105,7 @@ The core runs `test.command` without a shell, so write the reporter setting in a
 bundle exec rspec --format RspecJunitFormatter --out "$ADLC_NEXT_TEST_RESULTS"
 ```
 
-The formatter names the spec file in the `file` attribute of each `testcase`. The core reads that attribute.
+The formatter names the spec file in the `file` attribute of each `testcase`. ADLC reads that attribute.
 [The contract](../../docs/contract.md#per-test-results-at-build) has the exact rule.
 
 ## Test files
@@ -116,7 +116,7 @@ Test files match `testFiles` in [`pack.json`](pack.json):
   `components/billing/spec/invoice_spec.rb`;
 - files named `*_spec.rb` or `*_test.rb`.
 
-So `test-first` can write specs and the helpers next to them. The core does not mutate these files.
+So `test-first` can write specs and the helpers next to them. ADLC does not mutate these files.
 
 These spellings count as a focus or a skip when a change adds them to an existing test file: `focus`, `fit`,
 `fdescribe`, `fcontext`, `xit`, `xdescribe`, `xcontext`, `skip`, and `pending` with an argument. The full list is

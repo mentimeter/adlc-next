@@ -1,6 +1,6 @@
 //! Continuing this branch in its own worktree (contract 7.1, "Continuing this branch").
 //!
-//! The core copies the session checkout's uncommitted changes into a managed worktree at the
+//! ADLC copies the session checkout's uncommitted changes into a managed worktree at the
 //! same commit, checks the copy, and only then moves the branch to that worktree. Every step
 //! fails closed: when a step fails, the session checkout keeps its branch and its changes.
 
@@ -60,7 +60,7 @@ pub(super) fn hand_off(
     if let Err(why) = apply(&path, &before, &scratch) {
         return Err(undo(why));
     }
-    // The session checkout must not have changed while the core copied it.
+    // The session checkout must not have changed while ADLC copied it.
     match snapshot(top, branch, &scratch) {
         Ok(after) if after == before => {}
         Ok(_) => {
@@ -132,7 +132,7 @@ pub(super) fn hand_off(
 /// The file in the shared git folder that records the branches freed for OpenChamber's move.
 const MOVES: &str = "moves.json";
 
-/// A branch that the core freed so that OpenChamber can check it out in a new worktree.
+/// A branch that ADLC freed so that OpenChamber can check it out in a new worktree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Freed {
     branch: String,
@@ -256,7 +256,7 @@ fn give_back(top: &Path, worktree: &Path, branch: &str, head: &str, why: String)
 }
 
 /// True when this checkout is a managed worktree that a hand-off gave the same request on the
-/// same branch, or a linked worktree on a branch that the core freed for OpenChamber's move with
+/// same branch, or a linked worktree on a branch that ADLC freed for OpenChamber's move with
 /// the same request. The owner then already chose this branch, so `start` does not ask again.
 pub fn carried(repo: &Repo, request: &str) -> bool {
     let Some(branch) = &repo.branch else {
@@ -422,7 +422,7 @@ fn apply(path: &Path, snapshot: &Snapshot, scratch: &Path) -> Result<(), String>
 }
 
 /// Refuses when the copy would replace a file that git does not track in the worktree, such as
-/// an ignored build file. Git treats ignored files as expendable; the core does not.
+/// an ignored build file. Git treats ignored files as expendable; ADLC does not.
 fn in_the_way(path: &Path, snapshot: &Snapshot) -> Result<(), String> {
     let changes = read_text(
         path,

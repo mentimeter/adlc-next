@@ -1,4 +1,4 @@
-//! Test failures that the core verified on the run base (contract §6, "Tests that fail the
+//! Test failures that ADLC verified on the run base (contract §6, "Tests that fail the
 //! same way on the run base"). The record rides only on a `pass` statement of `build` or
 //! `static-checks`, or a `fail` statement of `mutation`.
 use crate::{Statement, StepResult, object_id};
@@ -19,7 +19,7 @@ pub struct BaseFailures {
     pub step: String,
     /// The git tree that the check tested.
     pub tree: String,
-    /// The run base commit that the core ran the same command on, and its tree.
+    /// The run base commit that ADLC ran the same command on, and its tree.
     pub base: String,
     pub base_tree: String,
     /// Each failed test command, in run order.
@@ -84,7 +84,7 @@ impl BaseFailures {
         }
     }
 
-    /// The gate and the core also check the blob digest of the entry.
+    /// The gate and ADLC also check the blob digest of the entry.
     pub fn matches_statement(&self, statement: &Statement) -> bool {
         self.shape_problem().is_none()
             && valid_reference(statement)

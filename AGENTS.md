@@ -53,7 +53,7 @@ Everyone can read every file, commit message, issue and pull request, and the wh
 - No `unsafe` outside a boundary with another system; say why in a comment where it is used.
 - Prefer the standard library. Add a dependency only when it removes real work, and say why in the pull request.
 - Errors name the next action for the reader.
-- The core holds all logic. Harness adapters only forward.
+- ADLC holds all logic. Harness adapters only forward.
 - A change to a CLI verb or flag updates the verb table in
   [verbs.rs](crates/adlc-next/src/verbs.rs) in the same pull request. Help and shell completion read it.
 

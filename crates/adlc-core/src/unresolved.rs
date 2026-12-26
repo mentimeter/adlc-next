@@ -1,5 +1,5 @@
 //! The end of a run at a failure that the agent could not fix after planning (contract §7.2,
-//! "Rules for `done`: an unresolved end"). The core asks the owner no question. It logs the
+//! "Rules for `done`: an unresolved end"). ADLC asks the owner no question. It logs the
 //! failure, keeps the commits and the run folder, and ends the run with a report for the owner.
 use crate::engine::{FLAIL_LIMIT, handover, now_millis};
 use crate::git::Repo;
@@ -7,10 +7,10 @@ use crate::state::{self, RefusalFacts, RunState, RunStatus};
 use crate::stop_point::Ending;
 use serde_json::json;
 
-/// The `policy` of the `stopped` value of a run that the core ended at an unresolved failure.
+/// The `policy` of the `stopped` value of a run that ADLC ended at an unresolved failure.
 const POLICY: &str = "unresolved";
 
-/// The report of the run, when the core ended it at an unresolved failure.
+/// The report of the run, when ADLC ended it at an unresolved failure.
 pub(crate) fn report_of(st: &RunState) -> Option<&str> {
     let stopped = st.stopped.as_ref()?;
     (st.status == RunStatus::Stopped && stopped["by"] == "core" && stopped["policy"] == POLICY)

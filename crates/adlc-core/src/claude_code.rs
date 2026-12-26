@@ -1,12 +1,12 @@
-//! The Claude Code adapter in the core (contract 7.3 and 8). The adapter files only install
-//! the hooks and the MCP server; the core holds the logic, in four parts:
+//! The Claude Code adapter in ADLC (contract 7.3 and 8). The adapter files only install
+//! the hooks and the MCP server; ADLC holds the logic, in four parts:
 //!
 //! - `session`: what the shell environment says about the Claude Code session, and doctor's
 //!   session and MCP lines.
 //! - `tools`: how the guard reads Claude Code tool calls, the agent verbs in a shell
 //!   command, and the `adlc_next` MCP tool.
 //! - `hook`: `adlc-next hook <event>`. Claude Code runs each hook as a shell command with
-//!   one JSON object on stdin. The core maps the event to its own requests and prints
+//!   one JSON object on stdin. ADLC maps the event to its own requests and prints
 //!   Claude Code's hook output.
 //! - `doctor`: doctor's `claude-code-hooks` line.
 //! - `transcript`: the session model, read from the session's own transcript.
@@ -53,7 +53,7 @@ pub const PROJECT_VERBS: &[&str] = &["start", "next", "done", "answer", "rebase"
 pub const DEFAULT_AGENT: &str = "general-purpose";
 /// The Claude Code permission modes in which `AskUserQuestion` waits for a person.
 /// In any other mode, a missing or unknown one included, the prompt can return
-/// without a person, so the core records nothing from it (contract §8, "Owner
+/// without a person, so ADLC records nothing from it (contract §8, "Owner
 /// questions under Claude Code"). `auto` is not one of them: a session in it can
 /// run with nobody there, and the prompt then returns a pick at once.
 pub const ATTENDED_MODES: &[&str] = &["default", "acceptEdits", "plan"];

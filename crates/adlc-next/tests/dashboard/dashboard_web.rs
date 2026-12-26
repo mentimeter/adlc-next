@@ -23,7 +23,7 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 
-/// A saved run that is open at its build step, as the core wrote it a minute ago.
+/// A saved run that is open at its build step, as ADLC wrote it a minute ago.
 fn write_run(common: &Path, run: &str, branch: Option<&str>, session: &str) -> state::RunState {
     let mut st: state::RunState = serde_json::from_value(json!({
         "run": run,
@@ -744,7 +744,7 @@ fn snapshot_and_events_follow_the_runs() {
         "{run}"
     );
     assert!(run["times"]["started"].as_u64().unwrap() > 0);
-    // The core decides which actions apply.
+    // ADLC decides which actions apply.
     assert_eq!(run["canStop"], true);
     assert_eq!(run["canResume"], false);
     assert_eq!(run["canDelete"], true);

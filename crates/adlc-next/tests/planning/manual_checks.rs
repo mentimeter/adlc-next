@@ -57,7 +57,7 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The checks that the core selects from the base's packs for the vector's paths.
+/// The checks that ADLC selects from the base's packs for the vector's paths.
 fn selected(case: &Case) -> Value {
     let v = &case.value;
     let repo = base_repo(case, "manual-checks-select");

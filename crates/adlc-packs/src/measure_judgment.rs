@@ -4,7 +4,7 @@
 //! that the entry selected. This is the one narrowing judgment in adlc-next. It is limited to
 //! these functions: it never drops a signal, a step, a record or a rule. Doubt keeps the target.
 //!
-//! The core asks the harness once for each entry and each set of candidates. It keeps the
+//! ADLC asks the harness once for each entry and each set of candidates. It keeps the
 //! checked answer in the run folder. The measurement drops what the answer drops, and the
 //! gate checks the stored reply again with [`decide`].
 use crate::PackError;
@@ -46,7 +46,7 @@ pub enum Status {
     /// The reply was checked. `dropped` holds what it drops.
     Done,
     /// No usable reply came: no harness, a spent try, an invalid reply or a packet that is too
-    /// large. Every candidate is kept, and the core does not ask again for the same candidates.
+    /// large. Every candidate is kept, and ADLC does not ask again for the same candidates.
     Failed,
 }
 

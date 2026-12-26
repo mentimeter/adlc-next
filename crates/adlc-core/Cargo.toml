@@ -1,6 +1,6 @@
 [package]
 name = "adlc-core"
-description = "The core of adlc-next."
+description = "The workflow, the rules and every check of adlc-next."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,10 +23,10 @@ adlc-base = { path = "../adlc-base" }
 adlc-gate = { path = "../adlc-gate" }
 adlc-review = { path = "../adlc-review" }
 adlc-signals = { path = "../adlc-signals" }
-# Model resolution and provider calls; the core only wires them to CLI and run state.
+# Model resolution and provider calls; ADLC only wires them to CLI and run state.
 adlc-models = { path = "../adlc-models" }
-# The path rules and the `RunLookup` trait. The core depends on this crate, and
-# this crate does not know the core, so there is no cycle. Also the replies of
+# The path rules and the `RunLookup` trait. ADLC depends on this crate, and
+# this crate does not know ADLC, so there is no cycle. Also the replies of
 # `adlc-next conformance glob|tool-before`.
 adlc-paths = { path = "../adlc-paths" }
 # Planning checks live outside the workflow engine.
@@ -66,7 +66,7 @@ adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }
 adlc-core = { path = ".", features = ["fixture-tables", "quiet-host"] }
 # The model disk for Windows long names; never enabled in normal builds.
 adlc-paths = { path = "../adlc-paths", features = ["model-disk"] }
-# Shared fixtures and conformance helpers for the core unit tests.
+# Shared fixtures and conformance helpers for ADLC's unit tests.
 adlc-conformance = { path = "../adlc-conformance" }
 
 [lints]

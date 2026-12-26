@@ -1,4 +1,4 @@
-//! The core pushes the run branch after `done` (contract §9.1, "The run branch at done"): one
+//! ADLC pushes the run branch after `done` (contract §9.1, "The run branch at done"): one
 //! fast-forward push of the run branch, never forced, and never a change to the step's result.
 use crate::fixture;
 
@@ -264,7 +264,7 @@ fn a_commit_subject_that_breaks_the_pattern_refuses_done_and_is_never_pushed() {
     assert_eq!(reply["refusal"]["code"], "commit-subject", "{reply}");
     assert!(reply.get("branchPush").is_none(), "{reply}");
     assert_eq!(remote_branch(&remote), None);
-    // A subject that matches lets the step pass, and the core pushes it.
+    // A subject that matches lets the step pass, and ADLC pushes it.
     git(
         &repo.0,
         &[

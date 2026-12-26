@@ -45,7 +45,7 @@ pub struct Runs {
 pub struct Entry {
     pub run: String,
     pub readable: bool,
-    /// Fields that the core could not read. Their values are null.
+    /// Fields that ADLC could not read. Their values are null.
     pub unknown: Vec<&'static str>,
     pub state: Option<State>,
     pub status: Option<RunStatus>,

@@ -1,6 +1,6 @@
 //! The `premortem` step: one packet-only spec check that raises at most three items.
 //!
-//! A fresh-context harness subagent reads the packet and writes the answer file. The core
+//! A fresh-context harness subagent reads the packet and writes the answer file. ADLC
 //! checks that file itself. The step never asks a person, so a harness without subagents never
 //! blocks a run: the step then records that it did not run.
 use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step};
@@ -19,7 +19,7 @@ pub const PACKET_FILE: &str = "premortem-packet.txt";
 const HARNESS_MARKER: &str = "premortem-harness.json";
 /// The longest spec text that the packet holds, in bytes.
 const SPEC_LIMIT: usize = 48 * 1024;
-/// The longest harness answer that the core reads, in bytes.
+/// The longest harness answer that ADLC reads, in bytes.
 const ANSWER_LIMIT: usize = 16 * 1024;
 
 const PROMPT: &str = "Act as premortem. Read the request and the approved spec. List at most 3 ambiguities or failure causes that would change the spec or need an owner question. Order them by how likely each is to do so. Leave out style, wording and anything the spec already settles. Return an empty list when nothing qualifies.";
@@ -443,7 +443,7 @@ fn harness_answer(ctx: &CheckCtx) -> Outcome {
     }
 }
 
-/// The model and family of a spend line for a harness subagent's answer. The core does not see
+/// The model and family of a spend line for a harness subagent's answer. ADLC does not see
 /// that call's model, tokens or cost.
 pub const HARNESS_MODEL: &str = "harness";
 
@@ -581,13 +581,13 @@ pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
 }
 
 /// The builder's cover record: one entry for each accepted item. The committed file is
-/// `.adlc/changes/<run>/premortem-cover.json`; the core keeps a checked copy in the run folder.
+/// `.adlc/changes/<run>/premortem-cover.json`; ADLC keeps a checked copy in the run folder.
 pub const COVER_FILE: &str = "premortem-cover.json";
 /// The schema id of a cover record.
 pub const COVER_SCHEMA: &str = "adlc.premortem-cover/1";
 /// The refusal code of a missing or invalid cover record at `build`.
 pub const COVER_REFUSAL: &str = "premortem-cover";
-/// The longest cover record that the core reads, in bytes.
+/// The longest cover record that ADLC reads, in bytes.
 const COVER_LIMIT: usize = 16 * 1024;
 
 pub(crate) fn cover_path(folder: &str) -> String {

@@ -367,7 +367,7 @@ fn a_host_failure_refuses_and_names_the_credential() {
             .contains("GH_TOKEN")
     );
 
-    // Without a token, the core refuses the same way and never calls the host.
+    // Without a token, ADLC refuses the same way and never calls the host.
     let quiet = pull_server::Server::new();
     let output = command(&fx.root.path)
         .args(["feedback"])

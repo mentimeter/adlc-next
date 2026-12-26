@@ -1,5 +1,5 @@
 //! External rule packs read from a base commit only (contract §11.2, "External rule
-//! packs"). The core and the gate read the packs of a run base through this module.
+//! packs"). ADLC and the gate read the packs of a run base through this module.
 //!
 //! The reader uses the same trusted git reads as team rules ([`crate::team_rules`]): it lists
 //! and reads objects of the base commit and never reads the working tree. It never follows

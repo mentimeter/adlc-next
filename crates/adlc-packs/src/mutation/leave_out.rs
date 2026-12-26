@@ -3,25 +3,25 @@
 //!
 //! A package is a folder with the pack's manifest that names the package. A package can reach
 //! the file when it holds the file, or when its manifest lists, directly or through other
-//! packages, the package that holds the file. The core reads the manifests as text and runs
+//! packages, the package that holds the file. ADLC reads the manifests as text and runs
 //! no code of the repository.
 use crate::manifest::{DependencyList, LeaveOut};
 use std::{collections::BTreeSet, path::Path};
 
 use super::related::{Why, literal, manifest_text, nearest_package};
 
-/// The most manifests that the core reads for one plan.
+/// The most manifests that ADLC reads for one plan.
 const MAX_MANIFESTS: usize = 512;
-/// The most bytes that the core reads of one manifest.
+/// The most bytes that ADLC reads of one manifest.
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
-pub(crate) const NO_NAME: Why = "the core cannot read the package name of the file";
+pub(crate) const NO_NAME: Why = "ADLC cannot read the package name of the file";
 pub(crate) const NO_SMALLER: Why =
     "the package listings name no smaller set of tests than the selected command";
 const UNSAFE_WORD: Why = "a word of the test command cannot be passed on as one plain word";
 
 /// One package of the repository: its folder (empty at the top), its folded name, and the
-/// folded names that its manifest lists, or `None` when the core cannot read them.
+/// folded names that its manifest lists, or `None` when ADLC cannot read them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Package {
     folder: String,
@@ -46,7 +46,7 @@ pub(crate) fn words(top: &Path, rule: &LeaveOut, file: &str) -> Result<Vec<Strin
 pub(crate) const EVERY_PACKAGE: Why =
     "every workspace package can reach a changed file, so the whole command runs";
 pub(crate) const NO_PACKAGES: Why =
-    "the core cannot read the workspace packages of the changed files, so the whole command runs";
+    "ADLC cannot read the workspace packages of the changed files, so the whole command runs";
 
 /// The words that leave out the tests of each package folder that no file of `files` can
 /// reach, for `build`. `Err` gives why no package is left out: the whole command then runs.
@@ -92,7 +92,7 @@ fn left_out(owns: &[&str], packages: &[Package]) -> Vec<String> {
         .filter(|package| owns.contains(&package.folder.as_str()))
         .filter_map(|package| package.name.as_deref())
         .collect();
-    // A package that lists a related package, or whose list the core cannot read, is related.
+    // A package that lists a related package, or whose list ADLC cannot read, is related.
     loop {
         let before = related.len();
         for package in packages {
@@ -220,7 +220,7 @@ fn fold(name: &str) -> String {
 
 /// The folded package names that the lists `lists` of the manifest `text` name. Each list is
 /// an array of texts, such as `dependencies = ["billing>=1", "shipping"]`, and each text starts
-/// with a package name. `None` when a list has a form that the core does not read.
+/// with a package name. `None` when a list has a form that ADLC does not read.
 fn needs(text: &str, lists: &[DependencyList]) -> Option<BTreeSet<String>> {
     let mut found = BTreeSet::new();
     let mut table: Option<String> = None;
@@ -278,7 +278,7 @@ fn needs(text: &str, lists: &[DependencyList]) -> Option<BTreeSet<String>> {
     Some(found)
 }
 
-/// Whether the array that starts `text` closes in it. `None` for a form that the core does not
+/// Whether the array that starts `text` closes in it. `None` for a form that ADLC does not
 /// read, such as a text in three quotes.
 fn closed(text: &str) -> Option<bool> {
     Some(scan(text)?.0)
@@ -362,7 +362,7 @@ mod tests {
     #[test]
     fn a_manifest_lists_the_names_it_needs_or_reads_as_unclear() {
         let none: &[&str] = &[];
-        // Each row: the manifest text, then the folded names, or `None` when the core cannot
+        // Each row: the manifest text, then the folded names, or `None` when ADLC cannot
         // read a list and so treats the package as one that needs every package.
         let rows: &[(&str, Option<&[&str]>)] = &[
             ("[project]\nname = \"a\"\n", Some(none)),

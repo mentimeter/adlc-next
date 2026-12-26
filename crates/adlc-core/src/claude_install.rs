@@ -52,7 +52,7 @@ const OWNED_DIRS: [&str; 7] = [
 /// Where the report skill finds the pin, relative to its folder, under OpenCode and here.
 const OPENCODE_SKILL_PIN: &str = "../../plugins/adlc-next/binary.json";
 const CLAUDE_SKILL_PIN: &str = "../../adlc-next/binary.json";
-/// The absolute path of the core that the hook script runs, relative to the Claude Code
+/// The absolute path of the adlc-next binary that the hook script runs, relative to the Claude Code
 /// folder. `setup` writes it, so the hook never runs a bare program name.
 pub(crate) const PIN_FILE: &str = "adlc-next/binary.json";
 /// The report skill with the pin path of the Claude Code folder.
@@ -503,7 +503,7 @@ fn project_files(project: &Path) -> io::Result<[PathBuf; 2]> {
 /// `project` is given.
 /// Without `project`, it skips Claude Code when the Claude Code folder does not exist.
 /// Returns whether anything changed.
-/// `pin` is the core that the hook and the settings skill run.
+/// `pin` is the adlc-next binary that the hook and the settings skill run.
 pub fn enable(
     target: &Target,
     project: Option<&Path>,
@@ -632,7 +632,7 @@ fn write_owned(path: &Path, content: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Writes the core pin `pin` to `path` unless it already holds it. Returns whether it changed.
+/// Writes ADLC's pin `pin` to `path` unless it already holds it. Returns whether it changed.
 fn write_pin(path: &Path, pin: &str) -> io::Result<bool> {
     if std::fs::read(path).is_ok_and(|bytes| bytes == pin.as_bytes()) {
         return Ok(false);

@@ -6,7 +6,7 @@ use crate::state::{RunState, RunStatus, WaitingFor};
 use crate::steps::CheckCtx;
 use std::collections::BTreeSet;
 
-/// The core-owned file in the run folder that holds the notices already shown.
+/// ADLC-owned file in the run folder that holds the notices already shown.
 pub(crate) const FILE: &str = "build-notices.json";
 
 const WHOLE_SUITE: &str = "whole-suite";

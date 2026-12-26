@@ -183,7 +183,7 @@ fn mutated(mutant: &Value) -> String {
 fn rust_mutant_runs_only_the_test_targets_that_cover_its_line(result: &Value, marker: &Path) {
     let covering = measured(result);
     // `fee` runs only in `tests/fees.rs`, and `idle` only in `tests/a_slow.rs`. The first
-    // mutant that a test kills runs the full command, while the core proves that the test
+    // mutant that a test kills runs the full command, while ADLC proves that the test
     // passes alone without a mutant. Each later mutant never builds or runs another target.
     for (lines, command) in [
         (FEE, "cargo test -p base --test fees"),

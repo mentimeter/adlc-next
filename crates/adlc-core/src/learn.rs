@@ -49,7 +49,7 @@ pub const MAX_CLOCK_SKEW: u64 = 300;
 /// The extra reviewer id of a second-opinion finding.
 const SECOND_OPINION: &str = "second-opinion";
 
-/// Whether a fingerprint names a category that the core can write: a built-in reviewer id or
+/// Whether a fingerprint names a category that ADLC can write: a built-in reviewer id or
 /// the second opinion for a review finding, and a mutation rule id for a surviving mutant.
 pub fn known_category(kind: Kind, category: &str) -> bool {
     match kind {
@@ -766,7 +766,7 @@ struct Found {
 
 /// A run whose chain checks, closes with a passing real `certificate` and merged into `base`.
 fn certified_run(top: &Path, base: &str, ticket: &str) -> Option<Found> {
-    // Only a ticket id that the core writes: no command word or other text in a ref name.
+    // Only a ticket id that ADLC writes: no command word or other text in a ref name.
     if !crate::ids::is_ticket_id(ticket) {
         return None;
     }

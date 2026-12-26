@@ -1,6 +1,6 @@
 //! The switched build: every mutant of the change is built once into a private copy of the
 //! source, each behind a switch (contract, "Mutation: switched build"). A mutant is then one
-//! test run with the switch set. Anything unclear runs the classic way: the core writes the
+//! test run with the switch set. Anything unclear runs the classic way: ADLC writes the
 //! mutant into the source and the full command decides.
 use super::*;
 use adlc_mutator::{DecidedBy, Reach, SwitchVars};
@@ -752,7 +752,7 @@ fn sync_copy(
 }
 
 /// Makes `copy` a Git repository of its own, so the tests run inside a clone, as on the
-/// builder's tree. Git starts as the core's isolated reader of `top`: without the person's
+/// builder's tree. Git starts as ADLC's isolated reader of `top`: without the person's
 /// config, hooks, filters or remote protocols. The repository has no template, so no hook
 /// file, no remote and no commit. Its `.git` folder is new, so it never names the
 /// repository of the checkout.
@@ -763,7 +763,7 @@ fn init_repository(top: &Path, copy: &Path) -> Result<(), String> {
         fs::remove_file(&git).map_err(|e| format!("cannot remove `.git`: {e}"))?;
     }
     let mut command = adlc_evidence::git_read_command(top)
-        .map_err(|e| format!("cannot find the isolated git of the core: {}", e.message))?;
+        .map_err(|e| format!("cannot find the isolated git of ADLC: {}", e.message))?;
     command
         .current_dir(copy)
         .stdin(std::process::Stdio::null())
@@ -872,7 +872,7 @@ pub(crate) struct Prepare<'a> {
     pub dir: &'a Path,
     /// True when the call uses the kept folder of the checkout.
     pub kept: bool,
-    /// True when the call acquired a kept folder that the core rebuilt before this call.
+    /// True when the call acquired a kept folder that ADLC rebuilt before this call.
     pub kept_fresh: bool,
     pub key: &'a str,
     pub deadline: Instant,
@@ -1055,7 +1055,7 @@ pub(crate) fn tree_digest(top: &Path, packs: &[Pack]) -> Result<String, String> 
     Ok(adlc_evidence::lower_hex(&hash.finalize()))
 }
 
-/// The digest of every input of the stages: the core's version, the selected command, each
+/// The digest of every input of the stages: ADLC's version, the selected command, each
 /// full command with its switch form, the switched text of each mutated file, and the
 /// Git-visible files, which hold the test sources. A record with another digest is never
 /// reused. `None` when a file cannot be read: then no record is reused.
@@ -1326,7 +1326,7 @@ fn stages(
     };
     let layout = Layout::new(ctx.dir, &name);
     // A folder outside the Git folder names its checkout, so the guard keeps agents out. A
-    // folder that was not the core's own is made again; then the saved stages are of no use.
+    // folder that was not ADLC's own is made again; then the saved stages are of no use.
     let claim = if names_git_folder(ctx.state) {
         if ctx.kept {
             if ctx.kept_fresh {
@@ -1343,7 +1343,7 @@ fn stages(
     if claim == super::switched_folder::Claim::Fresh && record["copied"] == true {
         unavailable(
             record,
-            "the switched folder was not the core's own, so the core made it again. The next cache key builds again.",
+            "the switched folder was not ADLC's own, so ADLC made it again. The next cache key builds again.",
         );
         return Ok(Stages::Done);
     }
@@ -1351,7 +1351,7 @@ fn stages(
         unavailable(
             record,
             format!(
-                "the folder `{}` of the switched build is a link, belongs to another user, others can enter it, or the core cannot write its owner.",
+                "the folder `{}` of the switched build is a link, belongs to another user, others can enter it, or ADLC cannot write its owner.",
                 layout.dir.display()
             ),
         );
@@ -2246,7 +2246,7 @@ pub(crate) enum SwitchRun {
     TimedOut,
 }
 
-/// What the core does next for a mutant on the switched build.
+/// What ADLC does next for a mutant on the switched build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Decision {
     /// Run the reaching units, or the whole command, with the switch on.

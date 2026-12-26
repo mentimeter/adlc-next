@@ -198,7 +198,7 @@ fn python_manager(top: &Path) -> Option<(&'static str, &'static str)> {
 /// The pytest command for the environment manager that the root lock file names, and what
 /// it does beside the tests.
 fn pytest_command(top: &Path) -> (String, String) {
-    let tests = "pytest runs the tests and each conftest.py as they are; the core starts no service, database or container for them";
+    let tests = "pytest runs the tests and each conftest.py as they are; ADLC starts no service, database or container for them";
     match python_manager(top) {
         Some((prefix, effect)) => (format!("{prefix} pytest"), format!("{effect}; {tests}")),
         None => (
@@ -1318,7 +1318,7 @@ fn write_file(
         return written.map_err(io_error);
     };
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = std::time::SystemTime::now()
+    let nonce = adlc_base::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();

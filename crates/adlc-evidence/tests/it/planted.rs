@@ -122,7 +122,7 @@ fn only_signature_verification_receives_temporary_directories() {
         assert!(top.join("verify-temp-used").exists());
         return;
     }
-    // The core signs with git here, so the user's git config must not reach it.
+    // ADLC signs with git here, so the user's git config must not reach it.
     if isolated(&format!("planted::{name}")) {
         return;
     }

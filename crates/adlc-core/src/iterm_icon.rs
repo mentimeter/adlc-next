@@ -159,6 +159,10 @@ fn read_object(path: &Path) -> io::Result<JsonFile> {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unique temporary file name reads the system clock"
+)]
 fn temp_name(target: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()

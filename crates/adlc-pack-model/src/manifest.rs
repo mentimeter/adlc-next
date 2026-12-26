@@ -32,7 +32,7 @@ pub struct TestImports {
     /// needs an agent's plan.
     pub build_files: Vec<String>,
 }
-/// The runner commands of a pack that the core can ask for per-file results.
+/// The runner commands of a pack that ADLC can ask for per-file results.
 #[derive(Debug, Clone, Default)]
 pub struct Runners {
     /// The words that may stand before the runner, such as `npx`. `{dir}` stands for one
@@ -45,7 +45,7 @@ pub struct Runners {
 pub struct RunnerForm {
     /// The program name and the words right after it, such as `vitest run`.
     pub words: Vec<String>,
-    /// The arguments that the core appends. One of them holds `{results}`, the results file.
+    /// The arguments that ADLC appends. One of them holds `{results}`, the results file.
     pub args: Vec<String>,
     /// Option names that the command must not set itself, such as `--reporter`.
     pub refuse_args: Vec<String>,
@@ -56,7 +56,7 @@ pub struct RunnerForm {
     pub results: String,
     /// The frozen test files that the runner must report.
     pub files: Vec<String>,
-    /// How the core reads the failed tests from the output of the runner at `test-first`,
+    /// How ADLC reads the failed tests from the output of the runner at `test-first`,
     /// such as `pytest` (contract §6, "`test-first`: pytest outcomes").
     pub failure_summary: Option<String>,
     /// With these options, and no other word after the runner, the pack narrows the command to
@@ -133,12 +133,12 @@ pub struct Setup {
     /// The folder next to `package_file` where the package's dependencies are
     /// installed. Base-proof exports get a copy of it from the checkout.
     pub dependencies: Option<String>,
-    /// Where the core finds a tool of `tools` that a package installs under another file
+    /// Where ADLC finds a tool of `tools` that a package installs under another file
     /// name (contract §11, "Tool setup").
     pub bins: Vec<Bin>,
 }
 
-/// One `setup.bins` entry: when `tool` is missing, the core reads the `bin` field of the
+/// One `setup.bins` entry: when `tool` is missing, ADLC reads the `bin` field of the
 /// package file `manifest` and uses the entry `name`, or the only entry whose name starts
 /// with `name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,11 +218,11 @@ pub struct DependencyList {
     /// The key of the array. Without a key, each array of the table counts.
     pub key: Option<String>,
 }
-/// How the core builds every mutant of a change into one copy of the source, each behind a
+/// How ADLC builds every mutant of a change into one copy of the source, each behind a
 /// switch, and lists the test units of that build (contract, "Mutation: switched build").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Switch {
-    /// Variables for every command on the switched copy. `{dir}` stands for the core's
+    /// Variables for every command on the switched copy. `{dir}` stands for ADLC's
     /// switched folder.
     pub env: Vec<(String, String)>,
     /// Words added to the full command. That command builds the units and lists them.
@@ -254,11 +254,11 @@ pub struct SwitchWorkers {
     /// The variable that caps the threads of the test runner of each worker.
     pub threads: Option<String>,
 }
-/// How the core measures which test units run each line, so a mutant can first run only the
+/// How ADLC measures which test units run each line, so a mutant can first run only the
 /// units that cover its line (contract, "Mutation: covering tests").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Coverage {
-    /// Variables for the list and unit commands. `{dir}` stands for the core's coverage folder.
+    /// Variables for the list and unit commands. `{dir}` stands for ADLC's coverage folder.
     pub env: Vec<(String, String)>,
     /// Words added to the related command. That command builds the units and lists them.
     pub list: Vec<String>,
@@ -293,7 +293,7 @@ pub struct RelatedOptions {
     /// Options that select every package of the workspace.
     pub select_all: Vec<String>,
 }
-/// How the core finds the tested packages that depend on the mutated file's package.
+/// How ADLC finds the tested packages that depend on the mutated file's package.
 #[derive(Debug, Clone)]
 pub struct Dependents {
     /// Lists the packages that the selected command tests, one per line, the name first.
@@ -312,7 +312,7 @@ pub struct Dependents {
     /// whose tests can start a program.
     pub program_starts: Vec<String>,
     /// Globs of the files that can change how the packages build, such as the manifest. Empty
-    /// when the pack names none: then the core selects no package command for a change to a
+    /// when the pack names none: then ADLC selects no package command for a change to a
     /// file that is not a source file of the pack.
     pub build_files: Vec<String>,
 }
@@ -428,13 +428,13 @@ pub struct TestModules {
     /// `macro_use`.
     pub macro_import_attributes: Vec<String>,
     /// The files that a module declaration without a body loads, relative to the declaring
-    /// folder. `{name}` is the module name, such as `{name}.rs`. Empty when the core does not
+    /// folder. `{name}` is the module name, such as `{name}.rs`. Empty when ADLC does not
     /// follow module declarations.
     pub module_files: Vec<String>,
     /// The attribute key that names a module's file instead, such as `path`.
     pub module_path_attribute: Option<String>,
 }
-/// Folders and environment variables that the core copies to a worker's build folder.
+/// Folders and environment variables that ADLC copies to a worker's build folder.
 #[derive(Debug, Clone, Default)]
 pub struct Copies {
     pub env: Vec<CopyEnv>,
@@ -468,14 +468,14 @@ pub struct Pack {
     pub setup: Option<Setup>,
     pub grammars: Vec<Grammar>,
     pub rules: Option<String>,
-    /// Exact repository paths that a check may create. The core removes them after the check.
+    /// Exact repository paths that a check may create. ADLC removes them after the check.
     pub check_outputs: Vec<String>,
     /// Tools that doctor checks with `--version`.
     pub version_checks: Vec<VersionCheck>,
     /// Root files that show that another toolchain runs the pack's files. When one is at the
     /// run base, the pack's tools step aside (contract §11.1, "Packs that step aside").
     pub set_aside_by: Vec<ConfigMarker>,
-    /// The environment and folders that the core copies to a worker's build folder.
+    /// The environment and folders that ADLC copies to a worker's build folder.
     pub copies: Copies,
 }
 /// The packs with the repository's own test file globs of `test.files` (contract §6,
@@ -1197,7 +1197,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     .map(|word| word.matches(name).count())
                     .sum::<usize>()
             };
-            // `go test -json` has no results file option: the core copies its standard output.
+            // `go test -json` has no results file option: ADLC copies its standard output.
             let wanted_results = usize::from(form["results"] != "go-json");
             if holds(&args, "{results}") != wanted_results
                 || holds(&words, "{results}") != 0
@@ -1284,7 +1284,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         let beside_tests = check["besideTests"] == true;
         if lint.is_some() && beside_tests {
             return Err(error(format!(
-                "/staticChecks/{id}/besideTests: the core runs a lint check itself. Remove besideTests or use a command check."
+                "/staticChecks/{id}/besideTests: ADLC runs a lint check itself. Remove besideTests or use a command check."
             )));
         }
         let covers_syntax_check = check["coversSyntaxCheck"] == true;
@@ -1338,7 +1338,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             None => Vec::new(),
             Some(_) if lint.is_some() => {
                 return Err(error(format!(
-                    "/staticChecks/{id}/configuredBy: the core runs a lint check itself. Remove configuredBy or use a command check."
+                    "/staticChecks/{id}/configuredBy: ADLC runs a lint check itself. Remove configuredBy or use a command check."
                 )));
             }
             Some(markers) => config_markers(markers).ok_or_else(|| {
@@ -1465,7 +1465,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             })?;
             if target.lint.is_some() {
                 return Err(error(format!(
-                    "/staticChecks/{}/covers: `{key}` is a lint check, which the core runs itself and cannot be covered. Remove `{key}` from covers or cover a command check.",
+                    "/staticChecks/{}/covers: `{key}` is a lint check, which ADLC runs itself and cannot be covered. Remove `{key}` from covers or cover a command check.",
                     check.id
                 )));
             }

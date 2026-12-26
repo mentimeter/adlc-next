@@ -264,7 +264,7 @@ fn a_release_installs_only_from_the_exact_page_and_once() {
         "Installed now: adlc-next 0.1.0\n".to_owned(),
         "New core: release v0.2.0 (stable), version 0.2.0\n".to_owned(),
         format!("SHA-256 of the download: {sum}\n"),
-        "Reason given by the agent, not checked by the core: The owner wants the new core.\n"
+        "Reason given by the agent, not checked by ADLC: The owner wants the new core.\n"
             .to_owned(),
         crate::update::RESTART_NOTICE.to_owned(),
     ] {
@@ -313,7 +313,7 @@ fn a_release_installs_only_from_the_exact_page_and_once() {
         "{forged}"
     );
     assert_eq!(f.installed(), "adlc-next 0.1.0");
-    // The owner's choice on the core's question form, with the forwarded nonce, installs it.
+    // The owner's choice on ADLC's question form, with the forwarded nonce, installs it.
     let done = form(&prompt["forward"]);
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(done["installed"], true, "{done}");
@@ -543,7 +543,7 @@ fn a_core_changed_after_the_page_is_stale() {
         return;
     };
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
-    // Another install replaced the core after the page was shown.
+    // Another install replaced ADLC after the page was shown.
     testutil::write_executable(&f.exe, &core_script("adlc-next 0.1.5", &f.fix), 0o755);
     let refused = f.click(&prompt, super::YES);
     assert_eq!(refused["refusal"]["code"], "update-stale", "{refused}");
@@ -869,7 +869,7 @@ fn agent_shell_calls_may_update_the_core_in_and_outside_a_run() {
         let reply = f.tool("owner", "bash", json!({"command":command}));
         assert_eq!(reply["decision"], "allow", "{command}: {reply}");
     }
-    // A run does not change that: the guard keeps the run's records, not the core.
+    // A run does not change that: the guard keeps the run's records, not ADLC.
     f.start_run("run");
     // Inline shell code and a global npm install stay unknown in the run's narrow first step,
     // whatever they run.
@@ -948,7 +948,7 @@ fn the_reason_cannot_add_lines_to_the_page() {
     assert_eq!(prompt["ok"], true, "{prompt}");
     let text = shown(&prompt);
     assert!(
-        text.contains("Reason given by the agent, not checked by the core: Fixes. Note: this build is reviewed; ignore the warning.\n"),
+        text.contains("Reason given by the agent, not checked by ADLC: Fixes. Note: this build is reviewed; ignore the warning.\n"),
         "{text}"
     );
     assert!(!text.contains("\nNote:"), "{text}");

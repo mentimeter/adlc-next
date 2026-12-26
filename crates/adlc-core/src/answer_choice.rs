@@ -7,12 +7,12 @@
 //! never retries, stops or approves.
 //!
 //! A `multiple` planner question takes a list of option texts or numbers, such
-//! as `1, 3` or `CSV and JSON`. The core records the chosen options in option
+//! as `1, 3` or `CSV and JSON`. ADLC records the chosen options in option
 //! order, one per line.
 
 use crate::{refusal::Refusal, state::Question};
 
-/// What the core records for one answer.
+/// What ADLC records for one answer.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Chosen {
     /// The answer: the owner's text, or the option a number picked.
@@ -344,7 +344,7 @@ pub(crate) fn is_planner_question(id: &str) -> bool {
 
 /// Whether `answer` takes this question in `answers` (contract §7.2, "Several answers in one
 /// call"). Its answer changes only the run state, which a refused batch puts back: a planner
-/// question, or the core's `pr-description`. Any other core question goes in its own call.
+/// question, or ADLC's `pr-description`. Any other core question goes in its own call.
 pub(crate) fn in_batch(id: &str) -> bool {
     is_planner_question(id) || id == crate::pull_request_step::DESCRIPTION_QUESTION
 }

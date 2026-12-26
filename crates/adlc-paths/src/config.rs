@@ -95,7 +95,7 @@ pub const MAX_COST_USD: f64 = 1_000_000.0;
 pub struct RoundLimits {
     pub per_cause: u32,
     pub per_run: u32,
-    /// The run's cost in US dollars above which the core gives no more rounds. None by default.
+    /// The run's cost in US dollars above which ADLC gives no more rounds. None by default.
     pub max_cost_usd: Option<f64>,
 }
 
@@ -109,9 +109,9 @@ impl Default for RoundLimits {
     }
 }
 
-/// `rounds.perCause` and `rounds.perRun`: how many automatic agent rounds the core gives after
+/// `rounds.perCause` and `rounds.perRun`: how many automatic agent rounds ADLC gives after
 /// planning, for one cause and in the whole run. `rounds.maxCostUsd`: the run's cost in US
-/// dollars above which the core gives no more rounds.
+/// dollars above which ADLC gives no more rounds.
 pub fn round_limits(config: &Value) -> Result<RoundLimits, ConfigError> {
     let Some(section) = config.get("rounds") else {
         return Ok(RoundLimits::default());
@@ -184,7 +184,7 @@ pub fn pull_request_feedback_rounds(config: &Value) -> Result<u8, ConfigError> {
     }
 }
 
-/// `pullRequest.earlyDraft`: whether the core opens a draft pull request before review. The
+/// `pullRequest.earlyDraft`: whether ADLC opens a draft pull request before review. The
 /// default is `true`.
 pub fn pull_request_early_draft(config: &Value) -> Result<bool, ConfigError> {
     // The section's other keys and its shape are checked with the skip tokens.
@@ -215,7 +215,7 @@ fn one_line(value: &Value, max: usize) -> Option<String> {
 }
 
 /// `pullRequest.titlePattern`: the regular expression that a pull request title must match.
-/// This reader checks the shape only; the core compiles the pattern.
+/// This reader checks the shape only; ADLC compiles the pattern.
 pub fn pull_request_title_pattern(config: &Value) -> Result<Option<String>, ConfigError> {
     // The section's other keys and its shape are checked with the skip tokens.
     pull_request_skip_tokens(config)?;
@@ -247,7 +247,7 @@ pub fn pull_request_title_rule(config: &Value) -> Result<Option<String>, ConfigE
 }
 
 /// `commit.subjectPattern`: the regular expression that the subject of each commit of a run must
-/// match. This reader checks the shape only; the core compiles the pattern.
+/// match. This reader checks the shape only; ADLC compiles the pattern.
 pub fn commit_subject_pattern(config: &Value) -> Result<Option<String>, ConfigError> {
     let Some(section) = config.get("commit") else {
         return Ok(None);
@@ -335,13 +335,13 @@ pub fn pull_request_artifacts(config: &Value) -> Result<Option<ArtifactsLevel>, 
 pub const LINKS_ALLOWED_HOSTS_MAX: usize = 50;
 
 /// `links.allowedHosts`: the hosts whose links the planner reads without an owner question,
-/// besides the core's known hosts. Each host is in lower case. The personal settings file
+/// besides ADLC's known hosts. Each host is in lower case. The personal settings file
 /// holds a record with the same shape.
 pub fn links_allowed_hosts(config: &Value) -> Result<Vec<String>, ConfigError> {
     Ok(links_hosts(config, "allowedHosts")?.unwrap_or_default())
 }
 
-/// `links.publicHosts`: the hosts whose links text that the core commits may hold. `None` when
+/// `links.publicHosts`: the hosts whose links text that ADLC commits may hold. `None` when
 /// the repository did not opt in. Each other link becomes `[private link]`. Each host is in
 /// lower case, and an empty list makes every link private.
 pub fn links_public_hosts(config: &Value) -> Result<Option<Vec<String>>, ConfigError> {

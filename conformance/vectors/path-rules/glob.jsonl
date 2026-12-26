@@ -38,7 +38,7 @@
 {"id":"glob.question-mark-matches-itself","section":"8","issue":3,"pattern":"a?c","path":"a?c","match":true}
 {"id":"glob.bracket-literal","section":"8","issue":3,"note":"'[' is not glob syntax.","pattern":"[ab]","path":"a","match":false}
 {"id":"glob.bracket-matches-itself","section":"8","issue":3,"pattern":"[ab]","path":"[ab]","match":true}
-{"id":"glob.no-dot-slash-normalising","section":"8","issue":3,"note":"The matcher compares text; the core normalises paths before it calls the matcher.","pattern":"./src/**","path":"src/a.rs","match":false}
+{"id":"glob.no-dot-slash-normalising","section":"8","issue":3,"note":"The matcher compares text; ADLC normalises paths before it calls the matcher.","pattern":"./src/**","path":"src/a.rs","match":false}
 {"id":"glob.non-ascii-segment","section":"8","issue":3,"pattern":"docs/*","path":"docs/ünï.md","match":true}
 {"id":"glob.newline-in-name","section":"8","issue":3,"note":"Git allows a newline in a path; '**' must cross it, or a frozen file escapes.","pattern":"src/**/frozen.md","path":"src/a\nb/frozen.md","match":true}
 {"id":"glob.star-crosses-newline","section":"8","issue":3,"pattern":"src/*","path":"src/a\nb","match":true}

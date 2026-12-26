@@ -960,7 +960,7 @@ fn guard_denies_commands_that_name_the_eval_variable() {
         );
         // File content is not shell text. Scoped write permissions still apply.
         assert_ne!(
-            r["reason"], "Eval mode is set only by the process that starts the core.",
+            r["reason"], "Eval mode is set only by the process that starts ADLC.",
             "{r}"
         );
     }

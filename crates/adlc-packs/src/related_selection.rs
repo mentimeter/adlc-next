@@ -4,7 +4,7 @@
 //! Build keeps the commands of its related-test plan with the change snapshot that they
 //! passed on. A later step on the same snapshot runs the same commands. A later step on a
 //! snapshot that differs only in test files extends the commands with the pack's narrowed
-//! command for those files. The core checks every command again with the rules of a fresh
+//! command for those files. ADLC checks every command again with the rules of a fresh
 //! agent reply before it runs it, so the file authorizes nothing that a reply could not.
 use crate::PackError;
 use crate::config::TestSelection;
@@ -91,7 +91,7 @@ pub struct Reuse {
     /// The other files that changed since build selected, which no command was selected for.
     /// Only a review rerun carries the selection over such files; the next build selects again.
     pub carried: Vec<String>,
-    /// True when the core selected the commands again for the change now, as `build` would,
+    /// True when ADLC selected the commands again for the change now, as `build` would,
     /// in place of carrying a kept `deterministic` selection over other changed files.
     pub selected_again: bool,
     /// The binary that kept the selection, when it is not the running core. The schema
@@ -184,7 +184,7 @@ fn parse_commands(value: &Value) -> Option<Vec<PlannedCommand>> {
 }
 
 /// The text of `path` in the change snapshot that the kept selection passed on, or `None` when
-/// the core cannot read it with certainty. A path that the snapshot leaves out was as the run
+/// ADLC cannot read it with certainty. A path that the snapshot leaves out was as the run
 /// base `base` holds it. For a path that it names, the text is the file in the kept tree, and
 /// its digest must match.
 fn text_at_selection(ctx: &Ctx, record: &Value, base: &str, path: &str) -> Option<String> {
@@ -217,7 +217,7 @@ fn text_at_selection(ctx: &Ctx, record: &Value, base: &str, path: &str) -> Optio
 /// The kept selection applies when its schema and run base are this run's, and every path
 /// that changed since it is a test or test data file that still exists and that the pack can
 /// narrow a configured command to. With `carry`, another changed file does not stop the reuse
-/// (a review rerun after a fix). For a `deterministic` selection, the core then selects again
+/// (a review rerun after a fix). For a `deterministic` selection, ADLC then selects again
 /// as `build` would. When it cannot, or for an `agent` selection, the file is listed in
 /// `carried`.
 pub fn reuse(ctx: &Ctx, snapshot: &Value, carry: bool) -> Result<Reuse, String> {
@@ -256,7 +256,7 @@ pub fn reuse(ctx: &Ctx, snapshot: &Value, carry: bool) -> Result<Reuse, String> 
         .as_str()
         .filter(|kept| *kept != crate::binary_version())
         .map(str::to_owned);
-    // The core made the kept selection itself, so it can make the selection for the change
+    // ADLC made the kept selection itself, so it can make the selection for the change
     // now. The record only decides whether to try: the new commands come from the tree.
     if !carried.is_empty()
         && source == "deterministic"

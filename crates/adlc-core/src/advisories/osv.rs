@@ -1,7 +1,7 @@
 //! The OSV.dev client. It sends only ecosystem, package name and version.
 //!
 //! System curl owns TLS and the proxy settings, as for the other network calls of
-//! the core. curl's personal config file is not read.
+//! ADLC. curl's personal config file is not read.
 use super::lockfiles::Package;
 use serde_json::{Value, json};
 use std::io::Write;

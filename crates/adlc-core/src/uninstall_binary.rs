@@ -199,7 +199,7 @@ fn remove(out: &mut impl Write, path: &Path, original: &std::fs::Metadata) -> io
 
     // `current_exe` normally resolves links. Never treat its result alone as proof
     // that the name used to launch a standalone binary was not a symlink.
-    let uid = match Command::new("/usr/bin/id")
+    let user_number = match Command::new("/usr/bin/id")
         .arg("-u")
         .stdin(Stdio::null())
         .output()
@@ -209,16 +209,19 @@ fn remove(out: &mut impl Write, path: &Path, original: &std::fs::Metadata) -> io
             .and_then(|s| s.trim().parse::<u32>().ok()),
         _ => None,
     };
-    let Some(uid) = uid else {
+    let Some(user_number) = user_number else {
         writeln!(out, "Cannot verify the owner of the binary. It was kept.")?;
         return instructions(out, path);
     };
     let owned = |p: &Path| {
-        fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == uid)
+        fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == user_number)
     };
     let current = fs::symlink_metadata(path);
     let unchanged = current.as_ref().is_ok_and(|m| {
-        m.is_file() && m.uid() == uid && m.dev() == original.dev() && m.ino() == original.ino()
+        m.is_file()
+            && m.uid() == user_number
+            && m.dev() == original.dev()
+            && m.ino() == original.ino()
     });
     #[cfg(target_os = "linux")]
     let running_matches = current.as_ref().is_ok_and(|m| {
@@ -388,8 +391,9 @@ fn remove(out: &mut impl Write, path: &Path, original: &std::fs::Metadata) -> io
     };
     // Untrusted writable ancestors could replace a path between checking and unlinking.
     let safe_dirs = parent.ancestors().all(|dir| {
-        fs::symlink_metadata(dir)
-            .is_ok_and(|m| m.is_dir() && (m.uid() == uid || m.uid() == 0) && m.mode() & 0o022 == 0)
+        fs::symlink_metadata(dir).is_ok_and(|m| {
+            m.is_dir() && (m.uid() == user_number || m.uid() == 0) && m.mode() & 0o022 == 0
+        })
     });
     if !owned(parent) || !safe_dirs {
         writeln!(
@@ -410,7 +414,7 @@ fn remove(out: &mut impl Write, path: &Path, original: &std::fs::Metadata) -> io
     #[cfg(not(target_os = "linux"))]
     let running_matches = true;
     if !meta.is_file()
-        || meta.uid() != uid
+        || meta.uid() != user_number
         || meta.dev() != original.dev()
         || meta.ino() != original.ino()
         || !running_matches

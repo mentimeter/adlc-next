@@ -110,7 +110,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let head = head.ok_or(usage)?;
     let pr = pr.ok_or(usage)?;
     let token = std::env::var("GITHUB_TOKEN").ok();
-    let secret = Secret::new(token.clone().unwrap_or_default());
+    let redactor = Secret::new(token.clone().unwrap_or_default());
     let client = Client {
         api: std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into()),
         repo,
@@ -130,13 +130,13 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             head,
             pr,
             mode,
-            secret: &secret,
+            redactor: &redactor,
         },
         &git,
         &client,
         &client,
         allow_eval,
     );
-    println!("{}", secret.scrub(&report.text));
+    println!("{}", redactor.scrub(&report.text));
     Ok(report.exit_code())
 }

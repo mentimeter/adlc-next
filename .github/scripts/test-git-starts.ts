@@ -7,7 +7,7 @@
 // person's config. A test builds its fixture repository with `crate::testutil::git` instead.
 // Also rejects a local git helper in a unit-test module: a helper function or closure that starts
 // `test_env::git()` itself. A unit test calls the shared `test_env::git_in` (`crate::testutil::git` in
-// the core), or starts `test_env::git()` directly in the test function when it needs the raw command.
+// ADLC), or starts `test_env::git()` directly in the test function when it needs the raw command.
 // Run it from the repository root: node .github/scripts/test-git-starts.ts
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -595,7 +595,7 @@ function main(): void {
   if (localHelpers.length > 0) {
     console.error(
       `${localHelpers.length} local git helpers in unit-test code start test_env::git() themselves. ` +
-        `Call adlc_conformance::test_env::git_in (crate::testutil::git in the core), or git_in_with_input for ` +
+        `Call adlc_conformance::test_env::git_in (crate::testutil::git in ADLC), or git_in_with_input for ` +
         `standard input. A test function that needs the raw command calls test_env::git() directly, not in a closure.`,
     );
   }

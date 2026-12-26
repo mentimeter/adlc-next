@@ -13,7 +13,7 @@ import "./session-capabilities.test.mjs";
 const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 
-test("forwards the captured render result envelope to the core", async t => {
+test("forwards the captured render result envelope to ADLC", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-render-envelope-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "index.mjs");
@@ -52,7 +52,7 @@ test("forwards the captured render result envelope to the core", async t => {
   }
 });
 
-test("a slow confirmation waits for the core instead of inviting a retry", async t => {
+test("a slow confirmation waits for ADLC instead of inviting a retry", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-confirm-slow-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "index.mjs");
@@ -66,7 +66,7 @@ test("a slow confirmation waits for the core instead of inviting a retry", async
     return child;
   });
   const realSetTimeout = globalThis.setTimeout;
-  // The first request waits for the core's first answer under a separate limit, so the core has started before
+  // The first request waits for ADLC's first answer under a separate limit, so ADLC has started before
   // the shortened 10 s limit applies. When that limit passes, the fake core may answer the confirmation (see
   // `hold` in fake-core.mjs), so the reply always comes after the limit and well before its 3 s fallback.
   const release = () => writeFileSync(join(dir, "release-confirm-0"), "");

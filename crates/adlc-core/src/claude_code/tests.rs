@@ -1199,7 +1199,7 @@ fn an_agent_verb_in_the_shell_reaches_the_guard_as_the_agent_tool() {
     );
     assert_eq!(sent[0]["tool"], "adlc_next");
     assert_eq!(sent[0]["args"], json!({"action":"done"}));
-    // The core checks the shell folder of the verb, so the folder goes with it.
+    // ADLC checks the shell folder of the verb, so the folder goes with it.
     let (_, sent) = run(
         "pre-tool-use",
         json!({"session_id":"s-1","cwd":"/work/other","tool_name":"Bash","tool_input":{"command":"adlc-next done"}}),
@@ -1220,7 +1220,7 @@ fn an_agent_verb_in_the_shell_reaches_the_guard_as_the_agent_tool() {
 #[test]
 fn a_relayed_chat_approval_reaches_the_guard_only_with_its_own_fields() {
     let tool = mcp_tool_name();
-    // The core, not the hook, checks the trusted base's humanGates.chatApproval.
+    // ADLC, not the hook, checks the trusted base's humanGates.chatApproval.
     let (output, sent) = run(
         "pre-tool-use",
         json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-1","action":"approve","question":"approval-0123456789ab","reply":"Looks good, go ahead"}}),
@@ -1228,7 +1228,7 @@ fn a_relayed_chat_approval_reaches_the_guard_only_with_its_own_fields() {
     );
     assert_eq!(sent[0]["tool"], "adlc_next", "{output:?}");
     assert_eq!(sent[0]["args"], json!({"action":"approve"}));
-    // The hook's folder goes with the call, so the core records where the session is.
+    // The hook's folder goes with the call, so ADLC records where the session is.
     let (_, sent) = run(
         "pre-tool-use",
         json!({"session_id":"s-1","cwd":"/synthetic/worktree","tool_name":tool,"tool_input":{"session":"s-1","action":"next"}}),
@@ -1284,7 +1284,7 @@ fn a_relayed_chat_approval_reaches_the_guard_only_with_its_own_fields() {
 #[test]
 fn a_relayed_chat_stop_reaches_the_guard_only_with_its_own_fields_and_session() {
     let tool = mcp_tool_name();
-    // The core, not the hook, checks the trusted base's opt-in and the open question.
+    // ADLC, not the hook, checks the trusted base's opt-in and the open question.
     let (output, sent) = run(
         "pre-tool-use",
         json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-1","action":"chat-stop","question":"approval-0123456789ab","reply":"Stop"}}),

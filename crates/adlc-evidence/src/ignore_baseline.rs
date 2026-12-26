@@ -553,7 +553,7 @@ impl Baseline {
                     "The ignore files or the files they hide changed after the owner was asked: {}.",
                     paths.join(", ")
                 ),
-                "Call done again, so that the core asks the owner about the current files.",
+                "Call done again, so that ADLC asks the owner about the current files.",
             ));
         }
         if self.hidden.len() + self.local_ignored.len() + accepted.hidden.len() > LIMITS.files {

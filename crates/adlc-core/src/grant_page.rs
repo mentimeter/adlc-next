@@ -1,6 +1,6 @@
 //! A run grant from chat: confirm kind `grant` (contract §7.2, "Run grants from chat").
 //!
-//! The owner signs the same terminal grant that `adlc-next grant` signs, on the core's page in
+//! The owner signs the same terminal grant that `adlc-next grant` signs, on ADLC's page in
 //! a top-level chat. The page binds the repository, the gates, the duration, the standing flag
 //! and the personal level. The click builds the grant again, signs it only when those are the
 //! same, and records the source `chat`.
@@ -71,10 +71,7 @@ pub fn parse(params: &Value) -> Result<Value, Refusal> {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    adlc_base::clock::now_ms() / 1000
 }
 
 fn plan(repo: &Repo, parsed: &Value) -> Result<crate::grant::Planned, Refusal> {
@@ -170,9 +167,9 @@ pub(crate) fn request(
     };
     let params = bound(repo, &parsed, &planned)?;
     let signed = if params["signer"] == "unsigned" {
-        "The core writes the grant without a signature, because this repository sets signing.mode to unsigned, with the source chat."
+        "ADLC writes the grant without a signature, because this repository sets signing.mode to unsigned, with the source chat."
     } else {
-        "The core signs the grant with your git signer, with the source chat."
+        "ADLC signs the grant with your git signer, with the source chat."
     };
     let cut: String = reason.chars().take(REASON).collect();
     let mut shown_reason = crate::remote_run::one_line(&cut);

@@ -343,7 +343,7 @@ fn windows_short_folder_names_get_the_long_name_decision() {
     }
 }
 
-/// The protected-file scan counts a written path that the core cannot place, on a Windows host.
+/// The protected-file scan counts a written path that ADLC cannot place, on a Windows host.
 #[cfg(windows)]
 #[test]
 fn protected_files_count_paths_that_cannot_be_placed() {

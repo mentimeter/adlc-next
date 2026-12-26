@@ -202,7 +202,7 @@ fn install_fake_pnpm(bin: &Path) {
     fs::set_permissions(&script, perms).unwrap();
 }
 
-/// The core never asks the owner about test scopes and never commits `test.scopes`.
+/// ADLC never asks the owner about test scopes and never commits `test.scopes`.
 #[test]
 fn plan_asks_no_test_scopes_question() {
     for (case, test, with_workspace) in [

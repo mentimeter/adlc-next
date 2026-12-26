@@ -1,5 +1,5 @@
 //! The switched build of a form that names its test files (contract, "Mutation: switched
-//! build", "A form with test files"). The core holds no language form, so these tests find
+//! build", "A form with test files"). ADLC holds no language form, so these tests find
 //! the built-in pack with such a form instead of naming it.
 use super::{switched::*, *};
 use adlc_mutator::Site;

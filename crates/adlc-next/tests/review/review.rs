@@ -347,7 +347,7 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
     };
     let _ = &ctx;
     let reply = ask(&engine, "done");
-    // The child below sets the old gateway settings. The core reads none of them.
+    // The child below sets the old gateway settings. ADLC reads none of them.
     assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
     if std::env::var_os("ADLC_TEST_REVIEW_PRIVACY_CHILD").is_some() {
         // Exercise the production review step, not only the injected provider path above.
@@ -640,7 +640,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
             refused["refusal"]["message"]
                 .as_str()
                 .unwrap()
-                .contains(&format!("the core saw no subagent call for reviewer.{id}")),
+                .contains(&format!("ADLC saw no subagent call for reviewer.{id}")),
             "{refused}"
         );
     }
@@ -662,7 +662,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     let refused = ask(&engine, "done");
     let message = refused["refusal"]["message"].as_str().unwrap();
     assert!(
-        message.contains("the core saw no subagent call for reviewer.security")
+        message.contains("ADLC saw no subagent call for reviewer.security")
             && !message.contains("reviewer.correctness")
             && !message.contains("reviewer.spec-diff")
             && !message.contains("reviewer.tests"),
@@ -1156,7 +1156,7 @@ fn a_fix_that_fails_its_checks_is_reverted() {
         }
         let status = ask(&engine, "status");
         if protected {
-            // The core restores nothing and asks the owner, with the exact restore action.
+            // ADLC restores nothing and asks the owner, with the exact restore action.
             assert_eq!(status["waitingFor"], "owner", "{name}: {status}");
             assert!(
                 reply["refusal"]["next"]
@@ -1203,7 +1203,7 @@ fn a_fix_that_fails_its_checks_is_reverted() {
                 "src/a.rs",
             ],
         );
-        // The restore covers each path outside run data; the core folds the run files into the
+        // The restore covers each path outside run data; ADLC folds the run files into the
         // run record when a step accepts them (contract §7.2, "Folded run files").
         assert_eq!(
             support::git(
@@ -1385,7 +1385,7 @@ fn a_waiting_verifier_keeps_an_earlier_count() {
     refuse_invalid();
     assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
     refuse_invalid();
-    // The earlier count ends the first set of tries: the core gives the agent a round.
+    // The earlier count ends the first set of tries: ADLC gives the agent a round.
     assert_eq!(crate::support::auto_retries(&repo.top, &run, "review"), 1);
     assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
     // The other rounds run their own sets of tries.
@@ -1844,7 +1844,7 @@ fn another_round_refuses_at_a_review_handover_with_its_next_action() {
 
 fn write_decision(engine: &Engine, repo: &Repo, path: &str) -> Value {
     // Windows temp_dir may use an 8.3 alias. Like tool_before.rs, build absolute
-    // requests from Git's root, which is the spelling the core compares against.
+    // requests from Git's root, which is the spelling ADLC compares against.
     let root = adlc_core::git::discover(&repo.top).unwrap().top;
     engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"write","args":{"filePath":root.join(path),"content":"synthetic write"}}))
 }
@@ -2429,7 +2429,7 @@ fn serve(engine: &Engine, request: Value) -> Value {
     .unwrap();
     serde_json::from_slice(&out).unwrap()
 }
-/// The owner confirms a review decision on the core's confirmation page.
+/// The owner confirms a review decision on ADLC's confirmation page.
 fn owner_decides(repo: &Repo, engine: &Engine, answer: &str, button: &str) -> Value {
     let prompt = serve(
         engine,

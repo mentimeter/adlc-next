@@ -1,7 +1,7 @@
 //! The records of a practice that has a `plan` section, and the one rendering of them that the
 //! spec shows (contract §4, "Practice sections").
 //!
-//! The core checks and renders the records when it plans and measures. The gate renders the
+//! ADLC checks and renders the records when it plans and measures. The gate renders the
 //! same records again at the certified commit and compares them with the approved section, so
 //! both read the rendering from this module.
 use serde_json::Value;
@@ -101,7 +101,7 @@ pub fn targets(records: &[Record]) -> (BTreeSet<String>, BTreeSet<String>) {
 }
 
 /// The entries of a `practices.json` file as `(<pack id>/<practice id>, records)`, in file
-/// order. It checks the shape only. The rules of the records are the core's checks at the time
+/// order. It checks the shape only. The rules of the records are ADLC's checks at the time
 /// of planning, and the approval covers their rendering. `Err` says why the file is not
 /// readable.
 pub fn read(bytes: &[u8]) -> Result<Vec<(String, Vec<Record>)>, String> {

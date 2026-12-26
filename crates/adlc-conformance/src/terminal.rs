@@ -1,6 +1,6 @@
 //! Running a program on a terminal in a test, with a deadline.
 //!
-//! A test that starts the core through `script` keeps the standard input of `script` open, as a
+//! A test that starts ADLC through `script` keeps the standard input of `script` open, as a
 //! terminal does. A core that asks a question that the test does not answer then waits without end.
 //! The deadline here ends such a test with the output so far.
 
@@ -14,7 +14,7 @@ use std::time::Duration;
 ///
 /// A terminal test ends in a few seconds. Mutation gives each mutant max(60 s, 5 × the baseline)
 /// before it reports `timeout`. 20 s is far above the normal run time and far below that limit. So
-/// a mutant that makes the core wait at a prompt fails the test, and mutation reports it `killed`.
+/// a mutant that makes ADLC wait at a prompt fails the test, and mutation reports it `killed`.
 pub const TERMINAL_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Kills a process group when a deadline passes before [`GroupDeadline::passed`]. On Windows, it

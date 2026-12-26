@@ -168,7 +168,7 @@ type OwedBaseline<'a> = Box<dyn FnMut() -> Result<Option<Baseline>, PackError> +
 
 /// The classic baseline of a call that starts its mutants without it, because the switched
 /// build may decide every mutant (contract, "Mutation: the per-mutant limit and the cache").
-/// It runs before the first mutant that the core writes into the source.
+/// It runs before the first mutant that ADLC writes into the source.
 #[derive(Default)]
 struct Classic<'a> {
     /// Runs the selected baseline on the unmutated tree and saves it under the key. `Ok(None)`
@@ -3878,7 +3878,7 @@ fn mutation_checked(
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let notes = format!(".adlc/changes/{}/mutation.json", ctx.folder);
     let base = changes::base(ctx.run_dir)?;
-    // The core's record commit after the checked step is not a change of this step.
+    // ADLC's record commit after the checked step is not a change of this step.
     let recorded = changes::reconcile_record_commits(ctx.top, ctx.folder, &base, &mut built)?;
     let differences = changes::differ(&built, &before);
     let mut refused = Vec::new();
@@ -4024,7 +4024,7 @@ fn mutation_checked(
     let snapshot = without_notes(ctx, before.clone());
     let code_sha = carry::code_hash(ctx.top, &base, &snapshot, packs);
     // The ticket, the recovery, the lint, the static checks and the config passed above. From
-    // here, a built-in mutator that cannot initialize is a tool error of the core.
+    // here, a built-in mutator that cannot initialize is a tool error of ADLC.
     let held = tool_error::Held {
         state: &state,
         watched: &watched,
@@ -4621,7 +4621,7 @@ fn mutation_checked(
             crate::trace::cause("mutants-pending");
             let mut error = PackError::new(
                 format!(
-                    "The step budget ran out during {stage}, a stage of the switched build of the mutants. The core saved the stage. No mutant ran in this call."
+                    "The step budget ran out during {stage}, a stage of the switched build of the mutants. ADLC saved the stage. No mutant ran in this call."
                 ),
                 "Call done to continue. The next call goes on from the saved stage.",
             );

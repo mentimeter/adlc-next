@@ -5,7 +5,7 @@
 //! the shared diagram rules, and posts it in the chat after the approval request and before
 //! the approval prompt. For a later approval request of the same run, the agent first asks
 //! the owner whether to redraw it. `planReview.diagram` sets how often, with the levels of
-//! `pullRequest.artifacts`. The core decides only the level. The planner decides, below
+//! `pullRequest.artifacts`. ADLC decides only the level. The planner decides, below
 //! `every`, whether the change wants a diagram. The agent decides the form.
 use crate::git::Repo;
 use crate::settings::ArtifactsLevel;

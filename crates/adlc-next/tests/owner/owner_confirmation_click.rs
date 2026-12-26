@@ -288,7 +288,7 @@ fn eval_process_preserves_non_confirmation_page_routing() {
         replies[0],
         json!([
             {"ok":true,"text":null},
-            // The core shows no approval page, so a page titled `Plan approval` is unrelated.
+            // ADLC shows no approval page, so a page titled `Plan approval` is unrelated.
             {"ok":true,"text":null}
         ])
     );

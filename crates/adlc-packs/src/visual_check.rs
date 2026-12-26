@@ -1,8 +1,8 @@
 //! The opt-in `visual-check` rule pack (contract §11.2, "Visual-check pack").
 //!
 //! A repository turns it on in `packs.use` and sets its capture commands in
-//! `packs.visual-check`. The core reads both from the config of the run base. The pack's
-//! commands capture PNG files; the core only chooses the capture rung, compares the files and
+//! `packs.visual-check`. ADLC reads both from the config of the run base. The pack's
+//! commands capture PNG files; ADLC only chooses the capture rung, compares the files and
 //! stores them ([`adlc_evidence::visual`]). This module holds no browser or Storybook logic. The
 //! story and component globs are settings of the pack, so it needs no other pack.
 use crate::{PackError, manifest};
@@ -56,7 +56,7 @@ fn strings(value: &Value) -> Option<Vec<String>> {
 fn asset_error(message: impl Into<String>) -> PackError {
     PackError::new(
         message,
-        "Restore the built-in pack assets or reinstall the core, then repeat the request.",
+        "Restore the built-in pack assets or reinstall ADLC, then repeat the request.",
     )
 }
 
@@ -437,7 +437,7 @@ pub enum Rung {
     },
     /// Capture the preview pages. The targets are page paths.
     Preview { preview: Preview },
-    /// No rung applies. The core records `not-run` with this reason and asks no person.
+    /// No rung applies. ADLC records `not-run` with this reason and asks no person.
     None { reason: String },
 }
 

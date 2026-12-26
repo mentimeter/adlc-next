@@ -30,7 +30,7 @@ pub struct Question {
     /// The planner recommends the option only because it has the smallest scope, not for its
     /// effect on users.
     pub scope_only: bool,
-    /// The agent reports asking the owner this question outside the core.
+    /// The agent reports asking the owner this question outside ADLC.
     pub asked_by_agent: bool,
     /// The agent's report of the owner's earlier words, not an independently verified answer.
     /// On a `multiple` question it may hold a list: the labels in option order, one per line.
@@ -379,7 +379,7 @@ pub fn record_missing_baselines(
         .map_err(|e| io_problem("decisions.json", e))
 }
 
-/// Records an answer that the core took before the planner wrote the plan, such as an agreed
+/// Records an answer that ADLC took before the planner wrote the plan, such as an agreed
 /// decision of the start context, with its source `by`. The answer's baseline is the spec as it
 /// stands now. When a section above the `---` line already reflects the answer, the decision
 /// links it as confirmed. Otherwise `specSection` is null, and the planner links the answer. Keeps
@@ -449,7 +449,7 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
         }
         let answer = answers.iter().find(|(question, _)| *question == id);
         if answer.is_none() {
-            problems.push(decision_problem(id, "has no answer from the core."));
+            problems.push(decision_problem(id, "has no answer from ADLC."));
             continue;
         }
         if answer.unwrap().1 != decision.answer {
@@ -554,7 +554,7 @@ fn changed_since(saved: &Value, id: &str, spec: &Spec) -> Vec<&'static str> {
 }
 
 /// Each decision that has no link but passes, because sections above the `---` line changed
-/// since its answer, with those sections. The core shows them to the owner at the approval, so
+/// since its answer, with those sections. ADLC shows them to the owner at the approval, so
 /// the owner can check that the plan reflects the answer (contract §3, `decisions`).
 pub fn unlinked_answers(plan: &Plan, state_dir: &Path) -> Vec<(String, Vec<&'static str>)> {
     let saved = baselines(state_dir).unwrap_or_else(|_| json!({}));
@@ -569,8 +569,8 @@ pub fn unlinked_answers(plan: &Plan, state_dir: &Path) -> Vec<(String, Vec<&'sta
 }
 
 /// The best-effort plan warnings: each `### Changes` file whose Check was inferred or missing,
-/// and each answer without a spec link with the section the core inferred or the fallback.
-/// The core records them in the run record and shows them to reviewers (contract §4,
+/// and each answer without a spec link with the section ADLC inferred or the fallback.
+/// ADLC records them in the run record and shows them to reviewers (contract §4,
 /// "Changed files and their checks", and §3, `decisions`).
 pub fn plan_warnings(plan: &Plan, state_dir: &Path) -> Vec<String> {
     let mut warnings = Vec::new();
@@ -729,7 +729,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                     "questions.json",
                     format!("Question {id}: askedByAgent must be true or false."),
                     format!(
-                        "For {id}, set askedByAgent to true when you already asked the owner this question outside the core, and put their choice in earlierAnswer. Otherwise remove the flag and earlierAnswer. Call done again."
+                        "For {id}, set askedByAgent to true when you already asked the owner this question outside ADLC, and put their choice in earlierAnswer. Otherwise remove the flag and earlierAnswer. Call done again."
                     ),
                 )]);
             }
@@ -917,7 +917,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     Ok(questions)
 }
 
-/// The core verifies before a write and records the digest of the bytes written.
+/// ADLC verifies before a write and records the digest of the bytes written.
 pub enum TicketWrite {
     Before,
     After(ticket::Write),
@@ -966,7 +966,7 @@ fn sync_answers(
             }
         }
     }
-    // The core links new answers only when it can link all of them. Otherwise the planner
+    // ADLC links new answers only when it can link all of them. Otherwise the planner
     // changes the spec, and a confirmed link to a section it then edits would break.
     if new.iter().any(|(_, _, stated)| stated.is_none()) {
         for entry in &mut new {
@@ -1001,7 +1001,7 @@ fn sync_answers(
     Ok(())
 }
 
-/// The first section above the `---` line that already states an answer, so that the core can
+/// The first section above the `---` line that already states an answer, so that ADLC can
 /// record a confirmed link without a planner. Only the recommended answer, byte for byte, qualifies:
 /// another option or added owner conditions need the planner to change the spec. The section must
 /// be unchanged since the answer's baseline and must reflect the answer.

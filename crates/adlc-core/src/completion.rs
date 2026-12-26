@@ -97,6 +97,17 @@ pub struct Home<'a> {
 /// How long doctor waits for an interactive zsh to print its `fpath`.
 pub const ZSH_LIMIT: Duration = Duration::from_secs(3);
 
+fn zsh_limit() -> Duration {
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
+    {
+        crate::test_limits::duration("zsh", ZSH_LIMIT)
+    }
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
+    {
+        ZSH_LIMIT
+    }
+}
+
 /// Why [`zsh_fpath`] has no folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZshFailure {
@@ -196,7 +207,7 @@ pub fn install(home: &Home) -> Install {
         }
     };
     let target = folder.join(script_path);
-    // Text only: the core writes `target`.
+    // Text only: ADLC writes `target`.
     let shown = crate::path_text::under(&folder, Path::new(script_path));
     match write_if_changed(&target, &shell) {
         Ok(true) => Install::Written(shown),
@@ -240,12 +251,22 @@ pub fn zsh_fpath() -> Result<Vec<PathBuf>, ZshFailure> {
         let _ = io::Read::read_to_string(&mut stdout, &mut text);
         let _ = send.send(text);
     });
-    let text = match receive.recv_timeout(ZSH_LIMIT) {
-        Ok(text) => text,
-        Err(_) => {
+    let deadline = adlc_base::clock::now() + zsh_limit();
+    let text = loop {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
             let _ = child.kill();
             let _ = child.wait();
             return Err(ZshFailure::TimedOut);
+        }
+        match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+            Ok(text) => break text,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ZshFailure::TimedOut);
+            }
         }
     };
     let status = child.wait().map_err(|_| ZshFailure::NotStarted)?;

@@ -7,10 +7,10 @@ use crate::mutation::leave_out::{self, EVERY_PACKAGE, NO_PACKAGES};
 use crate::mutation::related::{NO_FORM, UNSAFE_WORD, Why, file_plans, leave_out_form, literal};
 use std::path::Path;
 
-/// The reason of a command that the core selects with a build form that relates files.
+/// The reason of a command that ADLC selects with a build form that relates files.
 pub(crate) const RELATED_REASON: &str =
     "changed files and the tests that the runner relates to them";
-/// The reason of a command that the core selects with a build form that leaves out packages.
+/// The reason of a command that ADLC selects with a build form that leaves out packages.
 pub(crate) const LEFT_OUT_REASON: &str =
     "changed files and the workspace packages that can reach them";
 
@@ -87,7 +87,7 @@ pub(crate) fn build_command(
 }
 
 /// The selected command with the words of the form's `leaveOut` for each package that no file
-/// of `files` can reach. When every package can reach a changed file, or the core cannot read
+/// of `files` can reach. When every package can reach a changed file, or ADLC cannot read
 /// the packages, the command is the selected command, and the reason says why.
 fn left_out_command(
     top: &Path,

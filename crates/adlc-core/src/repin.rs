@@ -1,7 +1,7 @@
 //! Re-pinning a run's routes (contract §8, "Re-pinning a run's routes").
 //!
 //! A run pins its route variables at start. When a later call refuses `route-changed` and
-//! the values differ only in proxy addresses, the core keeps the call's values as a pending
+//! the values differ only in proxy addresses, ADLC keeps the call's values as a pending
 //! re-pin. Only the owner can accept it: in their terminal, with a signed remote decision,
 //! or in the chat where the run's trusted base allows chat approval. An opted-in leader chat
 //! can accept it in the owner's place, as the leader's. The run's agent never re-pins, and
@@ -30,7 +30,7 @@ pub enum Route<'a> {
     /// The owner's own words in the chat, relayed where the run base allows chat approval.
     /// The relaying call must carry the pending values.
     Chat { reply: String, now: &'a Snapshot },
-    /// The owner's click on the core's page in a top-level chat, with the new proxy addresses
+    /// The owner's click on ADLC's page in a top-level chat, with the new proxy addresses
     /// that the page showed.
     Page {
         addresses: &'a [String],
@@ -152,7 +152,7 @@ fn none_pending(run: &str) -> Refusal {
     Refusal::new(
         "no-repin",
         format!("Run {run} has no re-pin that the owner can accept now, so nothing changed."),
-        "Let the agent call next with the new values. When the core refuses route-changed and offers a re-pin, accept the question id that the refusal names.",
+        "Let the agent call next with the new values. When ADLC refuses route-changed and offers a re-pin, accept the question id that the refusal names.",
     )
     .for_owner()
 }
@@ -184,7 +184,7 @@ pub(crate) fn apply(
 }
 
 /// [`apply`], where `check` runs under the run lock after the offer checks and before the write.
-/// The core's page passes the check that it is still the current page.
+/// ADLC's page passes the check that it is still the current page.
 pub(crate) fn apply_checked(
     repo: &Repo,
     run: &str,
@@ -228,7 +228,7 @@ pub(crate) fn apply_checked(
         return Err(Refusal::new(
             "repin-stale",
             "The relaying call does not carry the values of the re-pin offer, so nothing changed.",
-            "Call next with the values that the owner accepted. If the core then offers another re-pin, ask the owner about that one.",
+            "Call next with the values that the owner accepted. If ADLC then offers another re-pin, ask the owner about that one.",
         )
         .for_owner());
     }
@@ -292,7 +292,7 @@ pub fn chat_off() -> Refusal {
     Refusal::new(
         crate::chat_approval::OFF,
         "The run's trusted base does not allow chat approval (humanGates.chatApproval), so the agent cannot relay a re-pin and nothing changed.",
-        "Ask the owner to accept the re-pin on the core's page in an OpenCode chat (confirm kind repin), or with the repin --remote command of the route-changed refusal from their own clone, or with the adlc-next repin command in their own terminal. Otherwise the owner stops the run and starts a new one.",
+        "Ask the owner to accept the re-pin on ADLC's page in an OpenCode chat (confirm kind repin), or with the repin --remote command of the route-changed refusal from their own clone, or with the adlc-next repin command in their own terminal. Otherwise the owner stops the run and starts a new one.",
     )
     .for_owner()
 }
@@ -357,8 +357,8 @@ pub fn address_refusal(reason: &str) -> Refusal {
     .for_owner()
 }
 
-/// The text that the owner reads before a re-pin: the run, the new proxy addresses that the
-/// core checked against the offer, the changed parts and the digests.
+/// The text that the owner reads before a re-pin: the run, the new proxy addresses that
+/// ADLC checked against the offer, the changed parts and the digests.
 pub fn describe(run: &str, offer: &routes::Repin, addresses: &[String]) -> String {
     format!(
         "Run {run} started with other route values. The agent's calls now carry new values of {}.\nNew proxy address: {}\nOld proxy address: held only as a digest since run start, so it cannot be shown. Compare the new address with the one that you expect.\nRe-pin {}: the run's routes move from {} to {}.\nAccept only when you know why the values changed, such as a proxy port that the platform moved. The CA variables, the curl program and the gateway variables stay pinned.",

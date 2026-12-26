@@ -1,11 +1,11 @@
 //! The Claude Code launch environment (contract §8, "Launch grants", and §12, "Run grants").
 //!
-//! Under Claude Code, the agent's own shell starts the core. That shell's environment is
+//! Under Claude Code, the agent's own shell starts ADLC. That shell's environment is
 //! Claude Code's environment plus the lines of `CLAUDE_ENV_FILE`, which the agent can write.
-//! So the core trusts `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` only when the session-start
+//! So ADLC trusts `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` only when the session-start
 //! hook saw the same values. The hook runs in Claude Code's own process environment, which
 //! is the launch environment. It records a digest of each value per session, in core state.
-//! The record also holds the route variables ([`crate::routes`]), and the core uses them only
+//! The record also holds the route variables ([`crate::routes`]), and ADLC uses them only
 //! when they match it.
 
 use crate::{git::Repo, refusal::Refusal};
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 /// The schema of a session-start record.
 const SCHEMA: &str = "adlc.claude-code-launch/1";
 
-/// The core-state folder, below `<git common dir>/adlc-next`, that holds the records.
+/// ADLC-state folder, below `<git common dir>/adlc-next`, that holds the records.
 const FOLDER: &str = "claude-code";
 
 /// A record is a few short fields; a larger file is not one of ours.
@@ -579,7 +579,7 @@ pub fn unmarked_session(
         Ok(dirs) => dirs,
         Err(why) => {
             return Some(refuse(format!(
-                "The core cannot tell whether the session-start hook recorded it, because it {why}."
+                "ADLC cannot tell whether the session-start hook recorded it, because it {why}."
             )));
         }
     };
@@ -593,7 +593,7 @@ pub fn unmarked_session(
                 Ok(None) => {}
                 Ok(Some(_)) => {
                     return Some(refuse(format!(
-                        "The session-start hook recorded Claude Code session `{candidate}` in the repository at {}, so the core must apply the Claude Code checks.",
+                        "The session-start hook recorded Claude Code session `{candidate}` in the repository at {}, so ADLC must apply the Claude Code checks.",
                         common_dir.display()
                     )));
                 }
@@ -622,7 +622,7 @@ pub fn check_routes(
         Refusal::new(
             "launch-environment",
             format!(
-                "Under Claude Code, {names} counts only as Claude Code itself started with it. These variables choose where the core sends model packets, keys and GitHub calls. {why}"
+                "Under Claude Code, {names} counts only as Claude Code itself started with it. These variables choose where ADLC sends model packets, keys and GitHub calls. {why}"
             ),
             format!(
                 "Run the command with {names} as Claude Code started. To change it, the person sets it before starting Claude Code, then starts a new session."
@@ -1037,7 +1037,7 @@ pub fn startup_write_denial(
 pub(crate) enum GuardedWrite {
     /// The call names the folder, a path below it, or its parent folder.
     Named,
-    /// The call names a path that the core cannot place, such as a Windows short name that it
+    /// The call names a path that ADLC cannot place, such as a Windows short name that it
     /// cannot spell. The path may be in the folder.
     Unplaced,
 }
@@ -1047,7 +1047,7 @@ pub(crate) enum GuardedWrite {
 /// or without an open run.
 ///
 /// It fails closed:
-/// - A path that the core cannot place counts as [`GuardedWrite::Unplaced`].
+/// - A path that ADLC cannot place counts as [`GuardedWrite::Unplaced`].
 /// - With a Windows root, it also reads every path on the root's drive or share from that
 ///   drive or share, in any ASCII letter case. So another spelling of the root still counts.
 /// - A shell command that writes a folder above `parent`, such as `chmod -R 700 .`, counts.
@@ -1115,7 +1115,7 @@ pub(crate) fn guarded_denial(write: GuardedWrite, what: &str, next: &str) -> Dec
         },
         GuardedWrite::Unplaced => Decision::Deny {
             reason: format!(
-                "This call names a path that the core cannot place, so it may write {what}. Agents must not write there."
+                "This call names a path that ADLC cannot place, so it may write {what}. Agents must not write there."
             ),
             next: "Name each path in full: no Windows short name with `~`, and no network or device path.".into(),
         },
@@ -1141,7 +1141,7 @@ pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Opti
     core_folder_denial(
         repo,
         FOLDER,
-        "the core's session-start records",
+        "ADLC's session-start records",
         "Leave the folder to the session-start hook. A launch grant or eval mode is set only by the person who starts the harness.",
         tool,
         args,
@@ -1953,7 +1953,7 @@ mod tests {
             assert!(with_model_disk(model, || writes(short.clone())), "{short}");
             let notes = r"C:\Users\RUNNER~1\repo\notes.txt".to_string();
             assert!(!with_model_disk(model, || writes(notes.clone())), "{notes}");
-            // A path that the core cannot place gets its own denial.
+            // A path that ADLC cannot place gets its own denial.
             let unplaced = with_model_disk(
                 |_| Lookup::Failed,
                 || {

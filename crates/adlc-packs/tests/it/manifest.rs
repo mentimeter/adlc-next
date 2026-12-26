@@ -901,7 +901,7 @@ fn set_aside_by_names_root_markers_for_the_command_checks_of_a_pack() {
             (Ok(pack), None) => {
                 let count = markers.as_array().unwrap().len();
                 assert_eq!(pack.set_aside_by.len(), count, "{markers}");
-                // The core runs a lint check itself, so only command checks step aside.
+                // ADLC runs a lint check itself, so only command checks step aside.
                 for check in &pack.static_checks {
                     let want = if check.lint.is_some() { 0 } else { count };
                     assert_eq!(check.set_aside_by.len(), want, "{markers}: {}", check.id);

@@ -1,7 +1,7 @@
 //! A move onto a newer base from chat: confirm kind `move` (contract §7.1, "Move an approved
 //! run onto a newer base").
 //!
-//! The owner confirms on the core's page, in a top-level chat, the move that `adlc-next move`
+//! The owner confirms on ADLC's page, in a top-level chat, the move that `adlc-next move`
 //! asks about in a terminal. The page shows the same text. The click runs the move in the
 //! worktree of the run's branch, and goes on only when the move's own text is still the one
 //! that the page showed.

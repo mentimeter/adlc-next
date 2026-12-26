@@ -3,7 +3,7 @@
 The conformance suite uses scripted stand-ins for the models. This page describes the last test layer:
 a whole run with real models, from request to a verified pull request.
 
-Do a live run before a release, or after a change to the core loop, the adapter or the gate.
+Do a live run before a release, or after a change to ADLC's loop, the adapter or the gate.
 
 ## Setup
 
@@ -73,7 +73,7 @@ A person does this run. An agent cannot click in OpenChamber, answer an owner qu
 3. Check that the planner and the builder each show as a child session under the run's session.
 4. Answer each owner question in OpenChamber's question prompt, not in the chat. Record whether OpenChamber showed a
    notification for it.
-5. When the core asks for plan approval, check that the chat shows the plan once, without ids or digests, that the spec
+5. When ADLC asks for plan approval, check that the chat shows the plan once, without ids or digests, that the spec
    opens, and that one prompt asks `Approve the plan above?`. Pick **Approve**, or run `adlc-next approve` in a
    terminal in the clone.
 6. In a later step, while the builder works, record `adlc-next status --json`. Quit OpenChamber completely, then

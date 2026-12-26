@@ -70,7 +70,7 @@ pub fn recorded_context_tokens(common_dir: Option<&Path>, session: &str) -> Opti
 }
 
 /// The texts that the person typed in the main chat of `session`, from the same transcript
-/// ([`super::transcript::owner_texts_in`]). `Err` says why the core cannot read them.
+/// ([`super::transcript::owner_texts_in`]). `Err` says why ADLC cannot read them.
 pub fn recorded_owner_texts(common_dir: &Path, session: &str) -> Result<Vec<String>, String> {
     super::transcript::owner_texts_in(&recorded_transcript(Some(common_dir), session)?, session)
 }
@@ -158,7 +158,7 @@ pub fn inside_claude_code(get: &dyn Fn(&str) -> Option<String>) -> bool {
 /// What a person does when the session-start hook did not run in a session.
 pub const SESSION_START_FIX: &str = "a person runs adlc-next setup claude-code before the Claude Code session starts, then starts a new session; a running session does not load new hooks. In a cloud session, install adlc-next and run adlc-next setup claude-code in the environment's setup script. See adapters/claude-code/README.md, section Cloud sessions";
 
-/// Why the core does not know the harness, when Claude Code runs the shell but the
+/// Why ADLC does not know the harness, when Claude Code runs the shell but the
 /// session-start hook left no `ADLC_NEXT_HARNESS`. `None` outside Claude Code, or when the
 /// hook named the harness.
 pub fn unknown_harness(get: &dyn Fn(&str) -> Option<String>) -> Option<Value> {
@@ -166,7 +166,7 @@ pub fn unknown_harness(get: &dyn Fn(&str) -> Option<String>) -> Option<Value> {
         return None;
     }
     Some(json!({
-        "reason": format!("Claude Code runs this shell, but {HARNESS_ENV} is not set: the adlc-next session-start hook did not run in this session. So the core does not know the harness, its agents or the session."),
+        "reason": format!("Claude Code runs this shell, but {HARNESS_ENV} is not set: the adlc-next session-start hook did not run in this session. So ADLC does not know the harness, its agents or the session."),
         "next": "Act as each role yourself, or start a subagent with the brief. Ask the person to run adlc-next doctor: its claude-code-session line says how to load the hooks.",
     }))
 }
@@ -176,7 +176,7 @@ pub fn unknown_harness(get: &dyn Fn(&str) -> Option<String>) -> Option<Value> {
 /// The guard looks for runs only in that repository, so a run elsewhere is not guarded. The
 /// check reads where the verb really runs, so it holds however the shell line was written.
 /// `cwd` is the folder of the verb; `project` is the value of [`PROJECT_ENV`]. A project that
-/// is unset or that the core cannot read refuses too. Other verbs return `None`.
+/// is unset or that ADLC cannot read refuses too. Other verbs return `None`.
 pub fn project_repo_refusal(
     verb: &str,
     cwd: &Path,
@@ -202,7 +202,7 @@ pub fn project_repo_refusal(
     let Some(project) = project.filter(|project| Path::new(project).is_absolute()) else {
         return Some(refuse(
             format!(
-                "This shell has no {PROJECT_ENV} with an absolute folder, so the core cannot tell which repository that is."
+                "This shell has no {PROJECT_ENV} with an absolute folder, so ADLC cannot tell which repository that is."
             ),
             restart(),
         ));
@@ -212,7 +212,7 @@ pub fn project_repo_refusal(
         Err(_) => {
             return Some(refuse(
                 format!(
-                    "{PROJECT_ENV} names {project}, but the core cannot read a Git repository there."
+                    "{PROJECT_ENV} names {project}, but ADLC cannot read a Git repository there."
                 ),
                 restart(),
             ));
@@ -224,7 +224,7 @@ pub fn project_repo_refusal(
         Err(_) => {
             return Some(refuse(
                 format!(
-                    "It runs in {}, which is in no Git repository that the core can read. The session was started for the repository at {project_top}.",
+                    "It runs in {}, which is in no Git repository that ADLC can read. The session was started for the repository at {project_top}.",
                     cwd.display()
                 ),
                 format!("Run the verb from a folder of {project_top}."),
@@ -328,7 +328,7 @@ pub enum McpAtStart {
     Loaded,
     /// A cloud session, and `.mcp.json` at the repository root does not name the server.
     /// The session can still give the tool, often as a deferred tool, so the agent tries to
-    /// load it before it uses the shell. The text says why the core is not sure.
+    /// load it before it uses the shell. The text says why ADLC is not sure.
     Unsure(String),
     /// No such file names the server, outside a cloud session. The text says why.
     Missing(String),
@@ -340,7 +340,7 @@ pub fn mcp_tool_query() -> String {
     format!("select:{}", super::mcp_tool_name())
 }
 
-/// What the agent does in a cloud session when the core cannot see whether the session has
+/// What the agent does in a cloud session when ADLC cannot see whether the session has
 /// the `adlc_next` tool.
 fn cloud_load_hint() -> String {
     format!(
@@ -351,7 +351,7 @@ fn cloud_load_hint() -> String {
 
 /// Whether Claude Code loads the `adlc-next` MCP server when a session starts, by the rule
 /// of [`mcp_line`]. `cloud` says whether the session is a cloud session. `user` is the
-/// user's config file with its text, when the core knows the file. `project` is the text of
+/// user's config file with its text, when ADLC knows the file. `project` is the text of
 /// `.mcp.json` at the repository root. Claude Code reads its MCP servers once, at its start.
 pub fn mcp_at_start(
     cloud: bool,

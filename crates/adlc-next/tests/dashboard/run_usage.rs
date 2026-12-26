@@ -134,7 +134,7 @@ fn messages_in_a_revisited_step_are_not_silently_lost() {
 #[test]
 fn summaries_keep_sources_separate_attribute_and_union_time() {
     let dir = Dir::new();
-    // A harness premortem line counts nowhere: the core total keeps one call and a complete cost.
+    // A harness premortem line counts nowhere: ADLC's total keeps one call and a complete cost.
     fs::write(dir.0.join("spend.jsonl"), "{\"step\":\"build\",\"role\":\"judge\",\"model\":\"provider/model\",\"tokens_in\":10,\"tokens_out\":3,\"cost_usd\":1.0}\n{\"step\":\"premortem\",\"role\":\"premortem\",\"model\":\"harness\",\"family\":\"harness\",\"tokens_in\":0,\"tokens_out\":0,\"cost_usd\":null,\"check\":\"premortem\",\"items\":1}\n").unwrap();
     let direct = report(
         "holder",

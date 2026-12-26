@@ -1,6 +1,6 @@
 //! The hand-off of a `start` to a fresh session (contract §7.2, "A long chat at `start`").
 //!
-//! When the owner chooses a fresh session after a `long-chat` refusal, the core saves a one-time
+//! When the owner chooses a fresh session after a `long-chat` refusal, ADLC saves a one-time
 //! record in the shared git folder: the request of the refused `start` word for word, the
 //! agent's summary as context, the per-run fields, the branch and the checkout. No run opens.
 //! In the fresh session, `start` with `handoff` loads the record once and starts from it.

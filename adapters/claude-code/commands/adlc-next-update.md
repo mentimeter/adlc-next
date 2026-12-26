@@ -17,7 +17,7 @@ without a question.
 - A branch build needs Rust and can take minutes. You may run it in the background.
 - When the command refuses `update-older`, the target is older than the running core. Install nothing else. Tell the
   owner to run the same `adlc-next update` command in a terminal, where it asks them first.
-- For `pr <number>` or `local <path>`, install nothing. Tell the owner that only the core's confirmation page builds a
+- For `pr <number>` or `local <path>`, install nothing. Tell the owner that only ADLC's confirmation page builds a
   pull request or a local clone, and that they can type `/adlc-next-update` with that target in an OpenCode chat of
   this repository.
 - For any other target, install nothing, and ask the owner which release or branch they want.

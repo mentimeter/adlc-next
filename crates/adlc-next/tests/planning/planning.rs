@@ -647,7 +647,7 @@ esac
         const REQUEST_LINK: &str =
             "Do example/widgets#17. See https://www.npmjs.com/package/left-pad";
         // (body author association, body link, request, member comment link, where the config
-        // allows the host, owner answer, listed after the answer). No answer means that the core
+        // allows the host, owner answer, listed after the answer). No answer means that ADLC
         // does not ask.
         for (association, link, request, comment, allowed_in, answer, listed_after) in [
             (
@@ -900,7 +900,7 @@ fn form_model(label: &str, capabilities: Value, away: Option<&str>) -> (Model, S
 }
 
 /// Runs a harmless `PreToolUse` hook of session `s-1` in permission mode `mode`, as Claude
-/// Code does before each tool call, so the core knows the session's last permission mode.
+/// Code does before each tool call, so ADLC knows the session's last permission mode.
 fn attend(model: &Model, mode: &str) {
     model.hook(
         "pre-tool-use",
@@ -935,7 +935,7 @@ fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
     assert!(reply.get("approvalPrompt").is_none(), "{reply}");
 
     // The adapter gives every completed form to approve --chat. This one is not
-    // the approval prompt, so the core leaves its result alone and signs nothing.
+    // the approval prompt, so ADLC leaves its result alone and signs nothing.
     let repo = adlc_core::git::discover(&model.repo).unwrap();
     let answers = json!([["TSV"], ["Add a header row"]]);
     for input in [
@@ -1265,7 +1265,7 @@ fn the_question_packet_offers_the_prompt_only_while_the_session_is_attended() {
         attended["nativeQuestion"]["questionIds"],
         json!(["D1", "D2"])
     );
-    // A mode where the prompt can return without a person, or a mode that the core does
+    // A mode where the prompt can return without a person, or a mode that ADLC does
     // not know, leaves the prompt out and sends the agent to chat.
     for mode in ["auto", "bypassPermissions", "dontAsk", "someNewMode"] {
         attend(&model, mode);
@@ -1724,7 +1724,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
             continue;
         }
-        // The form row shows the core's question form after the same confirmation request.
+        // The form row shows ADLC's question form after the same confirmation request.
         let mut model = Model::asking_first(&format!("questions-asked-by-agent-{case}"));
         model.replay(vec![Call::write(
             ".git/personal/settings.json",
@@ -1895,7 +1895,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         std::fs::write(&question_file, saved_questions).unwrap();
         let current = ask(&mut model);
         assert_eq!(current["ok"], true, "{current}");
-        // The form row answers on the core's question form instead of the page.
+        // The form row answers on ADLC's question form instead of the page.
         let submit = |model: &Model| {
             let args = &current["confirmPrompt"]["args"];
             send(
@@ -2583,7 +2583,7 @@ fn approval_request_lists_away_answers() {
         assert!(packet.get("openSpec").is_none(), "{packet}");
         let instruction = packet["instruction"].as_str().unwrap();
         assert!(
-            instruction.starts_with("Show the core's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing."),
+            instruction.starts_with("Show ADLC's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing."),
             "{instruction}"
         );
         assert!(
@@ -2628,7 +2628,7 @@ struct Recommended {
     gates: Option<Value>,
     /// The settings for one run in the owner's words, if any.
     overrides: Option<Value>,
-    /// The questions that the core answers with their recommendation.
+    /// The questions that ADLC answers with their recommendation.
     taken: &'static [&'static str],
     /// The owner's answers at `questions`.
     asked: &'static [(&'static str, &'static str)],
@@ -2636,7 +2636,7 @@ struct Recommended {
     other: &'static [(&'static str, &'static str)],
     /// The owner's picks in the fields of the first approval prompt, if the owner uses them.
     form: Option<&'static [&'static str]>,
-    /// An other option at the second approval, which the core refuses.
+    /// An other option at the second approval, which ADLC refuses.
     late: Option<(&'static str, &'static str)>,
     /// A new planner question that the planner's revision adds after the owner's other option.
     added: Option<Value>,
@@ -2822,7 +2822,7 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             decisions: &[("D1", "CSV", "owner"), ("D2", "No header row", "owner")],
             wakes: 2,
         },
-        // The planner's revision adds a question. The core takes its recommendation at once,
+        // The planner's revision adds a question. ADLC takes its recommendation at once,
         // and it is final, so the owner does not wake a third time.
         Recommended {
             label: "rec-revision-adds-a-question",
@@ -2843,7 +2843,7 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             ],
             wakes: 2,
         },
-        // Express approval can approve the plan without the owner. The core takes no recommendation.
+        // Express approval can approve the plan without the owner. ADLC takes no recommendation.
         Recommended {
             label: "rec-express",
             questions: one(),
@@ -2860,7 +2860,7 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             decisions: &[],
             wakes: 1,
         },
-        // Team review decides the plan approval with the team. The core takes no recommendation.
+        // Team review decides the plan approval with the team. ADLC takes no recommendation.
         Recommended {
             label: "rec-team-review",
             questions: one(),
@@ -2877,7 +2877,7 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             decisions: &[],
             wakes: 1,
         },
-        // The run base allows proxy answers. The core takes no recommendation.
+        // The run base allows proxy answers. ADLC takes no recommendation.
         Recommended {
             label: "rec-proxy-answers",
             questions: one(),
@@ -2894,7 +2894,7 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             decisions: &[],
             wakes: 1,
         },
-        // Away answers are on, so their own rule answers the questions. The core takes no recommendation.
+        // Away answers are on, so their own rule answers the questions. ADLC takes no recommendation.
         Recommended {
             label: "rec-owner-away",
             questions: one(),
@@ -2976,12 +2976,12 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
         );
         let mut reply = model.one(Call::send("done"));
         if label == "rec-agent-asked" {
-            // The core records the agent's earlier answer at the next packet.
+            // ADLC records the agent's earlier answer at the next packet.
             reply = model.one(Call::send("next"));
         }
         assert_eq!(reply["step"], "questions", "{label}: {reply}");
         if row.asked.is_empty() {
-            // The core takes the recommendations. The planner links them, with no owner wait.
+            // ADLC takes the recommendations. The planner links them, with no owner wait.
             assert_eq!(reply["waitingFor"], "agent", "{label}: {reply}");
             assert_eq!(reply["dispatch"]["role"], "planner", "{label}: {reply}");
         } else {
@@ -3042,7 +3042,7 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
                     .iter()
                     .find(|a| a["question"] == decision["id"])
                 {
-                    // The core writes an agent answer with its own source.
+                    // ADLC writes an agent answer with its own source.
                     if answer["by"] == "agent" {
                         assert_eq!(decision["by"], "agent", "{label}: {decision}");
                     }
@@ -3185,7 +3185,7 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
                 let mut questions = row.questions.clone();
                 questions.as_array_mut().unwrap().push(added.clone());
                 write(&mut model, &run, "questions.json", &questions.to_string());
-                // The core takes the new recommendation at once, and the planner links it.
+                // ADLC takes the new recommendation at once, and the planner links it.
                 let taken = relink(&mut model);
                 assert_eq!(taken["waitingFor"], "agent", "{label}: {taken}");
                 assert_eq!(taken["dispatch"]["role"], "planner", "{label}: {taken}");
@@ -3548,7 +3548,7 @@ fn a_recommended_answer_that_the_spec_states_needs_no_planner() {
             }
         } else {
             assert_eq!(reply["dispatch"]["role"], "planner", "{label}: {reply}");
-            // The core links no answer of the round, so the planner links each one.
+            // ADLC links no answer of the round, so the planner links each one.
             for decision in decisions.as_array().unwrap() {
                 assert!(decision["specSection"].is_null(), "{label}");
             }
@@ -5107,7 +5107,7 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
         "post-tool-use",
         &post_tool_use("call-1", &questions, "Approve plan"),
     ));
-    // The guard lets the exact prompt through and the core records it. The hook points the
+    // The guard lets the exact prompt through and ADLC records it. The hook points the
     // person at the plan above and the spec; the plan text is shown once, in the reply.
     let shown: Value =
         serde_json::from_str(&model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)))
@@ -5226,7 +5226,7 @@ fn a_prompt_approval_lands_on_the_branch_mirror_when_origin_refuses_refs_adlc() 
     );
     let remote = mirror_origin(&model, &run, &["refs/adlc/"]);
     let questions = reply["nativeQuestion"]["args"]["questions"].clone();
-    // The guard lets the exact prompt through and the core records it.
+    // The guard lets the exact prompt through and ADLC records it.
     model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
     let _context = hook_context(&model.hook(
         "post-tool-use",
@@ -5254,7 +5254,7 @@ fn a_prompt_approval_that_origin_refuses_says_it_is_signed_and_asks_for_done() {
     );
     let remote = mirror_origin(&model, &run, &["refs/adlc/", "refs/heads/adlc/"]);
     let questions = reply["nativeQuestion"]["args"]["questions"].clone();
-    // The guard lets the exact prompt through and the core records it.
+    // The guard lets the exact prompt through and ADLC records it.
     model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
     let _context = hook_context(&model.hook(
         "post-tool-use",
@@ -5329,7 +5329,7 @@ fn the_plan_step_planner_resumes_at_questions_in_the_dogfood_order() {
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
     let asked = reply["nativeQuestion"]["args"]["questions"].clone();
     let resume = json!({"to":planner,"summary":"questions step: link D1 answer",
-        "message":"Questions step for this run: the owner answered D1 with option 2. The core recorded the answer in questions.json; preserve answers exactly. Link the answer in ticket.json `decisions` to the spec section above --- that it changed (or noChange:true, specSection:null). Keep the single-line `Unchanged:` entries in the Test plan. Return without committing or calling done."});
+        "message":"Questions step for this run: the owner answered D1 with option 2. ADLC recorded the answer in questions.json; preserve answers exactly. Link the answer in ticket.json `decisions` to the spec section above --- that it changed (or noChange:true, specSection:null). Keep the single-line `Unchanged:` entries in the Test plan. Return without committing or calling done."});
     // A message to the planner passes, also while the run waits for the owner.
     assert_eq!(pre(&model, None, "SendMessage", resume.clone()), "");
     // The owner answers in Claude Code's own prompt.
@@ -5683,7 +5683,7 @@ fn a_proxy_answer_rewritten_to_another_author_in_the_ticket_is_refused_at_done()
             reply["refusal"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("Decision D1: by differs from the core's recorded answer source."),
+                .contains("Decision D1: by differs from ADLC's recorded answer source."),
             "{author}: {reply}"
         );
         // Run state keeps the proxy as the author.
@@ -6001,14 +6001,14 @@ fn a_restarted_session_gets_the_approval_request_until_the_plan_is_signed() {
         let instruction = signed["instruction"].as_str().unwrap();
         assert!(
             instruction.starts_with(
-                "The owner's plan approval is signed, so the core closed `plan-approval`."
+                "The owner's plan approval is signed, so ADLC closed `plan-approval`."
             ),
             "{capability}: {instruction}"
         );
     }
 }
 
-/// Formats an `issue.md` file with the core's fenced `Body:` block for planning tests.
+/// Formats an `issue.md` file with ADLC's fenced `Body:` block for planning tests.
 fn issue_markdown(body: &str) -> String {
     let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(3.max(longest + 1));

@@ -1143,7 +1143,7 @@ fn question_prompt_contract() {
     );
 }
 
-/// Contract 7.2: open planner questions come with the core's own page when the
+/// Contract 7.2: open planner questions come with ADLC's own page when the
 /// adapter reports `approvalPage`. The page keeps the form as its fallback and
 /// never signs a plan.
 #[test]

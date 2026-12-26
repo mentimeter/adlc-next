@@ -8,7 +8,7 @@ use adlc_core::engine::Engine;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-/// A setting with a value of the wrong type. Every version of the core refuses it.
+/// A setting with a value of the wrong type. Every version of ADLC refuses it.
 const INVALID: &str = r#"{"pullRequest":{"hold":"not-a-boolean"}}"#;
 /// A valid non-default setting. An isolated test must still see the default, not this value.
 const NON_DEFAULT: &str = r#"{"pullRequest":{"hold":true}}"#;

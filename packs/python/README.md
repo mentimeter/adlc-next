@@ -1,6 +1,6 @@
 # Python pack
 
-The Python pack lets the core find, run and prove Python tests. It owns `.py` files. [`pack.json`](pack.json) lists
+The Python pack lets ADLC find, run and prove Python tests. It owns `.py` files. [`pack.json`](pack.json) lists
 its file globs and its pytest form. The contract rules for every pack are in
 [contract 11.1](../../docs/contract.md#111-language-pack).
 
@@ -39,7 +39,7 @@ The root lock file picks the command:
 - `init` prints a `test: note:` line that says what the command does beside the tests.
 - `init` and `doctor` install nothing and start nothing.
 - `init` also sets up the static checks. See [static checks](#static-checks).
-- The tests and every `conftest.py` run as they are. The core does not start or stop services, databases or containers
+- The tests and every `conftest.py` run as they are. ADLC does not start or stop services, databases or containers
   for them, and it does not assume that the tests work offline.
 - `adlc-next doctor` reports `pack-tools python: missing` when `python3` is not on `PATH`.
 
@@ -60,7 +60,7 @@ The root lock file picks the command:
 
 ### What `test-first` takes as proof
 
-At `test-first`, the core reads the summary of a failed pytest run ([contract
+At `test-first`, ADLC reads the summary of a failed pytest run ([contract
 6](../../docs/contract.md#test-first-pytest-outcomes)).
 
 | pytest outcome | Result |
@@ -81,11 +81,11 @@ def test_refund_returns_the_amount() -> None:
     assert refund(100) == 100
 ```
 
-An import at the top of the file stops the collection, and the core refuses it.
+An import at the top of the file stops the collection, and ADLC refuses it.
 
 ### What `build` takes as proof
 
-The core asks pytest for JUnit results itself. It appends `--junitxml=<file> --override-ini=junit_family=xunit1` to a
+ADLC asks pytest for JUnit results itself. It appends `--junitxml=<file> --override-ini=junit_family=xunit1` to a
 known pytest command, and reads the file ([contract 11.1](../../docs/contract.md#runner-results-at-build)).
 
 - A known command is `pytest`, after nothing or one of these prefixes: `python -m`, `python3 -m`, `uv run`,
@@ -96,7 +96,7 @@ known pytest command, and reads the file ([contract 11.1](../../docs/contract.md
   JUnit XML refuses.
 - A command that sets `--junitxml`, `--junit-xml`, `--rootdir`, `-c` or `--config-file`, a wrapper script and any
   other form keep the exit code. The run then records the tests of test-first as not proven
-  ([contract 11.1](../../docs/contract.md#tests-of-test-first-that-the-core-did-not-prove)).
+  ([contract 11.1](../../docs/contract.md#tests-of-test-first-that-adlc-did-not-prove)).
 - pytest names each file from its root folder. Keep the pytest config at the top of the repository. When a member folder
   holds its own `pytest.ini` and the command names that folder, the paths do not match, and `build` refuses.
 
@@ -110,11 +110,11 @@ the pack never assumes it.
 | --- | --- | --- | --- |
 | `python/mypy` | `mypy` | `files` in the `[mypy]` section of `mypy.ini`, `.mypy.ini` or `setup.cfg`, or in the `[tool.mypy]` table of `pyproject.toml` | Yes, on its configured scope. |
 
-- mypy writes no source file. It keeps its cache in `.mypy_cache`, which holds its own `.gitignore`. The core refuses
+- mypy writes no source file. It keeps its cache in `.mypy_cache`, which holds its own `.gitignore`. ADLC refuses
   a check that changes the tree.
 - mypy checks the whole scope that its `files` setting names, not only the changed files.
 - A check without its marker does not run. The `static-checks` instruction names it, and so do `doctor` and `init`.
-  A change that adds the configuration turns the check on from the next run, because the core reads the run base. A
+  A change that adds the configuration turns the check on from the next run, because ADLC reads the run base. A
   change that adds a marker does not turn the check on for its own run, at `test-first` or at `static-checks`.
 - At `test-first`, mypy checks the new test files that its `files` scope or its override holds. It gets no file
   arguments, so a new test outside that scope gets no mypy check. mypy allows these errors on new test files, for code
@@ -176,10 +176,10 @@ member in `.adlc/config.json`:
 - A change inside one member runs that member's command. A change to the root `conftest.py`, a root test,
   `pyproject.toml` or `uv.lock` runs the root command. See
   [scoped test commands](../../docs/contract.md#scoped-test-commands).
-- The core derives no member scope for a `uv` workspace. Without `scopes`, every change runs the root command.
+- ADLC derives no member scope for a `uv` workspace. Without `scopes`, every change runs the root command.
 - A member command runs only the tests in that member. When root tests import the member, add their folder to the
   member's command, or leave out `scopes`.
-- The configured commands win. The core does not change them.
+- The configured commands win. ADLC does not change them.
 
 ## Mutation
 
@@ -204,8 +204,8 @@ tests or test support.
 | The mutant does not compile | `unviable` |
 | The tests run past the limit | `timeout` |
 
-- The core reads the last line of pytest, such as `1 failed, 2 passed in 0.12s`. Keep it: a wrapper that prints more
-  lines after pytest makes the core fall back to the syntax check.
+- ADLC reads the last line of pytest, such as `1 failed, 2 passed in 0.12s`. Keep it: a wrapper that prints more
+  lines after pytest makes ADLC fall back to the syntax check.
 
 ### Related tests and the early stop
 
@@ -217,11 +217,11 @@ Mutation runs a smaller pytest command for each mutated file, when the selected 
   no:cacheprovider`. pytest then prints one line for each test, such as `tests/test_refund.py::test_refund PASSED`.
 - In a workspace, the command adds `--ignore=<folder>` for each member that cannot reach the mutated file. A member
   reaches it when it is the file's own member, or when its `pyproject.toml` lists that member, also through other
-  members. The core reads `[project] dependencies`, `[project.optional-dependencies]` and `[dependency-groups]`.
-- A member whose lists the core cannot read counts as one that reaches the file. The top folder is never left out.
+  members. ADLC reads `[project] dependencies`, `[project.optional-dependencies]` and `[dependency-groups]`.
+- A member whose lists ADLC cannot read counts as one that reaches the file. The top folder is never left out.
 - The selected command may keep `-q`, `-x` and the strict options after `pytest`. Any other word, such as a path or
   `-k`, gives no related command, and mutation runs the selected command.
-- The run stops at the first `FAILED` line (`mutation.stopAt`). The core then runs that test alone to prove the kill
+- The run stops at the first `FAILED` line (`mutation.stopAt`). ADLC then runs that test alone to prove the kill
   ([contract](../../docs/contract.md#mutation-stopping-at-the-first-failed-test)).
 - `-q` hides the test lines, so a command with `-q` runs to the end, without the early stop.
 
@@ -239,7 +239,7 @@ when the project uses syntax that an older Python does not know.
 - Each mutant test run gets `PYTHONDONTWRITEBYTECODE=1` (`mutation.env` in [`pack.json`](pack.json)). Python checks a
   cached file only by the time and size of its source, and a mutant often has the size of the original. So no cached
   mutant can stand in for the restored source.
-- The core writes each mutant with a newer time, and restores the source after each mutant. When the core stops during
+- ADLC writes each mutant with a newer time, and restores the source after each mutant. When ADLC stops during
   a mutant, a restore journal keeps the original source. See
   [contract 6](../../docs/contract.md#mutation-restoring-the-source).
 
@@ -292,7 +292,7 @@ To update the grammar:
   changed test files only, such as `python3 -m pytest ./tests/test_refund.py` ([contract](../../docs/contract.md#related-test-selection)). A change to
   code runs the command with one `--ignore=<member>` for each workspace member that the change cannot reach. pytest
   writes JUnit results for that command, so `build` proves the tests of test-first from them. When the change reaches
-  every member, or the core cannot read the members, the whole configured command runs.
+  every member, or ADLC cannot read the members, the whole configured command runs.
 - **Windows is not supported.** The step tests run only on Unix, and the related pytest command builds member paths
   with `/`. The on-request Windows suite still runs the Python cases that do not need Unix.
 - **pytest only.** Another runner, such as `python -m unittest`, keeps the exit code at `build`, and `test-first` does

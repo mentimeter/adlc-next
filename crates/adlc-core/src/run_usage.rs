@@ -215,7 +215,7 @@ const MAX_INBOX_ENTRIES: usize = 1000;
 /// A saved report that refuses this way refuses the same way on every try, so it ends.
 const FINAL: [&str; 3] = ["bad-usage", "usage-too-late", "usage-file-full"];
 
-/// A report that waits in the inbox, with the facts the core resolved when it arrived.
+/// A report that waits in the inbox, with the facts ADLC resolved when it arrived.
 struct Saved {
     id: String,
     session: String,
@@ -251,7 +251,7 @@ fn malformed(path: &Path) -> Refusal {
 fn report_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
+    let nanos = adlc_base::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     format!(

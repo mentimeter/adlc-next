@@ -95,7 +95,7 @@ impl Fallback {
         match self {
             Self::BroadCi => "test.broadTests is \"ci\"",
             Self::AffectedRunner => "a configured command is an affected-style runner",
-            Self::CoreCannotSelect => "the core cannot pick the related tests itself",
+            Self::CoreCannotSelect => "ADLC cannot pick the related tests itself",
             Self::LeavesOutNothing => {
                 "the related tests are all the tests of the configured commands"
             }
@@ -136,7 +136,7 @@ pub(crate) struct Facts {
     pub plan: Option<PlanFacts>,
 }
 
-/// The facts of the core plan. `after_scan` is `None` before the run-time path scan.
+/// The facts of ADLC's plan. `after_scan` is `None` before the run-time path scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlanFacts {
     pub leaves_out_nothing: bool,

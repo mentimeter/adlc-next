@@ -152,11 +152,11 @@ pub const MCP_PARAMS: &str = "params";
 
 /// The action of the `adlc_next` MCP tool that sends a leader answer: an opted-in leader chat
 /// answers an unsigned wait of a child run in the owner's place (contract §12, "Leader
-/// answers"). The core checks the base limit, the owner's opt-in and the leader link.
+/// answers"). ADLC checks the base limit, the owner's opt-in and the leader link.
 pub const MCP_LEADER_ANSWER: &str = crate::leader_answer::OP;
 
 /// The action of the `adlc_next` MCP tool that asks the owner to let this leader chat answer
-/// for a child run. The core returns a native question prompt; only the owner's choice in it,
+/// for a child run. ADLC returns a native question prompt; only the owner's choice in it,
 /// which the `PostToolUse` hook reads, turns leader answers on (contract §12, "Leader answers").
 pub const MCP_LEADER_OPT_IN: &str = crate::leader_answer::OPT_IN_OP;
 
@@ -228,7 +228,7 @@ pub fn mcp_field_list() -> String {
 }
 
 /// The denial of [`MCP_ANSWERS`] on an action other than `answer`, or with a value that is not
-/// a list of objects of text. The core checks each entry's fields. `None` when the call has no
+/// a list of objects of text. ADLC checks each entry's fields. `None` when the call has no
 /// such field, or a valid one.
 pub fn mcp_answers_denial(
     verb: &str,
@@ -303,12 +303,12 @@ pub fn mcp_judge_replies_denial(
 pub const MCP_REPLY_ACTION: &str = "answer";
 
 /// The action of the `adlc_next` MCP tool that relays the owner's chat approval of a plan.
-/// The core signs it only where the run's trusted base sets `humanGates.chatApproval` to
+/// ADLC signs it only where the run's trusted base sets `humanGates.chatApproval` to
 /// `allowed` (contract §8, "Plan approval in the chat under Claude Code").
 pub const MCP_APPROVE: &str = "approve";
 
 /// The action of the `adlc_next` MCP tool that relays the owner's chat message to stop the
-/// run. The core stops the run only where the trusted base allows a relayed chat approval,
+/// run. ADLC stops the run only where the trusted base allows a relayed chat approval,
 /// and only for a question that is open in the run (contract §8, "Stop in the chat under
 /// Claude Code"). It is not the person's `stop` verb, which stays out of the tool.
 pub const MCP_CHAT_STOP: &str = "chat-stop";
@@ -445,7 +445,7 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
                 "The adlc_next tool has no action `{action}`. Owner actions, such as confirm, stop, grant and update, are reserved for the person."
             ),
             format!(
-                "Use one of the actions {}. For an owner decision, relay the owner's chat words with approve or chat-stop. Otherwise the owner decides on the core's page from an OpenCode chat, or in their terminal.",
+                "Use one of the actions {}. For an owner decision, relay the owner's chat words with approve or chat-stop. Otherwise the owner decides on ADLC's page from an OpenCode chat, or in their terminal.",
                 mcp_actions().join(", ")
             ),
         ));

@@ -1,9 +1,9 @@
 //! Go test results at `build` (contract §11.1, "Runner results at `build`").
 //!
-//! `go test -json` reports each test by its package and its name, and never by its file. The
-//! core finds the file of a test: the folder of the package comes from the modules that `go`
+//! `go test -json` reports each test by its package and its name, and never by its file.
+//! ADLC finds the file of a test: the folder of the package comes from the modules that `go`
 //! uses, through `go.work` or `go.mod`, and the file is the `*_test.go` file of that folder
-//! that declares the test function. The core reads no other file and runs no Go tool.
+//! that declares the test function. ADLC reads no other file and runs no Go tool.
 use crate::test_results::{Case, FileResult, Status};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, path::Path};
 /// The format of `go test -json`. Only a runner form of a pack names it.
 pub const GO_JSON: &str = "go-json";
 
-/// The most bytes of one `go.mod` or test file that the core reads.
+/// The most bytes of one `go.mod` or test file that ADLC reads.
 const FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The prefixes of the functions that `go test` runs and reports as tests.
@@ -39,7 +39,7 @@ fn module_path(top: &Path, folder: &str) -> Result<String, String> {
     let file = joined(folder, "go.mod");
     let text = read_text(&top.join(&file)).map_err(|error| {
         format!(
-            "The core cannot read `{file}` ({error}), so it cannot tell the folder of a Go package."
+            "ADLC cannot read `{file}` ({error}), so it cannot tell the folder of a Go package."
         )
     })?;
     text.lines()
@@ -55,7 +55,7 @@ fn module_path(top: &Path, folder: &str) -> Result<String, String> {
         })
         .ok_or_else(|| {
             format!(
-                "`{file}` has no `module` line, so the core cannot tell the folder of a Go package."
+                "`{file}` has no `module` line, so ADLC cannot tell the folder of a Go package."
             )
         })
 }
@@ -116,7 +116,7 @@ fn work_uses(text: &str) -> Vec<String> {
 }
 
 /// The modules that `go` uses when it runs in the folder `dir`, `""` for the repository top.
-/// As `go` does, the core looks for a `go.work` in `dir` and in each folder above it, up to the
+/// As `go` does, ADLC looks for a `go.work` in `dir` and in each folder above it, up to the
 /// top. Without one, it looks for a `go.mod` in the same way. A `go.work` names its modules
 /// with its `use` directives.
 fn modules(top: &Path, dir: &str) -> Result<Vec<Module>, String> {
@@ -133,13 +133,16 @@ fn modules(top: &Path, dir: &str) -> Result<Vec<Module>, String> {
         .find(|folder| exists(&joined(folder, "go.work")))
     {
         let file = joined(work, "go.work");
-        let text = read_text(&top.join(&file))
-            .map_err(|error| format!("The core cannot read `{file}` ({error}), so it cannot tell the folder of a Go package."))?;
+        let text = read_text(&top.join(&file)).map_err(|error| {
+            format!(
+                "ADLC cannot read `{file}` ({error}), so it cannot tell the folder of a Go package."
+            )
+        })?;
         return work_uses(&text)
             .iter()
             .map(|path| {
                 let folder = folder_from(work, path).ok_or_else(|| {
-                    format!("`{file}` uses the folder `{path}`, which is not inside the repository, so the core cannot tell the folder of a Go package.")
+                    format!("`{file}` uses the folder `{path}`, which is not inside the repository, so ADLC cannot tell the folder of a Go package.")
                 })?;
                 Ok(Module {
                     path: module_path(top, &folder)?,
@@ -152,7 +155,7 @@ fn modules(top: &Path, dir: &str) -> Result<Vec<Module>, String> {
         .iter()
         .find(|folder| exists(&joined(folder, "go.mod")))
         .ok_or_else(|| {
-            format!("The core finds no `go.mod` or `go.work` in `{}` or a folder above it, so it cannot tell the folder of a Go package.", if dir.is_empty() { "." } else { dir })
+            format!("ADLC finds no `go.mod` or `go.work` in `{}` or a folder above it, so it cannot tell the folder of a Go package.", if dir.is_empty() { "." } else { dir })
         })?;
     Ok(vec![Module {
         path: module_path(top, folder)?,
@@ -160,7 +163,7 @@ fn modules(top: &Path, dir: &str) -> Result<Vec<Module>, String> {
     }])
 }
 
-/// Whether `go` in the folder `dir` has a module that the core can read, so the core can name
+/// Whether `go` in the folder `dir` has a module that ADLC can read, so ADLC can name
 /// the test file of each test that `go test -json` reports.
 pub(crate) fn has_module(top: &Path, dir: &str) -> bool {
     modules(top, dir).is_ok_and(|modules| !modules.is_empty())
@@ -225,7 +228,7 @@ fn declared(top: &Path, folder: &str) -> Result<Vec<(String, Vec<String>)>, Stri
         top.join(folder)
     };
     let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("The core cannot read the package folder `{folder}`: {e}."))?
+        .map_err(|e| format!("ADLC cannot read the package folder `{folder}`: {e}."))?
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| name.ends_with("_test.go"))
@@ -240,7 +243,7 @@ fn declared(top: &Path, folder: &str) -> Result<Vec<(String, Vec<String>)>, Stri
                 format!("{folder}/{name}")
             };
             let text = read_text(&top.join(&path))
-                .map_err(|e| format!("The core cannot read the test file `{path}`: {e}."))?;
+                .map_err(|e| format!("ADLC cannot read the test file `{path}`: {e}."))?;
             Ok((path, test_functions(&text)))
         })
         .collect()
@@ -263,7 +266,7 @@ fn test_functions(text: &str) -> Vec<String> {
 }
 
 /// Whether the test file at `path` declares a test, so `go test -json` reports it. A helper
-/// file, such as one that holds only fixtures or `TestMain`, declares none. A file that the core
+/// file, such as one that holds only fixtures or `TestMain`, declares none. A file that ADLC
 /// cannot read counts as one that declares a test.
 pub(crate) fn declares_test(top: &Path, path: &str) -> bool {
     read_text(&top.join(path)).map_or(true, |text| !test_functions(&text).is_empty())
@@ -279,7 +282,7 @@ pub(crate) fn declares_test(top: &Path, path: &str) -> bool {
 ///   package did not build, or its `TestMain` failed.
 /// - `dir` is the folder where `go` ran, `""` for the repository top. Its modules map each
 ///   package to a folder ([`modules`]).
-/// - The core refuses a line that is not a JSON object, a package outside the modules and a
+/// - ADLC refuses a line that is not a JSON object, a package outside the modules and a
 ///   test that no `*_test.go` file of its package declares, or that two of them declare.
 pub fn read(text: &str, top: &Path, dir: &str) -> Result<Vec<FileResult>, String> {
     let modules = modules(top, dir)?;
@@ -359,12 +362,12 @@ pub fn read(text: &str, top: &Path, dir: &str) -> Result<Vec<FileResult>, String
             [path] => (*path).clone(),
             [] => {
                 return Err(format!(
-                    "The results have the test `{name}` of the package `{package}`, and no `*_test.go` file of its folder declares it. The core cannot tell which test file ran it."
+                    "The results have the test `{name}` of the package `{package}`, and no `*_test.go` file of its folder declares it. ADLC cannot tell which test file ran it."
                 ));
             }
             _ => {
                 return Err(format!(
-                    "The results have the test `{name}` of the package `{package}`, and more than one `*_test.go` file of its folder declares it. The core cannot tell which test file ran it."
+                    "The results have the test `{name}` of the package `{package}`, and more than one `*_test.go` file of its folder declares it. ADLC cannot tell which test file ran it."
                 ));
             }
         };

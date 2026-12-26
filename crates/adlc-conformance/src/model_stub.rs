@@ -124,10 +124,14 @@ impl Stub {
                     };
                     if let Some(duration) = response.stall {
                         // Stall in short slices, so dropping the stub ends a long stall at once.
-                        let until = std::time::Instant::now() + duration;
-                        while !stopped.load(Ordering::Relaxed) && std::time::Instant::now() < until
-                        {
-                            std::thread::sleep(Duration::from_millis(20));
+                        let until = adlc_base::clock::now() + duration;
+                        while !stopped.load(Ordering::Relaxed) && adlc_base::clock::now() < until {
+                            let remaining =
+                                until.saturating_duration_since(adlc_base::clock::now());
+                            let pause = adlc_base::clock::poll_slice(
+                                Duration::from_millis(20).min(remaining),
+                            );
+                            std::thread::sleep(pause);
                         }
                     } else if let Some(raw) = response.raw {
                         let _ = stream.write_all(raw.as_bytes());

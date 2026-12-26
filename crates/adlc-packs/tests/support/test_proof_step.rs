@@ -338,12 +338,12 @@ fn build_refuses_a_test_of_test_first_without_a_line_in_a_cut_log() {
     };
     assert!(
         message.contains(
-            "`tests/new.rs`: `./cargo test --no-fail-fast` printed no result line for the test `missing` in the first 1 MiB of its output. The output passed that limit, so the core cannot read the rest."
+            "`tests/new.rs`: `./cargo test --no-fail-fast` printed no result line for the test `missing` in the first 1 MiB of its output. The output passed that limit, so ADLC cannot read the rest."
         ),
         "{message}"
     );
     assert!(
-        next.contains("The core reads only the first 1 MiB of the output of a test command.")
+        next.contains("ADLC reads only the first 1 MiB of the output of a test command.")
             && next.contains("Make the command print less than that")
             && next.contains("`test.results`"),
         "{next}"
@@ -370,7 +370,7 @@ fn build_keeps_the_exit_code_when_it_cannot_read_result_lines() {
 
 #[test]
 fn build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets() {
-    // Cargo does not find the targets of this crate by file name, so the core cannot tell
+    // Cargo does not find the targets of this crate by file name, so ADLC cannot tell
     // under which name a test of the frozen file runs.
     let s = Scenario::new("lines-custom-targets", true, "./cargo test");
     let manifest = s.top.join("Cargo.toml");

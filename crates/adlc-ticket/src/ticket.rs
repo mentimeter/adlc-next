@@ -238,7 +238,7 @@ fn write_decision(
     write_ticket(path, &value, &previous).map(Some)
 }
 
-/// Records the core's reserved intent decision before the planner's first ticket is checked.
+/// Records ADLC's reserved intent decision before the planner's first ticket is checked.
 /// `by` names the source of the answer.
 pub fn record_intent_answer_from(
     path: &Path,

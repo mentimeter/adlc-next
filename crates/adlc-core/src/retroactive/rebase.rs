@@ -1,7 +1,7 @@
 //! Moves a retroactive run before approval onto the newest commit of origin's default branch
 //! (contract 7.2, "Move a run onto a newer base: `rebase`", retroactive mode).
 //!
-//! The core replays every commit since the recorded merge-base `B` in a worktree of its own,
+//! ADLC replays every commit since the recorded merge-base `B` in a worktree of its own,
 //! with trusted git. The newer base must leave the branch's paths alone, so the replay keeps
 //! the patch id and the signals that the diff raised. Every check runs before the branch moves.
 
@@ -116,7 +116,7 @@ fn replay(
                         short(commit),
                         detail.trim()
                     ),
-                    "Fix your git signing setup so that `git commit -S` works, then call rebase again. The core never replays signed work unsigned.",
+                    "Fix your git signing setup so that `git commit -S` works, then call rebase again. ADLC never replays signed work unsigned.",
                 )
             } else {
                 refuse(
@@ -241,7 +241,7 @@ pub(crate) fn rebase(
         return Err(refuse(
             "rebase-merge-commits",
             format!(
-                "The branch holds merge commits since the merge-base {}, such as {}. The core replays only a linear history.",
+                "The branch holds merge commits since the merge-base {}, such as {}. ADLC replays only a linear history.",
                 short(&from),
                 short(merges.lines().next().unwrap_or_default())
             ),
@@ -271,7 +271,7 @@ pub(crate) fn rebase(
         return Err(refuse(
             "rebase-overlap",
             format!(
-                "The newer base also changes paths that the branch changes: {}. The core moves only work that the newer base leaves alone.",
+                "The newer base also changes paths that the branch changes: {}. ADLC moves only work that the newer base leaves alone.",
                 crate::statements::list_paths(&overlap)
             ),
             RETROACTIVE_RESTART_NEXT,
@@ -389,7 +389,7 @@ pub(crate) fn rebase(
     reply["steps"] = json!(signals.derived.steps);
     reply["signals"] = json!(signals.signals.ids());
     reply["text"] = json!(format!(
-        "The core replayed the {} commits of run {} on branch {branch} from merge-base {} onto {}, the tip of {tracking}. The patch id stays the same. {}Call next.",
+        "ADLC replayed the {} commits of run {} on branch {branch} from merge-base {} onto {}, the tip of {tracking}. The patch id stays the same. {}Call next.",
         commits.len(),
         st.run,
         short(&from),

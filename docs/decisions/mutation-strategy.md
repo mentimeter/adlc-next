@@ -2,7 +2,7 @@
 
 ## Context
 
-Mutation testing checks that tests catch faults. The core changes the code on the changed lines, one small change
+Mutation testing checks that tests catch faults. ADLC changes the code on the changed lines, one small change
 (a mutant) at a time, and runs the tests. A mutant that the tests do not catch survives. A survivor often shows a
 test that runs the code but asserts little, which is common in agent-written tests.
 

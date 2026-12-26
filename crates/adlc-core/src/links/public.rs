@@ -2,13 +2,13 @@
 //! committed").
 //!
 //! A repository opts in with `links.publicHosts` in `.adlc/config.json` at the run base. Each
-//! link in text that the core commits whose host is not on that list becomes [`PRIVATE_LINK`].
+//! link in text that ADLC commits whose host is not on that list becomes [`PRIVATE_LINK`].
 //! A repository without the setting sees no change.
 use crate::refusal::Refusal;
 use serde_json::Value;
 use std::path::Path;
 
-/// What the core writes in place of a link that may not be committed.
+/// What ADLC writes in place of a link that may not be committed.
 pub(crate) const PRIVATE_LINK: &str = "[private link]";
 
 /// `links.publicHosts` of `.adlc/config.json` at the run base `base`. `None` when the base has

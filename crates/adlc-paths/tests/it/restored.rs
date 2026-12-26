@@ -49,7 +49,7 @@ fn restore_globs_also_select_literal_folder_descendants() {
 const BRINGS_BACK: Want = Want::Deny {
     reason: &["may bring back as a link"],
     next: &[
-        "Run the commands separately: restore or check out in one command, then write in the next, so the core can follow any link it brings back.",
+        "Run the commands separately: restore or check out in one command, then write in the next, so ADLC can follow any link it brings back.",
     ],
 };
 
@@ -335,7 +335,7 @@ fn forced_checkout_and_pathless_patch_vectors_name_the_whole_worktree() {
                 reason.contains("may bring back as a link")
                     && reason.contains("repository root")
                     && next
-                        == "Run the commands separately: restore or check out in one command, then write in the next, so the core can follow any link it brings back."
+                        == "Run the commands separately: restore or check out in one command, then write in the next, so ADLC can follow any link it brings back."
             }
             _ => false,
         };

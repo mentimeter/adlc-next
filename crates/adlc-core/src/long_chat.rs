@@ -2,7 +2,7 @@
 //!
 //! Each call of the main agent rereads the whole chat. A run that starts in a chat with a long
 //! history pays for that history on every later call. The adapter sends the size of the chat at
-//! `start`. At or above [`LONG_CHAT_TOKENS`], the core chooses without the owner. When the
+//! `start`. At or above [`LONG_CHAT_TOKENS`], ADLC chooses without the owner. When the
 //! harness can open a fresh session without the owner, the judge chooses `fresh` or `here`.
 //! A `fresh` verdict refuses the first `start` of the session, so the agent hands the run off.
 //! Every other case starts the run here, and the run log records why. The choice marks the
@@ -28,7 +28,7 @@ fn tokens(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_u64)
 }
 
-/// The file that shows that the core chose in `session`. It holds the request of the refused
+/// The file that shows that ADLC chose in `session`. It holds the request of the refused
 /// `start`, so a fresh session starts from the owner's words (see [`asked_request`]).
 fn marker(common_dir: &Path, session: &str) -> PathBuf {
     common_dir
@@ -222,7 +222,7 @@ fn mark(path: &Path, request: Option<&str>, verdict: &str, starts: &StartsHere) 
         .is_ok()
 }
 
-/// What the marker of `session` says about a `fresh` choice: `None` when the core did not
+/// What the marker of `session` says about a `fresh` choice: `None` when ADLC did not
 /// choose a fresh session in this session, `Some(None)` when the refused start had no request
 /// or an older core asked, and `Some(Some(request))` for the request of the refused start.
 pub(crate) fn asked_request(common_dir: &Path, session: &str) -> Option<Option<String>> {

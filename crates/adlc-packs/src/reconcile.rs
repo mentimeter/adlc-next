@@ -16,7 +16,7 @@ use adlc_paths::glob;
 use serde_json::Value;
 use std::{collections::BTreeMap, ffi::OsStr, path::Path, time::Duration};
 
-/// The environment variables that the core sets for the inventory command.
+/// The environment variables that ADLC sets for the inventory command.
 pub const ENV_SIDE: &str = "ADLC_INVENTORY_SIDE";
 pub const ENV_OUT: &str = "ADLC_INVENTORY_OUT";
 
@@ -528,7 +528,7 @@ pub fn run_inventory(
     let export = BaseExport::new(top, &base, &head, &[]).map_err(|error| {
         PackError::new(
             format!(
-                "The core could not export the run base for the inventory: {}",
+                "ADLC could not export the run base for the inventory: {}",
                 error.message
             ),
             error.next,
@@ -628,5 +628,5 @@ fn read_file(file: &Path) -> Result<Vec<u8>, String> {
             meta.len()
         ));
     }
-    std::fs::read(file).map_err(|error| format!("The core could not read the file: {error}"))
+    std::fs::read(file).map_err(|error| format!("ADLC could not read the file: {error}"))
 }

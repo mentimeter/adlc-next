@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Claude Code runs this file for each hook: node hook.mjs <event>, with the hook JSON on stdin.
-// It forwards the hook to `adlc-next hook <event>` and prints the core's output unchanged.
-// The only logic here is the outage rule of contract section 8, because then the core is down, failed or too slow.
+// It forwards the hook to `adlc-next hook <event>` and prints ADLC's output unchanged.
+// The only logic here is the outage rule of contract section 8, because then ADLC is down, failed or too slow.
 import { spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const event = process.argv[2] ?? "";
 const INSTALL =
   "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on the next call.";
-// The core must answer before Claude Code cancels this hook: settings.json gives the hook 60 seconds,
+// ADLC must answer before Claude Code cancels this hook: settings.json gives the hook 60 seconds,
 // and Claude Code lets a call through when it cancels a hook. A slower core is an outage.
 // ADLC_NEXT_HOOK_TIMEOUT_MS can only shorten the deadline.
 const DEADLINE = 45_000;
@@ -22,15 +22,15 @@ let input = "";
 try {
   input = readFileSync(0, "utf8");
 } catch {
-  // An unreadable stdin reaches the core as an empty input, which the core refuses.
+  // An unreadable stdin reaches ADLC as an empty input, which ADLC refuses.
 }
 
 const guard = event === "pre-tool-use";
 // In eval mode an outage denies every guarded call, reads included: the guard cannot check the eval
-// boundary without the core.
+// boundary without ADLC.
 const evalMode = !!process.env.ADLC_NEXT_EVAL;
 try {
-  // The core is ADLC_NEXT_BIN, else the absolute path that setup pinned beside this file, else
+  // ADLC is ADLC_NEXT_BIN, else the absolute path that setup pinned beside this file, else
   // adlc-next in an absolute PATH folder. A bare name is never run: Windows would look in the
   // working folder first, which the agent can write.
   const bin = process.env.ADLC_NEXT_BIN || pinned() || onPath();
@@ -63,7 +63,7 @@ function runCore(bin, timeout) {
   });
 }
 
-// The core exits 0, or 1 for a notice that Claude Code shows and passes over.
+// ADLC exits 0, or 1 for a notice that Claude Code shows and passes over.
 // Claude Code passes over a tool call whose hook exits 1, so for the tool guard only exit 0 with nothing
 // or a deny decision on stdout is a core answer. Anything else is a failed core.
 function answered(core) {
@@ -117,7 +117,7 @@ function onPath() {
   return "";
 }
 
-// True for the only replies the core gives the tool guard: empty output, one PreToolUse deny
+// True for the only replies ADLC gives the tool guard: empty output, one PreToolUse deny
 // decision, or a message for the person alone. A message carries no permission decision, so
 // Claude Code's own permission check still applies to the call.
 function guardReply(stdout) {

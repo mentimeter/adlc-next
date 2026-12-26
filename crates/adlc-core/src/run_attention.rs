@@ -103,7 +103,7 @@ pub fn scan(top: &Path, common_dir: &Path, branch: Option<&str>) -> (usize, Vec<
             add(
                 "The plan approval holds an older approval schema, so it covers nothing."
                     .to_owned(),
-                "Call next. The core asks the owner to approve the plan again.".to_owned(),
+                "Call next. ADLC asks the owner to approve the plan again.".to_owned(),
             );
         }
         if let Some(last) = statements.last()

@@ -316,7 +316,7 @@ fn test_first_refuses_a_new_test_with_a_type_error() {
 
 #[test]
 fn mutation_added_type_error_is_refused_by_final_static_checks() {
-    // The replayed model reports no judge capability, so the core adds both signals.
+    // The replayed model reports no judge capability, so ADLC adds both signals.
     let models = adlc_conformance::model_stub::Stub::start(vec![]);
     let Some((mut model, run)) = at_test_first_with_models(false, false, None, Some(&models))
     else {

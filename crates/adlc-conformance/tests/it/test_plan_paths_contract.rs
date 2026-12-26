@@ -129,7 +129,7 @@ fn test_plan_paths_contract() {
     )
     .unwrap();
     commit_plan();
-    // The core commits the run fields itself, so one `done` call passes the plan.
+    // ADLC commits the run fields itself, so one `done` call passes the plan.
     let approval = ask(&mut serve, "done", json!({}));
     // A full run waits for a person's plan approval (contract §6).
     assert_eq!(approval["step"], "plan-approval", "{approval}");
