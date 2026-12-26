@@ -553,7 +553,10 @@ pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
                 let by = entry
                     .and_then(|entry| entry["by"].as_str())
                     .unwrap_or_default();
-                covered_part.push(format!("{number} ({by})"));
+                covered_part.push(format!(
+                    "{number}. ({kind}) {text} — {}",
+                    punctuated(format!("covered: {by}"))
+                ));
             }
             Some("dismissed") => {
                 let reason = entry
@@ -569,7 +572,7 @@ pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
     }
     let mut parts: Vec<String> = Vec::new();
     if !covered_part.is_empty() {
-        parts.push(format!("Covered: {}.", covered_part.join(", ")));
+        parts.push(format!("Covered: {}", covered_part.join(" ")));
     }
     if !open_part.is_empty() {
         parts.push(format!("Open: {}", open_part.join(" ")));
@@ -833,7 +836,7 @@ mod tests {
                     {"item": 1, "status": "covered", "by": "tests/list.rs: quiet_prints_ids"},
                     {"item": 2, "status": "covered", "by": "spec.md: Done when line 2"}
                 ]))),
-                "Premortem: Covered: 1 (tests/list.rs: quiet_prints_ids), 2 (spec.md: Done when line 2).",
+                "Premortem: Covered: 1. (ambiguity) Empty input is not covered. — covered: tests/list.rs: quiet_prints_ids. 2. (failure-cause) A retry could bill twice. — covered: spec.md: Done when line 2.",
             ),
             (
                 "covered-and-dismissed",
@@ -841,7 +844,7 @@ mod tests {
                     {"item": 1, "status": "covered", "by": "tests/list.rs: quiet_prints_ids"},
                     {"item": 2, "status": "dismissed", "reason": "The spec already says what an empty list prints."}
                 ]))),
-                "Premortem: Covered: 1 (tests/list.rs: quiet_prints_ids). Open: 2. (failure-cause) A retry could bill twice. — dismissed: The spec already says what an empty list prints.",
+                "Premortem: Covered: 1. (ambiguity) Empty input is not covered. — covered: tests/list.rs: quiet_prints_ids. Open: 2. (failure-cause) A retry could bill twice. — dismissed: The spec already says what an empty list prints.",
             ),
             (
                 "all-dismissed",
