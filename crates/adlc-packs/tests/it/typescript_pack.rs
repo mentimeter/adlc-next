@@ -80,6 +80,114 @@ fn typescript_test_first_requires_red_and_build_runs_an_edited_test() {
     }
 }
 
+/// The type and export rules of `test-first` on synthetic `tsc` diagnostics. A real node
+/// test-first path stays in `adlc-next`'s `typescript_lifecycle` tests.
+#[test]
+fn test_first_type_and_export_diagnostic_rows() {
+    if !support::needs_node("test_first_type_and_export_diagnostic_rows", false) {
+        return;
+    }
+    const TSC: &str = r#"const fs = require('fs');
+const args = process.argv.slice(2);
+const pretty = args.includes('--pretty');
+const read = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch (e) { return ''; } };
+const lineOf = (text, needle) => {
+  const at = text.indexOf(needle);
+  return at < 0 ? 1 : text.slice(0, at).split('\n').length;
+};
+const test = read('test/new.test.ts');
+const src = read('src/shipping.ts');
+const out = [];
+if (test.includes("const bad: number = 'x'")) {
+  out.push(`test/new.test.ts(${lineOf(test, 'const bad')},1): error TS2322: Type 'string' is not assignable to type 'number'.`);
+}
+const importLine = test.split('\n').find((line) => line.includes('freightFee') && line.includes("from '"));
+if (importLine && importLine.includes("'node:test'")) {
+  out.push(`test/new.test.ts(${lineOf(test, 'freightFee')},1): error TS2305: Module '"node:test"' has no exported member 'freightFee'.`);
+} else if (importLine && importLine.includes('shipping.ts')) {
+  out.push(`test/new.test.ts(${lineOf(test, 'freightFee')},1): error TS2305: Module '"../src/shipping.ts"' has no exported member 'freightFee'.`);
+}
+if (src.includes("const bad: number = 'x'")) {
+  out.push(`src/shipping.ts(${lineOf(src, 'const bad')},1): error TS2322: Type 'string' is not assignable to type 'number'.`);
+}
+if (out.length === 0) process.exit(0);
+for (const line of out) console.log(pretty ? `\u001b[96m${line}\u001b[0m` : line);
+process.exit(1);
+"#;
+    const RED: &str = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { shippingFee } from '../src/shipping.ts';\ntest('freight at 30', () => assert.equal(shippingFee(30, false), 9900));\n";
+    const TYPE_ERROR: &str = "\nconst bad: number = 'x';\n";
+    let row = |name: &str, test_file: &str, source_suffix: &str| {
+        let s = Scenario::new(name, true, "node --test test/new.test.ts", json!({}));
+        let tsc = s.top.join("node_modules/typescript/bin/tsc");
+        std::fs::create_dir_all(tsc.parent().unwrap()).unwrap();
+        std::fs::write(&tsc, TSC).unwrap();
+        std::fs::write(s.top.join("test/new.test.ts"), test_file).unwrap();
+        if !source_suffix.is_empty() {
+            s.change_source(source_suffix);
+        }
+        s
+    };
+    // A new test with a type error is refused before the test command runs.
+    let s = row("ts-type-error", &format!("{RED}{TYPE_ERROR}"), "");
+    let message = match steps::test_first(&s.ctx()) {
+        Verdict::NotReady { message, .. } => message,
+        other => panic!("expected refusal, got {other:?}"),
+    };
+    assert!(message.contains("TS2322"), "{message}");
+    assert!(message.contains("test/new.test.ts"), "{message}");
+    assert!(!s.state.join("frozen.json").exists());
+    // A missing export from a relative module is allowed in a new test.
+    let missing_relative = RED.replace("shippingFee", "freightFee");
+    let s = row("ts-missing-relative", &missing_relative, "");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    // A missing export from a non-relative module is refused.
+    let missing_builtin = RED.replace(
+        "import test from 'node:test';",
+        "import { freightFee as test } from 'node:test';",
+    );
+    let s = row("ts-missing-builtin", &missing_builtin, "");
+    let message = match steps::test_first(&s.ctx()) {
+        Verdict::NotReady { message, .. } => message,
+        other => panic!("expected refusal, got {other:?}"),
+    };
+    assert!(
+        message.contains("typescript/typecheck") && message.contains("TS2305"),
+        "{message}"
+    );
+    // A type error beside a relative missing export is refused and the missing export is not
+    // reported as the cause.
+    let s = row(
+        "ts-type-beside-missing",
+        &format!("{}{TYPE_ERROR}", missing_relative),
+        "",
+    );
+    let message = match steps::test_first(&s.ctx()) {
+        Verdict::NotReady { message, .. } => message,
+        other => panic!("expected refusal, got {other:?}"),
+    };
+    assert!(message.contains("TS2322"), "{message}");
+    assert!(!message.contains("TS2305"), "{message}");
+    // A type error outside the test file is left to static checks.
+    let s = row("ts-source-error", RED, TYPE_ERROR);
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let log = std::fs::read_to_string(s.state.join("output/test-first/typescript-typecheck.log"))
+        .unwrap();
+    assert!(
+        log.contains("src/shipping.ts") && log.contains("TS2322"),
+        "{log}"
+    );
+    // A lint error in the new test is refused.
+    let s = row("ts-lint-error", &format!("// @ts-nocheck\n{RED}"), "");
+    let message = match steps::test_first(&s.ctx()) {
+        Verdict::NotReady { message, .. } => message,
+        other => panic!("expected refusal, got {other:?}"),
+    };
+    assert!(
+        message.contains("typescript/security-lint") && message.contains("lint-off-blanket"),
+        "{message}"
+    );
+}
+
 /// Installs the fixture's compiler under a package alias that ships only `bin/tsc6`, which
 /// loads the real compiler, and names that file in its `bin` field.
 fn alias_tools(top: &std::path::Path) {

@@ -285,10 +285,6 @@ fn static_check_config_override_is_named_in_the_instruction() {
     );
 }
 
-fn missing_export_test() -> String {
-    RED_TEST.replace("shippingFee", "freightFee")
-}
-
 fn assert_static_refusal(model: &mut Model, run: &str, check: &str, diagnostic: &str) -> Value {
     let denied = model.one(Call::send("done"));
     assert_refusal(&denied, "not-ready");
@@ -316,83 +312,6 @@ fn test_first_refuses_a_new_test_with_a_type_error() {
         format!("{RED_TEST}{TYPE_ERROR}"),
     )]);
     assert_static_refusal(&mut model, &run, "typescript/typecheck", "TS2322");
-}
-
-#[test]
-fn test_first_allows_a_missing_export() {
-    let Some((mut model, _)) = at_test_first(false, false) else {
-        return;
-    };
-    model.replay(vec![Call::write("test/new.test.ts", missing_export_test())]);
-    let done = model.one(Call::send("done"));
-    assert_eq!(done["step"], "build", "{done}");
-}
-
-#[test]
-fn test_first_refuses_a_missing_export_from_a_non_relative_module() {
-    let Some((mut model, run)) = at_test_first(false, false) else {
-        return;
-    };
-    let test = RED_TEST.replace(
-        "import test from 'node:test';",
-        "import { freightFee as test } from 'node:test';",
-    );
-    model.replay(vec![Call::write("test/new.test.ts", test)]);
-    assert_static_refusal(&mut model, &run, "typescript/typecheck", "TS2305");
-}
-
-#[test]
-fn test_first_refuses_a_type_error_alongside_a_missing_export() {
-    let Some((mut model, run)) = at_test_first(false, true) else {
-        return;
-    };
-    model.replay(vec![Call::write(
-        "test/new.test.ts",
-        format!("{}{TYPE_ERROR}", missing_export_test()),
-    )]);
-    let denied = assert_static_refusal(&mut model, &run, "--pretty", "TS2322");
-    assert!(
-        !denied["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("TS2305"),
-        "{denied}"
-    );
-}
-
-#[test]
-fn test_first_leaves_non_test_type_errors_to_static_checks() {
-    let Some((mut model, run)) = at_test_first(true, false) else {
-        return;
-    };
-    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
-    let done = model.one(Call::send("done"));
-    assert_eq!(done["step"], "build", "{done}");
-    let log = std::fs::read_to_string(model.repo.join(format!(
-        ".git/adlc-next/runs/{run}/output/test-first/typescript-typecheck.log"
-    )))
-    .unwrap();
-    assert!(
-        log.contains("src/shipping.ts") && log.contains("TS2322"),
-        "{log}"
-    );
-}
-
-#[test]
-fn test_first_refuses_a_lint_error_in_a_new_test() {
-    let Some((mut model, run)) = at_test_first(false, false) else {
-        return;
-    };
-    model.replay(vec![Call::write(
-        "test/new.test.ts",
-        format!("// @ts-nocheck\n{RED_TEST}"),
-    )]);
-    assert_static_refusal(
-        &mut model,
-        &run,
-        "typescript/security-lint",
-        "lint-off-blanket",
-    );
 }
 
 #[test]

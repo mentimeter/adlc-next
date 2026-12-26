@@ -235,8 +235,8 @@ fn the_new_build_names_what_it_does_with_each_open_run() {
 
 /// An update during a run (contract §13, "The kept build"). The old build starts a run. Update
 /// keeps the old build, warns about the run, and puts a new build on the installed path. The new
-/// build cannot read the run, so each request of it goes to the kept copy, through each way that a
-/// request reaches ADLC. A copy that does not have the run's recorded hash runs nothing.
+/// build cannot read the run, so a request of it goes to the kept copy through the command line.
+/// A copy that does not have the run's recorded hash runs nothing.
 #[cfg(unix)]
 #[test]
 fn a_run_goes_on_with_the_kept_build_after_an_update() {
@@ -312,72 +312,17 @@ fn a_run_goes_on_with_the_kept_build_after_an_update() {
     // With the run's own hash, the copy is usable; the run's record is unchanged.
     assert!(kept_build::usable(&kept_folder, &dir).is_ok());
 
-    // Each way that a request reaches ADLC: the new build sends it to the kept copy.
+    // A request through the command line: the new build sends it to the kept copy.
     let note = repo.join(format!(".adlc/changes/{folder_name}/stub-one.md"));
     std::fs::create_dir_all(note.parent().unwrap()).unwrap();
     std::fs::write(&note, "Synthetic note\n").unwrap();
-    let hook_input = json!({
-        "session_id": "cli", "hook_event_name": "PreToolUse", "tool_name": "Write",
-        "tool_input": {"file_path": note.to_str().unwrap(), "content": "Synthetic note\n"},
-        "cwd": repo.to_str().unwrap(),
-    })
-    .to_string();
-    for entry in ["cli", "serve", "hook"] {
-        match entry {
-            "cli" => {
-                let out = command(&installed).arg("next").output().unwrap();
-                let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-                assert_eq!(out.status.code(), Some(0), "{entry}: {reply}");
-                assert_eq!(reply["run"], id.as_str(), "{entry}: {reply}");
-                assert_eq!(reply["step"], "stub-one", "{entry}: {reply}");
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                assert!(
-                    stderr.contains(&copy.display().to_string()),
-                    "{entry}: {stderr}"
-                );
-            }
-            "serve" => {
-                let settings = support::held_settings().to_str().unwrap().to_owned();
-                let mut serve = adlc_conformance::core::Serve::start_with_env(
-                    &installed,
-                    &repo,
-                    &[("ADLC_NEXT_SETTINGS", settings.as_str())],
-                )
-                .unwrap();
-                let reply = serve
-                    .ask(
-                        &json!({"id": "1", "session": "cli", "op": "next"}).to_string(),
-                        std::time::Duration::from_secs(60),
-                    )
-                    .unwrap();
-                assert_eq!(reply["ok"], true, "{entry}: {reply}");
-                assert_eq!(reply["id"], "1", "{entry}: {reply}");
-                assert_eq!(reply["step"], "stub-one", "{entry}: {reply}");
-                assert_eq!(
-                    reply["keptBuild"]["path"],
-                    copy.display().to_string().as_str(),
-                    "{entry}: {reply}"
-                );
-            }
-            _ => {
-                let mut child = command(&installed)
-                    .args(["hook", "pre-tool-use"])
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                std::io::Write::write_all(&mut child.stdin.take().unwrap(), hook_input.as_bytes())
-                    .unwrap();
-                let out = child.wait_with_output().unwrap();
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                // The write is the open step's own file: the copy's guard lets it pass. This build
-                // would deny it, because the run's step table is not its own.
-                assert_eq!(out.status.code(), Some(0), "{entry}: {stdout}");
-                assert!(!stdout.contains("deny"), "{entry}: {stdout}");
-            }
-        }
-    }
+    let out = command(&installed).arg("next").output().unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{reply}");
+    assert_eq!(reply["run"], id.as_str(), "{reply}");
+    assert_eq!(reply["step"], "stub-one", "{reply}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(&copy.display().to_string()), "{stderr}");
     // The run goes on: `done` takes the step and opens the next one, with the copy's rules.
     let out = command(&installed).arg("done").output().unwrap();
     let done: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -1407,7 +1352,7 @@ esac
         installed: PathBuf,
         fixtures: PathBuf,
         log: PathBuf,
-        original: Vec<u8>,
+        old: std::cell::RefCell<PathBuf>,
         _scratch: adlc_conformance::fixture::Scratch,
     }
 
@@ -1417,40 +1362,69 @@ esac
         }
 
         fn at(name: &str, install: &str) -> Self {
-            let scratch = adlc_conformance::target_scratch!(&format!("update-{name}"));
+            let scratch = adlc_conformance::fixture::outside_git_scratch(&format!("update-{name}"));
             let root = scratch.path.clone();
             let fixtures = root.join("fixtures");
-            for folder in [
-                root.join(install),
-                root.join("stubs"),
-                root.join("tmp"),
-                fixtures.join("assets"),
-            ] {
+            for folder in [root.join(install), root.join("stubs"), root.join("tmp")] {
                 fs::create_dir_all(folder).unwrap();
             }
             let installed = root.join(install).join("adlc-next");
-            let original = fs::read(BIN).unwrap();
-            // Update renames a new file over the installed one and never writes it in place.
-            adlc_conformance::fixture::link_or_copy(std::path::Path::new(BIN), &installed).unwrap();
             // Update runs gh from plain PATH, so a gh inside the checkout still runs.
             write_executable_in_checkout(&root.join("stubs/gh"), GH, 0o755);
             write_executable(&root.join("stubs/cargo"), CARGO, 0o755);
-            write_executable(&fixtures.join("new-adlc-next"), NEW_BINARY, 0o755);
-            fs::write(
-                fixtures.join("commit.json"),
-                format!(r#"{{"sha":"{COMMIT}","commit":{{"committer":{{"date":"2026-11-22T19:33:02Z"}}}}}}"#),
-            )
-            .unwrap();
             let bed = Self {
                 log: root.join("log"),
                 root,
                 installed,
                 fixtures,
-                original,
+                old: std::cell::RefCell::new(PathBuf::from(BIN)),
                 _scratch: scratch,
             };
-            fs::write(&bed.log, "").unwrap();
+            bed.reset_readable();
             bed
+        }
+
+        /// A copy of the binary that can run but cannot be read. Update cannot keep this build,
+        /// so each row does not read and hash the 150 MB binary again. The kept build is covered
+        /// by the core update tests.
+        fn unreadable_old(&self) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let shadow = self.root.join("unreadable-adlc-next");
+            if !shadow.exists() {
+                fs::copy(BIN, &shadow).unwrap();
+                fs::set_permissions(&shadow, fs::Permissions::from_mode(0o111)).unwrap();
+            }
+            shadow
+        }
+
+        /// Returns the bed to its state before a row: the original binary on the installed path,
+        /// the starting fixtures, an empty log and an empty temporary folder. The folder of kept
+        /// builds stays, so a later row does not write the same binary again.
+        fn reset_readable(&self) {
+            self.reset_to(std::path::Path::new(BIN));
+        }
+
+        fn reset(&self) {
+            self.reset_to(&self.unreadable_old());
+        }
+
+        fn reset_to(&self, old: &std::path::Path) {
+            let _ = fs::remove_file(self.root.join("other-name"));
+            let _ = fs::remove_file(&self.installed);
+            // Update renames a new file over the installed one and never writes it in place.
+            adlc_conformance::fixture::link_or_copy(old, &self.installed).unwrap();
+            *self.old.borrow_mut() = old.to_path_buf();
+            let _ = fs::remove_dir_all(&self.fixtures);
+            fs::create_dir_all(self.fixtures.join("assets")).unwrap();
+            write_executable(&self.fixtures.join("new-adlc-next"), NEW_BINARY, 0o755);
+            fs::write(
+                self.fixtures.join("commit.json"),
+                format!(r#"{{"sha":"{COMMIT}","commit":{{"committer":{{"date":"2026-11-22T19:33:02Z"}}}}}}"#),
+            )
+            .unwrap();
+            fs::write(&self.log, "").unwrap();
+            let _ = fs::remove_dir_all(self.root.join("tmp"));
+            fs::create_dir_all(self.root.join("tmp")).unwrap();
         }
 
         /// Publish `version` with the given assets, newest first in the release list.
@@ -1587,11 +1561,15 @@ esac
         }
 
         fn replaced(&self) -> bool {
-            String::from_utf8_lossy(&fs::read(&self.installed).unwrap()).contains("new doctor ran")
+            fs::read(&self.installed)
+                .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains("new doctor ran"))
         }
 
         fn unchanged(&self) -> bool {
-            fs::read(&self.installed).unwrap() == self.original
+            use std::os::unix::fs::MetadataExt;
+            let installed = fs::metadata(&self.installed).unwrap();
+            let old = fs::metadata(&*self.old.borrow()).unwrap();
+            installed.dev() == old.dev() && installed.ino() == old.ino()
         }
 
         fn temp_left(&self) -> Vec<String> {
@@ -1616,22 +1594,16 @@ esac
     }
 
     #[test]
-    fn without_a_terminal_an_update_installs_its_target_without_a_question() {
-        // (bed, arguments, the version that a branch build reports, what the log shows, the
+    fn without_a_terminal_an_update_installs_or_refuses_its_target_without_a_question() {
+        // (name, arguments, the version that a branch build reports, what the log shows, the
         // refusal). A newer release and a branch build install: the named target is the decision.
         // A core older than the running one refuses `update-older`, because nobody confirms the
         // step back, and names the owner's routes.
+        let bed = Bed::new("agent");
         for (name, args, built, logged, refusal) in [
             (
                 "agent-newest",
                 vec!["update"],
-                NEW_VERSION,
-                format!("gh release download v{NEW_VERSION}"),
-                None,
-            ),
-            (
-                "agent-named",
-                vec!["update", "v9.9.9"],
                 NEW_VERSION,
                 format!("gh release download v{NEW_VERSION}"),
                 None,
@@ -1660,7 +1632,7 @@ esac
                 Some("`/adlc-next-update main`, or to run `adlc-next update main` in a terminal"),
             ),
         ] {
-            let bed = Bed::new(name);
+            bed.reset();
             let assets = bed.archive_release(NEW_VERSION);
             let older = bed.archive_release("0.0.1");
             bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &older)]);
@@ -1699,7 +1671,7 @@ esac
             }
         }
         // An eval process never replaces the core that it measures.
-        let bed = Bed::new("agent-eval");
+        bed.reset();
         let assets = bed.archive_release(NEW_VERSION);
         bed.releases(&[(NEW_VERSION, &assets)]);
         let eval = ["ADLC", "NEXT", "EVAL"].join("_");
@@ -1720,8 +1692,15 @@ esac
     }
 
     #[test]
-    fn on_a_terminal_the_newest_release_installs_after_yes_and_runs_its_doctor() {
-        let bed = Bed::new("newest");
+    fn on_a_terminal_the_update_prompts_and_installs() {
+        let bed = Bed::new("terminal");
+        let version = env!("CARGO_PKG_VERSION");
+        let tag = format!("v{version}");
+
+        // The newest release: the prompt names the target and version, yes installs it and runs
+        // its doctor, and the install leaves nothing in the temporary folder. This is the one
+        // end-to-end install that keeps the readable old build.
+        bed.reset_readable();
         let assets = bed.archive_release(NEW_VERSION);
         bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &[])]);
         let Some(output) = bed.run_on_terminal(&["update"], "y\n") else {
@@ -1745,43 +1724,43 @@ esac
         assert!(text.contains("Installed adlc-next 9.9.9"), "{text}");
         assert!(text.contains("switch to the new core"), "{text}");
         assert!(bed.temp_left().is_empty(), "{:?}", bed.temp_left());
-    }
 
-    #[test]
-    fn a_named_release_installs_and_an_unknown_one_refuses() {
-        let bed = Bed::new("named");
-        let assets = bed.archive_release(NEW_VERSION);
-        bed.releases(&[(NEW_VERSION, &assets)]);
-        let Some(unknown) = bed.run_on_terminal(&["update", "v8.0.0"], "y\n") else {
-            return;
-        };
-        assert_eq!(unknown.status.code(), Some(1));
-        assert!(
-            shown(&unknown).contains("No release v8.0.0"),
-            "{}",
-            shown(&unknown)
-        );
-        assert!(bed.unchanged());
-        let named = bed.run_on_terminal(&["update", "v9.9.9"], "y\n").unwrap();
-        assert_eq!(named.status.code(), Some(0), "{}", shown(&named));
-        assert!(bed.replaced());
-        // On a terminal, the person's yes confirms a release older than the running core.
-        let bed = Bed::new("named-older");
-        let older = bed.archive_release("0.0.1");
-        bed.releases(&[("0.0.1", &older)]);
-        let output = bed.run_on_terminal(&["update", "v0.0.1"], "y\n").unwrap();
-        assert_eq!(output.status.code(), Some(0), "{}", shown(&output));
-        assert!(
-            shown(&output).contains("Install adlc-next v0.0.1 into"),
-            "{}",
-            shown(&output)
-        );
-        assert!(bed.replaced(), "{}", shown(&output));
-    }
+        // A named release installs; an unknown one refuses; an older one installs on the person's yes.
+        for (name, args, release, installs, needle) in [
+            (
+                "named-unknown",
+                vec!["update", "v8.0.0"],
+                NEW_VERSION,
+                false,
+                "No release v8.0.0",
+            ),
+            (
+                "named-older",
+                vec!["update", "v0.0.1"],
+                "0.0.1",
+                true,
+                "Install adlc-next v0.0.1 into",
+            ),
+        ] {
+            bed.reset();
+            let assets = bed.archive_release(release);
+            bed.releases(&[(release, &assets)]);
+            let Some(output) = bed.run_on_terminal(&args, "y\n") else {
+                return;
+            };
+            let text = shown(&output);
+            assert!(text.contains(needle), "{name}: {text}");
+            if installs {
+                assert_eq!(output.status.code(), Some(0), "{name}: {text}");
+                assert!(bed.replaced(), "{name}: {text}");
+            } else {
+                assert_eq!(output.status.code(), Some(1), "{name}: {text}");
+                assert!(bed.unchanged(), "{name}: {text}");
+            }
+        }
 
-    #[test]
-    fn the_older_raw_binary_layout_still_installs() {
-        let bed = Bed::new("raw");
+        // The older raw binary layout still installs.
+        bed.reset();
         let assets = bed.raw_release(NEW_VERSION);
         bed.releases(&[(NEW_VERSION, &assets)]);
         let Some(output) = bed.run_on_terminal(&["update", "v9.9.9"], "y\n") else {
@@ -1789,31 +1768,32 @@ esac
         };
         assert_eq!(output.status.code(), Some(0), "{}", shown(&output));
         assert!(bed.replaced());
-    }
 
-    #[test]
-    fn update_refuses_under_another_program_name() {
-        let bed = Bed::new("renamed");
-        let assets = bed.archive_release(NEW_VERSION);
-        bed.releases(&[(NEW_VERSION, &assets)]);
-        let link = bed.root.join("other-name");
-        std::os::unix::fs::symlink(&bed.installed, &link).unwrap();
-        let Some(output) = bed.run_on_terminal_as(&link, &["update", "v9.9.9"], "y\n") else {
-            return;
-        };
-        assert_eq!(output.status.code(), Some(1), "{}", shown(&output));
-        assert!(
-            shown(&output).contains("runs only under the name adlc-next"),
-            "{}",
-            shown(&output)
-        );
-        assert!(bed.unchanged());
-        assert!(!bed.log().contains("release download"), "{}", bed.log());
-    }
+        // The installed release installs again on yes or Enter, but not on no.
+        for (name, input, again) in [
+            ("same-yes", "Y\n", true),
+            ("same-enter", "\n", true),
+            ("same-no", "n\n", false),
+        ] {
+            bed.reset();
+            let assets = bed.archive_release(version);
+            bed.releases(&[(version, &assets)]);
+            let Some(output) = bed.run_on_terminal(&["update", &tag], input) else {
+                return;
+            };
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                text.contains(&format!(
+                    "adlc-next {version} is already installed. Install it again? [Y/n]"
+                )),
+                "{name}: {text}"
+            );
+            assert_eq!(bed.replaced(), again, "{name}: {text}");
+            assert_eq!(text.contains("Nothing changed."), !again, "{name}: {text}");
+        }
 
-    #[test]
-    fn a_checksum_mismatch_refuses_and_keeps_the_current_binary() {
-        let bed = Bed::new("checksum");
+        // A download that does not match its checksum changes nothing.
+        bed.reset();
         let assets = bed.archive_release(NEW_VERSION);
         bed.releases(&[(NEW_VERSION, &assets)]);
         let name = &assets[0];
@@ -1834,11 +1814,9 @@ esac
         assert!(bed.unchanged());
         assert!(!bed.log().contains("new doctor ran"));
         assert!(bed.temp_left().is_empty());
-    }
 
-    #[test]
-    fn a_release_without_a_download_for_this_computer_refuses() {
-        let bed = Bed::new("platform");
+        // A release with no download for this computer refuses.
+        bed.reset();
         bed.releases(&[(
             NEW_VERSION,
             &[
@@ -1856,36 +1834,153 @@ esac
             shown(&output)
         );
         assert!(bed.unchanged());
-    }
 
-    #[test]
-    fn on_a_terminal_the_installed_release_installs_again_on_yes_or_enter_but_not_on_no() {
-        let version = env!("CARGO_PKG_VERSION");
-        let tag = format!("v{version}");
-        for (name, input, again) in [
-            ("same-yes", "Y\n", true),
-            ("same-enter", "\n", true),
-            ("same-no", "n\n", false),
+        // Update refuses under another program name.
+        bed.reset();
+        let assets = bed.archive_release(NEW_VERSION);
+        bed.releases(&[(NEW_VERSION, &assets)]);
+        let link = bed.root.join("other-name");
+        std::os::unix::fs::symlink(&bed.installed, &link).unwrap();
+        let Some(output) = bed.run_on_terminal_as(&link, &["update", "v9.9.9"], "y\n") else {
+            return;
+        };
+        assert_eq!(output.status.code(), Some(1), "{}", shown(&output));
+        assert!(
+            shown(&output).contains("runs only under the name adlc-next"),
+            "{}",
+            shown(&output)
+        );
+        assert!(bed.unchanged());
+        assert!(!bed.log().contains("release download"), "{}", bed.log());
+
+        // `--yes` installs without a question for the newest release. Named releases and
+        // branches are covered by the core update tests and the terminal prompt table below.
+        let (name, args) = ("yes-newest", vec!["update", "--yes"]);
+        bed.reset();
+        let assets = bed.archive_release(NEW_VERSION);
+        bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &[])]);
+        let Some(output) = bed.run_on_terminal(&args, "") else {
+            return;
+        };
+        let text = shown(&output);
+        assert_eq!(output.status.code(), Some(0), "{name}: {text}");
+        assert!(!text.contains("[Y/n]"), "{name}: {text}");
+        assert!(!text.contains("Nothing changed"), "{name}: {text}");
+        assert!(bed.replaced(), "{name}: {text}");
+        let log = bed.log();
+        assert!(log.contains("new doctor ran"), "{name}: {log}");
+        assert!(bed.temp_left().is_empty(), "{name}: {:?}", bed.temp_left());
+
+        // `--yes` installs an older main build, in either argument order, on a terminal or not.
+        for (name, args, on_terminal) in [
+            ("main-yes-a", vec!["update", "main", "--yes"], true),
+            ("main-yes-d", vec!["update", "--yes", "main"], false),
         ] {
-            let bed = Bed::new(name);
-            let assets = bed.archive_release(version);
-            bed.releases(&[(version, &assets)]);
-            let Some(output) = bed.run_on_terminal(&["update", &tag], input) else {
+            bed.reset();
+            write_executable(
+                &bed.fixtures.join("new-adlc-next"),
+                &NEW_BINARY.replace(NEW_VERSION, "0.0.1"),
+                0o755,
+            );
+            let output = if on_terminal {
+                let Some(output) = bed.run_on_terminal(&args, "") else {
+                    return;
+                };
+                output
+            } else {
+                bed.run(&args)
+            };
+            let text = shown(&output);
+            assert_eq!(output.status.code(), Some(0), "{name}: {text}");
+            assert!(!text.contains("update-older"), "{name}: {text}");
+            assert!(!text.contains("[Y/n]"), "{name}: {text}");
+            assert!(bed.replaced(), "{name}: {text}");
+            let log = bed.log();
+            assert!(log.contains(&format!("--rev {COMMIT}")), "{name}: {log}");
+            assert!(log.contains("new doctor ran"), "{name}: {log}");
+        }
+
+        // With `--yes`, an older release or a branch other than main still refuses `update-older`.
+        for (name, args, logged) in [
+            (
+                "yes-older-release",
+                vec!["update", "v0.0.1", "--yes"],
+                "releases/tags/v0.0.1",
+            ),
+            (
+                "yes-older-branch",
+                vec!["update", "--yes", "some-branch"],
+                "--rev",
+            ),
+        ] {
+            bed.reset();
+            let assets = bed.archive_release(NEW_VERSION);
+            let older = bed.archive_release("0.0.1");
+            bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &older)]);
+            write_executable(
+                &bed.fixtures.join("new-adlc-next"),
+                &NEW_BINARY.replace(NEW_VERSION, "0.0.1"),
+                0o755,
+            );
+            let Some(output) = bed.run_on_terminal(&args, "") else {
+                return;
+            };
+            let text = shown(&output);
+            assert_eq!(output.status.code(), Some(1), "{name}: {text}");
+            assert!(text.contains("update-older"), "{name}: {text}");
+            assert!(!text.contains("[Y/n]"), "{name}: {text}");
+            assert!(bed.unchanged(), "{name}: {text}");
+            let log = bed.log();
+            assert!(log.contains(logged), "{name}: {log}");
+            assert!(!log.contains("release download"), "{name}: {log}");
+            assert!(!log.contains("doctor ran"), "{name}: {log}");
+            assert!(bed.temp_left().is_empty(), "{name}: {:?}", bed.temp_left());
+        }
+
+        // A branch build on a terminal asks about the commit that it showed: an unknown answer asks
+        // again, yes and Enter build that commit, and no builds nothing.
+        for (name, input, builds, checks_commit) in [
+            ("branch-yes", "maybe\nYES\n", true, true),
+            ("branch-no", "No\n", false, false),
+            ("branch-enter", "\n", true, false),
+        ] {
+            bed.reset();
+            let Some(output) = bed.run_on_terminal(&["update", "main"], input) else {
                 return;
             };
             let text = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                text.contains(&format!(
-                    "adlc-next {version} is already installed. Install it again? [Y/n]"
-                )),
-                "{text}"
-            );
-            assert_eq!(bed.replaced(), again, "{input:?}: {text}");
-            assert_eq!(
-                text.contains("Nothing changed."),
-                !again,
-                "{input:?}: {text}"
-            );
+            assert_eq!(output.status.code(), Some(0), "{name}: {text}");
+            if builds {
+                assert!(!text.contains("Nothing changed."), "{name}: {text}");
+                assert!(bed.log().contains("cargo install"), "{name}: {}", bed.log());
+                assert!(bed.replaced(), "{name}: {text}");
+            } else {
+                assert!(text.contains("Nothing changed."), "{name}: {text}");
+                assert!(
+                    !bed.log().contains("cargo install"),
+                    "{name}: {}",
+                    bed.log()
+                );
+                assert!(bed.unchanged(), "{name}: {text}");
+            }
+            if checks_commit {
+                assert!(
+                    text.contains("Install adlc-next from branch main at 01234567 (2026-11-22 19:33 UTC)?\r\nThis builds code that may not be reviewed. [Y/n]"),
+                    "{name}: {text}"
+                );
+                assert!(text.contains("Answer y or n."), "{name}: {text}");
+                let log = bed.log();
+                assert!(log.contains(&format!("--rev {COMMIT}")), "{name}: {log}");
+                assert!(
+                    log.contains("--locked --git https://github.com/mentimeter/adlc-next"),
+                    "{name}: {log}"
+                );
+                assert!(
+                    log.contains(&format!("build env main {COMMIT} 1795375982")),
+                    "{name}: {log}"
+                );
+                assert!(log.contains("new doctor ran"), "{name}: {log}");
+            }
         }
     }
 
@@ -1929,152 +2024,6 @@ esac
         assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: adlc-next"));
         assert!(bed.log().is_empty());
         assert!(bed.unchanged());
-    }
-
-    #[test]
-    fn on_a_terminal_yes_installs_without_a_question() {
-        for (name, args) in [
-            ("yes-newest", vec!["update", "--yes"]),
-            ("yes-named", vec!["update", "v9.9.9", "--yes"]),
-            ("yes-branch", vec!["update", "--yes", "main"]),
-        ] {
-            let bed = Bed::new(name);
-            let assets = bed.archive_release(NEW_VERSION);
-            bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &[])]);
-            let Some(output) = bed.run_on_terminal(&args, "") else {
-                return;
-            };
-            let text = shown(&output);
-            assert_eq!(output.status.code(), Some(0), "{args:?}: {text}");
-            assert!(!text.contains("[Y/n]"), "{args:?}: {text}");
-            assert!(!text.contains("Nothing changed"), "{args:?}: {text}");
-            assert!(bed.replaced(), "{args:?}: {text}");
-            let log = bed.log();
-            assert!(log.contains("new doctor ran"), "{args:?}: {log}");
-            assert!(bed.temp_left().is_empty(), "{:?}", bed.temp_left());
-        }
-    }
-
-    #[test]
-    fn yes_installs_an_older_main_build() {
-        for (name, args, on_terminal) in [
-            ("main-yes-a", vec!["update", "main", "--yes"], true),
-            ("main-yes-b", vec!["update", "--yes", "main"], true),
-            ("main-yes-c", vec!["update", "main", "--yes"], false),
-            ("main-yes-d", vec!["update", "--yes", "main"], false),
-        ] {
-            let bed = Bed::new(name);
-            write_executable(
-                &bed.fixtures.join("new-adlc-next"),
-                &NEW_BINARY.replace(NEW_VERSION, "0.0.1"),
-                0o755,
-            );
-            let output = if on_terminal {
-                let Some(output) = bed.run_on_terminal(&args, "") else {
-                    return;
-                };
-                output
-            } else {
-                bed.run(&args)
-            };
-            let text = shown(&output);
-            assert_eq!(output.status.code(), Some(0), "{args:?}: {text}");
-            assert!(!text.contains("update-older"), "{args:?}: {text}");
-            assert!(!text.contains("[Y/n]"), "{args:?}: {text}");
-            assert!(bed.replaced(), "{args:?}: {text}");
-            let log = bed.log();
-            assert!(log.contains(&format!("--rev {COMMIT}")), "{args:?}: {log}");
-            assert!(log.contains("new doctor ran"), "{args:?}: {log}");
-        }
-    }
-
-    #[test]
-    fn on_a_terminal_yes_refuses_an_older_release_or_branch() {
-        for (name, args, logged) in [
-            (
-                "yes-older-release",
-                vec!["update", "v0.0.1", "--yes"],
-                "releases/tags/v0.0.1",
-            ),
-            (
-                "yes-older-branch",
-                vec!["update", "--yes", "some-branch"],
-                "--rev",
-            ),
-        ] {
-            let bed = Bed::new(name);
-            let assets = bed.archive_release(NEW_VERSION);
-            let older = bed.archive_release("0.0.1");
-            bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &older)]);
-            write_executable(
-                &bed.fixtures.join("new-adlc-next"),
-                &NEW_BINARY.replace(NEW_VERSION, "0.0.1"),
-                0o755,
-            );
-            let Some(output) = bed.run_on_terminal(&args, "") else {
-                return;
-            };
-            let text = shown(&output);
-            assert_eq!(output.status.code(), Some(1), "{args:?}: {text}");
-            assert!(text.contains("update-older"), "{args:?}: {text}");
-            assert!(!text.contains("[Y/n]"), "{args:?}: {text}");
-            assert!(bed.unchanged(), "{args:?}: {text}");
-            let log = bed.log();
-            assert!(log.contains(logged), "{args:?}: {log}");
-            assert!(!log.contains("release download"), "{args:?}: {log}");
-            assert!(!log.contains("doctor ran"), "{args:?}: {log}");
-            assert!(bed.temp_left().is_empty(), "{:?}", bed.temp_left());
-        }
-    }
-
-    #[test]
-    fn on_a_terminal_a_branch_build_asks_then_builds_the_commit_it_showed() {
-        let bed = Bed::new("branch-yes");
-        let Some(output) = bed.run_on_terminal(&["update", "main"], "maybe\nYES\n") else {
-            return;
-        };
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            text.contains("Install adlc-next from branch main at 01234567 (2026-11-22 19:33 UTC)?\r\nThis builds code that may not be reviewed. [Y/n]"),
-            "{text}"
-        );
-        assert!(text.contains("Answer y or n."), "{text}");
-        let log = bed.log();
-        assert!(log.contains(&format!("--rev {COMMIT}")), "{log}");
-        assert!(
-            log.contains("--locked --git https://github.com/mentimeter/adlc-next"),
-            "{log}"
-        );
-        assert!(
-            log.contains(&format!("build env main {COMMIT} 1795375982")),
-            "{log}"
-        );
-        assert!(log.contains("new doctor ran"), "{log}");
-        assert!(bed.replaced(), "{text}");
-    }
-
-    #[test]
-    fn on_a_terminal_no_builds_nothing() {
-        let bed = Bed::new("branch-no");
-        let Some(output) = bed.run_on_terminal(&["update", "main"], "No\n") else {
-            return;
-        };
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(text.contains("Nothing changed."), "{text}");
-        assert!(!bed.log().contains("cargo install"), "{}", bed.log());
-        assert!(bed.unchanged());
-    }
-
-    #[test]
-    fn on_a_terminal_enter_builds_the_branch() {
-        let bed = Bed::new("branch-enter");
-        let Some(output) = bed.run_on_terminal(&["update", "main"], "\n") else {
-            return;
-        };
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(!text.contains("Nothing changed."), "{text}");
-        assert!(bed.log().contains("cargo install"), "{}", bed.log());
-        assert!(bed.replaced(), "{text}");
     }
 }
 

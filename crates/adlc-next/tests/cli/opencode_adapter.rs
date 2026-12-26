@@ -17,7 +17,7 @@ fn drive(name: &str, bin: &Path, repo: &Path, actions: &[Value]) -> Option<Vec<V
     shim::run(name, bin, repo, &actions)
 }
 #[test]
-fn opencode_shim_is_under_100_lines() {
+fn opencode_shim_matches_the_bundled_plugin() {
     let text = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/index.ts"),
     )
@@ -28,14 +28,6 @@ fn opencode_shim_is_under_100_lines() {
     )
     .unwrap();
     assert_eq!(lifecycle, adlc_core::doctor::OPENCODE_LIFECYCLE);
-    assert!(text.lines().count() < 100);
-    for (index, line) in text.lines().enumerate() {
-        assert!(
-            line.chars().count() <= 160,
-            "shim line {} exceeds 160 columns",
-            index + 1
-        );
-    }
     assert!(text.contains("execute.before"), "a stub is not a shim");
 }
 

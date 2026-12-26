@@ -75,6 +75,22 @@ fn a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do() {
             "did not finish within 1 seconds",
         ),
         (
+            "a command that changes a tracked file on the base side",
+            "[ \"$ADLC_MEASURE_SIDE\" = base ] && echo more >> src/a.txt\n$PASSING",
+            measure(existing.clone(), 60, &["src/**"]),
+            Outcome::Inconclusive,
+            1,
+            "changed a tracked file on the base side",
+        ),
+        (
+            "a command that exits with an error",
+            "echo starting; echo 'Error: the gateway key is not set' >&2; exit 7\n",
+            measure(existing.clone(), 60, &["src/**"]),
+            Outcome::Inconclusive,
+            0,
+            "exited with code 7 on the base side",
+        ),
+        (
             "a failing first trial runs the extra trials",
             FAILING,
             measure(staged, 60, &["src/**"]),
