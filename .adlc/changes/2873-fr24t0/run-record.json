@@ -37,5 +37,15 @@
     "start": "light"
   },
   "run": "T-01MASBKEZSJ92XZ2CQ1MFR24T0",
+  "runFiles": {
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "If a compare-failed check and a genuinely changed check are both held, the done-when rule says not to say the checks changed, but the implementation choice says to say they changed when a held check is not compare-failed. Which message should the owner see in that mixed case?"
+        }
+      ]
+    }
+  },
   "schema": "adlc.run-record/1"
 }
