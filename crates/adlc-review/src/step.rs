@@ -96,6 +96,172 @@ mod run_data_tests {
     }
 }
 
+#[cfg(test)]
+mod removal_confirmation_tests {
+    use super::*;
+    use adlc_models::ModelsConfig;
+    use adlc_review_fixtures::review_support::{RUN, Repo, finished, git};
+    use serde_json::json;
+
+    fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
+        Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            folder: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into(), "tests".into()],
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            changed_checks: vec![],
+            plan_warnings: vec![],
+            deferred_checks: vec![],
+            fix_size: None,
+            eval: false,
+            signals: vec!["behavior-change".into()],
+            config,
+            provider: None,
+            autofix: Default::default(),
+            covered: None,
+            production: None,
+        }
+    }
+
+    fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
+        repo.write(
+            &format!(".adlc/changes/{RUN}/review-r{round}-{id}.json"),
+            &finished(value).to_string(),
+        );
+    }
+
+    fn commit(repo: &Repo, path: &str, text: &str) {
+        repo.write(path, text);
+        git(&repo.top, &["add", "--", path]);
+        git(
+            &repo.top,
+            &["commit", "--no-gpg-sign", "-qm", &format!("Add {path}")],
+        );
+    }
+
+    fn waits_for(result: Result<Action>, id: &str) {
+        match result {
+            Ok(Action::WaitingForReviewers { message, .. }) => assert!(
+                message.contains(&format!("reviewer.{id} has not answered")),
+                "{message}"
+            ),
+            other => panic!("a partial set must wait for reviewers: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tests_reviewer_gets_h_relative_branch_test_diff_and_removal_records() {
+        let repo = Repo::default();
+        let test = "#[test]\nfn answer() {}\n#[test]\nfn stays() {}\n";
+        commit(&repo, "tests/behavior.rs", test);
+        let recorded = git(&repo.top, &["rev-parse", "HEAD"]);
+        let blob = git(
+            &repo.top,
+            &["rev-parse", &format!("{recorded}:tests/behavior.rs")],
+        );
+        repo.write(
+            &format!(".adlc/changes/{RUN}/ticket.json"),
+            &json!({"retroactive":{"head":recorded}}).to_string(),
+        );
+        commit(&repo, "tests/behavior.rs", "#[test]\nfn stays() {}\n");
+        let removing = git(&repo.top, &["rev-parse", "HEAD"]);
+        let records = json!({
+            "schema": "adlc.test-removals/1",
+            "removals": [{
+                "path": "tests/behavior.rs",
+                "test": "answer",
+                "blob": blob,
+                "commit": removing,
+                "base": {"result": "passed", "log": "test answer ... ok"},
+                "head": {"result": "absent", "log": "no test named answer"},
+                "reason": {"kind": "duplicate", "detail": "It duplicates stays."},
+                "replacement": {"path": "tests/behavior.rs", "test": "stays"}
+            }]
+        });
+        repo.write(
+            &format!(".adlc/changes/{RUN}/test-removals.json"),
+            &records.to_string(),
+        );
+        let config = ModelsConfig::builtin();
+        assert_eq!(advance(&context(&repo, &config)).unwrap(), Action::Continue);
+        let ctx = context(&repo, &config);
+        for id in ["correctness", "tests"] {
+            let packet =
+                std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+            let (instructions, data) = packet.split_once(crate::packet::DATA_HEADER).unwrap();
+            let data: serde_json::Value = serde_json::from_str(data).unwrap();
+            if id == "tests" {
+                assert_eq!(data["branchTestRemovals"], records["removals"], "{data}");
+                let changes = data["branchTestChanges"].as_array().unwrap();
+                assert_eq!(changes.len(), 1, "{data}");
+                assert_eq!(changes[0]["path"], "tests/behavior.rs");
+                assert_eq!(changes[0]["blobAtHead"], blob);
+                let diff = changes[0]["diff"].as_str().unwrap();
+                assert!(diff.contains("-fn answer()"), "{diff}");
+                assert!(
+                    instructions.contains("Only when `branchTestRemovals` is present"),
+                    "{instructions}"
+                );
+            } else {
+                assert!(data.get("branchTestRemovals").is_none(), "{data}");
+                assert!(data.get("branchTestChanges").is_none(), "{data}");
+                assert!(
+                    !instructions.contains("Only when `branchTestRemovals` is present"),
+                    "{instructions}"
+                );
+            }
+        }
+        answer(&repo, 1, "correctness", json!({"findings":[]}));
+        waits_for(advance(&ctx), "tests");
+        answer(&repo, 1, "tests", json!({"findings":[]}));
+        let error = advance(&ctx).unwrap_err();
+        assert!(error.contains("did not confirm"), "{error}");
+        answer(
+            &repo,
+            1,
+            "tests",
+            json!({
+                "findings": [],
+                "removalConfirmations": [{
+                    "path": "tests/behavior.rs",
+                    "test": "answer",
+                    "confirmed": false,
+                    "reason": "Coverage drops."
+                }]
+            }),
+        );
+        let error = advance(&ctx).unwrap_err();
+        assert!(error.contains("did not confirm"), "{error}");
+        answer(
+            &repo,
+            1,
+            "tests",
+            json!({
+                "findings": [],
+                "removalConfirmations": [{
+                    "path": "tests/behavior.rs",
+                    "test": "answer",
+                    "confirmed": true,
+                    "reason": "The other test checks the same answer."
+                }]
+            }),
+        );
+        assert_eq!(advance(&ctx).unwrap(), Action::Pass);
+        let state = state::load(&repo.dir).unwrap().unwrap();
+        assert!(
+            state
+                .results
+                .iter()
+                .any(|result| result.id == "tests" && result.removal_confirmations.len() == 1),
+            "{state:?}"
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Review,
