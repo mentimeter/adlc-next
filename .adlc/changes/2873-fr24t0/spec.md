@@ -6,7 +6,7 @@ A run in its own worktree got a false draft hold: the turn-end reminder read the
 
 ## Done when
 
-1. A run in a separate worktree, whose Appendix checks did not change after approval, gets the same draft decision from a turn end in the main checkout as from `next` in its worktree. Neither says that the core could not compare the checks.
+1. Take a run in a separate worktree whose Appendix checks did not change after approval. A turn end in the main checkout gives the same draft decision as `next` in the worktree. Neither says that the core could not compare the checks.
 2. When the core cannot compare the Appendix checks, the pull request instruction gives the reason and the next action. It never also says that the checks changed after the plan approval.
 3. When the core cannot compare the Appendix checks, the "ADLC: needs your decision" section of the saved description gives the reason, not a "Changed check" line.
 4. A finished run that holds the pull request as a draft names the hold, its reason and the owner's next action in the finished message. A run without a hold keeps today's message.
@@ -59,6 +59,35 @@ A run in its own worktree got a false draft hold: the turn-end reminder read the
 Test: `crates/adlc-next/tests/build/pull_request_step.rs`
 Test: `crates/adlc-core/src/pull_request_step.rs`
 Test: `crates/adlc-core/src/pull_request_step/follow_ups.rs`
+
+- Unchanged: these turn-end tests use a run in the checkout that the core runs in, so the run's checkout is the same top.
+  - `crates/adlc-next/tests/cli/adapter_ops.rs`
+  - `crates/adlc-next/tests/cli/opencode_adapter.rs`
+  - `crates/adlc-next/tests/signals/signals_adapter.rs`
+  - `crates/adlc-core/src/claude_code/tests.rs`
+- Unchanged: eval runs keep their pull request text and finished message.
+  - `crates/adlc-next/tests/planning/eval.rs`
+- Unchanged: these runs hold no draft for a check the core cannot compare, so their pull request and finished text stay the same.
+  - `crates/adlc-next/tests/lifecycle/lifecycle.rs`
+  - `crates/adlc-next/tests/planning/plan_review.rs`
+  - `crates/adlc-next/tests/build/build_steps.rs`
+  - `crates/adlc-next/tests/passes_gate/run_passes_gate.rs`
+  - `crates/adlc-next/tests/retroactive/retroactive.rs`
+  - `crates/adlc-next/tests/review/review.rs`
+- Unchanged: they read the helpers or the step list that the plan does not change.
+  - `crates/adlc-core/src/pull_request_step/test_proof/tests.rs`
+  - `crates/adlc-next/tests/build/main.rs`
+  - `crates/adlc-next/tests/signals/signals.rs`
+  - `crates/adlc-next/tests/support/pull_request_checks.rs`
+  - `crates/adlc-packs/tests/it/steps.rs`
+- Unchanged: the review crate's packet is not the step packet that the plan changes.
+  - `crates/adlc-review/tests/it/binary_files.rs`
+  - `crates/adlc-review/tests/it/external_packs.rs`
+  - `crates/adlc-review/tests/it/harness.rs`
+  - `crates/adlc-review/tests/it/round.rs`
+  - `crates/adlc-review/tests/it/scrub.rs`
+  - `crates/adlc-review/tests/it/team_rules.rs`
+  - `crates/adlc-review/tests/support/lint_packet.rs`
 
 ### Checks
 
