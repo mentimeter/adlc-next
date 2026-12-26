@@ -1053,19 +1053,136 @@ fn open_approval_with_spec(
 
 #[test]
 fn approval_packet_has_one_form_for_the_reported_capabilities() {
-    // (capabilities, prompt): the core shows no approval page, whatever the adapter reports.
-    for (capabilities, prompt) in [
-        (json!({"approvalPrompt":true,"approvalPage":true}), true),
-        (json!({"approvalPrompt":false,"approvalPage":true}), false),
-        (json!({"approvalPrompt":true,"approvalPage":false}), true),
-        (json!({"approvalPrompt":false,"approvalPage":false}), false),
-    ] {
-        let mut model = Model::builtin("approval-form-choice").with_personal_settings();
+    const PLAN_TEXT: &str = "Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing.";
+    const NOTICES: &str = "Show the core's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing.";
+    // (name, showSpec, capabilities, prompt, openSpec, planText): the core shows no approval
+    // page, whatever the adapter reports. The setting only changes the packet beside the
+    // approval prompt.
+    for (index, (name, show_spec, capabilities, prompt, open_spec, plan_text)) in [
+        (
+            "default",
+            None,
+            json!({"approvalPrompt":true,"approvalPage":true}),
+            true,
+            false,
+            false,
+        ),
+        (
+            "off",
+            Some("off"),
+            json!({"approvalPrompt":true,"approvalPage":false}),
+            true,
+            false,
+            false,
+        ),
+        (
+            "chat",
+            Some("chat"),
+            json!({"approvalPrompt":true,"approvalPage":true}),
+            true,
+            false,
+            true,
+        ),
+        (
+            "file",
+            Some("file"),
+            json!({"approvalPrompt":true,"approvalPage":false}),
+            true,
+            true,
+            false,
+        ),
+        (
+            "both",
+            Some("both"),
+            json!({"approvalPrompt":true,"approvalPage":true}),
+            true,
+            true,
+            true,
+        ),
+        (
+            "off without prompt",
+            Some("off"),
+            json!({"approvalPrompt":false,"approvalPage":true}),
+            false,
+            false,
+            true,
+        ),
+        (
+            "chat without prompt",
+            Some("chat"),
+            json!({"approvalPrompt":false,"approvalPage":false}),
+            false,
+            false,
+            true,
+        ),
+        (
+            "file without prompt",
+            Some("file"),
+            json!({"approvalPrompt":false,"approvalPage":true}),
+            false,
+            false,
+            true,
+        ),
+        (
+            "both without prompt",
+            Some("both"),
+            json!({"approvalPrompt":false,"approvalPage":false}),
+            false,
+            false,
+            true,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut model = Model::builtin(&format!("approval-form-{index}")).with_personal_settings();
+        if let Some(value) = show_spec {
+            model.replay(vec![Call::write(
+                ".git/personal/settings.json",
+                json!({"planReview":{"showSpec":value}}).to_string(),
+            )]);
+        }
         let packet = open_approval_with_capabilities(&mut model, true, capabilities);
-        assert_eq!(packet["step"], "plan-approval", "{packet}");
-        assert!(packet.get("approvalPage").is_none(), "{packet}");
-        assert_eq!(packet.get("approvalPrompt").is_some(), prompt, "{packet}");
-        assert_eq!(packet.get("openSpec").is_some(), prompt, "{packet}");
+        assert_eq!(packet["step"], "plan-approval", "{name}: {packet}");
+        assert!(packet.get("approvalPage").is_none(), "{name}: {packet}");
+        assert_eq!(
+            packet.get("approvalPrompt").is_some(),
+            prompt,
+            "{name}: {packet}"
+        );
+        assert_eq!(
+            packet.get("openSpec").is_some(),
+            open_spec,
+            "{name}: {packet}"
+        );
+        if open_spec {
+            assert!(
+                packet["openSpec"]["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("spec.md")),
+                "{name}: {packet}"
+            );
+        }
+        assert!(packet.get("approvalNotices").is_none(), "{name}: {packet}");
+        let instruction = packet["instruction"].as_str().unwrap();
+        let first_sentence = if plan_text { PLAN_TEXT } else { NOTICES };
+        assert!(
+            instruction.starts_with(first_sentence),
+            "{name}: {instruction}"
+        );
+        if prompt && !plan_text {
+            assert!(packet.get("nextStep").is_none(), "{name}: {packet}");
+            assert!(!instruction.contains("Next step"), "{name}: {instruction}");
+        } else {
+            assert!(packet["nextStep"].is_string(), "{name}: {packet}");
+        }
+        if !prompt {
+            let text = packet["questions"][0]["text"].as_str().unwrap();
+            assert!(
+                text.contains("Keep exported rows readable."),
+                "{name}: {text}"
+            );
+        }
     }
 }
 
@@ -1239,15 +1356,11 @@ fn diagram_off_keeps_the_approval_packet() {
   "forward": "<forward>",
   "handle": "<folder>",
   "id": "r-3",
-  "instruction": "Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md, practices.json or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them. End your turn with this line, word for word: Next step: reply `approve` or `change`.",
+  "instruction": "Show the core's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md, practices.json or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it.",
   "mayWrite": [
     ".adlc/changes/<folder>/**"
   ],
-  "nextStep": "Next step: reply `approve` or `change`.",
   "ok": true,
-  "openSpec": {
-    "path": "<repo>/.adlc/changes/<folder>/spec.md"
-  },
   "position": [
     3,
     7

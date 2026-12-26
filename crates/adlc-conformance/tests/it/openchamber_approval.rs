@@ -118,8 +118,19 @@ fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
         return;
     };
     let repo = setup_repo();
-    let mut serve =
-        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let settings = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"planReview":{"showSpec":"both"}}"#).unwrap();
+    let settings = settings.to_string_lossy().into_owned();
+    let mut serve = Serve::start_with_env(
+        &bin,
+        &repo.0,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_SETTINGS", &settings),
+        ],
+    )
+    .unwrap();
     // OpenCode under OpenChamber reports both capabilities.
     let (run, packet) = approval_packet(
         &repo,

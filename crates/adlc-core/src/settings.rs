@@ -35,6 +35,43 @@ pub enum QuestionsLevel {
     EveryChoice,
 }
 
+/// Where the spec shows during plan approval, beside the approval prompt.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ShowSpec {
+    /// Only the approval prompt shows.
+    #[default]
+    Off,
+    /// The plan text also shows in the chat.
+    Chat,
+    /// The spec file also opens.
+    File,
+    /// The plan text shows in the chat and the spec file opens.
+    Both,
+}
+
+impl ShowSpec {
+    /// The choice that an owner answer or a setting value names, ignoring case.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "chat" => Some(Self::Chat),
+            "file" => Some(Self::File),
+            "both" => Some(Self::Both),
+            _ => None,
+        }
+    }
+
+    /// Whether the plan text shows in the chat before the approval prompt.
+    pub fn shows_chat(self) -> bool {
+        matches!(self, Self::Chat | Self::Both)
+    }
+
+    /// Whether the spec file opens with the approval prompt.
+    pub fn opens_file(self) -> bool {
+        matches!(self, Self::File | Self::Both)
+    }
+}
+
 /// What a run does with the description of a pull request that the branch had before the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DescriptionChoice {
@@ -71,6 +108,9 @@ pub struct Settings {
     /// The personal `planReview.diagram`, or `None` when the personal file does not set it. It
     /// wins over the run base's `planReview.diagram`.
     pub plan_review_diagram: Option<ArtifactsLevel>,
+    /// The personal `planReview.showSpec`: where the spec shows during plan approval, beside
+    /// the approval prompt.
+    pub plan_review_show_spec: ShowSpec,
     /// The personal `pullRequest.description`: whether a run keeps the description of a pull
     /// request that the branch had before the run. `None` asks the owner in planning.
     pub pull_request_description: Option<DescriptionChoice>,
@@ -107,6 +147,7 @@ impl Default for Settings {
             pull_request_issue_comment: false,
             pull_request_artifacts: None,
             plan_review_diagram: None,
+            plan_review_show_spec: ShowSpec::Off,
             pull_request_description: None,
             pull_request_title_rule: DEFAULT_PULL_REQUEST_TITLE_RULE.into(),
             pull_request_description_rule: String::new(),
@@ -683,6 +724,34 @@ fn definitions() -> Vec<Definition> {
             ],
         },
         Definition {
+            key: "planReview.showSpec",
+            title: "📄 Spec at plan approval",
+            meaning: "When a plan waits for your approval, where else should the spec show? The approval prompt always holds a summary and a link to the full spec.",
+            default: json!("off"),
+            options: vec![
+                option(
+                    json!("off"),
+                    "Prompt only",
+                    "Show only the approval prompt.",
+                ),
+                option(
+                    json!("chat"),
+                    "Chat",
+                    "Show the plan text in the chat above the approval prompt.",
+                ),
+                option(
+                    json!("file"),
+                    "Open file",
+                    "Open the spec file when the approval prompt shows.",
+                ),
+                option(
+                    json!("both"),
+                    "Chat and file",
+                    "Show the plan text in the chat and open the spec file.",
+                ),
+            ],
+        },
+        Definition {
             key: "pullRequest.description",
             title: "📄 Existing PR description",
             meaning: "When the branch already has a pull request, what should the run do with its description? The run always adds its own footer block.",
@@ -848,6 +917,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
             "planReview.team",
             "approval.express",
             "planReview.diagram",
+            "planReview.showSpec",
             "questions.level",
             "questions.agentAnswers",
         ],
@@ -947,6 +1017,11 @@ fn presentation(
                 "draft",
                 "pr",
             ],
+            &[],
+        ),
+        "planReview.showSpec" => (
+            "planning",
+            &["spec", "approval", "chat", "open", "file", "editor"],
             &[],
         ),
         "approval.express" => (
@@ -1097,6 +1172,9 @@ fn summary(key: &str) -> &'static str {
         "planReview.diagram" => {
             "Before you approve a plan, the agent can draw a diagram of the planned changes."
         }
+        "planReview.showSpec" => {
+            "When a plan waits for your approval, only the approval prompt shows."
+        }
         "questions.level" => "The planner asks only what it needs.",
         "questions.agentAnswers" => {
             "If your agent reports your answer to a planning question from chat, the plan approval lists it without asking you again."
@@ -1150,7 +1228,7 @@ fn acts(key: &str) -> Acts {
         | "pullRequest.descriptionRule" => Acts::Steps(&["pull-request"]),
         // A held run opens no draft before review, and no pull request at the end.
         "pullRequest.hold" => Acts::Steps(&["review", "pull-request"]),
-        "planReview.team" | "approval.express" | "planReview.diagram" => {
+        "planReview.team" | "approval.express" | "planReview.diagram" | "planReview.showSpec" => {
             Acts::Steps(&["plan-approval"])
         }
         "questions.level" | "questions.agentAnswers" | "owner.away" => Acts::Steps(&["questions"]),
@@ -1420,7 +1498,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, off or on for mutation.mode, default, close-calls or every-choice for questions.level, and strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{flag}}, {{ticket-id}}, {{phase-key}}, {{phase-value}}, {{status}}, {{title}}, {{pr}}, {{repo}} and {{id}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, off, chat, file or both for planReview.showSpec, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, off or on for mutation.mode, default, close-calls or every-choice for questions.level, and strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{flag}}, {{ticket-id}}, {{phase-key}}, {{phase-value}}, {{status}}, {{title}}, {{pr}}, {{repo}} and {{id}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -1814,6 +1892,8 @@ impl Settings {
                         selected(&value, definition, path)?
                             .and_then(|value| value.as_str().and_then(ArtifactsLevel::parse))
                     },
+                    plan_review_show_spec: ShowSpec::parse(&text("planReview.showSpec")?)
+                        .expect("validated show spec"),
                     // Unset stays `None`, so an answer that a run already holds still decides.
                     pull_request_description: {
                         let definition = definitions

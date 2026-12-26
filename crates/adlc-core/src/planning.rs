@@ -581,6 +581,11 @@ pub(crate) fn approval_commit_next(
     )
 }
 
+/// The first sentence of the `plan-approval` instruction when the plan text shows in the chat.
+pub(crate) const APPROVAL_PLAN_TEXT_INSTRUCTION: &str = "Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing.";
+/// The first sentence of the `plan-approval` instruction when the chat shows only notices.
+pub(crate) const APPROVAL_NOTICES_INSTRUCTION: &str = "Show the core's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing.";
+
 /// The `questions` step instruction, which relays planner questions to the owner.
 pub(crate) const QUESTIONS_INSTRUCTION: &str = concat!(
     "Relay the core's questions, each option's effect, the recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Put any condition the owner adds into answer too. If the packet has a dispatch, dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. Without a dispatch, each answer is already linked: do not dispatch a planner. The planner commits and calls done itself; when it returns, call next. Without a dispatch, or if the step is still questions after the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again. ",

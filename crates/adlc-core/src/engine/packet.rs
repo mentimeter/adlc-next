@@ -1287,8 +1287,28 @@ impl Engine {
                         json!({"tool": "question", "args": request.args, "id": request.id});
                     // The reply text leaves out the Appendix and the tests, so the spec opens
                     // for the owner, or the changes file of a repeat approval, best effort
-                    // (contract §7.2, "Packet field: `openSpec`").
-                    packet["openSpec"] = json!({"path": request.open.to_string_lossy()});
+                    // (contract §7.2, "Packet field: `openSpec`"), only when the personal
+                    // setting asks for the file.
+                    let show_spec = settings.plan_review_show_spec;
+                    if show_spec.opens_file() {
+                        packet["openSpec"] = json!({"path": request.open.to_string_lossy()});
+                    }
+                    // Unless the setting asks for the chat text, the chat shows only the
+                    // approval notices before the prompt (contract §7.2, "Packet field:
+                    // `approvalNotices`").
+                    if !show_spec.shows_chat() {
+                        let instruction = packet["instruction"].as_str().unwrap_or_default();
+                        packet["instruction"] = json!(instruction.replacen(
+                            crate::planning::APPROVAL_PLAN_TEXT_INSTRUCTION,
+                            crate::planning::APPROVAL_NOTICES_INSTRUCTION,
+                            1,
+                        ));
+                        if let Ok(notices) = crate::approve::prompt_notices(repo, st)
+                            && !notices.is_empty()
+                        {
+                            packet["approvalNotices"] = json!(notices);
+                        }
+                    }
                 }
                 Err(refusal) => {
                     approval_ready = false;
@@ -1632,6 +1652,10 @@ impl Engine {
         }
         // A packet that waits on a person ends with the core's one-line next step (contract
         // §7.2, "Packet field: `nextStep`"). It goes last, so the instruction ends with it.
+        // When the approval prompt hides the plan text, the chat shows only notices, so the
+        // packet has no next step line; the prompt itself carries the plan summary.
+        let approval_notice_only =
+            packet.get("approvalPrompt").is_some() && !settings.plan_review_show_spec.shows_chat();
         let outliving_build_handover = super::build_handover_outlives_step(&state_dir, st);
         if outliving_build_handover && !st.eval {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
@@ -1643,7 +1667,8 @@ impl Engine {
             && st.status == RunStatus::Open
             && st.waiting_for == WaitingFor::Owner
             && !outliving_build_handover
-            && !(blocker.is_some() && blocker_subagent)
+            && !approval_notice_only
+            && (blocker.is_none() || !blocker_subagent)
             && let Some(line) =
                 crate::next_step::line(&st.questions, |q| crate::agent_question::marked(st, q))
         {

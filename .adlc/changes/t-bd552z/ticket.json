@@ -1,0 +1,81 @@
+{
+  "decisions": [
+    {
+      "answer": "Setting and new default: ship the setting with all four choices, the proposed names, and the new default that shows only the approval prompt",
+      "by": "owner",
+      "id": "D1",
+      "question": "Your request has several parts: the new setting with four choices, the names I propose for it, and the new default that shows only the approval prompt. Which parts must this first version ship?",
+      "specSection": "Intent"
+    },
+    {
+      "answer": "Keep notices in chat",
+      "by": "owner",
+      "id": "D2",
+      "question": "Today the plan text in the chat also holds the notices, such as the test command the core asked for, or answers taken while you were away. The approval prompt does not show them. Example: you were away for 10 minutes, a question took its recommended answer, and you approve with \"Prompt only\". You would not see that notice. What should \"Prompt only\" and \"Open file\" do with the notices?",
+      "specSection": "Done when"
+    }
+  ],
+  "id": "T-01MASF2FKMKTH8JG6VT7BD552Z",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(core): add a setting for where the spec shows at plan approval",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "At the end of P1, users get simultaneously:\n1. The spec in the chat\n2. The spec file opens\n3. The actual prompt, which contains a summarized version of the spec and a link to open the full spec.\n\nI believe this is redundant and distracting. Thus, I want a new user config —propose better versions of:\n- Title: Display spec during approval\n- Description: Where to show the spec during the plan approval step.\n- Options: Off (default), Chat, Open file, Chat + Open file\n\nThis means that the new default behavior is more minimalistic than what we currently have."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/src/settings.rs",
+    "crates/adlc-core/src/engine/packet.rs",
+    "crates/adlc-core/src/engine/leader_wait.rs",
+    "crates/adlc-core/src/planning.rs",
+    "crates/adlc-core/src/dashboard/web/app.js",
+    "docs/contract.md",
+    "docs/configuration.md",
+    "adapters/opencode/README.md",
+    "crates/adlc-next/tests/cli/settings.rs",
+    "crates/adlc-next/tests/cli/claude_chat_approval.rs",
+    "crates/adlc-next/tests/planning/plan_review.rs",
+    "crates/adlc-next/tests/planning/planning.rs",
+    "crates/adlc-next/tests/owner/approval_signing.rs",
+    "crates/adlc-next/tests/owner/remote_run.rs",
+    "crates/adlc-conformance/tests/it/openchamber_approval.rs",
+    "conformance/vectors/planning/leader-wait.jsonl"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Adds a user config with a new default that changes what users see during the plan approval step, including prompts and file opening."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Choose where the spec shows at plan approval"
+}

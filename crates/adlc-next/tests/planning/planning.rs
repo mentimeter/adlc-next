@@ -2570,6 +2570,26 @@ fn approval_request_lists_away_answers() {
         assert_eq!(headings.len(), unique.len(), "{text}");
         let link = text.find("[See full spec]").unwrap();
         assert!(!text[link..].contains("####"), "{text}");
+        let notices = packet["approvalNotices"].as_str().unwrap();
+        assert!(
+            notices.contains("#### Answered while you were away"),
+            "{notices}"
+        );
+        assert!(
+            !notices.contains("Keep exported rows readable."),
+            "{notices}"
+        );
+        assert!(!notices.contains("[See full spec]"), "{notices}");
+        assert!(packet.get("openSpec").is_none(), "{packet}");
+        let instruction = packet["instruction"].as_str().unwrap();
+        assert!(
+            instruction.starts_with("Show the core's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing."),
+            "{instruction}"
+        );
+        assert!(
+            !instruction.contains("post the approval question's text from questions"),
+            "{instruction}"
+        );
     }
     struct Read;
     impl adlc_core::approve::Confirm for Read {

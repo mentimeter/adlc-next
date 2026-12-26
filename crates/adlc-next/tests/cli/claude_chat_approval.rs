@@ -271,6 +271,13 @@ fn the_trusted_base_chat_route_leads_the_packet_and_signs_as_chat() {
             Scenario::SignsAsChat,
         ),
         (
+            "chat-approval-prompt-only",
+            native(),
+            allowed(),
+            false,
+            Scenario::SignsAsChat,
+        ),
+        (
             "chat-approval-lead",
             native(),
             None,
@@ -302,6 +309,13 @@ fn the_trusted_base_chat_route_leads_the_packet_and_signs_as_chat() {
     for (row, capabilities, gates, origin, scenario) in rows {
         let at = at_plan_approval_with(row, capabilities, gates, origin);
         let instruction = at.packet["instruction"].as_str().unwrap();
+        // The default is Prompt only. Without approvalPrompt in the packet, the plan text
+        // still shows in the chat for every choice.
+        assert!(
+            instruction.contains("Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing."),
+            "{row}: {instruction}"
+        );
+        assert!(at.packet.get("openSpec").is_none(), "{row}: {}", at.packet);
         match scenario {
             Scenario::SignsAsChat => {
                 // The packet tells the agent to relay, and, in a session that no prompt can
