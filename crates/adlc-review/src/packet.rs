@@ -241,6 +241,12 @@ pub struct Packet {
     unproven_tests: Vec<UnprovenTest>,
     #[serde(
         default,
+        rename = "buildOnlyTests",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    build_only_tests: Vec<String>,
+    #[serde(
+        default,
         rename = "visualChanges",
         skip_serializing_if = "Vec::is_empty"
     )]
@@ -603,6 +609,7 @@ impl Packet {
             mutation_explanations: self.has_mutation_explanations(),
             flaky_tests: self.has_flaky_tests(),
             unproven_tests: self.has_unproven_tests(),
+            build_only_tests: self.has_build_only_tests(),
             outside_states: self.has_outside_states(),
             visual_changes: !self.visual_changes.is_empty(),
         }
@@ -728,6 +735,59 @@ impl Packet {
         entries.dedup();
         let skip = entries.len().saturating_sub(UNPROVEN_ENTRIES);
         self.unproven_tests = entries.into_iter().skip(skip).collect();
+    }
+
+    pub(crate) fn has_build_only_tests(&self) -> bool {
+        !self.build_only_tests.is_empty()
+    }
+
+    /// List the changed test files that failed on the base only by build or load, from the
+    /// last passing statement that carries `base-proof` evidence. The list is optional
+    /// context: a chain or evidence entry that cannot be read leaves it out.
+    pub(crate) fn add_build_only_tests(&mut self, top: &Path, run: &str) {
+        let Ok(chain) = adlc_evidence::read_chain(top, run) else {
+            return;
+        };
+        let mut last = None;
+        for (_, bytes) in chain {
+            let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) else {
+                return;
+            };
+            if statement.predicate.result != adlc_evidence::StepResult::Pass {
+                continue;
+            }
+            let Some(entry) = statement
+                .predicate
+                .evidence
+                .iter()
+                .find(|entry| entry.name == "base-proof")
+            else {
+                continue;
+            };
+            let Some(bytes) = adlc_evidence::read_evidence(top, run, entry).ok().flatten() else {
+                return;
+            };
+            let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
+                return;
+            };
+            if record["schema"] != "adlc.base-proof/1" {
+                continue;
+            }
+            let Some(results) = record["baseResults"].as_array() else {
+                last = Some(Vec::new());
+                continue;
+            };
+            last = Some(
+                results
+                    .iter()
+                    .filter(|entry| entry["runBFailure"] == "build-failure")
+                    .filter_map(|entry| entry["path"].as_str())
+                    .filter(|path| scrub(path) == *path)
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+        self.build_only_tests = last.unwrap_or_default();
     }
 
     /// List the test files that the last passing mutation added or extended, in path
@@ -1110,6 +1170,7 @@ impl Packet {
             mutation_explanations: vec![],
             flaky_tests: vec![],
             unproven_tests: vec![],
+            build_only_tests: vec![],
             visual_changes: visual_changes(top, run),
             changed_checks: vec![],
             plan_warnings: vec![],
@@ -1149,6 +1210,7 @@ impl Packet {
             fields.remove("mutationExplanations");
             fields.remove("flakyTests");
             fields.remove("unprovenTests");
+            fields.remove("buildOnlyTests");
         }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {
