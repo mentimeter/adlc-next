@@ -1,0 +1,45 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-correctness-1",
+      "verdict": "dismissed",
+      "reason": "The spec says the choice also applies to a leader showing a child's approval. The status dispatch calls leader_status_wait inside Engine::handle_with_budget's settings scope. Engine::scoped installs the path from with_settings in ENGINE_FILE, and Settings::load resolves configured_path, which uses that scoped value before any process fallback. An explicit None also suppresses the fallback. The leader test passed for both the default (no openSpec) and a chosen file (openSpec present). The separate engine isolation test passed with a caller-chosen file.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/t-bd552z/spec.md",
+          "crates/adlc-core/src/engine/leader_wait.rs",
+          "crates/adlc-core/src/engine/dispatch.rs",
+          "crates/adlc-core/src/engine.rs",
+          "crates/adlc-core/src/settings.rs",
+          "crates/adlc-next/tests/owner/remote_run.rs",
+          "crates/adlc-next/tests/support/model.rs",
+          "crates/adlc-next/tests/planning/settings_isolation.rs"
+        ],
+        "commands": [
+          {"command": "cargo nextest run -p adlc-next remote_run::a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder", "exit": 0},
+          {"command": "cargo nextest run -p adlc-next settings_isolation::an_engine_reads_the_settings_file_that_its_caller_chooses", "exit": 0}
+        ]
+      }
+    },
+    {
+      "id": "R1-correctness-2",
+      "verdict": "confirmed",
+      "reason": "Done-when item 4 allows only notices in chat, and no chat when there are no notices. The packet replaces the opening sentence when a prompt is present and the setting hides plan text, but its later owner-wait block still appends the mandatory chat ending and sets nextStep. The passing default packet snapshot asserts both the notices-only opening and the instruction to print `Next step: reply `approve` or `change`.`; the away-notices test checks the opening and notice content, not the ending. The three targeted tests passed. A narrow fix can skip that later nextStep block when approvalPrompt is present and plan text is hidden, without changing fallback packets that have no prompt.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/t-bd552z/spec.md",
+          ".adlc/changes/t-bd552z/run-record.json",
+          "crates/adlc-core/src/engine/packet.rs",
+          "crates/adlc-core/src/planning.rs",
+          "crates/adlc-core/src/next_step.rs",
+          "crates/adlc-next/tests/planning/plan_review.rs",
+          "crates/adlc-next/tests/planning/planning.rs",
+          "docs/contract.md"
+        ],
+        "commands": [
+          {"command": "cargo nextest run -p adlc-next -E 'test(plan_review::approval_packet_has_one_form_for_the_reported_capabilities) | test(plan_review::diagram_off_keeps_the_approval_packet) | test(planning::approval_request_lists_away_answers)'", "exit": 0}
+        ]
+      }
+    }
+  ]
+}
