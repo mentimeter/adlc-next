@@ -1,0 +1,1 @@
+{"head":"69fd7b0324b826d74bb13829227465fa1554b132","kind":"approved","reason":"The owner approved no new test: in production the shared clock returns the system clock, and every limit keeps its value. The converted tests cover the new seams.","schema":"adlc.no-test-proof/1"}
