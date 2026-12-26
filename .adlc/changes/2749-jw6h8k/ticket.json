@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [],
   "id": "T-01MASPFP2WMFJAXG8HKDJW6H8K",
   "links": {
@@ -16,6 +15,7 @@
     },
     "text": "Run adlc-next on GitHub issue #2749 (Finish the live dashboard's terminal tab: status, spinner, title and Mentimeter icon) in mentimeter/adlc-next. Do not merge the pull request yourself. When the pull request is ready, report the pull request URL and the state of its checks. Work only in this run's worktree."
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/dashboard/render.rs",
     "crates/adlc-core/src/dashboard/live.rs",
@@ -32,13 +32,28 @@
       "from": "request",
       "id": "behavior-change",
       "reason": "harness judge: Adds new runtime behavior: dashboard tab status/label reports, spinner via OSC 9;4, OSC 0 title changes, and setup/uninstall handling of iTerm2 icon files."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
     }
   ],
-  "size": "light",
-  "steps": ["plan", "build", "static-checks", "mutation", "review"],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Finish the live dashboard's terminal tab"
 }
