@@ -21,5 +21,19 @@
     "start": "light"
   },
   "run": "T-01MAS5PTBS89RAX5E7WASVPYDT",
+  "runFiles": {
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "For a preserved-behaviour run with a visual page, should the visual page show the preserved-route facts instead of the counts and table? The spec replaces the table for this route but also requires the same counts and table on every published visual page."
+        },
+        {
+          "kind": "ambiguity",
+          "text": "For a run with no base proof and a visual page, should the visual page omit Test proof and its report link? The report has no section in this case, but the visual-page rule requires a summary and a link to that section."
+        }
+      ]
+    }
+  },
   "schema": "adlc.run-record/1"
 }
