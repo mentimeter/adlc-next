@@ -884,10 +884,10 @@ pub fn tab_escapes(previous: Option<&TabReport>, next: &TabReport) -> String {
                 .iter()
                 .any(|child| matches!(child.state, "blocked" | "working"))
     };
-    let before = previous.is_some_and(spinning);
-    let after = spinning(next);
+    let before = previous.map(spinning);
+    let after = Some(spinning(next));
     if before != after {
-        if after {
+        if after == Some(true) {
             out.push_str("\x1b]9;4;3\x07");
         } else {
             out.push_str("\x1b]9;4;0\x07");
