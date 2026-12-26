@@ -95,6 +95,35 @@ Tests still wait in real time for limits that product code reads from the system
 - Unchanged: the four tests already start their budget at the command marker.
   - `crates/adlc-packs/tests/it/steps.rs`
   - `crates/adlc-packs/tests/it/base_proof.rs`
+- Unchanged: these tests name their own `TIMEOUT`, `SETTLE`, `testing` or `Cargo` items, the Rust pack's clippy static check, or the clock functions and `AdvanceAfter` that this plan reads without changing. The lint check covers library and binary targets only, so test code may still read the system clock.
+  - `adapters/claude-code/test/hook.test.mjs`
+  - `conformance/packs/go/module/ledger/ledger_test.go`
+  - `conformance/packs/go/module/unrelated/unrelated_test.go`
+  - `crates/adlc-evidence/tests/it/chain.rs`
+  - `crates/adlc-evidence/tests/it/evidence.rs`
+  - `crates/adlc-evidence/tests/it/isolation.rs`
+  - `crates/adlc-evidence/tests/it/sign.rs`
+  - `crates/adlc-gate/tests/it/gate.rs`
+  - `crates/adlc-mutator/tests/it/run_loop.rs`
+  - `crates/adlc-next/tests/cli/adapter_ops.rs`
+  - `crates/adlc-next/tests/lifecycle/dispatch_in_flight.rs`
+  - `crates/adlc-next/tests/lifecycle/legacy_relation_budget.rs`
+  - `crates/adlc-next/tests/lifecycle/serve.rs`
+  - `crates/adlc-next/tests/lifecycle/stop.rs`
+  - `crates/adlc-next/tests/passes_gate/run_passes_gate.rs`
+  - `crates/adlc-next/tests/planning/start_request_relation.rs`
+  - `crates/adlc-next/tests/review/verify.rs`
+  - `crates/adlc-next/tests/support/existing_steps.rs`
+  - `crates/adlc-next/tests/support/mod.rs`
+  - `crates/adlc-packs/tests/it/command.rs`
+  - `crates/adlc-packs/tests/it/process_groups.rs`
+  - `crates/adlc-packs/tests/support/advance.rs`
+  - `crates/adlc-packs/tests/support/mod.rs`
+  - `crates/adlc-packs/tests/support/mutation_switched_steps.rs`
+  - `crates/adlc-paths/tests/it/unlisted_programs.rs`
+  - `crates/adlc-review/tests/it/external_packs.rs`
+  - `crates/adlc-review/tests/it/pack_policy.rs`
+  - `crates/adlc-review/tests/it/team_rules.rs`
 
 ### Checks
 
