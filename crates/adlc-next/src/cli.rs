@@ -68,6 +68,45 @@ fn add_judge_reply(request: &mut Value, value: &str) -> Result<(), Usage> {
     Ok(())
 }
 
+/// Resolves a local `--run` id outside its own repository, through the configured list. A handle
+/// or folder name is not looked up in another repository.
+fn lookup_run_folder(
+    current: Option<&adlc_core::git::Repo>,
+    text: &str,
+    folder: &mut Option<std::path::PathBuf>,
+) -> Result<(), adlc_core::refusal::Refusal> {
+    if !adlc_core::ids::is_ticket_id(text) {
+        return Ok(());
+    }
+    if let Some(repo) = current {
+        match adlc_core::state::load(&repo.common_dir, text) {
+            Ok(_) => return Ok(()),
+            Err(refusal) if refusal.code == "unknown-run" => {}
+            Err(refusal) => return Err(refusal),
+        }
+    }
+    *folder = Some(adlc_core::state::lookup_run(current, text)?);
+    Ok(())
+}
+
+fn lookup_failure(verb: &str, refusal: &adlc_core::refusal::Refusal, force_json: bool) -> i32 {
+    let reply = refusal.to_json();
+    match verb {
+        "report" => {
+            eprintln!("adlc-next: {} {}", refusal.message, refusal.next);
+            1
+        }
+        "stop" | "status" | "why" => {
+            print_reply(verb, &reply, force_json);
+            1
+        }
+        _ => {
+            println!("{reply}");
+            1
+        }
+    }
+}
+
 fn run(args: Vec<String>) -> Result<i32, Usage> {
     let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists."))?;
     let mut rest = args.into_iter();
@@ -145,9 +184,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             | "approve"
     );
     let has_rest_run = verb_accepts_run_flag && rest.iter().any(|arg| arg == "--run");
-    if !rest.iter().any(|arg| arg == "--remote")
+    let remote = rest.iter().any(|arg| arg == "--remote");
+    let current_repo = if remote {
+        None
+    } else {
+        adlc_core::git::discover(&cwd).ok()
+    };
+    if !remote
         && (run_id.is_some() || has_rest_run)
-        && let Ok(repo) = adlc_core::git::discover(&cwd)
+        && let Some(repo) = &current_repo
     {
         let select =
             |text: &str| adlc_core::state::select_run(&repo.common_dir, text).map_err(Usage);
@@ -177,6 +222,45 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         force_json = count == 1;
         rest.retain(|arg| arg != "--json");
     }
+    let mut run_folder: Option<std::path::PathBuf> = None;
+    let lookup_verb = matches!(
+        verb.as_str(),
+        "stop" | "status" | "why" | "report" | "resume" | "reopen" | "artifacts"
+    );
+    if !remote && lookup_verb {
+        if let Some(text) = run_id.clone() {
+            if let Err(refusal) = lookup_run_folder(current_repo.as_ref(), &text, &mut run_folder) {
+                return Ok(lookup_failure(&verb, &refusal, force_json));
+            }
+            run_id = Some(text);
+        }
+        if has_rest_run {
+            let mut index = 0;
+            while index + 1 < rest.len() {
+                if rest[index] == "--" {
+                    break;
+                }
+                if rest[index] == "--run" {
+                    let text = rest[index + 1].clone();
+                    if let Err(refusal) =
+                        lookup_run_folder(current_repo.as_ref(), &text, &mut run_folder)
+                    {
+                        return Ok(lookup_failure(&verb, &refusal, force_json));
+                    }
+                    index += 1;
+                }
+                index += 1;
+            }
+        }
+    }
+    if let Some(folder) = &run_folder {
+        std::env::set_current_dir(folder).map_err(|error| {
+            usage(&format!(
+                "Cannot enter the run's working tree {}: {error}.",
+                folder.display()
+            ))
+        })?;
+    }
     if verb == "report" {
         const FORM: &str = "Use adlc-next report [--run ID], without --session.";
         if explicit_session || repeated_run {
@@ -188,7 +272,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             _ => return Err(usage(FORM)),
         };
         // Loading eval mode can write temporary signing files. Report only reads.
-        return Ok(match adlc_core::report::bundle(&cwd, run) {
+        let folder = run_folder.as_deref().unwrap_or(&cwd);
+        return Ok(match adlc_core::report::bundle(folder, run) {
             Ok(text) => {
                 print!("{text}");
                 0
@@ -237,7 +322,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         };
         // No engine and no run lock: the command writes only pages, their records and, with
         // consent, the description.
-        let reply = rebuild(&cwd, run.as_deref(), publish, consent)
+        let folder = run_folder.as_deref().unwrap_or(&cwd);
+        let reply = rebuild(folder, run.as_deref(), publish, consent)
             .unwrap_or_else(|refusal| refusal.to_json());
         let known = adlc_evidence::known_from_env();
         let known: Vec<_> = known.iter().map(String::as_str).collect();
@@ -302,7 +388,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     "Unset ADLC_NEXT_STEP_TABLE, then run adlc-next reopen again.",
                 )
             })?;
-            adlc_core::reopen::reopen(&cwd, run.as_deref(), &items, &table, &mut TerminalReopen)
+            let folder = run_folder.as_deref().unwrap_or(&cwd);
+            adlc_core::reopen::reopen(folder, run.as_deref(), &items, &table, &mut TerminalReopen)
         })();
         let reply = result.unwrap_or_else(|refusal| refusal.to_json());
         let known = adlc_evidence::known_from_env();
@@ -963,13 +1050,16 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         },
                     ));
                 }
-                let cwd = std::env::current_dir().map_err(|_| {
-                    adlc_core::refusal::Refusal::new(
-                        "no-repo",
-                        "Cannot read the current folder.",
-                        "Run adlc-next stop from a git repository.",
-                    )
-                })?;
+                let cwd = match &run_folder {
+                    Some(folder) => folder.clone(),
+                    None => std::env::current_dir().map_err(|_| {
+                        adlc_core::refusal::Refusal::new(
+                            "no-repo",
+                            "Cannot read the current folder.",
+                            "Run adlc-next stop from a git repository.",
+                        )
+                    })?,
+                };
                 let repo = adlc_core::git::discover(&cwd)?;
                 adlc_core::stop::stop_with_eval(
                     &repo,
@@ -1009,7 +1099,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         "Ask the owner to confirm kind resume on the core's page in an OpenCode chat, or to run adlc-next resume in a terminal, in the checkout of the run's branch.",
                     ));
                 }
-                let repo = adlc_core::git::discover(&cwd)?;
+                let folder = run_folder.as_deref().unwrap_or(&cwd);
+                let repo = adlc_core::git::discover(folder)?;
                 adlc_core::resume::resume(
                     &repo,
                     &adlc_core::cli_support::step_table()?,
@@ -1549,7 +1640,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             request["harness"] = adlc_core::claude_code::harness_report(model.as_deref());
         }
     }
-    let engine = engine()?
+    let engine = engine_at(run_folder.clone().unwrap_or_else(|| cwd.clone()))?
         .with_eval(eval)
         .with_grant(grant)
         .with_cloud_session(cloud_session());

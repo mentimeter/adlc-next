@@ -72,6 +72,16 @@ A local `--run` takes a run id, or the handle, code or folder name of one run in
 case. A bare issue number selects the run with that `#N` handle. Text that fits more than one run is a usage error
 that lists them. A `--remote` form takes the run id.
 
+The commands that select a run by id (`stop`, `status`, `why`, `report`, `resume`, `reopen` and `artifacts`) find a
+run id from any folder. When the run is not in the current repository, or there is no current repository, the core
+reads `<common dir>/adlc-next/runs/<ID>/state.json` in each entry of the repository list (§12, "Dashboard repository
+list") after the current repository. The lookup writes nothing. It returns the working tree that checks out the run's
+branch, else the clone's main working tree. Outside the run's repository, `--run` takes only a run id: a handle,
+folder name or path finds nothing there. A run whose repository the list leaves out, such as one in a temporary
+folder of the personal list, is found only from its own repository. An id that no repository holds gets
+`unknown-run`, which names the places searched. Outside a git repository the refusal is the same, not `no-repo`. The
+`--remote` forms take no local lookup.
+
 The rules are in [`run_folder.rs`](../crates/adlc-base/src/run_folder.rs).
 
 #### Paths in text
@@ -14216,7 +14226,8 @@ Paths follow these rules:
 #### Stop a run: `adlc-next stop`
 
 The owner stops a run with `adlc-next stop`. It selects the run of this branch. `--run ID` selects a run from any
-branch or worktree in the clone. The command takes no `--session`. Use `--run ID` to select a run.
+branch or worktree in the clone, and from any folder through the repository list lookup (§2, "Run folders"). The
+command takes no `--session`. Use `--run ID` to select a run.
 
 1. It shows the id, branch, request, open step and `waitingFor`.
 2. It asks the owner to type `stop`. Both stdin and stdout must be terminals.
@@ -14318,7 +14329,8 @@ records and commits, and starts no new run. Only the owner resumes a run: both s
 From a chat, the owner confirms the `confirm` kind `resume` on the core's page instead ("Resumptions from chat"
 below).
 
-- It selects the run of this branch. `--run ID` selects a stopped run by id. It takes no `--session`.
+- It selects the run of this branch. `--run ID` selects a stopped run by id, including from another folder through
+  the repository list lookup (§2, "Run folders"). It takes no `--session`.
 - It shows the run, branch, request, stopped step, stop reason and what the resumption does.
 - It asks the owner to type `resume`.
 - It runs its checks before it asks, and again with the run lock.
@@ -33087,6 +33099,12 @@ Dashboard collection only reads the list. It:
 - adds the current repository in memory, even in a temporary folder;
 - deduplicates linked worktrees;
 - keeps missing entries with `found:false` and skips their runs.
+
+The local run lookup of §2 ("Run folders") also reads the list. It searches the current repository first, then each
+listed repository in order. It reads only state files and writes nothing. It returns the working tree that checks
+out the run's branch, else the clone's main working tree. The personal list leaves out a repository in a temporary
+folder, so a run there is found only from its own repository. A failed lookup returns `unknown-run` and names the
+current repository, if any, and the list path.
 
 A repository's name is the folder name of its main worktree. An unreadable list produces a `repos-unreadable`
 warning (§7.1), not a refusal. Runs of the current repository still appear.

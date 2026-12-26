@@ -1,0 +1,10 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "dismissed",
+      "reason": "No Done-when check defines behavior for an unreadable list, repository, or state file. The lookup skips unreadable candidates and reports unknown-run with the places searched."
+    }
+  ]
+}
