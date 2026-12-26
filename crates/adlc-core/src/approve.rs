@@ -2078,14 +2078,16 @@ pub(crate) fn approval_gates(signals: &[String], covered: &Covered) -> Option<Ve
         signals,
         covered.changed_tests.is_some(),
         covered.outside_states.is_some(),
+        covered.linked_agreed,
     )
 }
 
-/// Like [`approval_gates`], for a plan that has the named sections.
+/// Like [`approval_gates`], for a plan that has the named sections and agreed decision link.
 pub(crate) fn approval_gates_of(
     signals: &[String],
     changed_tests: bool,
     outside_states: bool,
+    linked_agreed: bool,
 ) -> Option<Vec<String>> {
     let ids = signals
         .iter()
@@ -2095,6 +2097,7 @@ pub(crate) fn approval_gates_of(
         &ids,
         changed_tests,
         outside_states,
+        linked_agreed,
     ))
 }
 
@@ -2145,7 +2148,7 @@ pub(crate) fn github_approvable(
         return Ok(None);
     };
     // The retroactive approval compares the signal gates only, not the plan's section gates.
-    let gates = approval_gates_of(&signals, false, false);
+    let gates = approval_gates_of(&signals, false, false, covered.linked_agreed);
     let no_new_test =
         adlc_ticket::spec::no_new_test_reason_in_section(&covered.behavior_choices).is_some();
     Ok(

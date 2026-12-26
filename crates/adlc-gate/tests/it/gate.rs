@@ -2609,6 +2609,30 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             Some("recorded run size is below the required full size"),
             STANDARD,
         ),
+        // An agreed decision that links a spec section gives a light run a plan approval.
+        (
+            "light agreed decision with a plan approval",
+            "light",
+            None,
+            "light",
+            "before",
+            "second-opinion",
+            "",
+            None,
+            STANDARD,
+        ),
+        // The same agreed decision with a risk signal needs the full level.
+        (
+            "light agreed decision with a risk signal",
+            "light",
+            None,
+            "light",
+            "before",
+            "second-opinion",
+            "",
+            Some("recorded run size is below the required full size"),
+            STANDARD,
+        ),
     ] {
         let mut f = Fixture::new(config);
         if name.contains("organisation cap") {
@@ -2663,6 +2687,34 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
                 "id": "D1",
                 "question": "Which format?",
                 "specSection": "Intent"
+            }]);
+        }
+        if name.starts_with("light agreed decision") {
+            let mut signals = vec![json!({
+                "id": "behavior-change",
+                "from": "request",
+                "reason": "Synthetic behavior"
+            })];
+            if name.ends_with("risk signal") {
+                signals.push(
+                    json!({"id": "wide-change", "from": "request", "reason": "Synthetic risk"}),
+                );
+            }
+            ticket["signals"] = json!(signals);
+            ticket["steps"] = json!([
+                "plan",
+                "plan-approval",
+                "build",
+                "static-checks",
+                "mutation",
+                "review"
+            ]);
+            ticket["decisions"] = json!([{
+                "answer": "plain text",
+                "by": "context",
+                "id": "D1",
+                "question": "Which format?",
+                "specSection": "Behavior choices"
             }]);
         }
         let ticket = ticket.to_string();

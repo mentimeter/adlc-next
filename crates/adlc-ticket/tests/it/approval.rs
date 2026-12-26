@@ -1,7 +1,7 @@
 use adlc_ticket::{
     approval::{self, Covered, Tests},
     spec,
-    ticket::Decision,
+    ticket::{self, Decision},
 };
 const SPEC: &str = include_str!("../fixtures/specs/good.md");
 
@@ -81,6 +81,127 @@ fn decisions() -> Vec<Decision> {
 }
 fn covered(text: &str) -> Covered {
     approval::covered(&spec::parse(text).unwrap(), &decisions())
+}
+#[test]
+fn agreed_decisions_count_for_the_level_only_with_a_spec_link() {
+    for (name, decisions, owner_decision, linked, allowed) in [
+        (
+            "linked agreed decision",
+            serde_json::json!([{
+                "id": "D1",
+                "question": "Which format?",
+                "answer": "plain text",
+                "by": "context",
+                "specSection": "Behavior choices"
+            }]),
+            false,
+            true,
+            true,
+        ),
+        (
+            "unlinked agreed decision",
+            serde_json::json!([{
+                "id": "D1",
+                "question": "Which format?",
+                "answer": "plain text",
+                "by": "context",
+                "specSection": null,
+                "noChange": true
+            }]),
+            false,
+            false,
+            true,
+        ),
+        (
+            "linked agreed decision with owner-decision",
+            serde_json::json!([{
+                "id": "D1",
+                "question": "Which format?",
+                "answer": "plain text",
+                "by": "context",
+                "specSection": "Behavior choices"
+            }]),
+            true,
+            true,
+            true,
+        ),
+        (
+            "mixed linked agreed and owner answer",
+            serde_json::json!([
+                {
+                    "id": "D1",
+                    "question": "Which format?",
+                    "answer": "plain text",
+                    "by": "context",
+                    "specSection": "Behavior choices"
+                },
+                {
+                    "id": "D2",
+                    "question": "Does empty input work?",
+                    "answer": "yes",
+                    "by": "owner",
+                    "specSection": "Done when"
+                }
+            ]),
+            false,
+            true,
+            false,
+        ),
+        (
+            "mixed with owner-decision",
+            serde_json::json!([
+                {
+                    "id": "D1",
+                    "question": "Which format?",
+                    "answer": "plain text",
+                    "by": "context",
+                    "specSection": "Behavior choices"
+                },
+                {
+                    "id": "D2",
+                    "question": "Does empty input work?",
+                    "answer": "yes",
+                    "by": "owner",
+                    "specSection": "Done when"
+                }
+            ]),
+            true,
+            true,
+            true,
+        ),
+        (
+            "owner answer only",
+            serde_json::json!([{
+                "id": "D1",
+                "question": "Which format?",
+                "answer": "plain text",
+                "by": "owner",
+                "specSection": "Behavior choices"
+            }]),
+            false,
+            false,
+            false,
+        ),
+        (
+            "owner answer with owner-decision",
+            serde_json::json!([{
+                "id": "D1",
+                "question": "Which format?",
+                "answer": "plain text",
+                "by": "owner",
+                "specSection": "Behavior choices"
+            }]),
+            true,
+            false,
+            true,
+        ),
+        ("no decisions", serde_json::json!([]), false, false, true),
+    ] {
+        let ticket = serde_json::json!({"decisions": decisions});
+        let got = approval::light_decisions(&ticket::decisions(&ticket), owner_decision);
+        assert_eq!(got.linked_agreed, linked, "{name}");
+        assert_eq!(got.allowed, allowed, "{name}");
+    }
 }
 #[test]
 fn appendix_edits_keep_hash() {
@@ -181,6 +302,7 @@ fn hash_is_pinned() {
         changed_tests: None,
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
+        linked_agreed: false,
         // The question is shown text only: the pinned digests below stay the same.
         questions: vec![("D1".into(), "Which format?".into())],
         retroactive: None,
@@ -493,6 +615,7 @@ fn approval_digest_vectors_contract() {
             changed_tests: None,
             outside_states: None,
             decisions: vec![("D1".into(), "CSV".into())],
+            linked_agreed: false,
             questions: Vec::new(),
             retroactive: None,
             tests: base.tests,
@@ -544,6 +667,7 @@ fn approval_evidence_vectors_contract() {
         changed_tests: None,
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
+        linked_agreed: false,
         questions: Vec::new(),
         retroactive: None,
         tests: Some(Tests {

@@ -1,0 +1,108 @@
+{
+  "decisions": [
+    {
+      "answer": "Light + plan approval.",
+      "by": "context",
+      "id": "D1",
+      "question": "What should agreed decisions cost for the run level?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Reuse the existing planApproval.owner-decision gate; no new gate.",
+      "by": "context",
+      "id": "D2",
+      "question": "Which gate settles that plan approval?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "One shared rule used by both the core and the gate.",
+      "by": "context",
+      "id": "D3",
+      "question": "How should the code decide?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Only spec-linked: a decision outside of the implementation shouldn't affect our tiering.",
+      "by": "context",
+      "id": "D4",
+      "question": "Do agreed decisions that do not touch the code count?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "File issue, then start an adlc-next run.",
+      "by": "context",
+      "id": "D5",
+      "noChange": true,
+      "question": "How do we start?",
+      "specSection": null
+    },
+    {
+      "answer": "Follow the gate setting",
+      "by": "owner",
+      "id": "D6",
+      "question": "Today the full level makes a person approve the plan, so the owner always sees the agreed decisions. With the existing owner-decision gate, the standard and autonomous presets let the rules approve instead. Who approves a light run's agreed decisions?",
+      "specSection": "Behavior choices"
+    }
+  ],
+  "id": "T-01MASE49YWVWMY2X664WK1XTWH",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2883",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(core): keep a light run light for agreed decisions",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2883"
+    },
+    "text": "Fix https://github.com/mentimeter/adlc-next/issues/2883"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-ticket/src/approval.rs",
+    "crates/adlc-core/src/signals.rs",
+    "crates/adlc-gate/src/checks.rs",
+    "crates/adlc-signals/src/gates.rs",
+    "crates/adlc-core/src/approve.rs",
+    "crates/adlc-core/src/human_gates.rs",
+    "crates/adlc-core/src/planning.rs",
+    "crates/adlc-core/src/signing.rs",
+    "crates/adlc-schema/src/lib.rs",
+    "docs/contract.md",
+    "conformance/vectors/planning/start-context.jsonl",
+    "crates/adlc-next/tests/planning/start_context.rs",
+    "crates/adlc-gate/tests/it/gate.rs",
+    "crates/adlc-ticket/tests/it/approval.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes core and gate logic so spec-linked agreed decisions affect run level and plan approval behavior."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Keep a light run light when its only owner step is an agreed decision"
+}
