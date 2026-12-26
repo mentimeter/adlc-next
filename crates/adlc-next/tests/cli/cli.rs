@@ -3,21 +3,184 @@
 use crate::support;
 
 use serde_json::{Value, json};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use support::{BIN, scratch_repo};
 
 /// Runs `adlc-next args` in `repo`; returns the exit code and the parsed reply.
 fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
-    let out = support::command()
+    run_env(repo, &[], args)
+}
+
+/// A command for the binary under test in `repo` with extra environment values.
+fn cli_command(repo: &Path, envs: &[(&str, &str)], args: &[&str]) -> std::process::Command {
+    let mut command = support::command();
+    command
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
         .args(args)
-        .current_dir(repo)
+        .current_dir(repo);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command
+}
+
+/// Runs `adlc-next args` in `repo` with extra environment values.
+fn run_env(repo: &Path, envs: &[(&str, &str)], args: &[&str]) -> (i32, Value) {
+    let out = cli_command(repo, envs, args)
         .output()
         .expect("cannot run adlc-next");
     let code = out.status.code().expect("exit code");
     let text = String::from_utf8_lossy(&out.stdout);
     let reply = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
     (code, reply)
+}
+
+/// A repository list named by `ADLC_NEXT_REPOS`, in its own scratch folder.
+fn repo_list(label: &str) -> (adlc_conformance::fixture::Scratch, PathBuf, String) {
+    let dir = adlc_conformance::fixture::Scratch::under_target(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &format!("{label}-list"),
+    );
+    let path = dir.join("repos.json");
+    std::fs::write(&path, "{\"repos\":[]}\n").unwrap();
+    let text = path.to_str().unwrap().to_owned();
+    (dir, path, text)
+}
+
+struct ListedRun {
+    repo: adlc_conformance::fixture::Scratch,
+    _list_dir: adlc_conformance::fixture::Scratch,
+    common_dir: PathBuf,
+    list_text: String,
+    run: String,
+    folder: String,
+}
+
+/// Starts a run in a repository that `ADLC_NEXT_REPOS` lists.
+fn listed_run(label: &str, request: &str, commit: bool) -> ListedRun {
+    let repo = scratch_repo(label);
+    if commit {
+        support::git(&repo, &["commit", "--allow-empty", "-qm", "Synthetic base"]);
+    }
+    let (_list_dir, path, list_text) = repo_list(label);
+    let (code, started) = run_env(
+        &repo,
+        &[("ADLC_NEXT_REPOS", &list_text)],
+        &["start", request],
+    );
+    assert_eq!(code, 0, "{started}");
+    let common_dir = adlc_core::git::discover(&repo).unwrap().common_dir;
+    assert_eq!(
+        adlc_core::dashboard::repos::read(&path).unwrap(),
+        vec![common_dir.clone()]
+    );
+    ListedRun {
+        repo,
+        _list_dir,
+        common_dir,
+        list_text,
+        run: started["run"].as_str().unwrap().to_owned(),
+        folder: started["folder"].as_str().unwrap().to_owned(),
+    }
+}
+
+fn snapshot_tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, files);
+            } else {
+                files.insert(
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    std::fs::read(&path).unwrap(),
+                );
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(dir, dir, &mut files);
+    files
+}
+
+#[cfg(unix)]
+fn shell_quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._/:=".contains(&b))
+    {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// Runs the binary in `dir` on a terminal through `script`, typing `input`.
+#[cfg(unix)]
+fn terminal_run(
+    dir: &Path,
+    envs: &[(&str, &str)],
+    args: &[&str],
+    input: &str,
+) -> Option<std::process::Output> {
+    if adlc_conformance::test_env::skip_without_program(
+        "terminal check",
+        "script",
+        &["--version"],
+        "Install script (util-linux).",
+    ) {
+        return None;
+    }
+    let mut command = adlc_conformance::core::isolated_command("script");
+    command
+        .env("ADLC_NEXT_SETTINGS", support::held_settings())
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .current_dir(dir)
+        .env("TERM", "dumb")
+        .env("LC_ALL", "C.UTF-8");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    if cfg!(target_os = "macos") {
+        command.args(["-q", "/dev/null"]).arg(BIN).args(args);
+    } else {
+        let line = std::iter::once(BIN.to_string())
+            .chain(args.iter().map(|arg| arg.to_string()))
+            .map(|word| shell_quote(&word))
+            .collect::<Vec<_>>()
+            .join(" ");
+        command.args(["-q", "-e", "-c", &line, "/dev/null"]);
+    }
+    Some(adlc_conformance::terminal::output_with_open_stdin(
+        &mut command,
+        input.as_bytes(),
+        adlc_conformance::terminal::TERMINAL_DEADLINE,
+    ))
+}
+
+#[cfg(unix)]
+fn terminal_text(output: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+        String::from_utf8_lossy(&output.stderr).replace('\r', "")
+    )
+}
+
+#[cfg(unix)]
+fn terminal_json(output: &std::process::Output) -> Value {
+    let text = terminal_text(output);
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.starts_with('{'))
+        .unwrap_or_else(|| panic!("no JSON reply in terminal output:\n{text}"));
+    serde_json::from_str(line).unwrap_or_else(|error| panic!("{error}: {line}\n{text}"))
 }
 
 #[test]
@@ -694,6 +857,462 @@ fn status_why_and_stop_keep_json_for_pipes_and_explicit_flag() {
     assert_eq!((code, forced_code), (1, 1));
     assert_eq!(refusal, forced_refusal);
     assert_eq!(refusal["refusal"]["code"], "person-stop-required");
+}
+
+struct StopYes;
+impl adlc_core::stop::Confirm for StopYes {
+    fn confirm(&mut self, _: &str) -> bool {
+        true
+    }
+}
+
+const LOOKUP_REPOSITORY: &str = "example/project";
+
+/// A finished run with a certificate, a pull request record and a `build` step, ready for
+/// `reopen`.
+fn finished_certified_run(label: &str) -> (ListedRun, String) {
+    let listed = listed_run(label, "Add a note", true);
+    let folder = listed
+        .repo
+        .path()
+        .join(format!(".adlc/changes/{}", listed.folder));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("spec.md"), "# Spec\n").unwrap();
+    support::git(listed.repo.path(), &["add", "-A"]);
+    support::git(
+        listed.repo.path(),
+        &["commit", "-qm", "Certified synthetic change"],
+    );
+    let head = support::git(listed.repo.path(), &["rev-parse", "HEAD"]);
+    let branch = support::git(listed.repo.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let signals = ["behavior-change".to_string()];
+    let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
+        repo: listed.repo.path(),
+        ticket: &listed.run,
+        branch: Some(&branch),
+        signals: &signals,
+        signer: &adlc_evidence::Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
+    });
+    assert_eq!(report.event, "certificate", "{report:?}");
+    let dir = adlc_core::state::run_dir(&listed.common_dir, &listed.run);
+    let mut st = adlc_core::state::load(&listed.common_dir, &listed.run).unwrap();
+    st.status = adlc_core::state::RunStatus::Finished;
+    adlc_core::state::save_atomic(&dir, &st).unwrap();
+    std::fs::write(
+        dir.join("signals.json"),
+        json!({
+            "base": null,
+            "signals": [],
+            "steps": ["build"],
+            "notRun": [],
+            "reviewers": [],
+            "size": "full"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pull-request.json"),
+        format!("{}\n", crate::feedback::record(&head)),
+    )
+    .unwrap();
+    support::git(
+        listed.repo.path(),
+        &["remote", "add", "origin", "/local/project"],
+    );
+    (listed, head)
+}
+
+fn stub_reopen_feedback(server: &crate::pull_server::Server, head: &str) {
+    let base = format!("/repos/{LOOKUP_REPOSITORY}");
+    server.respond_path(
+        &format!("{base}/pulls/7"),
+        200,
+        json!({
+            "number": 7,
+            "html_url": "https://github.com/example/project/pull/7",
+            "state": "open",
+            "merged": false,
+            "user": {"login": "writer", "type": "User"},
+            "head": {"sha": head}
+        }),
+    );
+    server.respond_path(
+        &format!("{base}/pulls/7/comments?per_page=100&page=1"),
+        200,
+        json!([{
+            "id": 61,
+            "user": {"login": "reader", "type": "User"},
+            "author_association": "MEMBER",
+            "body": "This branch is never taken.",
+            "path": "src/lib.rs",
+            "line": 3,
+            "html_url": "https://github.com/example/project/pull/7#discussion_r61"
+        }]),
+    );
+    server.respond_path(
+        &format!("{base}/issues/7/comments?per_page=100&page=1"),
+        200,
+        json!([]),
+    );
+    server.respond_path(
+        &format!("{base}/pulls/7/reviews?per_page=100&page=1"),
+        200,
+        json!([]),
+    );
+    server.respond_path(
+        &format!("{base}/commits/{head}/check-runs?per_page=100"),
+        200,
+        json!({"total_count": 0, "check_runs": []}),
+    );
+    server.respond_path(
+        &format!("{base}/commits/{head}/status?per_page=100"),
+        200,
+        json!({"state": "success", "total_count": 0, "statuses": []}),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_finds_a_run_from_another_repository() {
+    let listed = listed_run("cli-stop-other-repository", "Add a note", false);
+    let other = scratch_repo("cli-stop-other-repository-target");
+    let envs = [("ADLC_NEXT_REPOS", listed.list_text.as_str())];
+    let Some(out) = terminal_run(
+        &other,
+        &envs,
+        &["stop", "--json", "--run", &listed.run],
+        "stop\n",
+    ) else {
+        return;
+    };
+    let reply = terminal_json(&out);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["run"], listed.run.as_str(), "{reply}");
+    assert_eq!(reply["status"], "stopped", "{reply}");
+    let text = terminal_text(&out);
+    assert!(text.contains(&format!("Run: {}", listed.run)), "{text}");
+    assert!(text.contains("Type stop to stop this run:"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_finds_a_run_from_outside_any_repository() {
+    let listed = listed_run("cli-stop-outside-repository", "Add a note", false);
+    let outside = adlc_conformance::fixture::outside_git_scratch("cli-stop-outside-target");
+    let envs = [("ADLC_NEXT_REPOS", listed.list_text.as_str())];
+    let Some(out) = terminal_run(
+        &outside,
+        &envs,
+        &["stop", "--json", "--run", &listed.run],
+        "stop\n",
+    ) else {
+        return;
+    };
+    let reply = terminal_json(&out);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["run"], listed.run.as_str(), "{reply}");
+    assert_eq!(reply["status"], "stopped", "{reply}");
+    let text = terminal_text(&out);
+    assert!(text.contains(&format!("Run: {}", listed.run)), "{text}");
+    assert!(text.contains("Type stop to stop this run:"), "{text}");
+}
+
+#[test]
+fn read_verbs_find_a_run_from_another_repository() {
+    let listed = listed_run("cli-read-verbs-other", "Add a note", true);
+    let other = scratch_repo("cli-read-verbs-other-target");
+    let envs = [("ADLC_NEXT_REPOS", listed.list_text.as_str())];
+
+    let (code_a, status_a) = run_env(&listed.repo, &envs, &["--run", &listed.run, "status"]);
+    assert_eq!(code_a, 0, "{status_a}");
+    assert_eq!(status_a["ok"], true, "{status_a}");
+    let (code_b, status_b) = run_env(&other, &envs, &["--run", &listed.run, "status"]);
+    assert_eq!(code_b, 0, "{status_b}");
+    assert_eq!(status_b["ok"], true, "{status_b}");
+    for key in [
+        "run",
+        "folder",
+        "handle",
+        "step",
+        "position",
+        "waitingFor",
+        "session",
+        "status",
+        "finished",
+    ] {
+        assert_eq!(status_b[key], status_a[key], "{key}: {status_b}");
+    }
+
+    let (code_a, why_a) = run_env(
+        &listed.repo,
+        &envs,
+        &["--run", &listed.run, "why", "stub-one"],
+    );
+    assert_eq!(code_a, 0, "{why_a}");
+    let (code_b, why_b) = run_env(&other, &envs, &["--run", &listed.run, "why", "stub-one"]);
+    assert_eq!(code_b, 0, "{why_b}");
+    assert_eq!(why_b, why_a);
+
+    let out_a = cli_command(&listed.repo, &envs, &["report", "--run", &listed.run])
+        .output()
+        .unwrap();
+    assert!(out_a.status.success(), "{out_a:?}");
+    let report_a = String::from_utf8(out_a.stdout).unwrap();
+    assert!(
+        report_a.contains(&format!("run: {}", listed.run)),
+        "{report_a}"
+    );
+    let out_b = cli_command(&other, &envs, &["report", "--run", &listed.run])
+        .output()
+        .unwrap();
+    assert!(
+        out_b.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_b.stdout)
+    );
+    let report_b = String::from_utf8(out_b.stdout).unwrap();
+    assert_eq!(report_b, report_a);
+
+    let out_a = cli_command(&listed.repo, &envs, &["artifacts", "--run", &listed.run])
+        .output()
+        .unwrap();
+    assert!(out_a.status.success(), "{out_a:?}");
+    let artifacts_a: Value = serde_json::from_slice(&out_a.stdout).unwrap();
+    assert_eq!(artifacts_a["ok"], true, "{artifacts_a}");
+    let out_b = cli_command(&other, &envs, &["artifacts", "--run", &listed.run])
+        .output()
+        .unwrap();
+    assert!(
+        out_b.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_b.stdout)
+    );
+    let artifacts_b: Value = serde_json::from_slice(&out_b.stdout).unwrap();
+    assert_eq!(artifacts_b, artifacts_a);
+}
+
+#[cfg(unix)]
+#[test]
+fn resume_and_reopen_find_a_run_from_another_repository() {
+    if adlc_conformance::test_env::skip_without_program(
+        "terminal check",
+        "script",
+        &["--version"],
+        "Install script (util-linux).",
+    ) {
+        return;
+    }
+    let listed = listed_run("cli-lookup-resume-other", "Add a note", true);
+    let repo = adlc_core::git::discover(&listed.repo).unwrap();
+    let stopped = adlc_core::stop::stop(&repo, Some(&listed.run), &mut StopYes).unwrap();
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let other = scratch_repo("cli-lookup-resume-other-target");
+    let resume_envs = [("ADLC_NEXT_REPOS", listed.list_text.as_str())];
+    let own = terminal_run(
+        &listed.repo,
+        &resume_envs,
+        &["resume", "--run", &listed.run],
+        "no\n",
+    )
+    .unwrap();
+    let own_resume = terminal_json(&own);
+    assert_eq!(
+        own_resume["refusal"]["code"], "resume-cancelled",
+        "{own_resume}"
+    );
+
+    let (finished, head) = finished_certified_run("cli-lookup-reopen-other");
+    let server = crate::pull_server::Server::new();
+    stub_reopen_feedback(&server, &head);
+    let token = ["synthetic", "reopen", "read"].join("-");
+    let reopen_envs = [
+        ("ADLC_NEXT_REPOS", finished.list_text.as_str()),
+        ("GITHUB_API_URL", server.url.as_str()),
+        ("GITHUB_REPOSITORY", LOOKUP_REPOSITORY),
+        ("GH_TOKEN", token.as_str()),
+        ("ADLC_NEXT_GH", "/nonexistent/gh"),
+    ];
+    let own = terminal_run(
+        &finished.repo,
+        &reopen_envs,
+        &["reopen", "--run", &finished.run, "review-comment-61"],
+        "no\n",
+    )
+    .unwrap();
+    let own_reopen = terminal_json(&own);
+    assert_eq!(
+        own_reopen["refusal"]["code"], "reopen-cancelled",
+        "{own_reopen}"
+    );
+
+    let out = terminal_run(
+        &other,
+        &resume_envs,
+        &["resume", "--run", &listed.run],
+        "no\n",
+    )
+    .unwrap();
+    let reply = terminal_json(&out);
+    assert_eq!(reply, own_resume);
+    let text = terminal_text(&out);
+    assert!(text.contains(&format!("Run: {}", listed.run)), "{text}");
+    assert!(text.contains("Stopped at step: stub-one"), "{text}");
+    assert!(text.contains("Type resume to resume this run:"), "{text}");
+
+    let out = terminal_run(
+        &other,
+        &reopen_envs,
+        &["reopen", "--run", &finished.run, "review-comment-61"],
+        "no\n",
+    )
+    .unwrap();
+    let reply = terminal_json(&out);
+    assert_eq!(reply, own_reopen);
+    let text = terminal_text(&out);
+    assert!(
+        text.contains(&format!(
+            "Reopen run {} for feedback round 1.",
+            finished.run
+        )),
+        "{text}"
+    );
+    assert!(text.contains("Type reopen to reopen this run:"), "{text}");
+}
+
+#[test]
+fn unknown_run_names_the_places_searched() {
+    let missing = "T-00000000000000000000000000";
+    let other = scratch_repo("cli-unknown-run-places");
+    let (_list_dir, _path, list_text) = repo_list("cli-unknown-run-places");
+    let envs = [("ADLC_NEXT_REPOS", list_text.as_str())];
+
+    let (code, reply) = run_env(&other, &envs, &["--run", missing, "status"]);
+    assert_eq!(code, 1, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "unknown-run", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    let repo = adlc_core::git::discover(&other).unwrap();
+    let top = repo.top.display().to_string();
+    let common = repo.common_dir.display().to_string();
+    assert!(
+        message.contains(&top) || message.contains(&common),
+        "{message}"
+    );
+    assert!(message.contains(&list_text), "{message}");
+
+    let outside = adlc_conformance::fixture::outside_git_scratch("cli-unknown-run-places-outside");
+    let (code, reply) = run_env(&outside, &envs, &["--run", missing, "status"]);
+    assert_eq!(code, 1, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "unknown-run", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(&list_text), "{message}");
+}
+
+#[test]
+fn temporary_run_is_found_only_from_its_repository() {
+    let repo = adlc_conformance::fixture::Scratch::temp("cli-lookup-temporary-repo");
+    support::init_repo(repo.path());
+    support::git(
+        repo.path(),
+        &["commit", "--allow-empty", "-qm", "Synthetic base"],
+    );
+    let state = adlc_conformance::fixture::Scratch::under_target(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        "cli-lookup-temporary-state",
+    );
+    let start = cli_command(repo.path(), &[], &["start", "Add a note"])
+        .env_remove("ADLC_NEXT_REPOS")
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .unwrap();
+    assert!(start.status.success(), "{start:?}");
+    let started: Value = serde_json::from_slice(&start.stdout).unwrap();
+    let run = started["run"].as_str().unwrap().to_owned();
+    let common = adlc_core::git::discover(&repo).unwrap().common_dir;
+    let personal = state.path().join("adlc/repos.json");
+    let list_text = personal.to_str().unwrap().to_owned();
+    if let Ok(text) = std::fs::read_to_string(&personal) {
+        assert!(
+            !text.contains(&common.display().to_string()),
+            "the personal list kept the temporary repository: {text}"
+        );
+    }
+
+    let own = cli_command(repo.path(), &[], &["--run", &run, "status"])
+        .env_remove("ADLC_NEXT_REPOS")
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .unwrap();
+    assert!(own.status.success(), "{own:?}");
+    let own_reply: Value = serde_json::from_slice(&own.stdout).unwrap();
+    assert_eq!(own_reply["ok"], true, "{own_reply}");
+    assert_eq!(own_reply["run"], run.as_str(), "{own_reply}");
+
+    let other = scratch_repo("cli-lookup-temporary-other");
+    let out = cli_command(other.path(), &[], &["--run", &run, "status"])
+        .env_remove("ADLC_NEXT_REPOS")
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["refusal"]["code"], "unknown-run", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(&list_text), "{message}");
+}
+
+#[test]
+fn lookup_leaves_the_other_run_folder_unchanged() {
+    let listed = listed_run("cli-lookup-unchanged", "Add a note", true);
+    let other = scratch_repo("cli-lookup-unchanged-target");
+    let run_dir = adlc_core::state::run_dir(&listed.common_dir, &listed.run);
+    let changes = listed.repo.path().join(".adlc/changes");
+    let before_run = snapshot_tree(&run_dir);
+    let before_changes = snapshot_tree(&changes);
+    let envs = [("ADLC_NEXT_REPOS", listed.list_text.as_str())];
+    let out = cli_command(&other, &envs, &["report", "--run", &listed.run])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(&format!("run: {}", listed.run)), "{text}");
+    assert_eq!(snapshot_tree(&run_dir), before_run);
+    assert_eq!(snapshot_tree(&changes), before_changes);
+}
+
+#[test]
+fn lookup_outside_the_repository_takes_only_a_run_id() {
+    let listed = listed_run(
+        "cli-lookup-id-only",
+        "https://linear.app/acme/issue/ABC-12 Export rows",
+        false,
+    );
+    let other = scratch_repo("cli-lookup-id-only-target");
+    let envs = [("ADLC_NEXT_REPOS", listed.list_text.as_str())];
+    let (code, reply) = run_env(&other, &envs, &["--run", &listed.run, "status"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["run"], listed.run.as_str(), "{reply}");
+    let path = listed
+        .repo
+        .path()
+        .join(".adlc/changes")
+        .join(&listed.folder);
+    for selector in ["ABC-12", listed.folder.as_str(), path.to_str().unwrap()] {
+        let (code, reply) = run_env(&other, &envs, &["--run", selector, "status"]);
+        assert_eq!(code, 1, "{selector}: {reply}");
+        assert_eq!(reply["ok"], false, "{selector}: {reply}");
+        let refusal = reply["refusal"]["code"].as_str().unwrap_or_default();
+        assert!(
+            matches!(refusal, "bad-request" | "unknown-run"),
+            "{selector}: {reply}"
+        );
+    }
 }
 
 #[test]
