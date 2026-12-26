@@ -545,7 +545,13 @@ pub(crate) fn agent_verb_reading(command: &str) -> Option<(&'static str, bool)> 
         .copied()
         .find(|verb| words.contains(verb))
         .map(|verb| (verb, true))
-        .or_else(|| expanded_agent_verb(command))
+        .or_else(|| {
+            // An expansion elsewhere in the line forms no program word. When every command
+            // that holds the program word only names or searches a folder, such as the
+            // `cd` into the checkout of a project with this name, the line runs no verb.
+            expanded_agent_verb(command)
+                .filter(|&(_, named)| named || !program_commands_inert(command))
+        })
 }
 
 /// Whether one part of a shell word, as [`adlc_paths::shell::code_parts`] splits it,
@@ -651,6 +657,26 @@ fn leading_assignment_output(command: &str) -> String {
 /// `false` only says that the expansions of the line are outside each command that names
 /// the program.
 fn program_command_expands(command: &str) -> bool {
+    program_commands(command)
+        .iter()
+        .any(|text| text.contains('$'))
+}
+
+/// Whether every command of `command` that has a literal program word is plain text that
+/// only names or searches a folder or file ([`inert_pipeline`]). A command with an
+/// expansion, a redirect, or a program that may run the word is not inert.
+fn program_commands_inert(command: &str) -> bool {
+    let commands = program_commands(command);
+    !commands.is_empty()
+        && commands.iter().all(|text| {
+            adlc_paths::shell::plain_pipelines(text)
+                .is_some_and(|pipelines| pipelines.iter().all(|pipeline| inert_pipeline(pipeline)))
+        })
+}
+
+/// The commands of `command` that have a literal program word, split as
+/// [`program_command_expands`] describes.
+fn program_commands(command: &str) -> Vec<String> {
     let joined = command.replace("\\\n", "");
     let mut commands = vec![String::new()];
     let (mut single, mut double, mut escaped) = (false, false, false);
@@ -669,14 +695,17 @@ fn program_command_expands(command: &str) -> bool {
             commands.last_mut().expect("one command").push(c);
         }
     }
-    commands.iter().any(|text| {
-        let words: String = text
-            .chars()
-            .filter(|c| !matches!(c, '\'' | '"' | '+' | '\\'))
-            .collect::<String>()
-            .to_ascii_lowercase();
-        program_words(&words) && text.contains('$')
-    })
+    commands
+        .into_iter()
+        .filter(|text| {
+            let words: String = text
+                .chars()
+                .filter(|c| !matches!(c, '\'' | '"' | '+' | '\\'))
+                .collect::<String>()
+                .to_ascii_lowercase();
+            program_words(&words)
+        })
+        .collect()
 }
 
 /// The words of lower-case `text` for [`names_agent_verb`], split at every character

@@ -250,7 +250,13 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
     // agent verb is denied, so it never reaches the reading of unmapped tools.
     if tool == mcp_tool_name() {
         let verb = mcp_call(tool_input, &session)?;
-        return Ok(("adlc_next".to_string(), json!({"action": verb})));
+        // The server starts in one folder for the whole session. The core records the
+        // session's folder from this call, and the server acts there.
+        let mut args = json!({"action": verb});
+        if let Some(cwd) = cwd {
+            args["workdir"] = json!(cwd);
+        }
+        return Ok(("adlc_next".to_string(), args));
     }
     if tool.starts_with(&format!("mcp__{MCP_SERVER}__")) {
         return Err((

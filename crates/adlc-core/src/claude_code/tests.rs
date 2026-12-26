@@ -1149,6 +1149,9 @@ fn a_verb_word_counts_only_in_the_segment_of_the_program_word() {
         "stat /src/adlc-next/README.md\ngit status",
         "test -d adlc-next && git status 2>&1",
         "ls /src/adlc-next/docs; wc -l done.txt",
+        // An expansion in another command forms no program word, so the inert `cd` into
+        // a folder with the program's name does not make the line a verb call.
+        "cd /home/user/adlc-next && f=$(git ls-files src | grep undo); grep -n directory $f",
     ] {
         assert_eq!(names_agent_verb(command), None, "{command}");
     }
@@ -1225,6 +1228,16 @@ fn a_relayed_chat_approval_reaches_the_guard_only_with_its_own_fields() {
     );
     assert_eq!(sent[0]["tool"], "adlc_next", "{output:?}");
     assert_eq!(sent[0]["args"], json!({"action":"approve"}));
+    // The hook's folder goes with the call, so the core records where the session is.
+    let (_, sent) = run(
+        "pre-tool-use",
+        json!({"session_id":"s-1","cwd":"/synthetic/worktree","tool_name":tool,"tool_input":{"session":"s-1","action":"next"}}),
+        json!({"ok":true,"decision":"allow"}),
+    );
+    assert_eq!(
+        sent[0]["args"],
+        json!({"action":"next","workdir":"/synthetic/worktree"})
+    );
     for (key, value) in [
         ("text", "approve"),
         ("request", "Add a note"),
@@ -1456,6 +1469,8 @@ fn a_verb_that_only_an_expansion_could_form_is_not_read_as_a_word_of_the_line() 
         ("adlc-next status", "status"),
         ("git status && adlc-next next", "next"),
         ("adlc-next $verb", "start"),
+        ("cd /home/user/adlc-next && adlc-next $verb", "start"),
+        ("cd /home/user/adlc-next && ./adlc-next $verb", "start"),
         ("adlc-next $(printf st)art", "start"),
         ("s=$(printf st)art; adlc-next $s", "start"),
         ("adlc-next --run ';'s=$(printf ' st%s' art)", "start"),

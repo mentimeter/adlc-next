@@ -2657,11 +2657,18 @@ fn mcp_stdio() -> i32 {
 /// One tool call of the MCP server: the launch checks, then the engine. A run that this build
 /// cannot read goes on with the kept copy of the build that started it (contract §13, "The kept
 /// build"): the copy answers through `adlc-next __forward mcp`, and the reply says so.
-fn mcp_call(cwd: &std::path::Path, request: &Value) -> Value {
+fn mcp_call(started: &std::path::Path, request: &Value) -> Value {
     let session = request["session"].as_str().unwrap_or_default();
-    let common_dir = adlc_core::git::discover(cwd)
+    let common_dir = adlc_core::git::discover(started)
         .ok()
         .map(|repo| repo.common_dir);
+    // The server starts once, in the folder of the project. The session may have moved to
+    // another folder of the same repository, such as a linked worktree. The guard hook
+    // records the folder of each call, and the call acts there.
+    let moved = common_dir
+        .as_deref()
+        .and_then(|common| session_folder_in(common, session));
+    let cwd = moved.as_deref().unwrap_or(started);
     // Each call needs the session-start record of its session, then the launch check.
     let checked = adlc_core::launch_env::require_record(common_dir.as_deref(), session).and_then(
         |recorded| {
@@ -2720,6 +2727,15 @@ fn mcp_call(cwd: &std::path::Path, request: &Value) -> Value {
         }
         Err(refusal) => refusal.to_json(),
     }
+}
+
+/// The folder that the guard hook last reported for `session`, when it is a folder of the
+/// repository with `common_dir`. A folder of another repository, or one that is gone, is
+/// not used.
+fn session_folder_in(common_dir: &std::path::Path, session: &str) -> Option<std::path::PathBuf> {
+    let folder = adlc_core::state::session_folder(common_dir, session)?;
+    let repo = adlc_core::git::discover(&folder).ok()?;
+    (repo.common_dir == common_dir).then_some(folder)
 }
 
 /// `adlc-next __forward mcp`: one tool call of the MCP server, passed by a newer build to this
