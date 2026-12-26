@@ -1,6 +1,6 @@
 //! Which files a tool call reads or writes.
 //!
-//! The core, not the adapter, knows which argument of which tool is a path
+//! ADLC, not the adapter, knows which argument of which tool is a path
 //! (contract section 8). The map covers the tools of OpenCode. The Claude Code
 //! adapter maps its tools to these names first. A tool the map does not know is
 //! checked by the names of its arguments.
@@ -34,9 +34,9 @@ pub enum Access {
     Read,
     /// These paths are written.
     Write(Vec<Target>),
-    /// The call may write, and the core cannot tell what.
+    /// The call may write, and ADLC cannot tell what.
     Unknown { why: String },
-    /// The call is malformed, so the core cannot read it. Always denied.
+    /// The call is malformed, so ADLC cannot read it. Always denied.
     Unreadable { why: String },
 }
 
@@ -555,7 +555,7 @@ pub(crate) fn classify_for_step(
             None => unreadable(&name, "patchText"),
         },
         "bash" | "shell" => shell_access(&name, args),
-        // The adapter's own entry point. Its arguments go to the core, which checks each
+        // The adapter's own entry point. Its arguments go to ADLC, which checks each
         // action itself; they are never a command or a write target.
         "adlc_next" => Access::Read,
         _ => guess_by_argument_names(args, root),

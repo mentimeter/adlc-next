@@ -5,8 +5,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// `written` is the run record that the core last committed. A `run-record.json` with its bytes
-/// is the core's own and not extra: a passing `done` from plan approval on folds the run files
+/// `written` is the run record that ADLC last committed. A `run-record.json` with its bytes
+/// is ADLC's own and not extra: a passing `done` from plan approval on folds the run files
 /// into it, and a planning step can run again after that.
 pub(crate) fn check(top: &Path, folder: &str, written: Option<&Written>) -> Result<(), Refusal> {
     let mut relative = PathBuf::new();
@@ -48,7 +48,7 @@ fn collect(
             .file_type()
             .map_err(|error| unreadable(&path, &error))?;
         let name = path.strip_prefix(root).expect("entry is under run folder");
-        // Only the core writes the run record, so any other copy is extra.
+        // Only ADLC writes the run record, so any other copy is extra.
         let allowed = name.to_str().is_some_and(|name| {
             adlc_evidence::run_data::listed(name)
                 && (name != adlc_evidence::run_data::RUN_RECORD
@@ -66,7 +66,7 @@ fn collect(
     Ok(())
 }
 
-/// Whether the file at `path` holds the bytes of the record that the core last committed.
+/// Whether the file at `path` holds the bytes of the record that ADLC last committed.
 fn own_record(path: &Path, written: Option<&Written>) -> bool {
     written.is_some_and(|written| {
         fs::read(path).is_ok_and(|bytes| adlc_evidence::sha256(&bytes) == written.sha256)

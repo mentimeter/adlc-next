@@ -1,8 +1,8 @@
 //! The `Visual diff` pull request artifact (contract §6, "`pull-request`: artifacts").
 //!
-//! The core renders one self-contained HTML page from the run's `visual-check` statement:
+//! ADLC renders one self-contained HTML page from the run's `visual-check` statement:
 //! each shot that is not `same`, with its outcome, changed pixels and masks, and its base and
-//! head images to compare with a slider, side by side or as an overlay. The core reads the
+//! head images to compare with a slider, side by side or as an overlay. ADLC reads the
 //! images only from the run's evidence ref, checks each digest, and inlines them as `data:`
 //! URIs, so the page loads nothing from outside.
 use super::run_report::escape;
@@ -312,7 +312,7 @@ impl VisualPage {
         }
         let _ = write!(
             out,
-            "<section class=\"validation\" aria-labelledby=\"validation-title\"><p class=\"eyebrow\">How to read this</p><h2 id=\"validation-title\">Visual check</h2><p>The core compared decoded pixels. No model judged an image. A flaky shot is a warning only.</p><p class=\"meta\">Rung <code>{}</code> · {} retake{} · tolerance {} pixels, channel {}</p></section>",
+            "<section class=\"validation\" aria-labelledby=\"validation-title\"><p class=\"eyebrow\">How to read this</p><h2 id=\"validation-title\">Visual check</h2><p>ADLC compared decoded pixels. No model judged an image. A flaky shot is a warning only.</p><p class=\"meta\">Rung <code>{}</code> · {} retake{} · tolerance {} pixels, channel {}</p></section>",
             escape(&self.rung),
             number(self.retakes),
             if self.retakes == 1 { "" } else { "s" },

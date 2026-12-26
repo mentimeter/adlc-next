@@ -1,7 +1,7 @@
 //! The package folder that an npm or pnpm workspace option or a `yarn workspace` command
 //! selects, for related tests (contract, "Mutation: related tests").
 //!
-//! The core resolves the option to a folder only when the match is certain. Any case that it
+//! ADLC resolves the option to a folder only when the match is certain. Any case that it
 //! cannot prove gives a reason, and the mutants run the selected command.
 use super::related::{Why, literal};
 use crate::test_proof::{self, Script};
@@ -9,24 +9,24 @@ use serde_json::Value;
 use std::{collections::BTreeSet, fs, io, path::Path};
 
 const NO_NPM_WORKSPACES: Why =
-    "the root `package.json` has no `workspaces` list of folder patterns that the core reads";
+    "the root `package.json` has no `workspaces` list of folder patterns that ADLC reads";
 const NO_PNPM_WORKSPACES: Why =
-    "the repository top has no `pnpm-workspace.yaml` with a `packages` list that the core reads";
-const PATTERN: Why = "a workspace pattern uses negation or a form that the core does not read";
-const UNREADABLE: Why = "the core cannot read the `package.json` of each workspace package";
+    "the repository top has no `pnpm-workspace.yaml` with a `packages` list that ADLC reads";
+const PATTERN: Why = "a workspace pattern uses negation or a form that ADLC does not read";
+const UNREADABLE: Why = "ADLC cannot read the `package.json` of each workspace package";
 const SELECTOR: Why =
     "the workspace filter is a selector, not one plain package name or `./` folder";
 const MANY: Why = "the test command names more than one workspace filter";
-const REF: Why = "the git range filter names no plain git ref, or the core cannot read the files that changed since it";
+const REF: Why = "the git range filter names no plain git ref, or ADLC cannot read the files that changed since it";
 const CHANGED: Why = "the files that changed since the git range filter's ref are in no workspace package other than the root, or in more than one";
 const IGNORED: Why = "a pnpm setting leaves out some changed files from the git range filter";
 const NOT_ONE: Why = "the workspace value matches no workspace package or more than one";
 const NOT_FOLDER: Why = "the npm workspace value is not the folder of exactly one listed workspace";
 const WIDE: Why = "the test command runs the script in more than one package";
-const UNKNOWN: Why = "the test command has a package manager option that the core does not know";
+const UNKNOWN: Why = "the test command has a package manager option that ADLC does not know";
 const FOLDER_AND_WORKSPACE: Why = "the test command names both a folder and a workspace";
-const WINDOWS: Why = "the core does not check workspace folders on Windows";
-const YARN_VERSION: Why = "the core is not certain of the Yarn major version: the root `package.json` `packageManager` field names no `yarn@<version>`, or a Yarn config file sets another Yarn";
+const WINDOWS: Why = "ADLC does not check workspace folders on Windows";
+const YARN_VERSION: Why = "ADLC is not certain of the Yarn major version: the root `package.json` `packageManager` field names no `yarn@<version>`, or a Yarn config file sets another Yarn";
 const YARN_FORM: Why = "the `yarn workspace` words before the runner are not the `exec` form of the project's Yarn major version";
 
 /// The package manager options that run a script in more than one package or in the
@@ -163,7 +163,7 @@ fn parse(selected: &str) -> Option<Parsed> {
 }
 
 /// `yarn workspace <name> <words>` names one workspace, and `yarn workspaces <words>` runs in
-/// more than one package. Any option before `workspace` is one that the core does not know.
+/// more than one package. Any option before `workspace` is one that ADLC does not know.
 fn parse_yarn(program: &str, args: &[String]) -> Option<Parsed> {
     let at = args.iter().position(|arg| !arg.starts_with('-'))?;
     let mut parsed = Parsed {
@@ -400,7 +400,7 @@ fn root_workspaces(top: &Path) -> Result<(Value, Vec<String>), Why> {
 /// The folder that `yarn workspace <name>` selects: the one listed workspace whose
 /// `package.json` `name` is `<name>`. Yarn matches the whole name only. The root package must
 /// not have that name too, because Yarn 2 and later count the root as a workspace. For Yarn 2
-/// and later, the core reads only the array form of `workspaces`.
+/// and later, ADLC reads only the array form of `workspaces`.
 fn yarn_folder(top: &Path, name: &str, major: Yarn) -> Result<String, Why> {
     if cfg!(windows) {
         return Err(WINDOWS);
@@ -510,7 +510,7 @@ fn pnpm_folder(top: &Path, value: &str) -> Result<String, Why> {
 }
 
 /// The non-root workspace packages that hold `files`, in first-file order. Each entry is the
-/// package folder, its plain package name, and the files that it holds. `None` when the core
+/// package folder, its plain package name, and the files that it holds. `None` when ADLC
 /// cannot read the workspace, when a file is in no package other than the root, or when a
 /// package name is missing or not plain.
 pub(crate) fn file_packages(
@@ -574,7 +574,7 @@ fn pnpm_filter(values: &[String]) -> Result<(&str, bool), Why> {
 
 /// The folder that `pnpm --filter "[<ref>]"` selects: the one package with files that changed
 /// since `<ref>`. pnpm reads the changed files with `git diff --name-only <ref>`, and gives
-/// each file to the package with the deepest folder that holds it. The core also counts the
+/// each file to the package with the deepest folder that holds it. ADLC also counts the
 /// untracked files and each old path of a rename, so it can only see more packages than
 /// pnpm. With `root_out`, the files of the root package do not count.
 fn pnpm_changed(top: &Path, reference: &str, root_out: bool) -> Result<String, Why> {
@@ -709,7 +709,7 @@ fn inside(folder: &str, path: &str) -> bool {
             .is_some_and(|tail| tail.starts_with('/'))
 }
 
-/// The `packages` list of a `pnpm-workspace.yaml`. The core reads one top-level `packages:`
+/// The `packages` list of a `pnpm-workspace.yaml`. ADLC reads one top-level `packages:`
 /// key followed by `- <pattern>` items, each plain or quoted. Any other form of that key gives
 /// a reason.
 fn pnpm_patterns(text: &str) -> Result<Vec<String>, Why> {
@@ -783,7 +783,7 @@ pub(crate) struct Member {
 /// hold the program `tool`. A package holds it when `<dir>/.bin/<tool>` is in its folder, for a
 /// dependency folder name `<dir>` that a built-in pack declares,
 /// or when its `package.json` names it in `bin`, `dependencies` or `devDependencies`. `None`
-/// when the core cannot read the workspace, or when the root holds the program too, so the
+/// when ADLC cannot read the workspace, or when the root holds the program too, so the
 /// cause of the failure is something else.
 pub(crate) fn tool_holders(top: &Path, tool: &str) -> Option<(Manager, Vec<Member>)> {
     if cfg!(windows) || tool.is_empty() || tool.contains(['/', '\\', '\0']) || tool.starts_with('.')

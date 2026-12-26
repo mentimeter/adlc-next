@@ -8,12 +8,12 @@ build folder.
 
 ## Decision
 
-- The core decides where a request runs, in the adapter's `command` operation. The adapter holds no logic.
+- ADLC decides where a request runs, in the adapter's `command` operation. The adapter holds no logic.
 - A request from a main checkout on a branch with no open run can move. A linked worktree, a detached HEAD or a
   repository without origin's default branch starts where the session is.
 - From origin's default branch, the request is new work. From another branch, a plain direction says whether it is
-  for this branch or new work. Any other request is unclear, and the core asks the owner once: "this branch or new
-  work?". The core makes no paid call for this.
+  for this branch or new work. Any other request is unclear, and ADLC asks the owner once: "this branch or new
+  work?". ADLC makes no paid call for this.
 - New work gets a worktree at the latest origin default branch. A dirty tree does not matter.
 - This branch moves to a worktree on the same branch, with its uncommitted changes. Any doubt, such as a merge in
   progress, stops the move.
@@ -23,10 +23,10 @@ build folder.
   or tell them about the move. Plugin instances belong to a folder, so the moved session gets the adapter of the new
   folder.
 - In OpenChamber, OpenChamber creates the worktree with its own move action. The project's setup runs and the worktree
-  shows in the sidebar. For this branch, the core frees the branch with a detached HEAD, and OpenChamber carries the
+  shows in the sidebar. For this branch, ADLC frees the branch with a detached HEAD, and OpenChamber carries the
   changed files.
-- Elsewhere, the core creates the worktree, and the agent moves the session with the harness's session move tool. For
-  this branch, the core copies the changes, checks the copy, and only then moves the branch. `reuse` takes an idle
+- Elsewhere, ADLC creates the worktree, and the agent moves the session with the harness's session move tool. For
+  this branch, ADLC copies the changes, checks the copy, and only then moves the branch. `reuse` takes an idle
   managed worktree, so its build folder stays and builds stay incremental. A worktree with changes, untracked files, an
   open run, unpushed commits or a recent hand-off is never taken.
 - When the agent cannot move a session, the reply gives the owner a ready-to-run command that opens OpenCode in the

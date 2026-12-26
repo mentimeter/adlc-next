@@ -1,4 +1,4 @@
-//! The request params of the confirm kinds that let the owner decide on the core's page what
+//! The request params of the confirm kinds that let the owner decide on ADLC's page what
 //! would otherwise need a terminal or a hand-written commit: `remote-decision`, `grant`, `repin`,
 //! `move`, `resume` and `remove-stopped-run`.
 use crate::refusal::Refusal;

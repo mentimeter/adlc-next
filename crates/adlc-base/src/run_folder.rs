@@ -104,7 +104,7 @@ pub fn is_readable(folder: &str) -> bool {
 }
 
 /// True when `folder` may name a run folder: a readable name, or a run id of letters, digits
-/// and `-`. The core and the gate check a folder name with this before it reaches a path.
+/// and `-`. ADLC and the gate check a folder name with this before it reaches a path.
 pub fn valid(folder: &str) -> bool {
     readable(folder).is_some()
         || (!folder.is_empty()

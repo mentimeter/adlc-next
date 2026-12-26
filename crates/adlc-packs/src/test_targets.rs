@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// Why a selected test command could not be narrowed to the changed test files.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum NarrowFallback {
-    /// The command is not a runner form that the core can narrow.
+    /// The command is not a runner form that ADLC can narrow.
     RunnerForm,
     /// A changed file is not a test file of the runner form.
     FileCategory,
@@ -120,7 +120,7 @@ pub fn for_changed_tests_with_data_at(
 }
 
 /// [`for_changed_tests_at`] without the run log side effect, with each reason a command
-/// could not be narrowed. The core uses the reasons for the first-time build notice.
+/// could not be narrowed. ADLC uses the reasons for the first-time build notice.
 pub fn for_changed_tests_fallback_at(
     top: &Path,
     selected: &SelectedTest,
@@ -387,7 +387,7 @@ fn kept_turbo_option(word: &str) -> bool {
 
 /// The words of a `turbo run <task>` command, after any `TURBO_*` variable assignments: the
 /// words that start turbo, the task and the options that it keeps. `None` for any other
-/// command, for another variable, or for an option that the core does not know.
+/// command, for another variable, or for an option that ADLC does not know.
 fn turbo_run(text: &str, prefixes: bool) -> Option<(Vec<String>, String, Vec<String>)> {
     // The leading assignments, such as `TURBO_SCM_BASE=${TURBO_SCM_BASE:-origin/main}`, only
     // set the base of `--affected`. The narrowed command leaves them out.
@@ -457,8 +457,8 @@ fn turbo_run(text: &str, prefixes: bool) -> Option<(Vec<String>, String, Vec<Str
 /// or through a root `package.json` script, such as a `--affected` run (contract §11.1,
 /// "Related test selection"). Each file must be in one workspace package, whose own `<task>`
 /// script runs Vitest or Jest plainly. The narrowed command runs that task of only that
-/// package, with the files: `turbo run <task> --filter=<package> -- <files>`. `None` when the
-/// core cannot prove the package or the runner form.
+/// package, with the files: `turbo run <task> --filter=<package> -- <files>`. `None` when
+/// ADLC cannot prove the package or the runner form.
 pub fn turbo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
     turbo_test_targets_why(top, command, files).ok()
 }
@@ -570,7 +570,7 @@ fn turbo_test_targets_why(
     Ok(narrowed)
 }
 
-/// The `package.json` at `relative` from `top`, when it is a plain file that the core reads.
+/// The `package.json` at `relative` from `top`, when it is a plain file that ADLC reads.
 fn read_manifest(top: &Path, relative: &str) -> Option<serde_json::Value> {
     let bytes = match std::fs::symlink_metadata(top.join(relative)) {
         Ok(meta) if meta.is_file() => std::fs::read(top.join(relative)).ok()?,
@@ -651,7 +651,7 @@ pub fn js_fewer_workers(top: &Path, command: &str, workers: usize) -> Option<Str
 
 /// The rerun of the failed test `files` of a JavaScript test command, and whether it runs
 /// only those files (contract §6, "`build`: a failed test command"). A direct or plain-script
-/// `vitest run` or `jest` command runs only the files when the core can narrow it, with
+/// `vitest run` or `jest` command runs only the files when ADLC can narrow it, with
 /// [`js_fewer_workers`]. Any other command, such as a task runner, runs once more as
 /// configured.
 pub fn js_failed_rerun(
@@ -890,8 +890,8 @@ fn script_js_test_targets(
     Some(narrowed)
 }
 
-/// The crate folder and package name of an existing Rust file whose package manifest the
-/// core reads, for widening a file that maps to no test target to its package.
+/// The crate folder and package name of an existing Rust file whose package manifest
+/// ADLC reads, for widening a file that maps to no test target to its package.
 fn readable_package(top: &Path, file: &str) -> Option<(String, String)> {
     if !top.join(file).is_file() {
         return None;
@@ -2750,7 +2750,7 @@ pub(crate) fn harness_added_modules(top: &Path, file: &str, before: &str) -> Opt
 /// A path segment in a `use` group whose path starts with another crate does not count, on
 /// one line or more. A bare `<module>::` path counts only in the harness that declares the
 /// module, or in a file that imports the module by a local path or a local glob such as
-/// `crate::*` or `super::*`. When the core cannot read the `use` statements, it keeps the
+/// `crate::*` or `super::*`. When ADLC cannot read the `use` statements, it keeps the
 /// conservative answer: the module is used.
 fn file_names_module(text: &str, module: &str, harness_declares: bool) -> bool {
     let Some(masked) = mask_foreign_uses(text, module) else {
@@ -2766,7 +2766,7 @@ fn file_names_module(text: &str, module: &str, harness_declares: bool) -> bool {
     (harness_declares || local_glob_names_module(&masked)) && bare_names_module(&masked, module)
 }
 
-/// Whether a `use` statement starts with `module`, such as `use module::item;`. The core
+/// Whether a `use` statement starts with `module`, such as `use module::item;`. ADLC
 /// cannot tell whether that is a local module, so it names it.
 fn local_use_root_names_module(text: &str, module: &str) -> bool {
     let bytes = text.as_bytes();
@@ -3086,16 +3086,16 @@ pub fn cargo_named_failures(output: &str) -> NamedFailures {
     named
 }
 
-/// The failed integration test targets that a failed `cargo test` run names, so the core can
+/// The failed integration test targets that a failed `cargo test` run names, so ADLC can
 /// tell the owner which tests failed (contract §6, "A test outside the change fails"). This
 /// only names targets; it never selects a rerun. It reads the complete `--no-fail-fast` list
 /// of [`cargo_failed_targets`], or the one target that a fail-fast run names in its last line,
 /// `error: test failed, to rerun pass `<target>``. Any other output, or a failed library,
 /// binary or doc test target, gives `None`.
 ///
-/// Cargo prints these lines on standard error. The core reads the two streams of a command on
+/// Cargo prints these lines on standard error. ADLC reads the two streams of a command on
 /// two threads, so in the mixed `output` a line of standard output can come after Cargo's last
-/// line. So this reads the end of `stderr` first, when the core holds it, and then the end of
+/// line. So this reads the end of `stderr` first, when ADLC holds it, and then the end of
 /// `output`.
 pub fn cargo_failed_test_targets(
     command: &str,
@@ -3705,7 +3705,7 @@ pub fn cargo_rerun_tests(command: &str, tests: &[FailedTest]) -> String {
 /// command with its earlier name filters and `--` tail left out, with its environment
 /// assignments and target, package and feature options kept, then `-- --exact` and each name
 /// once (contract §6, "`build` and `static-checks`: the named failed tests first on a retry"). `None` when
-/// `command` is not a Cargo test command, has an option that the core does not know, has
+/// `command` is not a Cargo test command, has an option that ADLC does not know, has
 /// execution options in its `--` tail, or a name is not a libtest test name.
 pub fn cargo_rerun_named(command: &str, names: &[String]) -> Option<String> {
     if names.is_empty() || !names.iter().all(|name| test_name(name)) {
@@ -3840,7 +3840,7 @@ pub fn cargo_rerun_named(command: &str, names: &[String]) -> Option<String> {
     Some(rerun)
 }
 
-/// One shell word for a command that the core builds. Plain words stay as written; other
+/// One shell word for a command that ADLC builds. Plain words stay as written; other
 /// words are single-quoted.
 pub(crate) fn shell_word(text: &str) -> String {
     let plain = !text.is_empty()
@@ -3855,7 +3855,7 @@ pub(crate) fn shell_word(text: &str) -> String {
 }
 
 /// The whole Cargo test command `command`, run with at most `threads` test threads (contract
-/// §6, "`build`: a failed test command"). The core runs it once more after the failed tests
+/// §6, "`build`: a failed test command"). ADLC runs it once more after the failed tests
 /// of a command that stops at its first failed target passed alone. A test that fails only
 /// under load then gets fewer tests beside it. The command keeps its text when its `--` tail
 /// already sets the thread count or holds a second `--`.
@@ -5034,7 +5034,7 @@ mod tests {
                 "{files:?}"
             );
         }
-        // A file that maps to no target but whose package the core can read widens to that
+        // A file that maps to no target but whose package ADLC can read widens to that
         // package only.
         for files in [
             &["crates/core/tests/support/unused.rs"][..],
@@ -5063,7 +5063,7 @@ mod tests {
                 "{files:?}"
             );
         }
-        // A file whose package the core cannot read keeps the configured multi-package command.
+        // A file whose package ADLC cannot read keeps the configured multi-package command.
         let before = |_: &str| None;
         assert_eq!(
             cargo_test_targets(
@@ -5533,7 +5533,7 @@ mod tests {
                 "{row}"
             );
         }
-        // The rerun of failed test files: narrowed when the core can, with the worker limit.
+        // The rerun of failed test files: narrowed when ADLC can, with the worker limit.
         let reruns = [
             (
                 "direct",
@@ -6385,7 +6385,7 @@ running 2 tests\nfailures:\n    machine_lock::tests::free\n    deep::case\ntest 
 }
 
 /// How far a Cargo test command got, read line by line from its whole output. A command
-/// that the core stops at its time limit leaves no summary of its own, so these counts
+/// that ADLC stops at its time limit leaves no summary of its own, so these counts
 /// say where it was.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CargoProgress {
@@ -6483,7 +6483,7 @@ impl CargoProgress {
     /// How far a stopped command got, as sentences for the owner.
     pub fn text(&self) -> String {
         let Some(last) = &self.last_started else {
-            return "The output named no Cargo test target that started, so the core cannot say how far the tests got.".into();
+            return "The output named no Cargo test target that started, so ADLC cannot say how far the tests got.".into();
         };
         let failed = if self.failed {
             "a test failed before the stop"

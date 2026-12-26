@@ -156,7 +156,7 @@ fn a_vitest_script_runs_the_related_form_through_the_manager_exec() {
             "{selected}"
         );
     }
-    // No `exec` form that the core writes may fetch a runner that the project lacks.
+    // No `exec` form that ADLC writes may fetch a runner that the project lacks.
     for selected in ["npm test", "bun run test"] {
         let command = related(top, &base, selected, "src/a.ts").unwrap();
         assert!(
@@ -210,7 +210,7 @@ fn a_script_that_is_not_proven_plain_runs_the_selected_command() {
         [
             // The selected command already passes its own arguments.
             "npm test -- --silent",
-            // Workspaces the core cannot resolve to one package.json.
+            // Workspaces ADLC cannot resolve to one package.json.
             "pnpm -r test",
             // bun does not run the script after a folder option.
             "bun --cwd . run test",
@@ -230,7 +230,7 @@ fn a_script_that_is_not_proven_plain_runs_the_selected_command() {
         assert_eq!(related(top, &base, command, "src/a.ts"), None, "{command}");
     }
     assert!(related(top, &base, "npm run later", "src/a.ts").is_some());
-    // Without a run base the core cannot prove the script unchanged.
+    // Without a run base ADLC cannot prove the script unchanged.
     let none = planned(
         top,
         None,
@@ -685,7 +685,7 @@ fn an_npm_workspace_that_is_not_certain_runs_the_selected_command() {
         (
             "npm -w packages/web --loglevel warn test",
             WEB,
-            "the test command has a package manager option that the core does not know",
+            "the test command has a package manager option that ADLC does not know",
         ),
         (
             "npm -w packages/web --prefix packages/web test",
@@ -708,9 +708,9 @@ fn an_npm_workspace_that_is_not_certain_runs_the_selected_command() {
 
 #[test]
 fn npm_workspace_patterns_that_the_core_does_not_read_run_the_selected_command() {
-    let pattern = "a workspace pattern uses negation or a form that the core does not read";
+    let pattern = "a workspace pattern uses negation or a form that ADLC does not read";
     let listed =
-        "the root `package.json` has no `workspaces` list of folder patterns that the core reads";
+        "the root `package.json` has no `workspaces` list of folder patterns that ADLC reads";
     for (label, workspaces, expected) in [
         (
             "npm-negation",
@@ -740,7 +740,7 @@ fn a_workspace_pattern_through_a_symbolic_link_runs_the_selected_command() {
     std::os::unix::fs::symlink(top.join("other"), top.join("packages/linked")).unwrap();
     assert_eq!(
         why(top, &base, "npm -w packages/web test", WEB),
-        Some("the core cannot read the `package.json` of each workspace package")
+        Some("ADLC cannot read the `package.json` of each workspace package")
     );
 }
 
@@ -883,7 +883,7 @@ fn a_pnpm_filter_that_is_not_certain_runs_the_selected_command() {
         (
             "pnpm --filter web --workspace-concurrency 1 test",
             WEB,
-            "the test command has a package manager option that the core does not know",
+            "the test command has a package manager option that ADLC does not know",
         ),
         (
             "pnpm --filter web -C packages/web test",
@@ -914,7 +914,7 @@ fn a_pnpm_git_range_filter_runs_related_tests_in_the_one_changed_package() {
     let form = "pnpm --dir packages/web exec vitest related src/a.ts --run --bail=1 --isolate --passWithNoTests";
     let quoted = r#"pnpm --silent --filter "[origin/main]" --filter "!{.}" test"#;
     let changed = "the files that changed since the git range filter's ref are in no workspace package other than the root, or in more than one";
-    let reference = "the git range filter names no plain git ref, or the core cannot read the files that changed since it";
+    let reference = "the git range filter names no plain git ref, or ADLC cannot read the files that changed since it";
     let ignored = "a pnpm setting leaves out some changed files from the git range filter";
     let edited = "export const answer = 43;\n";
     for (label, base_files, edits, selected, expected) in [
@@ -1003,8 +1003,9 @@ fn a_pnpm_git_range_filter_runs_related_tests_in_the_one_changed_package() {
 
 #[test]
 fn pnpm_workspace_files_that_the_core_does_not_read_run_the_selected_command() {
-    let pattern = "a workspace pattern uses negation or a form that the core does not read";
-    let listed = "the repository top has no `pnpm-workspace.yaml` with a `packages` list that the core reads";
+    let pattern = "a workspace pattern uses negation or a form that ADLC does not read";
+    let listed =
+        "the repository top has no `pnpm-workspace.yaml` with a `packages` list that ADLC reads";
     for (label, yaml, expected) in [
         (
             "pnpm-negation",
@@ -1151,7 +1152,7 @@ fn a_yarn_workspace_that_is_not_certain_runs_the_selected_command() {
     let top = &scratch.path;
     let not_one = "the workspace value matches no workspace package or more than one";
     let wide = "the test command runs the script in more than one package";
-    let unknown = "the test command has a package manager option that the core does not know";
+    let unknown = "the test command has a package manager option that ADLC does not know";
     for (selected, file, expected) in [
         // Yarn matches the whole name only.
         ("yarn workspace api test", API, not_one),
@@ -1197,7 +1198,7 @@ fn a_yarn_workspace_that_is_not_certain_runs_the_selected_command() {
 
 #[test]
 fn a_yarn_workspace_without_a_certain_version_runs_the_selected_command() {
-    let version = "the core is not certain of the Yarn major version: the root `package.json` `packageManager` field names no `yarn@<version>`, or a Yarn config file sets another Yarn";
+    let version = "ADLC is not certain of the Yarn major version: the root `package.json` `packageManager` field names no `yarn@<version>`, or a Yarn config file sets another Yarn";
     for (label, manager, extra, expected) in [
         ("yarn-no-manager", None, None, version),
         ("yarn-tag", Some("yarn@stable"), None, version),
@@ -1293,14 +1294,12 @@ fn a_yarn_berry_workspace_runs_related_tests_in_the_named_package() {
             );
         }
     }
-    // The core reads only the array form of `workspaces` for Yarn 2 and later.
+    // ADLC reads only the array form of `workspaces` for Yarn 2 and later.
     let root = json!({"name":"root","private":true,"packageManager":BERRY,"workspaces":{"packages":["packages/*"]}}).to_string();
     let (scratch, base) = workspace_repo("yarn-berry-object", &root, &[]);
     assert_eq!(
         why(&scratch.path, &base, "yarn workspace web test", WEB),
-        Some(
-            "the root `package.json` has no `workspaces` list of folder patterns that the core reads"
-        )
+        Some("the root `package.json` has no `workspaces` list of folder patterns that ADLC reads")
     );
 }
 

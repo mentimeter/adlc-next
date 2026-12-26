@@ -336,7 +336,7 @@ fn tool_calls_get_the_right_decision() {
             Want::Deny {
                 reason: &["Stopping a run is reserved for the person."],
                 next: &[
-                    "When the owner asks in chat to stop the run, call confirm with kind stop, then relay their go-ahead verbatim in reply; or show the core's page.",
+                    "When the owner asks in chat to stop the run, call confirm with kind stop, then relay their go-ahead verbatim in reply; or show ADLC's page.",
                 ],
             },
         );
@@ -361,7 +361,7 @@ fn tool_calls_get_the_right_decision() {
         "env -i adlc-next update main",
         "perl -e 'system(\"adlc-next\",\"update\",\"main\")'",
         "node -e 'require(\"child_process\").execFileSync(\"adlc-next\",[\"update\",\"main\"])'",
-        // A release update replaces the core too.
+        // A release update replaces ADLC too.
         "/usr/local/bin/adlc-next update v1.2.3",
         "adlc-next --session s update v1.2.3",
         "bash -lc 'adlc-next update'",
@@ -377,7 +377,7 @@ fn tool_calls_get_the_right_decision() {
         "npm exec -- adlc-next update",
     ] {
         add(
-            "the agent may update the core",
+            "the agent may update ADLC",
             &at_repo,
             "bash",
             bash(command),
@@ -480,7 +480,7 @@ fn tool_calls_get_the_right_decision() {
             Want::Deny {
                 reason: &["read"],
                 next: &[
-                    "Write the command out in the shell call, or run a script file, so the core can read it.",
+                    "Write the command out in the shell call, or run a script file, so ADLC can read it.",
                 ],
             },
         );

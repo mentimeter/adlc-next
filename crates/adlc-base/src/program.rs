@@ -9,8 +9,8 @@ use std::{
 };
 
 #[cfg(unix)]
-fn owner_trusted(uid: u32, user: u32) -> bool {
-    uid == 0 || uid == user
+fn owner_trusted(user_number: u32, user: u32) -> bool {
+    user_number == 0 || user_number == user
 }
 
 /// The `admin` group on macOS. Its members can run sudo by default, so its write access is no wider
@@ -398,15 +398,17 @@ fn current_uid() -> Result<u32, Error> {
                 .open(&path)
             {
                 Ok(file) => {
-                    let uid = file.metadata().map(|metadata| metadata.uid());
+                    let user_number = file.metadata().map(|metadata| metadata.uid());
                     drop(file);
                     let removed = std::fs::remove_file(&path);
-                    return uid.and_then(|uid| removed.map(|()| uid)).map_err(|error| {
-                        format!(
-                            "Cannot determine the current user in {}: {error}.",
-                            temp.display()
-                        )
-                    });
+                    return user_number
+                        .and_then(|user_number| removed.map(|()| user_number))
+                        .map_err(|error| {
+                            format!(
+                                "Cannot determine the current user in {}: {error}.",
+                                temp.display()
+                            )
+                        });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => {
@@ -806,7 +808,7 @@ fn file_id(_: &std::fs::Metadata) -> Option<(i128, u64)> {
 }
 
 /// The stamp of the config files of the repository at `repo`, a checkout top or a git folder
-/// (contract §9.2, "Config reads within a request"). `None` when the core cannot name each
+/// (contract §9.2, "Config reads within a request"). `None` when ADLC cannot name each
 /// file, or when a file includes another file: then a config answer lasts one read phase.
 pub fn config_stamp(repo: &Path) -> Option<ConfigStamp> {
     if cfg!(windows) || std::env::var_os("GIT_CONFIG").is_some() {

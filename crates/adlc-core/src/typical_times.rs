@@ -6,8 +6,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The most finished runs that count, newest first. Older runs drop out, so a change to the
-/// core, a pack or the repository shows in the times after this many runs.
+/// The most finished runs that count, newest first. Older runs drop out, so a change to
+/// ADLC, a pack or the repository shows in the times after this many runs.
 pub(crate) const RUNS: usize = 20;
 
 /// The median active time of each step in the latest finished runs of a repository.

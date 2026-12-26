@@ -94,10 +94,21 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How long doctor waits for the GitHub read of the current repository.
 const GITHUB_READ_LIMIT: Duration = Duration::from_secs(10);
+
+fn github_read_limit() -> Duration {
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
+    {
+        crate::test_limits::duration("github-read", GITHUB_READ_LIMIT)
+    }
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
+    {
+        GITHUB_READ_LIMIT
+    }
+}
 #[cfg(test)]
 #[path = "../tests/support/doctor_pack_tools.rs"]
 mod pack_tool_tests;
@@ -113,7 +124,18 @@ fn pack_tools(
 
 /// How long doctor waits for one `--version` probe. The probes run at the same time.
 const VERSION_LIMIT: Duration = Duration::from_secs(5);
-/// The oldest git that the core supports: `git patch-id --verbatim` needs git 2.39.
+
+fn version_limit() -> Duration {
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
+    {
+        crate::test_limits::duration("version", VERSION_LIMIT)
+    }
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
+    {
+        VERSION_LIMIT
+    }
+}
+/// The oldest git that ADLC supports: `git patch-id --verbatim` needs git 2.39.
 pub const GIT_MINIMUM: (u32, u32) = (2, 39);
 /// What `<program> --version` gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,11 +202,17 @@ fn first_line_within(mut command: std::process::Command, limit: Duration) -> Opt
         let _ = stdout.take(4096).read_to_end(&mut bytes);
         let _ = send.send(bytes);
     });
-    let start = Instant::now();
+    let start = adlc_base::clock::now();
+    let deadline = start + limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if adlc_base::clock::since(start) < limit => {
+                let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                std::thread::sleep(adlc_base::clock::poll_slice(
+                    Duration::from_millis(10).min(remaining),
+                ));
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -192,9 +220,17 @@ fn first_line_within(mut command: std::process::Command, limit: Duration) -> Opt
             }
         }
     };
-    let bytes = receive
-        .recv_timeout(limit.saturating_sub(start.elapsed()))
-        .ok()?;
+    let bytes = loop {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+            Ok(bytes) => break bytes,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    };
     let text = String::from_utf8_lossy(&bytes);
     let line = text.lines().next()?.trim();
     (status.success() && !line.is_empty()).then(|| line.to_owned())
@@ -222,7 +258,7 @@ fn version_probe(found: Option<PathBuf>, top: Option<&Path>, args: &[String]) ->
     if let Some(folder) = path.parent() {
         command.current_dir(folder);
     }
-    match first_line_within(command, VERSION_LIMIT) {
+    match first_line_within(command, version_limit()) {
         Some(line) => Probe::Version(line),
         None => Probe::Failed,
     }
@@ -730,7 +766,7 @@ pub fn external_pack_lines(top: &Path) -> Vec<String> {
                 },
                 match &pack.state {
                     Loaded::Refused(reason) => reason.as_str(),
-                    _ => "The core did not read the pack.",
+                    _ => "ADLC did not read the pack.",
                 },
                 pack.config.path
             ),
@@ -1057,7 +1093,7 @@ fn dry_run_line(
     }
 }
 
-/// What doctor found when it checked GitHub access the way the core reads GitHub.
+/// What doctor found when it checked GitHub access the way ADLC reads GitHub.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitHubAccess {
     /// A token read the repository.
@@ -1068,7 +1104,7 @@ pub enum GitHubAccess {
     TokenOnly(&'static str),
     /// The GitHub API URL or repository setting is wrong. The text names the fix.
     Invalid(String),
-    /// No token variable is set, and the core finds no `gh`.
+    /// No token variable is set, and ADLC finds no `gh`.
     NoGh,
     /// No token variable is set, and `gh auth token` gave no token for the host.
     NoToken { host: String, reason: String },
@@ -1241,7 +1277,7 @@ pub fn signing_email_line(
                 "That approval also delegates the run's signer key, which lets the key certify the run's statements. For an express or policy plan approval, delegate it right after the run starts: on the same page with action delegate, or with adlc-next delegate --remote --run <id>"
             };
             format!(
-                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, sign it from your own clone, with a key that humanGates.grantKeys lists: on the core's remote-decision page in an OpenCode chat there, or with adlc-next approve --remote <run branch> --run <id>. {route}"
+                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, sign it from your own clone, with a key that humanGates.grantKeys lists: on ADLC's remote-decision page in an OpenCode chat there, or with adlc-next approve --remote <run branch> --run <id>. {route}"
             )
         } else {
             format!(
@@ -1251,7 +1287,7 @@ pub fn signing_email_line(
     })
 }
 
-/// Check GitHub access with the destination, token lookup and REST transport the core uses.
+/// Check GitHub access with the destination, token lookup and REST transport ADLC uses.
 fn github_access(top: Option<&Path>) -> GitHubAccess {
     use crate::pull_request_step::{GitHubDestination, github_destination};
     let Some(top) = top else {
@@ -1292,10 +1328,24 @@ fn github_access(top: Option<&Path>) -> GitHubAccess {
     std::thread::spawn(move || {
         let _ = send.send(client.api_call("GET", &path, None));
     });
-    match receive.recv_timeout(GITHUB_READ_LIMIT) {
-        Ok(Ok(answer)) if push_denied(&answer) => GitHubAccess::ReadsWithoutPush(repository),
-        Ok(Ok(_)) => GitHubAccess::Reads(repository),
-        Ok(Err(error)) => {
+    let deadline = adlc_base::clock::now() + github_read_limit();
+    let answer = loop {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
+            return GitHubAccess::Timeout { repository };
+        }
+        match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+            Ok(answer) => break answer,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return GitHubAccess::Timeout { repository };
+            }
+        }
+    };
+    match answer {
+        Ok(answer) if push_denied(&answer) => GitHubAccess::ReadsWithoutPush(repository),
+        Ok(_) => GitHubAccess::Reads(repository),
+        Err(error) => {
             let status = error
                 .message
                 .split_once("HTTP ")
@@ -1309,7 +1359,6 @@ fn github_access(top: Option<&Path>) -> GitHubAccess {
                 },
             }
         }
-        Err(_) => GitHubAccess::Timeout { repository },
     }
 }
 
@@ -1398,7 +1447,7 @@ fn token_outside_repository() -> GitHubAccess {
     match status_within(
         Path::new("gh"),
         &["auth", "token", "--hostname", &host],
-        crate::github_token::TIMEOUT,
+        crate::github_token::timeout(),
     ) {
         Status::Exited(true) => GitHubAccess::TokenOnly(WHY),
         Status::Exited(false) => GitHubAccess::NoToken {
@@ -1418,7 +1467,8 @@ enum Status {
 }
 
 fn status_within(program: &Path, args: &[&str], limit: Duration) -> Status {
-    let start = Instant::now();
+    let start = adlc_base::clock::now();
+    let deadline = start + limit;
     let Ok(mut child) = std::process::Command::new(program)
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
@@ -1432,8 +1482,11 @@ fn status_within(program: &Path, args: &[&str], limit: Duration) -> Status {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Status::Exited(status.success()),
-            Ok(None) if start.elapsed() < limit => {
-                std::thread::sleep(Duration::from_millis(20));
+            Ok(None) if adlc_base::clock::since(start) < limit => {
+                let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                std::thread::sleep(adlc_base::clock::poll_slice(
+                    Duration::from_millis(20).min(remaining),
+                ));
             }
             _ => {
                 let _ = child.kill();
@@ -1856,6 +1909,10 @@ fn install_skill_file(target: &Path, content: &str) -> io::Result<PluginState> {
     })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unique temporary file name reads the system clock"
+)]
 pub(crate) fn temp_name(target: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -1870,7 +1927,7 @@ pub(crate) fn temp_name(target: &Path) -> PathBuf {
     ))
 }
 
-/// The text of the `adlc-next-user-config` skill, which runs the core at `pin`.
+/// The text of the `adlc-next-user-config` skill, which runs ADLC at `pin`.
 /// The caller has already encoded `pin`, so it is UTF-8.
 pub(crate) fn settings_skill(pin: &Path) -> String {
     let core = crate::settings::single_quote(pin.to_str().expect("encoded pin"));
@@ -2235,7 +2292,7 @@ fn remove_integration(config: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The core that adapter pins name: the `adlc-next` that `PATH` finds, when it is absolute,
+/// The adlc-next binary that adapter pins name: the `adlc-next` that `PATH` finds, when it is absolute,
 /// else the running binary.
 pub(crate) fn adapter_pin() -> io::Result<PathBuf> {
     let running = running_binary()?;
@@ -2417,7 +2474,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     if !opencode_present && opencode_state == crate::harness_setup::State::On {
         writeln!(
             out,
-            "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only."
+            "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use ADLC through its CLI only."
         )?;
     }
     let project = std::env::current_dir()
@@ -2606,7 +2663,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
         }
         match mutation_coverage_lines(&repo.top, Path::is_file, |pack| {
-            adlc_packs::mutation::coverage_tools(&repo.top, pack, VERSION_LIMIT)
+            adlc_packs::mutation::coverage_tools(&repo.top, pack, version_limit())
         }) {
             Ok(lines) => {
                 for line in lines {
@@ -2764,7 +2821,7 @@ pub const OUTSIDE_REPOSITORY_LINE: &str = "repository: skipped: doctor runs outs
 /// The first line of `git --version` and the `--version` probes of the detected packs' tools.
 /// The probes run at the same time, so together they take at most [`VERSION_LIMIT`].
 fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) {
-    // In a repository, doctor asks the trusted git that the core runs.
+    // In a repository, doctor asks the trusted git that ADLC runs.
     let git = match top {
         Some(top) => adlc_evidence::git_read_command(top).ok(),
         None => Some(std::process::Command::new("git")),
@@ -2788,7 +2845,7 @@ fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) 
         let git = scope.spawn(move || {
             git.and_then(|mut git| {
                 git.arg("--version");
-                first_line_within(git, VERSION_LIMIT)
+                first_line_within(git, version_limit())
             })
         });
         let tools: Vec<_> = programs
@@ -3004,7 +3061,7 @@ fn publication_line(
 }
 
 /// The note for a `models` section that equals an earlier built-in set. A changed section gets
-/// no note: the core does not guess the owner's intent.
+/// no note: ADLC does not guess the owner's intent.
 fn earlier_defaults_note(top: &Path) -> Option<String> {
     let text = adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")).ok()?;
     let root: serde_json::Value = serde_json::from_str(&text).ok()?;

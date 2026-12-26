@@ -41,7 +41,7 @@ fn allows_only_real_run_artifact_names_and_regular_files() {
     }
     check(&top, "T-test", None).unwrap();
 
-    // The run record is the core's own only when it holds the bytes that the core wrote.
+    // The run record is ADLC's own only when it holds the bytes that ADLC wrote.
     put(&dir, "run-record.json");
     let written = |bytes: &[u8]| crate::run_record::Written {
         commit: "0".repeat(40),
@@ -50,7 +50,7 @@ fn allows_only_real_run_artifact_names_and_regular_files() {
     let rows: &[(&str, Option<crate::run_record::Written>, bool)] = &[
         ("no record written", None, false),
         ("other bytes", Some(written(b"other")), false),
-        ("the core's own bytes", Some(written(b"synthetic")), true),
+        ("ADLC's own bytes", Some(written(b"synthetic")), true),
     ];
     for (name, written, allowed) in rows {
         let result = check(&top, "T-test", written.as_ref());

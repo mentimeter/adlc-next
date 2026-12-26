@@ -2,9 +2,9 @@
 //! default branch, after the parent merged (contract 7.2, "Restack after the parent merged:
 //! `restack`").
 //!
-//! The core fetches the default branch, checks that the parent's change is on it, and runs
+//! ADLC fetches the default branch, checks that the parent's change is on it, and runs
 //! `git rebase --onto <default tip> <parent tip>`. The run's commits keep their patch id when
-//! the rebase has no conflict, so the run's certificate still matches the pull request. The core
+//! the rebase has no conflict, so the run's certificate still matches the pull request. ADLC
 //! then pushes the branch and points the pull request at the default branch.
 
 use crate::{
@@ -190,7 +190,7 @@ fn restack(repo: &Repo) -> Result<Value, Refusal> {
     reply["restacked"] = json!(true);
     reply["head"] = json!(new_head);
     // The pushed branch moves to the restacked commits. The lease refuses when origin's branch
-    // moved since the core read it.
+    // moved since ADLC read it.
     let pushed = trusted(
         &repo.top,
         &[
@@ -208,7 +208,7 @@ fn restack(repo: &Repo) -> Result<Value, Refusal> {
         _ => {
             reply["pushed"] = json!(false);
             notes.push(format!(
-                "The core could not push the branch: run `git push --force-with-lease origin {branch}`."
+                "ADLC could not push the branch: run `git push --force-with-lease origin {branch}`."
             ));
         }
     }
@@ -226,7 +226,7 @@ fn restack(repo: &Repo) -> Result<Value, Refusal> {
         Ok(Some(number)) => reply["pullRequest"] = json!(number),
         Ok(None) => {}
         Err(_) => notes.push(format!(
-            "The core could not point the pull request at `{default_name}`: run `gh pr edit --base {default_name}`."
+            "ADLC could not point the pull request at `{default_name}`: run `gh pr edit --base {default_name}`."
         )),
     }
     let _ = state::append_log(

@@ -17,7 +17,7 @@ const ASK_AGAIN: &str = "The run keeps waiting. Call next, then ask again with t
 impl Engine {
     /// Records the prompt that the guard let through, when it is the current approval
     /// prompt. Only the `PreToolUse` hook calls this, after the guard allowed the call.
-    /// Returns the core's plan text for the harness to show the person, when it recorded
+    /// Returns ADLC's plan text for the harness to show the person, when it recorded
     /// the prompt.
     pub fn native_prompt_allowed(
         &self,

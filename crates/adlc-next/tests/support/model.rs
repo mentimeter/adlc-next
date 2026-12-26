@@ -230,7 +230,7 @@ impl Model {
     }
 
     /// Replays a turn that sends one request, and returns its reply.
-    /// Runs one Claude Code hook of the core in this repository, as `hook.mjs` would,
+    /// Runs one Claude Code hook of ADLC in this repository, as `hook.mjs` would,
     /// with `input` on stdin. Returns what the hook prints.
     #[allow(dead_code)]
     pub fn hook(&self, event: &str, input: &Value) -> String {
@@ -340,7 +340,7 @@ fn assert_packet_shape(reply: &Value, step: &str, position: [u64; 2], titled: bo
         "step",
         "waitingFor",
     ];
-    // A packet that waits on the owner ends with the core's one-line next step,
+    // A packet that waits on the owner ends with ADLC's one-line next step,
     // and carries its structured ask block when an owner question is open.
     if reply["waitingFor"] == "owner" {
         want.push("nextStep");

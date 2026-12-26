@@ -15,10 +15,10 @@ use std::path::{Component, Path, PathBuf};
 ///   folder that holds it, or ends in the file name of `own`. A value that is not a plain
 ///   literal, such as a raw string or one with a backslash, counts too;
 /// - an `include!` with a literal path, resolved against the folder of `file`, names `own`;
-/// - an `include!` has an argument that is not a literal path. The core cannot tell where it
+/// - an `include!` has an argument that is not a literal path. ADLC cannot tell where it
 ///   points. The one exception is `concat!(env!("OUT_DIR"), "…")` with no `..` in the
 ///   literal: that file is in the build output folder. A build script can still write
-///   code there that includes `own`; the core does not read generated code.
+///   code there that includes `own`; ADLC does not read generated code.
 ///
 /// Only code counts: the rules skip comments and the text of string and character
 /// literals, so fixture code inside a test string includes nothing.
@@ -49,7 +49,7 @@ pub(crate) fn rust_includes(file: &Path, text: &str, own: &Path, module: &str) -
 }
 
 /// Like [`rust_includes`], but a path value counts only when it resolves to `own` (or a
-/// folder that holds `own`), not when it merely ends in its file name. The core uses this to
+/// folder that holds `own`), not when it merely ends in its file name. ADLC uses this to
 /// follow an include to the exact file in another crate.
 pub(crate) fn rust_includes_exact(file: &Path, text: &str, own: &Path, module: &str) -> bool {
     let Some(folder) = file.parent() else {
@@ -352,8 +352,8 @@ fn literal<'a>(text: &'a str, quotes: &[char]) -> Option<(&'a str, &'a str)> {
 
 /// The values of each `path = "…"` in `text`, or `None` for a value that is not a plain
 /// literal, such as `r"…"` or a value with a backslash. TOML also allows `'…'`. `code`
-/// is `text` with its comments and literal text blanked at the same byte offsets: the
-/// core finds each `path` in `code` and reads its value from `text`. With `attribute`,
+/// is `text` with its comments and literal text blanked at the same byte offsets:
+/// ADLC finds each `path` in `code` and reads its value from `text`. With `attribute`,
 /// only a `path` right after `[`, `(` or `,` counts, as in `#[path = "…"]` or
 /// `#[cfg_attr(…, path = "…")]`, and not a variable such as `let path = "…"`.
 fn path_values<'a>(code: &str, text: &'a str, attribute: bool) -> Vec<Option<&'a str>> {

@@ -33,6 +33,10 @@ impl Default for Manual {
 
 impl Manual {
     /// A manual clock that starts at the real current time.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the shared clock itself seeds a manual clock from the system clock"
+    )]
     pub fn new() -> Self {
         Self {
             state: Arc::new(State {
@@ -113,6 +117,10 @@ where
 }
 
 /// The current monotonic time.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the shared clock itself reads the system clock when no manual clock is installed"
+)]
 pub fn now() -> Instant {
     ACTIVE.with(|active| {
         active
@@ -123,6 +131,10 @@ pub fn now() -> Instant {
 }
 
 /// The current system time.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the shared clock itself reads the system clock when no manual clock is installed"
+)]
 pub fn system_now() -> SystemTime {
     ACTIVE.with(|active| {
         active
@@ -155,6 +167,10 @@ pub fn poll_slice(remaining: Duration) -> Duration {
 
 /// Waits until this clock reaches `deadline`. With a manual clock, a helper thread moves
 /// the clock forward.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the shared clock itself waits on the real system clock when no manual clock is installed"
+)]
 pub fn wait_until(deadline: Instant) {
     let manual = current();
     if let Some(manual) = manual {

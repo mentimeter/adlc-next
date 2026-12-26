@@ -99,6 +99,10 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      # Product code reads time only through adlc_base::clock. Test code may still read the system clock.
+      - name: cargo clippy (clock reads)
+        run: cargo clippy --locked --workspace --lib --bins -- -D warnings -D clippy::disallowed_methods
+
       # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
       - name: cargo clippy (no fixture tables)
         run: cargo clippy --locked -p adlc-next --bin adlc-next -- -D warnings

@@ -18,9 +18,9 @@ pub fn run_file_text(repo: &std::path::Path, run: &str, file: &str) -> String {
     format!("{}/.git/adlc-next/runs/{run}/{file}", repo.display())
 }
 
-/// The number of automatic retries that the core recorded at `step` of `run` in `repo`
+/// The number of automatic retries that ADLC recorded at `step` of `run` in `repo`
 /// (contract §7.2, "Rules for `done`: the automatic retry"). It counts the `auto-retry` events
-/// of the core in the run log. The run state must name the step when the count is not zero.
+/// of ADLC in the run log. The run state must name the step when the count is not zero.
 pub fn auto_retries(repo: &std::path::Path, run: &str, step: &str) -> usize {
     let discovered = adlc_core::git::discover(repo).unwrap();
     let dir = adlc_core::state::run_dir(&discovered.common_dir, run);
@@ -43,8 +43,8 @@ pub fn auto_retries(repo: &std::path::Path, run: &str, step: &str) -> usize {
     count
 }
 
-/// Runs out of tries once at `step` of `run` in `repo`, with `done` calls from `session`. The
-/// core retries the step itself and asks no one (contract §7.2, "Rules for `done`: the
+/// Runs out of tries once at `step` of `run` in `repo`, with `done` calls from `session`.
+/// ADLC retries the step itself and asks no one (contract §7.2, "Rules for `done`: the
 /// automatic retry"). Returns the status after the retry.
 pub fn spend_the_automatic_retry(
     engine: &adlc_core::engine::Engine,
@@ -67,7 +67,7 @@ pub fn spend_the_automatic_retry(
     status
 }
 
-/// Tools the core finds through its trusted lookup. That lookup skips every PATH folder
+/// Tools ADLC finds through its trusted lookup. That lookup skips every PATH folder
 /// inside a checkout, including Cargo's target folder, so a fake one there never runs.
 pub const TRUSTED_TOOLS: [&str; 4] = ["git", "gh", "curl", "ssh-keygen"];
 
@@ -76,7 +76,7 @@ pub fn enclosing_checkout(path: &std::path::Path) -> Option<PathBuf> {
     adlc_conformance::fixture::enclosing_checkout(path)
 }
 
-/// A folder for fake tools, outside every checkout, so the core's trusted lookup keeps them.
+/// A folder for fake tools, outside every checkout, so ADLC's trusted lookup keeps them.
 /// The folder is removed when the returned guard drops.
 pub fn tool_dir(label: &str) -> adlc_conformance::fixture::Scratch {
     let scratch = adlc_conformance::fixture::Scratch::temp(label);
@@ -92,7 +92,7 @@ pub fn tool_dir(label: &str) -> adlc_conformance::fixture::Scratch {
 }
 
 /// Write an executable script. A trusted tool name inside a checkout refuses, because
-/// the core would skip it: use [`tool_dir`], or [`write_executable_in_checkout`] when
+/// ADLC would skip it: use [`tool_dir`], or [`write_executable_in_checkout`] when
 /// the test means to plant it there or the code under test reads plain PATH.
 pub fn write_executable(path: &std::path::Path, contents: &str, mode: u32) {
     let name = path.file_stem().and_then(|name| name.to_str());
@@ -100,7 +100,7 @@ pub fn write_executable(path: &std::path::Path, contents: &str, mode: u32) {
         && let Some(checkout) = enclosing_checkout(path)
     {
         panic!(
-            "{} the fake {name} at {} is inside the checkout at {}, so the core's trusted lookup skips it. Write it in support::tool_dir() instead.",
+            "{} the fake {name} at {} is inside the checkout at {}, so ADLC's trusted lookup skips it. Write it in support::tool_dir() instead.",
             adlc_packs::FIXTURE_NOT_RUN,
             path.display(),
             checkout.display()

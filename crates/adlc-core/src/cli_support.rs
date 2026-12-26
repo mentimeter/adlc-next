@@ -1,4 +1,4 @@
-//! Step-table selection and the verb names that the core shares with the binary.
+//! Step-table selection and the verb names that ADLC shares with the binary.
 use crate::{engine::Engine, refusal::Refusal, steps};
 use std::ffi::OsStr;
 

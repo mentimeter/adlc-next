@@ -1432,7 +1432,7 @@ fn request_inner(
             let dir = state::run_dir(&repo.common_dir, &st.run);
             let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
             let mut detail = format!(
-                "Run: {}\nStep: {}\nStopping clears pending questions. It keeps commits and the run folder, and certifies nothing. The owner can resume the run later, on the core's page in a chat or in a terminal.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
+                "Run: {}\nStep: {}\nStopping clears pending questions. It keeps commits and the run folder, and certifies nothing. The owner can resume the run later, on ADLC's page in a chat or in a terminal.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
                 st.run,
                 step,
                 one_line(st.branch.as_deref().unwrap_or("detached")),
@@ -1806,7 +1806,7 @@ fn request_inner(
         )
     } else if kind == crate::agent_question::KIND {
         format!(
-            "Ask the owner for kind {kind:?}: call the question tool with confirmPrompt.args unchanged. The owner's pick or typed answer there is recorded by the core; never relay it with answer. {REFUSED_PROMPT} Show confirmPage unchanged only when no question tool is available. With neither, this answer cannot be confirmed in chat."
+            "Ask the owner for kind {kind:?}: call the question tool with confirmPrompt.args unchanged. The owner's pick or typed answer there is recorded by ADLC; never relay it with answer. {REFUSED_PROMPT} Show confirmPage unchanged only when no question tool is available. With neither, this answer cannot be confirmed in chat."
         )
     } else {
         format!(
@@ -1932,7 +1932,7 @@ pub(crate) fn chat(repo: &Repo, request: &Value) -> Value {
 }
 
 enum Answer<'a> {
-    /// A click on the core's page, or, with `prompt`, an option of the core's question form.
+    /// A click on ADLC's page, or, with `prompt`, an option of ADLC's question form.
     Page {
         input: &'a Value,
         request: &'a Value,
@@ -2157,7 +2157,7 @@ pub(crate) fn relay(
 
 /// The refusal of relayed words for `remove-stopped-run`. A session that relays words may show
 /// no page, so the refusal names both routes of the stop notice, with the folder of the run in
-/// `params.run` when the core can read it.
+/// `params.run` when ADLC can read it.
 fn stopped_run_relay(repo: &Repo, obj: &serde_json::Map<String, Value>) -> Refusal {
     let params = obj.get("params").unwrap_or(&Value::Null);
     let routes = checked_run_id(obj, params)
@@ -2216,7 +2216,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         return Err(refused(
             "confirmation-invalid",
             "The result did not name the confirmation tool.",
-            "Use the core's confirmation prompt.",
+            "Use ADLC's confirmation prompt.",
         ));
     }
     let answerer = request["session"]
@@ -2268,7 +2268,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     .map(Some)
 }
 
-/// An answer to the core's question form, `{"tool": "question", "input": <args>, "answers": [[<label>]]}`.
+/// An answer to ADLC's question form, `{"tool": "question", "input": <args>, "answers": [[<label>]]}`.
 /// Like a page click, it confirms only the current form, through the nonce that the plugin forwards.
 fn prompt_result(repo: &Repo, request: &Value) -> Result<Value, Refusal> {
     if crate::eval::process_env().is_some() {
@@ -2278,7 +2278,7 @@ fn prompt_result(repo: &Repo, request: &Value) -> Result<Value, Refusal> {
         return Err(refused(
             "confirmation-invalid",
             "The result did not name the question tool.",
-            "Use the core's confirmation prompt.",
+            "Use ADLC's confirmation prompt.",
         ));
     }
     let answerer = request["session"]
@@ -2352,7 +2352,7 @@ fn relay_session_allowed(repo: &Repo, pending: &Value, answerer: &str) -> Result
     ))
 }
 
-/// Whether a page or form looks like the core's confirmation of a question that the agent
+/// Whether a page or form looks like ADLC's confirmation of a question that the agent
 /// asked. Only the away check reads it early; the pending confirmation's kind decides.
 fn agent_question_input(input: &Value) -> bool {
     crate::agent_question::is_page(input)

@@ -163,7 +163,7 @@ fn repository_check_error(message: String) -> PackError {
 }
 
 /// Refuse a `covers` key of a repository check that names no check of `checks` or `packs`,
-/// or that covers an in-process `adlc-lint` pack check, which the core runs itself.
+/// or that covers an in-process `adlc-lint` pack check, which ADLC runs itself.
 pub fn validate_repository_covers(
     checks: &[RepositoryCheck],
     packs: &[crate::manifest::Pack],
@@ -214,7 +214,7 @@ pub fn validate_repository_covers(
             };
             if target.lint.is_some() {
                 return Err(error(format!(
-                    "repositoryChecks[{index}].covers: `{key}` is an in-process adlc-lint check, which the core runs itself and cannot be covered. Remove `{key}` from covers or cover a command check."
+                    "repositoryChecks[{index}].covers: `{key}` is an in-process adlc-lint check, which ADLC runs itself and cannot be covered. Remove `{key}` from covers or cover a command check."
                 )));
             }
             if own_format && !target.format {
@@ -542,7 +542,7 @@ pub fn test_results_from(
             }
             _ => {
                 return Err(results_error(format!(
-                    "test.results.{id} must be \"junit\", \"tap\" or \"libtest-json\", the formats the core reads."
+                    "test.results.{id} must be \"junit\", \"tap\" or \"libtest-json\", the formats ADLC reads."
                 )));
             }
         }
@@ -550,7 +550,7 @@ pub fn test_results_from(
     Ok(formats)
 }
 
-/// Repository `test.onFailure`: what the core does when a check fails after plan approval.
+/// Repository `test.onFailure`: what ADLC does when a check fails after plan approval.
 /// `flag` (the default) records the failure and goes on; `ask` keeps every owner question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OnFailureSetting {
@@ -1752,7 +1752,7 @@ pub fn step_budget(top: &Path, base: Option<&str>) -> Result<std::time::Duration
 pub const OWNER_AFTER_SECONDS: std::ops::RangeInclusive<u64> = 0..=7200;
 
 /// `test.ownerAfterSeconds` in the text of a `.adlc/config.json`: the time that failed
-/// `build` checks may add up to before the core asks the owner. Absent means the step budget.
+/// `build` checks may add up to before ADLC asks the owner. Absent means the step budget.
 pub fn owner_after_seconds_from(text: &str) -> Result<std::time::Duration, PackError> {
     let config: Value = serde_json::from_str(text)
         .map_err(|e| owner_after_error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;

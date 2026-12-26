@@ -145,7 +145,7 @@ fn build_records_the_test_and_each_check() {
             if name == "a failed check" {
                 assert!(message.contains("Check 1 (`"), "{message}");
                 assert!(
-                    message.contains("The core did not run the test command `"),
+                    message.contains("ADLC did not run the test command `"),
                     "{message}"
                 );
             }
@@ -1592,7 +1592,7 @@ fn related_opt_in_cases() {
     .unwrap();
     s.spec("./check-appendix", &support::file_check("Cargo.lock"));
     // Each row: the package listings, another changed file, the line that starts the output
-    // of a test target, the command that `build` runs, or `None` when the core asks an agent
+    // of a test target, the command that `build` runs, or `None` when ADLC asks an agent
     // and runs nothing, and whether the record marks that command verified.
     type Row<'a> = (
         &'a str,
@@ -1725,7 +1725,7 @@ fn related_opt_in_cases() {
     assert_eq!(steps::static_checks(&unchanged), Verdict::Pass);
     assert!(!s.top.join(".git/related-runs").exists());
 
-    // A test of test-first in an inline test module of a source file: the core lists that
+    // A test of test-first in an inline test module of a source file: ADLC lists that
     // source file under the package command, so it asks no agent.
     let inline = Scenario::new("related-inline-module", true, "./cargo test");
     std::fs::write(inline.top.join(".adlc/config.json"), &settings).unwrap();
@@ -2752,11 +2752,11 @@ fn selected_build_cases() {
     assert_eq!(record["commands"][2]["verified"], false);
     assert_eq!(record["commands"][3]["verified"], false);
     assert!(custom.top.join(".git/selected-shell-ran").exists());
-    // A failed custom command says that the core could not verify it.
+    // A failed custom command says that ADLC could not verify it.
     custom.script("exit 1");
     let failed = refusal(
         steps::build_selected(&custom_ctx, &custom_plan),
-        "The core could not verify the custom command `./check --focused`",
+        "ADLC could not verify the custom command `./check --focused`",
     );
     assert!(
         failed.contains("could not verify the custom command `./check --other`"),
@@ -3058,7 +3058,7 @@ fn prepare_without_test_first_seals_ticket_and_skip_rejects_drift() {
     assert_eq!(
         next,
         format!(
-            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
+            "Restore {path} from ADLC's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
             quoted(&s.state.join("ticket-sealed.json")),
             quoted(&s.top.join(&path)),
         )
@@ -3819,7 +3819,7 @@ fn test_first_proof_needs_a_failed_run_test() {
             Err("test-failed-outside-run"),
         ),
         (
-            // The log passes its size limit, so the core reads the tail, which lost the
+            // The log passes its size limit, so ADLC reads the tail, which lost the
             // run test's line.
             "a cut tail",
             new,
@@ -4146,7 +4146,7 @@ fn test_first_refuses_a_step_level_timeout() {
     );
     let message = refusal(
         steps::test_first(&s.budget(Duration::from_secs(3))),
-        "the core stopped it at the step time limit",
+        "ADLC stopped it at the step time limit",
     );
     // The owner reads this text: no Rust enum name.
     assert!(!message.contains("TimedOut"), "{message}");
@@ -4355,7 +4355,7 @@ fn build_removes_a_lock_file_that_the_test_command_creates() {
     s.spec("cargo test --offline", &support::file_check("Cargo.lock"));
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     assert!(!s.top.join("Cargo.lock").exists());
-    // The done-when check sees the lock file while it runs; the core removes it after.
+    // The done-when check sees the lock file while it runs; ADLC removes it after.
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
     assert!(!s.top.join("Cargo.lock").exists());
     assert!(s.state.join("built.json").exists());
@@ -4413,7 +4413,7 @@ fn build_keeps_no_static_pass_when_the_tree_changed_while_it_ran() {
     ) {
         return;
     }
-    // The test command creates Cargo.lock while the typecheck runs. The core removes it
+    // The test command creates Cargo.lock while the typecheck runs. ADLC removes it
     // after, as a check output, but the typecheck saw another tree.
     let s = static_pass_kept("static-pass-dropped", true);
     assert!(!s.top.join("Cargo.lock").exists());
@@ -4755,7 +4755,7 @@ fn test_first_refuses_an_inline_module_file_that_cannot_be_parsed() {
     std::fs::write(s.top.join("src/lib.rs"), format!("{text}fn broken( {{\n")).unwrap();
     refusal(
         steps::test_first(&s.ctx()),
-        "The core cannot parse `src/lib.rs` (the file has a syntax error), so it cannot find the #[cfg(test)] module. It treats the whole file as code",
+        "ADLC cannot parse `src/lib.rs` (the file has a syntax error), so it cannot find the #[cfg(test)] module. It treats the whole file as code",
     );
 }
 
@@ -5271,7 +5271,7 @@ fn a_test_command_stopped_at_its_time_limit_gets_no_rerun() {
     assert!(!s.state.join(steps::FLAKY_FILE).exists());
 }
 
-/// A test command that the core stops at its time limit goes to the owner when no test
+/// A test command that ADLC stops at its time limit goes to the owner when no test
 /// failed before the stop (contract §6, "`build`: a test command stopped at its time
 /// limit"). Each row: name, what the fake Cargo prints before it hangs, whether the change
 /// also holds a file outside every scope, and whether the stop is the change's fault.
@@ -5364,7 +5364,7 @@ fn a_test_command_stopped_at_its_time_limit_goes_to_the_owner() {
         if name == "no failed test" {
             for fact in [
                 "Test command (scope `src/**, tests/**`) (`./cargo test -p scoped`) ran for ",
-                " s, and the core stopped it at the step time limit.",
+                " s, and ADLC stopped it at the step time limit.",
                 "The last test target that started was `tests/it/main.rs (target/debug/deps/it-0)`. 0 of 1 started test targets finished, and no failed test was seen before the stop.",
                 "Check 1 (`test -f Cargo.toml`) passed.",
                 "No test failed. The likely cause is load on the machine, or a test suite that needs more time than the step time limit.",
@@ -5645,7 +5645,7 @@ fn a_process_that_holds_the_output_after_the_test_command_exits_gets_no_rerun() 
 fn a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files() {
     // Each file is no target of its own. Any failed target can use it, so the failure in
     // the target `passing` can be the run's own. The record says that the command failed
-    // and which file kept the core from sorting it; it names no untouched test.
+    // and which file kept ADLC from sorting it; it names no untouched test.
     for helper in ["tests/common/mod.rs", "tests/it/settings.rs"] {
         let s = passing_scenario("flaky-helper-module");
         let path = s.top.join(helper);
@@ -6059,7 +6059,7 @@ fn standalone_module_failure_cases() {
             .unwrap();
         }
         // Other files that name the module `foo`: only a path that reaches
-        // `tests/it/foo.rs` keeps the core from sorting its tests.
+        // `tests/it/foo.rs` keeps ADLC from sorting its tests.
         let others: &[(&str, &str)] = match row.label {
             "same-named source module" => &[
                 ("src/lib.rs", "pub mod foo;\n"),
@@ -6601,7 +6601,7 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
             false,
         ),
         // A shared test helper is no target and no test module of its own, so any target
-        // can use it, and the core cannot sort the failure.
+        // can use it, and ADLC cannot sort the failure.
         (
             "a change that edits a shared test helper",
             Some("boom"),
@@ -6986,7 +6986,7 @@ fn nextest_base_rows() {
         panic!("unreadable nextest: the check fails");
     };
     assert!(
-        message.contains("names no failed test that the core can read"),
+        message.contains("names no failed test that ADLC can read"),
         "unreadable nextest: {message}"
     );
     let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
@@ -7007,7 +7007,7 @@ exit 101
 "#;
 
 /// A command that stops at its first failed target can skip later targets, so its own report
-/// is not complete. The core runs it once more with `--no-fail-fast` on the tree and on the
+/// is not complete. ADLC runs it once more with `--no-fail-fast` on the tree and on the
 /// base, and verifies the failure from those complete reports.
 #[cfg(unix)]
 fn fail_fast_rows() {
@@ -7331,7 +7331,7 @@ fn unchanged_tree_rows() {
     assert_ne!(added[1].0, added[0].0, "the second run is on the run base");
 }
 
-/// A failed test that the core saw fail on the run base earlier in the run. Each row: the
+/// A failed test that ADLC saw fail on the run base earlier in the run. Each row: the
 /// case, whether a run-base failure was recorded, whether the head change edits the test,
 /// the setting, the test script, and whether build passes with the known-failure record.
 #[cfg(unix)]
@@ -8056,7 +8056,7 @@ fn kept_selection_rerun_rows() {
         let (result, trace) = adlc_packs::trace::recording(|| {
             steps::review_selected_tests(&s.ctx(), "review", &selection)
         });
-        // The rerun still fails; only the cause tells the core that the fix did not cause it.
+        // The rerun still fails; only the cause tells ADLC that the fix did not cause it.
         let error = result.expect_err(name);
         assert_eq!(
             error.cause == Some(adlc_packs::base_failures::REVIEW_CAUSE),
@@ -8638,7 +8638,7 @@ fn repository_test_globs_make_a_new_file_a_test() {
         std::fs::write(s.top.join("missing-test"), "").unwrap();
         support::commit(&s.top);
         assert_eq!(steps::build(&ctx), Verdict::Pass, "{label}");
-        // The core cannot read the results of the repository's runner, so build records the
+        // ADLC cannot read the results of the repository's runner, so build records the
         // frozen test as unproven.
         let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
         let unproven: Value = serde_json::from_slice(

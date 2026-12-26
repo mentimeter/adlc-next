@@ -60,7 +60,7 @@ fn records(run_dir: &Path) -> usize {
 #[test]
 fn killing_the_core_during_a_check_leaves_no_child() {
     if let Some(top) = std::env::var_os(CORE_ENV) {
-        // The core: run one long check command, then wait to be killed.
+        // ADLC: run one long check command, then wait to be killed.
         let top = Path::new(&top);
         let limits = Limits {
             timeout: Duration::from_secs(120),
@@ -96,11 +96,11 @@ fn killing_the_core_during_a_check_leaves_no_child() {
     core.kill().unwrap();
     core.wait().unwrap();
 
-    // The parent-death signal ends the command that the core started.
-    wait_until("the leader ended with the core", || gone(leader));
+    // The parent-death signal ends the command that ADLC started.
+    wait_until("the leader ended with ADLC", || gone(leader));
     // The group's watchdog ends a process that the command started, with no
     // later request.
-    wait_until("the background process ended with the core", || {
+    wait_until("the background process ended with ADLC", || {
         gone(background)
     });
 
@@ -112,7 +112,7 @@ fn killing_the_core_during_a_check_leaves_no_child() {
 #[test]
 fn killing_the_core_ends_the_background_children_of_a_check() {
     if let Some(top) = std::env::var_os(CORE_ENV) {
-        // The core: run one check command, then wait to be killed.
+        // ADLC: run one check command, then wait to be killed.
         let limits = Limits {
             timeout: Duration::from_secs(120),
             ..Limits::default()
@@ -146,14 +146,14 @@ fn killing_the_core_ends_the_background_children_of_a_check() {
     core.wait().unwrap();
 
     // No run folder and no later request: only the watchdog can end them.
-    wait_until("the first sleep ended with the core", || gone(first));
-    wait_until("the second sleep ended with the core", || gone(second));
+    wait_until("the first sleep ended with ADLC", || gone(first));
+    wait_until("the second sleep ended with ADLC", || gone(second));
 }
 
 #[test]
 fn a_command_that_ends_leaves_its_background_children() {
-    // The watchdog acts only when the core ends. A command that ends under the
-    // core's control keeps its old effect on the processes it started.
+    // The watchdog acts only when ADLC ends. A command that ends under
+    // ADLC's control keeps its old effect on the processes it started.
     let top = support::scratch("command-ends-background");
     evidence_repo::write_executable(
         &top.join("check"),
@@ -246,7 +246,7 @@ fn a_group_whose_core_still_runs_stays_with_its_record() {
 fn a_command_that_ends_removes_its_record() {
     let top = support::scratch("group-record-removed");
     let run_dir = top.join("run");
-    // The core writes the record after the command starts, because the record holds the
+    // ADLC writes the record after the command starts, because the record holds the
     // command's process id. Inside a run folder the command waits briefly for its record,
     // then lists it while the command still runs. Outside a run folder it waits for nothing.
     evidence_repo::write_executable(

@@ -366,7 +366,7 @@ test("plugin copies that share storage send one manual-stop notice per session",
   }
 });
 
-test("warns once when the core cannot prove the revert", async () => {
+test("warns once when ADLC cannot prove the revert", async () => {
   const f = fixture();
   f.answer({ manualStop: "The undo could not be checked. Confirm a stop to release this run." });
   f.setMessages([{ type: "user", id: "start" }]);

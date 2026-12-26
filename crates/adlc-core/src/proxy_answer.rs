@@ -84,7 +84,7 @@ pub(crate) fn doctor_line(top: &std::path::Path, claude_code: bool) -> String {
 /// The packet note at the `questions` step for a run whose trusted base allows proxy answers
 /// and whose adapter is Claude Code: how to send one through the `adlc_next` tool. It leads
 /// the instruction, and it keeps the owner's route for every question that no proxy answers.
-pub const TOOL_NOTE: &str = "The run base allows proxy answers (humanGates.proxyAnswers). When a relayed proxy, such as an advisor session, answers an open planner question in place of the owner, send its answer with the adlc_next tool: action answer, the question id as question, the proxy's answer as text, and the proxy's name as proxy. Put the proxy's own words, such as a condition it adds to an option, in proxyNote, never in reply: reply holds only the owner's words. Only the tool can send a proxy answer: the shell answer verb cannot. The core records it as the proxy's answer, never the owner's. A proxy answer never approves a plan, stops the run, grants, waives or delegates; those stay with the owner. For everything else, never answer for the owner: relay each question that no proxy answers to the owner, as follows.";
+pub const TOOL_NOTE: &str = "The run base allows proxy answers (humanGates.proxyAnswers). When a relayed proxy, such as an advisor session, answers an open planner question in place of the owner, send its answer with the adlc_next tool: action answer, the question id as question, the proxy's answer as text, and the proxy's name as proxy. Put the proxy's own words, such as a condition it adds to an option, in proxyNote, never in reply: reply holds only the owner's words. Only the tool can send a proxy answer: the shell answer verb cannot. ADLC records it as the proxy's answer, never the owner's. A proxy answer never approves a plan, stops the run, grants, waives or delegates; those stay with the owner. For everything else, never answer for the owner: relay each question that no proxy answers to the owner, as follows.";
 
 /// The packet note for the same run under an adapter without the `proxy` field, such as
 /// OpenCode.
@@ -101,7 +101,7 @@ pub(crate) enum NotePlace {
 
 /// The note on a proxy answer for the packet of `step`, or `None`. It shows only at the
 /// `questions` step of an open run, with an open planner question, where the run's trusted
-/// base allows proxy answers. It changes no rule: the core checks every proxy answer again.
+/// base allows proxy answers. It changes no rule: ADLC checks every proxy answer again.
 pub(crate) fn packet_note(
     repo: &Repo,
     st: &RunState,
@@ -192,10 +192,10 @@ pub fn request(op: &str, obj: &Map<String, Value>) -> Result<Option<String>, Ref
             let known: Vec<_> = known.iter().map(String::as_str).collect();
             Ok(Some(adlc_evidence::scrub(name, &known)))
         }
-        // Only the core's own routes record any other source, such as `prompt` for the native
+        // Only ADLC's own routes record any other source, such as `prompt` for the native
         // question hook. An agent request with one would pass for that route in the log.
         Some(_) => Err(bad_request(
-            "An `answer` request cannot set `source`: only the core records where an answer came from.",
+            "An `answer` request cannot set `source`: only ADLC records where an answer came from.",
             "Send the answer again without `source`.",
         )),
     }

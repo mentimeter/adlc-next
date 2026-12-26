@@ -104,7 +104,7 @@ enum CheckBody {
 pub const MEASURE_MARK: &str = "measure:";
 
 /// A `Check N: measure: <pack id>/<practice id>` line under `### Checks`. It names a practice
-/// of an external pack (§11.2, "Practices") whose measurement proves outcome N. The core runs
+/// of an external pack (§11.2, "Practices") whose measurement proves outcome N. ADLC runs
 /// the practice's measurement, not a command of the spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeasureCheck {
@@ -220,7 +220,7 @@ impl NearMissKind {
 
 /// A `##` section after the built-in sections and before the `---` line: the records of a
 /// practice of an external pack (contract §4, "Practice sections"). The parser reads it by its
-/// position. The core checks its name against the packs of the run base.
+/// position. ADLC checks its name against the packs of the run base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PracticeSection {
     pub heading: String,
@@ -1125,7 +1125,7 @@ impl Spec {
             ))
             .collect()
     }
-    /// The caller supplies the core-owned run kind, never a claim in the spec.
+    /// The caller supplies ADLC-owned run kind, never a claim in the spec.
     pub fn check_retroactive(&self, retroactive: bool) -> Vec<Problem> {
         let mut problems = Vec::new();
         for (section, missing, normal) in [
@@ -1452,14 +1452,14 @@ impl Spec {
         files
     }
 
-    /// A `### Changes` file that no line names `Check N` for is best effort: the core does not
+    /// A `### Changes` file that no line names `Check N` for is best effort: ADLC does not
     /// refuse the plan. The planner briefs state the rule, and the check is kept here as a
     /// hint for later readers.
     pub(crate) fn check_changed_files(&self) -> Vec<Problem> {
         Vec::new()
     }
 
-    /// The Check that the core infers for each `### Changes` file whose entry names no
+    /// The Check that ADLC infers for each `### Changes` file whose entry names no
     /// `Check N` and no `No check:`. A unique Check command that names the file or its
     /// folder wins; otherwise a `### Test plan` line that holds the file in a code span and
     /// names one Check. `check` is `None` when no Check or more than one match.

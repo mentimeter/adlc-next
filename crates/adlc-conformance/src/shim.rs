@@ -10,7 +10,7 @@ pub fn run(test: &str, bin: &Path, cwd: &Path, actions: &[Value]) -> Option<Vec<
         return None;
     }
     let driver = crate::vectors::repo_root().join("adapters/opencode/test/drive.mjs");
-    // The driver gives the core it starts its whole environment, so it starts with an empty one.
+    // The driver gives ADLC it starts its whole environment, so it starts with an empty one.
     let replies = core::run_jsonl_clean_env(
         Path::new("node"),
         &[driver.to_str().unwrap()],

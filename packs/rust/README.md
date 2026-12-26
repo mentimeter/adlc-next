@@ -1,6 +1,6 @@
 # Rust pack
 
-The Rust pack lets the core check, lint and mutate Rust code. [`pack.json`](pack.json) lists its commands and file
+The Rust pack lets ADLC check, lint and mutate Rust code. [`pack.json`](pack.json) lists its commands and file
 globs. The contract rules for every pack are in [contract 11.1](../../docs/contract.md#111-language-pack).
 
 ## Install the tools
@@ -18,7 +18,7 @@ cargo fetch
 - If a step refuses with `setup`, install the tools, then call done. A `setup` refusal does not spend a try.
 - If you cannot install the tools, tell the owner. After a handover, the owner can fix the setup and reply `retry`.
 
-The security lint needs no extra tool. It runs inside the core.
+The security lint needs no extra tool. It runs inside ADLC.
 
 ### Mutation without a rebuild for each mutant
 
@@ -28,7 +28,7 @@ mutant costs one test run. [`rules.json`](rules.json) holds the text of the swit
 - The copy and its build are in the run's state folder. The pack builds there with `CARGO_TARGET_DIR`, so your own
   `target` folder and your source files stay as they are.
 - The copy holds the files that Git lists. A test command that needs an ignored file fails on the copy. Then each
-  mutant runs the classic way: the core writes it into your source, rebuilds and restores the source.
+  mutant runs the classic way: ADLC writes it into your source, rebuilds and restores the source.
 - A mutant that does not compile behind a switch also runs the classic way. An example is a number in an array
   length.
 - Each mutant runs only the tests that reached it, by their exact names (`-- --exact`). A test that reached the mutant
@@ -82,8 +82,8 @@ repository checks. See [repository checks](../../docs/configuration.md#repositor
   `test-first`, where it would refuse a new test that calls code that does not exist yet. The pack's compile check
   allows that at `test-first`.
 
-A check can create `Cargo.lock` when the repository does not commit one. The pack declares it in `checkOutputs`, so the
-core removes a new `Cargo.lock` after the check. It lists each removal in `check-outputs.jsonl` in the run's state
+A check can create `Cargo.lock` when the repository does not commit one. The pack declares it in `checkOutputs`, so
+ADLC removes a new `Cargo.lock` after the check. It lists each removal in `check-outputs.jsonl` in the run's state
 folder. See [check outputs](../../docs/contract.md#check-outputs).
 
 If `adlc-next doctor` prints `cargo-target: warning`, the environment sets one Cargo target folder for every checkout.
@@ -96,11 +96,11 @@ An inline `#[cfg(test)]` module also counts as a test. `testModules` in [`pack.j
 - At `test-first`, you may change a `#[cfg(test)] mod` with a body in a `.rs` file that already holds one. To add
   the first test module of a file, write the test under `tests/` instead.
 - Only the exact `#[cfg(test)]` attribute on a module counts. A `#[path]` module does not.
-- Do not change code outside the module at `test-first`. The core compares the tokens outside the module and refuses
+- Do not change code outside the module at `test-first`. ADLC compares the tokens outside the module and refuses
   any change with `code-changed`.
 - Later steps may change the module and the code around it. The gate comment names a test that changed after
   `test-first`.
-- The core finds the module with the shipped grammar. If it cannot parse the file, it treats the whole file as code
+- ADLC finds the module with the shipped grammar. If it cannot parse the file, it treats the whole file as code
   and says so.
 
 The exact rules are in [inline test modules](../../docs/contract.md#inline-test-modules).
@@ -116,7 +116,7 @@ The script does three things:
    file. The attribute holds the path from the repository top, such as `tests/passing.rs`.
 3. It copies the result to the path in `ADLC_NEXT_TEST_RESULTS`.
 
-The core reads a `file` attribute on a `testsuite`. [The contract](../../docs/contract.md#per-test-results-at-build)
+ADLC reads a `file` attribute on a `testsuite`. [The contract](../../docs/contract.md#per-test-results-at-build)
 has the exact rule.
 
 ### The compile check at `test-first`
@@ -125,7 +125,7 @@ At `test-first`, tests may call code that does not exist yet. So the pack allows
 E0061, E0412, E0422, E0423, E0425, E0432, E0433, E0560, E0599 and E0609.
 
 - Errors outside the changed tests wait for `static-checks`.
-- The core still refuses `undeclared crate`, `unlinked crate` and E0308 (mismatched types).
+- ADLC still refuses `undeclared crate`, `unlinked crate` and E0308 (mismatched types).
 - The allowed errors can hide a typo. E0432 and E0433 can hide one in a crate path. E0599 and E0609 can hide one on
   an existing type.
 - The check compiles the code. It runs no linter. A repository lint check has no allow list and can refuse a test

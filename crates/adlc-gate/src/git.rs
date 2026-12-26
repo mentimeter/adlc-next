@@ -404,6 +404,10 @@ pub(crate) struct View {
     pub head: String,
 }
 impl View {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a unique temporary folder name reads the system clock"
+    )]
     pub fn new(top: &Path, base: &str, head: &str) -> Result<Self, Error> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let base = resolve(top, base)?;

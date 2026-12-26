@@ -526,7 +526,7 @@ fn items(item: Value, add: &str, title: &str) -> Value {
 }
 
 /// An object with keys that the team names, each value edited by `value`. `suggest` lists the
-/// keys that the core knows.
+/// keys that ADLC knows.
 fn map(key: &str, suggest: &[&str], value: Value, add: &str) -> Value {
     json!({"type": "map", "key": key, "suggest": suggest, "value": value, "add": add})
 }

@@ -8,7 +8,7 @@ use std::path::Path;
 pub fn step() -> Step {
     Step {
         id: "removal-check",
-        instruction: "Call done. The core reads the names and code files that the change removes, and the test lines that the change adds. A new test line must not use a removed name or file, unless its test asserts that the removed behavior is gone. If done refuses, dispatch the builder to delete each listed test, or to rewrite it so that it asserts the absence. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Then call done again.",
+        instruction: "Call done. ADLC reads the names and code files that the change removes, and the test lines that the change adds. A new test line must not use a removed name or file, unless its test asserts that the removed behavior is gone. If done refuses, dispatch the builder to delete each listed test, or to rewrite it so that it asserts the absence. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Then call done again.",
         may_write: adlc_packs::steps::may_write_test_first(),
         why: "A test of removed behavior adds work and protects nothing.",
         check,

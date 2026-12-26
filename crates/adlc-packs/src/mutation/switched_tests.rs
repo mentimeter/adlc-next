@@ -83,7 +83,7 @@ cleared() {
 }
 case " $* " in
   *" list "*)
-    if [ -f "$control/slow-build" ]; then touch "$control/slow-build-started"; sleep 4; fi
+    if [ -f "$control/slow-build" ]; then touch "$control/slow-build-started"; while [ ! -f "$control/slow-build-release" ]; do sleep 0.02; done; fi
     if [ -f "$control/broken" ]; then exit 1; fi
     printf '%s\n' 'not json' \
       '{"executable":"/bin/one","target":{"kind":["test"],"name":"one"},"profile":{"test":true}}' \
@@ -162,7 +162,7 @@ if [ "$others" = 1 ] && [ -z "$exact" ] && [ -f "$control/doc" ]; then
   if [ "$active" = 10 ]; then printf 'test doc ... FAILED\n'; failed=1; else printf 'test doc ... ok\n'; fi
 fi
 if [ "$active" = 7 ]; then printf 'test delta ... FAILED\n'; failed=1; fi
-if [ "$active" = 8 ]; then touch "$control/hang-started"; sleep 4; fi
+if [ "$active" = 8 ]; then touch "$control/hang-started"; while [ ! -f "$control/hang-release" ]; do sleep 0.02; done; fi
 if [ "$active" = 0 ]; then
   if [ "$one" = 1 ] && [ -f "$control/orphan" ]; then printf '9 /bin/child\n' >> "$dir/reach/none"; fi
   if [ "$two" = 1 ] && [ "$one" = 0 ] && [ -f "$control/broken-line" ]; then printf 'no number\n' >> "$dir/reach/$unit"; fi
@@ -1361,8 +1361,8 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
         "the kept folder is used again"
     );
     let _ = fs::remove_dir_all(work_dir(&world.state));
-    // A folder that is not the core's own is made again, empty and private, before the
-    // build uses it: one that others can enter, and one without the core's owner file, such
+    // A folder that is not ADLC's own is made again, empty and private, before the
+    // build uses it: one that others can enter, and one without ADLC's owner file, such
     // as a folder that an agent made first with a planted build.
     let mut other = Value::Null;
     for (case, change) in [

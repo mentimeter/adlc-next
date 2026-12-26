@@ -117,6 +117,10 @@ impl Default for Repo {
 }
 impl Repo {
     /// A new, empty folder that this `Repo` removes in Drop.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a unique temporary folder name reads the system clock"
+    )]
     fn folder() -> Self {
         // scratch: allow: Repo removes this folder in Drop, also on Windows.
         let path = std::env::temp_dir().join(format!(

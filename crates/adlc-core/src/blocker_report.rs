@@ -94,8 +94,8 @@ pub(crate) fn check(report: &str) -> Result<(), (String, String)> {
 }
 
 /// [`check`], after the saved refusal `saved` of the open step. A done-when check whose program
-/// is in a package folder fails because the core runs it from the repository root. The agent
-/// can rewrite the check, so the core refuses a report about it and names the package
+/// is in a package folder fails because ADLC runs it from the repository root. The agent
+/// can rewrite the check, so ADLC refuses a report about it and names the package
 /// (contract §7.2, "Refusals").
 pub(crate) fn check_after(saved: Option<&str>, report: &str) -> Result<(), (String, String)> {
     if let Some(line) = saved.and_then(|saved| {

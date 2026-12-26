@@ -25,7 +25,7 @@ fn step_table_vectors_pass() {
     let mut failures = Vec::new();
     for case in &cases {
         schema::check_vector(file, &case.value).unwrap_or_else(|e| panic!("{}: {e}", case.at()));
-        // The run folder is named by the run id, as the core expects.
+        // The run folder is named by the run id, as ADLC expects.
         let dir = root.join(case.id()).join(RUN);
         std::fs::create_dir_all(&dir).unwrap();
         if let Some(saved) = case.value.get("saved").and_then(Value::as_str) {

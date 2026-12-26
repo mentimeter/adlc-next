@@ -71,7 +71,7 @@ impl Drop for ProbeFile {
     }
 }
 
-/// A probe file name that no other process of the core uses at the same time.
+/// A probe file name that no other process of ADLC uses at the same time.
 pub fn unique_name(stem: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);

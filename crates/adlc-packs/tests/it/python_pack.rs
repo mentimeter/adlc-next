@@ -196,8 +196,8 @@ fn focus_and_skip_markers_match_pytest_and_unittest_spellings() {
 fn a_member_scope_runs_only_for_changes_inside_the_member() {
     use adlc_packs::config::{At, select_test_command};
     use serde_json::json;
-    // The workspace configures pytest at the root and a focused command for each member. The
-    // core derives no scope for a uv workspace, so any change that a member scope does not
+    // The workspace configures pytest at the root and a focused command for each member.
+    // ADLC derives no scope for a uv workspace, so any change that a member scope does not
     // cover runs the whole configured command.
     let top = crate::support::scratch("python-member-scopes");
     std::fs::create_dir_all(top.join(".adlc")).unwrap();

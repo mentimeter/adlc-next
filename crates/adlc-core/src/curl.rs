@@ -1,4 +1,4 @@
-//! The curl program that the core runs for HTTPS. System curl owns TLS, so static musl builds
+//! The curl program that ADLC runs for HTTPS. System curl owns TLS, so static musl builds
 //! need no C crypto toolchain.
 
 use std::ffi::{OsStr, OsString};
@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The variable that names the curl program.
 pub const CURL_ENV: &str = "ADLC_CURL";
@@ -14,10 +14,10 @@ pub const CURL_ENV: &str = "ADLC_CURL";
 /// The most bytes of `curl --version` output that the check reads.
 const VERSION_LIMIT: usize = 64 * 1024;
 
-/// The oldest curl that the core accepts.
+/// The oldest curl that ADLC accepts.
 pub const MIN_CURL_VERSION: (u32, u32, u32) = (7, 54, 0);
 
-/// The curl program that the core runs: [`resolve_curl`] of this process's environment.
+/// The curl program that ADLC runs: [`resolve_curl`] of this process's environment.
 /// When nothing resolves, the bare name, which then fails to start.
 pub fn curl_program() -> std::ffi::OsString {
     let get = |name: &str| std::env::var_os(name);
@@ -100,7 +100,7 @@ pub fn parse_curl_version(text: &str) -> Option<(u32, u32, u32)> {
 }
 
 pub fn check_curl(program: impl AsRef<OsStr>) -> Result<(u32, u32, u32), String> {
-    const FIX: &str = "Install curl 7.54.0 or newer, or set ADLC_CURL to its path. The core needs curl for HTTPS calls, such as the advisory check.";
+    const FIX: &str = "Install curl 7.54.0 or newer, or set ADLC_CURL to its path. ADLC needs curl for HTTPS calls, such as the advisory check.";
     let failure = |message: &str| format!("{message} {FIX}");
     let mut child = Command::new(program)
         .arg("--version")
@@ -117,12 +117,16 @@ pub fn check_curl(program: impl AsRef<OsStr>) -> Result<(u32, u32, u32), String>
         let result = stdout.take(VERSION_LIMIT as u64).read_to_end(&mut bytes);
         let _ = tx.send(result.map(|_| bytes));
     });
-    let started = Instant::now();
+    let started = adlc_base::clock::now();
+    let deadline = started + Duration::from_secs(5);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < Duration::from_secs(5) => {
-                std::thread::sleep(Duration::from_millis(10))
+            Ok(None) if adlc_base::clock::since(started) < Duration::from_secs(5) => {
+                let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                std::thread::sleep(adlc_base::clock::poll_slice(
+                    Duration::from_millis(10).min(remaining),
+                ));
             }
             result => {
                 let _ = child.kill();
@@ -138,10 +142,21 @@ pub fn check_curl(program: impl AsRef<OsStr>) -> Result<(u32, u32, u32), String>
     if !status.success() {
         return Err(failure("curl --version failed."));
     }
-    let bytes = rx
-        .recv_timeout(Duration::from_secs(5).saturating_sub(started.elapsed()))
-        .map_err(|_| failure("Cannot read curl --version within the 5 s limit."))?
-        .map_err(|_| failure("Cannot read curl --version."))?;
+    let bytes = loop {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
+            return Err(failure("Cannot read curl --version within the 5 s limit."));
+        }
+        match rx.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+            Ok(result) => {
+                break result.map_err(|_| failure("Cannot read curl --version."))?;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(failure("Cannot read curl --version."));
+            }
+        }
+    };
     let version = parse_curl_version(&String::from_utf8_lossy(&bytes))
         .ok_or_else(|| failure("Cannot parse curl --version."))?;
     if version < MIN_CURL_VERSION {
@@ -156,6 +171,7 @@ pub fn check_curl(program: impl AsRef<OsStr>) -> Result<(u32, u32, u32), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn curl_version_line_parses() {

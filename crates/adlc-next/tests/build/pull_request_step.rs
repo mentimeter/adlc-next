@@ -542,7 +542,7 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
             false,
         ),
         row(
-            "an unchanged check the core cannot name is not held",
+            "an unchanged check ADLC cannot name is not held",
             vec![(&spec, &checks_unnamed)],
             vec![],
             Plan::Approved,
@@ -560,7 +560,7 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
             true,
         ),
         row(
-            "a plan commit that the core cannot read is held",
+            "a plan commit that ADLC cannot read is held",
             approved_true(),
             changed.clone(),
             Plan::Missing,
@@ -607,10 +607,7 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
                 )
                 .unwrap();
             }
-            if row
-                .name
-                .starts_with("an unchanged check the core cannot name")
-            {
+            if row.name.starts_with("an unchanged check ADLC cannot name") {
                 // The review still sees the check. It does not hold the draft.
                 let since = checks_since(&repo.0, &dir, RUN, &folder);
                 assert!(
@@ -1548,7 +1545,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
     let done = |text: &str| engine.handle(&json!({"session":"sections","op":"done","text":text}));
 
-    // Without the sections, the agent's text passes: the core adds them.
+    // Without the sections, the agent's text passes: ADLC adds them.
     let text = "## Why\n\nSynthetic change for a reader.\n";
     let saved = done(text);
     assert_eq!(saved["ok"], true, "{saved}");
@@ -1556,7 +1553,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
         saved["notice"]
             .as_str()
             .unwrap()
-            .contains("The core added the sections"),
+            .contains("ADLC added the sections"),
         "{saved}"
     );
     // Without a published run report, the disputed findings keep a folded list. The ADLC
@@ -2028,7 +2025,7 @@ fn finished_message_names_the_draft_hold() {
     assert!(instruction.contains("draft"), "{instruction}");
     assert!(
         instruction.contains(
-            "The core could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit"
+            "ADLC could not compare the Appendix checks with the approved plan. The reason: Cannot read spec.md at the approved plan commit"
         ),
         "{instruction}"
     );

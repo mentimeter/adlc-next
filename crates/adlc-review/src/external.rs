@@ -42,7 +42,7 @@ pub struct PracticeReviewer {
 }
 
 /// The reviewers of every practice with a `review` section in the active `packs`, sorted by id.
-/// The core reads `packs` from the run base, so a change cannot edit the guide that judges it.
+/// ADLC reads `packs` from the run base, so a change cannot edit the guide that judges it.
 pub fn practice_reviewers(packs: &[External]) -> Vec<PracticeReviewer> {
     let mut reviewers: Vec<PracticeReviewer> = packs
         .iter()

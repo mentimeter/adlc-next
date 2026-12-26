@@ -412,7 +412,7 @@ pub trait Runner {
         false
     }
     /// Decides the mutant without a change to the source, when the runner can. `None` means
-    /// that the mutant runs the classic way: the core writes it into the source and calls
+    /// that the mutant runs the classic way: ADLC writes it into the source and calls
     /// `run_mutant`. A cut run is `Some(RunResult::Cut)`.
     fn run_switched(
         &mut self,
@@ -436,7 +436,7 @@ pub trait Runner {
     fn limit(&self, default: Duration) -> Duration {
         default
     }
-    /// Called before the core writes a mutant into the source, while every source file holds
+    /// Called before ADLC writes a mutant into the source, while every source file holds
     /// its original bytes. `Ok(false)` leaves the mutant `pending` and ends the loop, as a cut
     /// does. The time of this call is not a part of the mutant's time.
     fn before_classic(&mut self, _deadline: Instant) -> Result<bool, MutatorError> {

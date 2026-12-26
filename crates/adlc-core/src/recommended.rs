@@ -1,6 +1,6 @@
 //! Recommended answers in planning (contract §7.2, "Recommended answers"). In a run with a
 //! `plan-approval` step and the `default` question level, the owner sees the plan and its open
-//! choices together, once. At the `questions` step the core takes the planner's recommendation
+//! choices together, once. At the `questions` step ADLC takes the planner's recommendation
 //! of each open planner question. The planner links the answers to the plan. The plan approval
 //! then shows each choice with its recommendation selected. The owner's approval accepts them.
 //! Another option replaces the answer, and the planner revises the plan for one more, final
@@ -27,7 +27,7 @@ impl Engine {
     /// `by: recommended`. Returns whether the state changed.
     ///
     /// A question qualifies as for away answers. The planner's checked `questions.json` lists
-    /// it with a recommendation. The agent did not ask it. The core takes answers only in a
+    /// it with a recommendation. The agent did not ask it. ADLC takes answers only in a
     /// real run at `questions`, when a `plan-approval` step comes later, and when the run's
     /// question level is `default`. In the change round after the owner's other options, it
     /// also takes a question that the planner's revision adds at `plan-approval`. [`skipped`] lists the runs that keep their questions for
@@ -137,7 +137,7 @@ fn open_answers(st: &RunState) -> Vec<&state::Answer> {
         .collect()
 }
 
-/// The choices that the core took from the planner's recommendations, as the plan approval
+/// The choices that ADLC took from the planner's recommendations, as the plan approval
 /// lists them. Empty when there are none. After the owner changed the plan once for them, the
 /// list says that they are final.
 pub(crate) fn notice(st: &RunState) -> String {

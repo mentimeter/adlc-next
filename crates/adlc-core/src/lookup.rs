@@ -1,7 +1,7 @@
-//! The run store seen through its sessions (contract 8): the core's side of
+//! The run store seen through its sessions (contract 8): ADLC's side of
 //! [`RunLookup`], so the run's whole session tree is held to its open step.
 //!
-//! The trait lives in `adlc-paths`, which does not know the core. The core
+//! The trait lives in `adlc-paths`, which does not know ADLC. ADLC
 //! depends on it and implements the trait here, over the state on disk.
 
 use crate::git::Repo;
@@ -230,7 +230,7 @@ impl<'a> StoreLookup<'a> {
     /// for the skipped runs and the refusals that still stand.
     ///
     /// Nothing is left out when any refusal has another code or belongs to an eval run:
-    /// the core cannot judge such a run, so every refusal stands.
+    /// ADLC cannot judge such a run, so every refusal stands.
     pub(crate) fn skip_mismatched_bindings(&mut self) -> (Option<Refusal>, Vec<Refusal>) {
         let results = self.binding_results();
         let skippable = results.iter().all(|(run, refusal)| {

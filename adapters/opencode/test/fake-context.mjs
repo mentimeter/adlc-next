@@ -145,7 +145,7 @@ export function fakeContext(directory, options = {}) {
     if (action.kind === "prompts") return prompts.splice(0);
     if (action.kind === "stall-lookups") { stalled = true; return null; }
     if (action.kind === "start-before-command") {
-      // The start reaches the core before a newer command, and the core answers the command first.
+      // The start reaches ADLC before a newer command, and ADLC answers the command first.
       const start = call({ args: { action: "start" } }).catch(error => ({ decision: "deny", message: error.message }));
       await options.waitSlowDone();
       await commands.get("adlc-next").execute({ sessionID: action.session ?? "s-1", prompt: { text: action.text }, delivery: "queue" });

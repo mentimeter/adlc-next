@@ -7,7 +7,7 @@ const FILE: &str = "baselines.json";
 /// The schema of that file. A file with another schema is never read.
 const SCHEMA: &str = "adlc.one-off-baselines/1";
 
-/// The digest of every input of the baselines of one reply: the core's version, the pack, the
+/// The digest of every input of the baselines of one reply: ADLC's version, the pack, the
 /// selected test command, the changed files and lines, and the Git-visible files of `top`.
 /// The pack and the changed lines choose each related command and its form. `None` when a
 /// file cannot be read: then no baseline is saved or reused.

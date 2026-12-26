@@ -4,12 +4,12 @@
 //! A hook manager or a code generator can write a self-ignoring ignore file during a
 //! package install, after `start` saved the baseline. The clean check still counts it, so
 //! that an agent cannot hide work. When such files are the only changes, and none is in
-//! the step's write list, the core does not ask the agent to fix them. It asks the owner
-//! once whether to accept them for this run. On `accept`, the core adds them, and the
+//! the step's write list, ADLC does not ask the agent to fix them. It asks the owner
+//! once whether to accept them for this run. On `accept`, ADLC adds them, and the
 //! files they hide, to the run's ignore baseline with their hashes.
 //!
 //! An ignore file in a folder where git tracks no file needs no question either. An install
-//! wrote it, and a new or changed file that it hides still counts: the core adds it and the
+//! wrote it, and a new or changed file that it hides still counts: ADLC adds it and the
 //! files it hides to the baseline at once, and the reply names it.
 //!
 //! A folder that a tool owns needs no question (contract §9.2, "Folders that tools own").
@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// The core-owned file in the run folder that lists the tool-owned folders of the run.
+/// ADLC-owned file in the run folder that lists the tool-owned folders of the run.
 pub(crate) const OWNED_FILE: &str = "tool-owned.json";
 
 thread_local! {
@@ -83,10 +83,10 @@ pub(crate) fn take_notice(repo: &Repo) -> Option<String> {
     })
 }
 
-/// The notice that names ignore files that the core added to the run's baseline.
+/// The notice that names ignore files that ADLC added to the run's baseline.
 pub(crate) fn accepted_notice(files: &[&str]) -> String {
     format!(
-        "These ignore files do not count as the run's changes, because they appeared after start in a folder where git tracks no file: {}. The core keeps them, and the files they hide, out of this run's changes while their bytes stay the same. A new or changed file that they hide still counts.",
+        "These ignore files do not count as the run's changes, because they appeared after start in a folder where git tracks no file: {}. ADLC keeps them, and the files they hide, out of this run's changes while their bytes stay the same. A new or changed file that they hide still counts.",
         crate::statements::list_paths(files)
     )
 }
@@ -99,10 +99,10 @@ pub(crate) fn owned_notice(folders: &[&str]) -> String {
     )
 }
 
-/// The core-owned file in the run folder that holds the files the owner is asked about.
+/// ADLC-owned file in the run folder that holds the files the owner is asked about.
 pub(crate) const FILE: &str = "ignore-accept.json";
 /// The next action of the refusal. The engine opens the owner question for it.
-pub(crate) const NEXT: &str = "Do not commit, change or delete these ignore files or their folders. The core asks the owner whether to accept them for this run.";
+pub(crate) const NEXT: &str = "Do not commit, change or delete these ignore files or their folders. ADLC asks the owner whether to accept them for this run.";
 /// The answer that accepts the files.
 pub(crate) const ACCEPT: &str = "accept";
 
@@ -132,13 +132,13 @@ fn run_dir(repo: &Repo) -> Option<std::path::PathBuf> {
 pub(crate) enum Found {
     /// The owner is asked: the refusal for the step.
     Ask(Refusal),
-    /// The core added the files to the run's baseline. The caller checks the tree again.
+    /// ADLC added the files to the run's baseline. The caller checks the tree again.
     Accepted,
 }
 
 /// What to do for `changed` at `step` when every change is a new untracked ignore file in the
 /// top-level repository, outside `may_write` and outside run files. When git tracks no file in
-/// the folder of each one, the core adds the files and the files they hide to the run's
+/// the folder of each one, ADLC adds the files and the files they hide to the run's
 /// baseline. Otherwise it saves the files and their hashes for the owner question. `None`
 /// leaves the usual refusal.
 pub(crate) fn check(
@@ -269,7 +269,7 @@ pub(crate) fn question_text(dir: &Path, step: &str) -> Option<String> {
         ),
     };
     Some(format!(
-        "Step `{step}` found ignore files that appeared after the run started: {}. {hides} A tool usually writes these, for example a hook manager during a package install. The agent's write list for this step does not include them. Reply accept if you expect these files: the core keeps them out of this run's changes while their bytes stay the same, and a new or changed file that they hide still counts. Reply stop to end the run.",
+        "Step `{step}` found ignore files that appeared after the run started: {}. {hides} A tool usually writes these, for example a hook manager during a package install. The agent's write list for this step does not include them. Reply accept if you expect these files: ADLC keeps them out of this run's changes while their bytes stay the same, and a new or changed file that they hide still counts. Reply stop to end the run.",
         crate::statements::list_paths(&ignore)
     ))
 }

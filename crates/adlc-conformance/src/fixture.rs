@@ -104,6 +104,10 @@ impl Scratch {
         })
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a unique temporary folder name reads the system clock"
+    )]
     fn create(base: &Path, label: &str, fence: bool) -> io::Result<Self> {
         if label.is_empty()
             || matches!(label, "." | "..")

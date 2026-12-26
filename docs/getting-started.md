@@ -176,7 +176,7 @@ Use one of these ways:
 | Way | What it installs |
 |---|---|
 | Paste the install line into the chat again, or run the script again | The newest commit of `main`, or of `ADLC_REF`. When that commit is installed already, the script builds nothing and runs doctor. |
-| Type `/adlc-next-update` in the chat | The newest release, or the target that you add: `release v1.2.3`, `main`, `branch <name>`, `pr <number>` or `local <path>`. In OpenCode, only your click on the core's confirmation page installs it. In Claude Code, the agent runs `adlc-next update` for a release or a branch. |
+| Type `/adlc-next-update` in the chat | The newest release, or the target that you add: `release v1.2.3`, `main`, `branch <name>`, `pr <number>` or `local <path>`. In OpenCode, only your click on ADLC's confirmation page installs it. In Claude Code, the agent runs `adlc-next update` for a release or a branch. |
 | Run `adlc-next update main` or `adlc-next update <tag>` in a terminal | A build of `main`, or that release. See below. |
 
 After an update, running OpenCode sessions switch to the new core on their next `adlc_next` call, when their plugin
@@ -188,7 +188,7 @@ can reload. Restart OpenCode once in these cases:
 
 In Claude Code, start a new session after an update.
 
-**The confirmation page.** It shows the executable, what it installs and how the core checks it. It builds the exact
+**The confirmation page.** It shows the executable, what it installs and how ADLC checks it. It builds the exact
 commit that it shows. For a branch, a pull request or a local clone, it warns that the code may not be reviewed. For a
 local clone, it also lists the uncommitted files that the build leaves out.
 
@@ -226,7 +226,7 @@ gh auth login
 
 ## 3. Set up your harness and run doctor
 
-`adlc-next setup` connects the core to your agent harnesses. The install script offers it when no harness is set up.
+`adlc-next setup` connects ADLC to your agent harnesses. The install script offers it when no harness is set up.
 
 ```sh
 adlc-next setup                       # finds OpenCode and Claude Code, and asks for each one
@@ -261,7 +261,7 @@ your shell: zsh, bash or fish. Then it checks your machine.
 - Run doctor a second time. A healthy install ends with `OK`.
 - Read every line. A missing prerequisite or pack tool prints `missing` and a fix, but doctor still exits with zero.
   A `covers: warning:` line names a pack check and a whole-project repository check that compile the same code; add
-  `"covers": ["<pack check key>"]` to the repository check. `kept-builds:` lines list the build folders that the core
+  `"covers": ["<pack check key>"]` to the repository check. `kept-builds:` lines list the build folders that ADLC
   keeps in the system temporary folder.
 - Restart OpenCode once when doctor prints `plugin: installed` or `plugin: updated, restart OpenCode once`. After
   `plugin: updated`, running sessions switch on their next `adlc_next` call, without a restart.
@@ -299,7 +299,7 @@ Open `.adlc/config.json` and check it:
       { "name": "clippy", "command": "cargo clippy --offline --all-targets -- -D warnings", "covers": ["rust/check"], "paths": ["**/*.rs", "**/Cargo.toml", "Cargo.lock"] } ] }
   ```
 
-  `covers` marks a check that replaces a pack check, such as `rust/check`, so the core does not run both.
+  `covers` marks a check that replaces a pack check, such as `rust/check`, so ADLC does not run both.
 
   [Configuration](configuration.md#repository-checks) shows examples for Ruby and Python.
 - If init skipped signing, add `"signing": {"mode": "git", "emailDomain": "example.com"}` with the domain of your
@@ -355,7 +355,7 @@ approval.
    - **Behavior choices**: the choices you can see, if any.
    - **Out of scope**: what the run does not change.
    - **Known gaps**, **Quality repairs**, **Changed tests** and **Outside states**, when the plan has them.
-2. Pick **Approve** in the prompt, or reply `approve` in chat. The core signs the plan with your git key.
+2. Pick **Approve** in the prompt, or reply `approve` in chat. ADLC signs the plan with your git key.
    Pick **Change** or ask for edits in chat to change the plan. After a change, the chat shows only what changed.
 
 As a last route, you can approve in a terminal. The command shows the plan and asks you to type `approve`:
@@ -369,7 +369,7 @@ Your approval does not cover it.
 
 ## 7. Review the pull request
 
-After the checks pass, the core signs a certificate and pushes the branch. The agent opens a pull request.
+After the checks pass, ADLC signs a certificate and pushes the branch. The agent opens a pull request.
 
 `adlc-next` never merges. Review the pull request yourself, as you would review a colleague's work.
 

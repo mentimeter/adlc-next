@@ -1,4 +1,4 @@
-//! Settings work without a repository; only the core supplies the questions.
+//! Settings work without a repository; only ADLC supplies the questions.
 use crate::fixture;
 use adlc_conformance::{core, fixture::Scratch};
 use serde_json::Value;
@@ -22,7 +22,7 @@ fn personal_settings_questions_and_round_trip() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let reply = run(&["settings"]);
-    // The core's own settings test holds the full list of keys. Here each key is listed once.
+    // ADLC's own settings test holds the full list of keys. Here each key is listed once.
     let keys: Vec<&str> = reply["settings"]
         .as_array()
         .unwrap()
@@ -337,7 +337,7 @@ fn settings_commands_pass_the_guard_in_and_outside_a_run() {
         .split_once(" settings set ")
         .unwrap()
         .0;
-    // The core leaves safe paths bare; otherwise it single-quotes them and escapes apostrophes.
+    // ADLC leaves safe paths bare; otherwise it single-quotes them and escapes apostrophes.
     let unquoted = if let Some(quoted) = exe.strip_prefix('\'') {
         quoted.strip_suffix('\'').unwrap().replace("'\\''", "'")
     } else {

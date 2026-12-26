@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 enum Found {
     /// The journal names this file and state.
     Journal(Pending),
-    /// A journal exists, but the core cannot check it.
+    /// A journal exists, but ADLC cannot check it.
     Unchecked { message: String, next: String },
 }
 
@@ -221,7 +221,7 @@ fn check(repo: &Repo, st: &RunState, dir: &Path, verb: Verb) -> Result<(), Refus
     }
 }
 
-/// Refuse a stop that would leave a mutant the core cannot restore. Changes no file.
+/// Refuse a stop that would leave a mutant ADLC cannot restore. Changes no file.
 pub(crate) fn check_stop(repo: &Repo, st: &RunState, dir: &Path) -> Result<(), Refusal> {
     check(repo, st, dir, Verb::Stop)
 }

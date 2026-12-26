@@ -3,7 +3,7 @@
 //!
 //! A rename of a saved field or signal id leaves runs that an older core saved under the old
 //! name. Read as the new name, such a run looks like a normal run, and its ticket fails the
-//! schema. So the core refuses it with `run-saved-names` before any check that reads the field,
+//! schema. So ADLC refuses it with `run-saved-names` before any check that reads the field,
 //! and changes no file. The owner finishes the run with the build that started it, or stops it.
 
 use crate::refusal::Refusal;

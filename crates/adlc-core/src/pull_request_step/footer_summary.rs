@@ -8,7 +8,7 @@
 //! summary to the renderer for as long as the findings do not change, so a later check does not
 //! ask again. The renderer checks the exact size of the body before it writes it.
 //!
-//! The findings come from reviewers, so the packet marks their text as data. The core never
+//! The findings come from reviewers, so the packet marks their text as data. ADLC never
 //! changes the run record or the author's text: a summary only replaces finding prose in the
 //! footer.
 
@@ -62,7 +62,7 @@ enum Status {
     /// The reply passed the checks; `summaries` holds it.
     Ready,
     /// No usable summary comes for these findings: no harness, a spent or bad reply, a packet
-    /// that is too large, or a summary that still did not fit. The core does not ask again.
+    /// that is too large, or a summary that still did not fit. ADLC does not ask again.
     Failed,
 }
 
@@ -132,7 +132,7 @@ fn one_line(text: &str) -> String {
         .join(" ")
 }
 
-/// Text as the core keeps it: one line, with secrets redacted.
+/// Text as ADLC keeps it: one line, with secrets redacted.
 fn clean(text: &str) -> String {
     one_line(&adlc_review::scrub::scrub(&one_line(text)))
 }
@@ -201,7 +201,7 @@ pub(super) fn read(dir: &Path, entries: &[Unfixed]) -> Option<BTreeMap<String, S
 /// Ask for a summary of the non-low `entries`, in at most `prose_budget` bytes of prose.
 ///
 /// Call it only when the footer does not fit, also with the summary from [`read`]. A request
-/// for findings that already have a summary marks that summary as too large, so the core does
+/// for findings that already have a summary marks that summary as too large, so ADLC does
 /// not ask again. A request for other findings replaces the old one.
 pub(super) fn request(dir: &Path, entries: &[Unfixed], prose_budget: usize) -> Result<(), Refusal> {
     let covered = covered(entries);
@@ -333,7 +333,7 @@ pub(crate) fn settle(dir: &Path, judge: Option<&HarnessJudge>) -> Result<bool, R
         &record.packet,
         crate::session_title::FOOTER_SUMMARY,
         "Shortening the review findings for the pull request footer",
-        "the core then refuses the description as too large.",
+        "ADLC then refuses the description as too large.",
     )?;
     let reply = match asked {
         Asked::Reply(reply) => reply,

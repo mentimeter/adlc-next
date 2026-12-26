@@ -107,7 +107,7 @@ mod unix {
         process::{Command, Stdio},
         sync::{Arc, Mutex, MutexGuard, mpsc},
         thread::{self, JoinHandle},
-        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+        time::{Duration, Instant},
     };
 
     trait Control {
@@ -312,9 +312,7 @@ mod unix {
         dimensions_with(size.as_deref(), || render::terminal_columns(true))
     }
     fn now() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |t| t.as_millis().min(u64::MAX as u128) as u64)
+        adlc_base::clock::now_ms()
     }
 
     /// How long each frame of the working spinner shows. Input reads wake the loop at this
@@ -446,11 +444,11 @@ mod unix {
         })?;
         let mut view = View::new(initial, all);
         let mut decoder = Decoder::default();
-        let mut last_refresh = Instant::now();
+        let mut last_refresh = adlc_base::clock::now();
         let mut input = io::stdin();
         let mut redraw = true;
         // Working rows spin: one frame for each SPIN_FRAME since the view started.
-        let started = Instant::now();
+        let started = adlc_base::clock::now();
         let mut spin_frame = 0;
         // The tab title last written, so an unchanged title is not sent again.
         let mut title: Option<String> = None;
@@ -514,7 +512,7 @@ mod unix {
                             redraw = true;
                         } else {
                             // The view changed while this ran: collect again now.
-                            last_refresh = Instant::now() - Duration::from_secs(2);
+                            last_refresh = adlc_base::clock::now() - Duration::from_secs(2);
                         }
                         collecting = None;
                     }
@@ -546,7 +544,7 @@ mod unix {
                             if let Some(chat) = chat {
                                 chat_loaded.insert(
                                     (row.common_dir.clone(), row.run.clone()),
-                                    Instant::now(),
+                                    adlc_base::clock::now(),
                                 );
                                 view.set_chat(&row, chat);
                             }
@@ -570,7 +568,7 @@ mod unix {
                         }
                         Done::Request(key, result) => {
                             view.request_sent(key, result);
-                            last_refresh = Instant::now() - Duration::from_secs(2);
+                            last_refresh = adlc_base::clock::now() - Duration::from_secs(2);
                         }
                         Done::Export(message) => view.message = message,
                     }
@@ -598,15 +596,17 @@ mod unix {
                             {
                                 false
                             }
-                            Some(at) => at.elapsed() >= Duration::from_secs(4),
+                            Some(at) => adlc_base::clock::since(*at) >= Duration::from_secs(4),
                         }
                     })
                     .collect();
                 if !wanted.is_empty() {
                     for row in &wanted {
                         // A failed load waits as long as a refresh before it tries again.
-                        chat_loaded
-                            .insert((row.common_dir.clone(), row.run.clone()), Instant::now());
+                        chat_loaded.insert(
+                            (row.common_dir.clone(), row.run.clone()),
+                            adlc_base::clock::now(),
+                        );
                     }
                     let (sender, receiver) = mpsc::channel();
                     chats_loading = thread::Builder::new()
@@ -618,7 +618,8 @@ mod unix {
                         .map(|_| receiver);
                 }
             }
-            let next_frame = (started.elapsed().as_millis() / SPIN_FRAME.as_millis()) as usize;
+            let next_frame =
+                (adlc_base::clock::since(started).as_millis() / SPIN_FRAME.as_millis()) as usize;
             if next_frame != spin_frame {
                 spin_frame = next_frame;
                 redraw |= view.set_spinner(spin_frame);
@@ -669,7 +670,7 @@ mod unix {
                     }
                     Action::Stop(rows) => {
                         view.message = stop_all(&rows, eval);
-                        last_refresh = Instant::now() - Duration::from_secs(2);
+                        last_refresh = adlc_base::clock::now() - Duration::from_secs(2);
                     }
                     Action::Resume(row) => {
                         terminal.leave()?;
@@ -678,11 +679,11 @@ mod unix {
                         title = None;
                         tab_status = None;
                         view.message = message;
-                        last_refresh = Instant::now() - Duration::from_secs(2);
+                        last_refresh = adlc_base::clock::now() - Duration::from_secs(2);
                     }
                     Action::Delete(rows) => {
                         view.message = delete_all(&rows, eval);
-                        last_refresh = Instant::now() - Duration::from_secs(2);
+                        last_refresh = adlc_base::clock::now() - Duration::from_secs(2);
                     }
                     // These wait on the OpenCode server or write files, so they run on worker
                     // threads. Their results come back below.
@@ -732,11 +733,13 @@ mod unix {
                 }
             }
             if old_all != view.all {
-                last_refresh = Instant::now() - Duration::from_secs(2);
+                last_refresh = adlc_base::clock::now() - Duration::from_secs(2);
             }
-            if collecting.is_none() && last_refresh.elapsed() >= Duration::from_secs(2) {
+            if collecting.is_none()
+                && adlc_base::clock::since(last_refresh) >= Duration::from_secs(2)
+            {
                 collecting = start_collecting(view.all);
-                last_refresh = Instant::now();
+                last_refresh = adlc_base::clock::now();
             }
         }
         terminal.leave()

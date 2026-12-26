@@ -15,7 +15,7 @@ use std::{
 };
 
 // Hard limit shared by every command in a step check, including mutation, when the
-// repository config sets no `test.budgetSeconds`. The core sends the adapter a reply
+// repository config sets no `test.budgetSeconds`. ADLC sends the adapter a reply
 // limit of the run's budget plus a margin for output draining, state checks and the
 // refusal (contract §7.3).
 pub const STEP_BUDGET: Duration = Duration::from_secs(1500);
@@ -27,7 +27,7 @@ pub fn step_budget(top: &Path, run_dir: &Path) -> Duration {
         .and_then(|base| config::step_budget(top, Some(&base)))
         .unwrap_or(STEP_BUDGET)
 }
-/// The time that failed `build` checks may add up to before the core asks the owner
+/// The time that failed `build` checks may add up to before ADLC asks the owner
 /// (contract §6, "Build failure: the owner after the time limit"). It is
 /// `test.ownerAfterSeconds` of the config at the run base, or the step budget when absent.
 pub fn owner_after_seconds(top: &Path, run_dir: &Path) -> Duration {
@@ -36,18 +36,18 @@ pub fn owner_after_seconds(top: &Path, run_dir: &Path) -> Duration {
         .unwrap_or_else(|_| step_budget(top, run_dir))
 }
 /// The trace cause of a `build` failure that repeats on an unchanged tree after the failed
-/// tests alone failed again. The core asks the owner at once (contract §6, "`build`: the
+/// tests alone failed again. ADLC asks the owner at once (contract §6, "`build`: the
 /// named failed tests first on a retry").
 pub const UNCHANGED_FAILURE_CAUSE: &str = "test-failed-on-unchanged-tree";
 /// The trace cause of failed `build` checks whose time adds up to more than
-/// `test.ownerAfterSeconds`. The core asks the owner at once (contract §6, "Build failure:
+/// `test.ownerAfterSeconds`. ADLC asks the owner at once (contract §6, "Build failure:
 /// the owner after the time limit").
 pub const OWNER_AFTER_CAUSE: &str = "build-owner-after-seconds";
 pub struct Retroactive {
     pub head: String,
     pub intent_source: String,
     /// The approved spec marks extra work `Not built yet:`, so tests changed after `head` must
-    /// fail at `head` (contract §6, "`base-proof`: Run C"). True when the core cannot tell.
+    /// fail at `head` (contract §6, "`base-proof`: Run C"). True when ADLC cannot tell.
     pub extra_work: bool,
     /// The new test files that the approved plan names under `### Test plan`.
     pub repair_tests: Vec<String>,
@@ -91,7 +91,7 @@ pub struct CheckResults {
     pub deferred: Vec<DeferredCheck>,
 }
 
-/// The environment policy of check commands: they inherit the core's environment.
+/// The environment policy of check commands: they inherit ADLC's environment.
 pub const ENV_POLICY: &str = "inherited";
 
 /// The digest of the run's frozen config, or an empty string when it cannot be read.
@@ -294,17 +294,17 @@ pub struct Ctx<'a> {
     /// The run may require tests even when its saved planning ticket did not.
     /// False retains ticket-based requirements; it never waives them.
     pub tests_required: bool,
-    /// The core checked the person-approved config-only base-proof exception.
+    /// ADLC checked the person-approved config-only base-proof exception.
     /// This is recomputed from the chain and committed trees for each check.
     pub config_only_no_test: bool,
     /// Subject commit of the last passing test-first or base-proof statement.
     pub frozen_at: Option<String>,
-    /// Run start checked against the core's saved signal baseline.
+    /// Run start checked against ADLC's saved signal baseline.
     pub frozen_base: Option<String>,
     /// Last passing build tree (or checked minimal refresh); for mutation, the
     /// last passing static-checks tree, falling back to the build tree.
     pub built_tree: Option<String>,
-    /// Starting head and intent source from the core's sealed ticket.
+    /// Starting head and intent source from ADLC's sealed ticket.
     pub retroactive: Option<Retroactive>,
     /// The proof file and registry globs of the practices of the run base's packs. Mutation
     /// does not mutate these files (contract §5, "Paths that change no behavior").
@@ -413,7 +413,7 @@ static CHECKED_TEST_SELECTION: std::sync::Mutex<Vec<(PathBuf, String, String, se
 static STEP_TESTS: std::sync::Mutex<Vec<(PathBuf, String, serde_json::Value)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Keep the step-tests record of `step` until the core takes it after the step passes.
+/// Keep the step-tests record of `step` until ADLC takes it after the step passes.
 pub(crate) fn remember_step_tests(run_dir: &Path, step: &str, value: serde_json::Value) {
     let mut records = STEP_TESTS
         .lock()
@@ -811,7 +811,7 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
 }
 /// `test-first` after a build that changed no production code (contract §6, "`test-first` after
 /// `build`"). No failing test is needed, so no test command runs here. The ticket must still
-/// match its seal, and the core locks it as any passed `test-first` does.
+/// match its seal, and ADLC locks it as any passed `test-first` does.
 pub fn test_first_without_proof(ctx: &Ctx) -> Verdict {
     verdict((|| {
         crate::static_overlap::clear_reused(ctx.run_dir)?;
@@ -1016,7 +1016,7 @@ pub fn refuse_unsafe_test_data(
 
 /// The changed files whose inline test modules changed, and nothing else (contract 11.1).
 ///
-/// The core compares each file that has a test module at `base` (the run base by default) or on
+/// ADLC compares each file that has a test module at `base` (the run base by default) or on
 /// disk. It refuses a change outside the modules, and a file that it cannot parse, because then it
 /// cannot find the module.
 fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<String>, PackError> {
@@ -1061,7 +1061,7 @@ fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<S
     if !unparsed.is_empty() {
         return Err(PackError::new(
             format!(
-                "The core cannot parse {}, so it cannot find the #[cfg(test)] module. It treats the whole file as code, and test-first may not change code.",
+                "ADLC cannot parse {}, so it cannot find the #[cfg(test)] module. It treats the whole file as code, and test-first may not change code.",
                 unparsed.join(", ")
             ),
             "Fix the syntax error, or restore the file and put the test in a file that matches testFiles, then call done.",
@@ -1207,7 +1207,7 @@ fn run_test_first_at_head(
                     limits.timeout,
                 );
                 let mut facts = vec![format!(
-                    "The test command `{command}` ran for {} s, and the core stopped it at the step time limit.",
+                    "The test command `{command}` ran for {} s, and ADLC stopped it at the step time limit.",
                     ran.took.as_secs()
                 )];
                 let program = command.split_whitespace().next().unwrap_or_default();
@@ -2284,7 +2284,7 @@ pub(crate) fn without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(),
     test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)
 }
 
-/// The check of the core-verified config-only exception, without a test claim.
+/// The check of ADLC-verified config-only exception, without a test claim.
 pub(crate) fn config_only(ctx: &Ctx, head: &str) -> Result<(), PackError> {
     config::test_command(ctx.top, config::At::Run(ctx.run_dir))?;
     let ticket = format!(".adlc/changes/{}/ticket.json", ctx.folder);
@@ -2312,7 +2312,7 @@ pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
 
 enum CheckSource {
     /// A test command. `results` is the fresh file it may write per-test results to.
-    /// `ask` is how the core asks a known runner to write its results there.
+    /// `ask` is how ADLC asks a known runner to write its results there.
     Test {
         results: Option<PathBuf>,
         ask: Option<crate::test_runner::Ask>,
@@ -3084,7 +3084,7 @@ fn has_include(text: &str) -> bool {
 
 /// Whether the whole output of a failed test command names exactly the failed tests
 /// `found` (contract §6, "A test outside the change fails": a complete report). `output`
-/// is the full log, which must be under its size limit. The core holds the whole standard
+/// is the full log, which must be under its size limit. ADLC holds the whole standard
 /// error, no process held the output open after the exit, every line that names a failed
 /// target agrees with `found`, and each `failures:` list has the count of its summary.
 fn complete_report(
@@ -3597,7 +3597,7 @@ impl Reruns {
 
     /// Rerun only the failed test files of `check` once.
     fn attempt(&self, ctx: &Ctx, step: &str, check: &CheckCommand, ran: &command::Ran) -> Rerun {
-        // A run that the core stopped at its time limit or by a signal named no failed
+        // A run that ADLC stopped at its time limit or by a signal named no failed
         // test files, and the tests after the stop never ran.
         let Exit::Code(exit) = ran.exit else {
             return Rerun::None;
@@ -3711,7 +3711,7 @@ impl Reruns {
         }
     }
 
-    /// Whether the failed test file `file` imports a file that the change touches. The core
+    /// Whether the failed test file `file` imports a file that the change touches. ADLC
     /// cannot tell what such a test checks from the change, so it does not rerun it.
     fn imports_changed(&self, ctx: &Ctx, file: &str) -> bool {
         let Some(rel) = self.repository_path(ctx, file) else {
@@ -3732,7 +3732,7 @@ impl Reruns {
     }
 
     /// Rerun a failed Vitest, Jest or task-runner test command once (contract §6, "`build`: a
-    /// failed test command"). The core must name each failed test from the Vitest failure
+    /// failed test command"). ADLC must name each failed test from the Vitest failure
     /// headers, and the Vitest summaries must count exactly those. No failed test may be in a
     /// test file of the run. A direct or plain-script `vitest run` or `jest` command reruns only
     /// the failed test files, with fewer workers. Any other command runs once more as
@@ -3847,7 +3847,7 @@ impl Reruns {
                 && error.kind() != std::io::ErrorKind::NotFound
             {
                 return Rerun::Failed(format!(
-                    "The core cannot remove the first run's test results file before it runs the test command once more: {error}. This counts as a real failure."
+                    "ADLC cannot remove the first run's test results file before it runs the test command once more: {error}. This counts as a real failure."
                 ));
             }
             CheckCommand {
@@ -3896,7 +3896,7 @@ impl Reruns {
     /// "Rerun of failed test files"). The run's tests print into this output, so text at
     /// its end alone proves nothing: a rerun needs every line to agree.
     ///
-    /// The core reads the standard error from its own memory, because the log file is in
+    /// ADLC reads the standard error from its own memory, because the log file is in
     /// the run folder. It reads the log too, for a list that a program printed elsewhere.
     fn output_names_only(
         &self,
@@ -4020,7 +4020,7 @@ impl Reruns {
                 && error.kind() != std::io::ErrorKind::NotFound
             {
                 return Rerun::Failed(format!(
-                    "The failed tests passed alone (`{alone}`), but the core cannot remove the first run's test results file: {error}. This counts as a real failure."
+                    "The failed tests passed alone (`{alone}`), but ADLC cannot remove the first run's test results file: {error}. This counts as a real failure."
                 ));
             }
             // Fewer test threads give a test that fails only under load fewer tests beside it.
@@ -4288,7 +4288,7 @@ fn run_checks_with(
     // Whether a done-when check failed. The test commands after it then do not start.
     let mut check_failed = false;
     let mut skipped = Vec::new();
-    // Test commands that the core stopped at their time limit before any test failed.
+    // Test commands that ADLC stopped at their time limit before any test failed.
     let mut timed_out = Vec::new();
     // Whether a command failed in a way that the change can cause and the builder can fix.
     let mut real_failure = false;
@@ -4337,7 +4337,7 @@ fn run_checks_with(
         if selected_tree.is_some() && matches!(check.source, CheckSource::Test { .. }) {
             validate_selected_program(ctx, command).map_err(|mut error| {
                 // The plan passed preflight. A later change after a check ran is a check
-                // failure, not a bad agent selection. Under `"auto"`, the core made the
+                // failure, not a bad agent selection. Under `"auto"`, ADLC made the
                 // plan itself, so no such failure asks an agent either.
                 let core_made = matches!(
                     crate::config::test_selection(ctx.top, crate::config::At::Run(ctx.run_dir)),
@@ -4839,7 +4839,7 @@ fn run_checks_with(
     }
     if !skipped.is_empty() {
         failures.push(format!(
-            "The core did not run the test {} {}, because a done-when check failed. The test commands run once every check passes.",
+            "ADLC did not run the test {} {}, because a done-when check failed. The test commands run once every check passes.",
             if skipped.len() == 1 { "command" } else { "commands" },
             skipped.join(", ")
         ));
@@ -4882,7 +4882,7 @@ fn run_checks_with(
             let mut facts = Vec::new();
             for (label, command, took, progress) in timed_out {
                 facts.push(format!(
-                    "{label} (`{command}`) ran for {} s, and the core stopped it at the step time limit.",
+                    "{label} (`{command}`) ran for {} s, and ADLC stopped it at the step time limit.",
                     took.as_secs()
                 ));
                 if let Some(progress) = progress {
@@ -4925,13 +4925,13 @@ fn run_checks_with(
         match decision {
             crate::base_failures::Rule::SameOnBase if verified > 0 => {
                 failures.push(format!(
-                    "Each failed test also fails the same way on the run base, before the change: the core ran the same {} there, and the same tests failed with the same failure lines.",
+                    "Each failed test also fails the same way on the run base, before the change: ADLC ran the same {} there, and the same tests failed with the same failure lines.",
                     if verified == 1 { "command" } else { "commands" }
                 ));
             }
             crate::base_failures::Rule::KnownOnBase => {
                 failures.push(
-                    "Each failed test is a known base failure: the core saw it fail on the run base earlier in this run. The base check did not fail them the same way this time.".into(),
+                    "Each failed test is a known base failure: ADLC saw it fail on the run base earlier in this run. The base check did not fail them the same way this time.".into(),
                 );
             }
             _ => {}
@@ -4949,7 +4949,7 @@ fn run_checks_with(
         && skipped.is_empty()
         && setup_error.is_none()
     {
-        // The builder cannot fix a test that failed before the change, so the core asks
+        // The builder cannot fix a test that failed before the change, so ADLC asks
         // the owner at once and spends no try. The check still fails.
         crate::trace::cause(BEFORE_CHANGE_CAUSE);
         failures.push(format!(
@@ -4976,7 +4976,7 @@ fn run_checks_with(
         let mut next = if step == "static-checks" {
             STATIC_CHECKS_NEXT
         } else {
-            "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
+            "Dispatch the builder to fix every failed check, then call done. ADLC runs every check itself."
         }.to_owned();
         for (targets, rerun) in targeted {
             next.push_str(&format!(
@@ -5015,16 +5015,16 @@ fn run_checks_with(
         Err(PackError::new(failures.join("\n"), next))
     }
 }
-/// The trace cause of a `build` refusal whose only failure is a test command that the core
+/// The trace cause of a `build` refusal whose only failure is a test command that ADLC
 /// stopped at its time limit (contract §6, "`build`: a test command stopped at its time
-/// limit"), and of a `test-first` refusal whose test command the core stopped at that limit.
-/// The core then asks the owner at once and adds no try.
+/// limit"), and of a `test-first` refusal whose test command ADLC stopped at that limit.
+/// ADLC then asks the owner at once and adds no try.
 pub const TIMED_OUT_CAUSE: &str = "test-command-timed-out";
 const TIMED_OUT_CAUSE_TEXT: &str = "No test failed. The likely cause is load on the machine, or a test suite that needs more time than the step time limit. The change has nothing to fix for this.";
-/// The fact that ends a `test-first` refusal whose test command the core stopped at its
+/// The fact that ends a `test-first` refusal whose test command ADLC stopped at its
 /// time limit.
-const TEST_FIRST_TIMED_OUT_TEXT: &str = "A test command that the core stops at its time limit proves no failing test. The likely cause is high load on the machine. Or the test suite needs more time than the step time limit.";
-const TEST_FIRST_TIMED_OUT_NEXT: &str = "Do not change the tests or the test command for this. The core stopped the command at its time limit. The owner decides if it runs again.";
+const TEST_FIRST_TIMED_OUT_TEXT: &str = "A test command that ADLC stops at its time limit proves no failing test. The likely cause is high load on the machine. Or the test suite needs more time than the step time limit.";
+const TEST_FIRST_TIMED_OUT_NEXT: &str = "Do not change the tests or the test command for this. ADLC stopped the command at its time limit. The owner decides if it runs again.";
 const TIMED_OUT_NEXT: &str = "Do not change code for this: no test failed. Lower the load on the machine, or narrow the test command with test.scopes in .adlc/config.json on the base branch, then run the build checks again.";
 
 /// The next action of a `static-checks` refusal that the builder can fix.
@@ -5041,7 +5041,7 @@ fn not_only_on_base(error: &mut PackError) {
 
 /// The trace cause of a `static-checks` refusal whose only failures are static checks that
 /// fail the same way on the run base (contract §6, "Static checks that failed on the
-/// base"). The core then asks the owner at once and adds no try.
+/// base"). ADLC then asks the owner at once and adds no try.
 pub const STATIC_BASE_CAUSE: &str = "static-check-failed-on-base";
 const STATIC_BASE_NEXT: &str = "Do not change code for this: the change did not cause these failures. Fix them on the base branch in a separate pull request, or fix this machine or its setup when that is the cause. No answer skips a check: static-checks passes only when every static check passes.";
 
@@ -5097,13 +5097,13 @@ fn failed_on_base(
 
 /// The trace cause of a `build` refusal whose only failures are tests that failed at
 /// `test-first` too and that are not the run's own (contract §6, "Tests that failed before
-/// the change"). The core then asks the owner at once and adds no try.
+/// the change"). ADLC then asks the owner at once and adds no try.
 pub const BEFORE_CHANGE_CAUSE: &str = "test-failed-before-change";
 const BEFORE_CHANGE_NEXT: &str = "Do not change code or those tests for this. Fix the tests on the base branch in a separate pull request, or fix this machine or its setup when that is the cause. No answer skips a check: build passes only when its test command and every done-when check pass.";
 
 /// The next action for a failure in a test that the run did not write or change
 /// (contract §6, "A test outside the change fails").
-const UNTOUCHED_NEXT: &str = " A failed test outside the run's change can still fail because of the change, so check that first. If the change cannot cause it, do not change or skip that test: call done with a report as `text` (`--test-report <report>` on the command line) that names the test and why. The core then asks the owner.";
+const UNTOUCHED_NEXT: &str = " A failed test outside the run's change can still fail because of the change, so check that first. If the change cannot cause it, do not change or skip that test: call done with a report as `text` (`--test-report <report>` on the command line) that names the test and why. ADLC then asks the owner.";
 
 /// The next action when the failed tests pass on the run base, so the change causes them.
 const PASSES_ON_BASE_NEXT: &str = " The failed tests pass on the run base with the same git setup, so the change causes this failure. Fix the change, not the test: do not change or skip a test outside the change, then call done.";
@@ -5113,14 +5113,14 @@ const PASSES_ON_BASE_NEXT: &str = " The failed tests pass on the run base with t
 /// fails").
 pub fn unclassified_text(files: &[String]) -> String {
     format!(
-        "The core cannot tell which failed tests are outside the change. This run wrote or changed {}, under a `tests/` folder but no test target of its own, and the core cannot match every failure to its test module. The core reruns no failed test and calls none of them outside the change.",
+        "ADLC cannot tell which failed tests are outside the change. This run wrote or changed {}, under a `tests/` folder but no test target of its own, and ADLC cannot match every failure to its test module. ADLC reruns no failed test and calls none of them outside the change.",
         backticked(files)
     )
 }
 
-/// The next action for a failed test command whose tests the core cannot sort (contract §6,
+/// The next action for a failed test command whose tests ADLC cannot sort (contract §6,
 /// "A test outside the change fails").
-pub const UNCLASSIFIED_NEXT: &str = " A report with `--test-report` cannot reach the owner while the core cannot tell which failed tests are the run's own. Read each failure in the log. Fix only a failure that the change causes, in the change or in a test that this run wrote or changed. Do not change a test that this run did not write or change: it is outside the approved plan. When such a test still fails, end your turn and name the test and why it fails in your turn-end report. Do not ask the owner to change their settings or machine so that tests pass.";
+pub const UNCLASSIFIED_NEXT: &str = " A report with `--test-report` cannot reach the owner while ADLC cannot tell which failed tests are the run's own. Read each failure in the log. Fix only a failure that the change causes, in the change or in a test that this run wrote or changed. Do not change a test that this run did not write or change: it is outside the approved plan. When such a test still fails, end your turn and name the test and why it fails in your turn-end report. Do not ask the owner to change their settings or machine so that tests pass.";
 
 /// The output of a failed check for its refusal (contract §6, "`build`: the failure text").
 /// A test command's output leaves out passing `test … ok` lines and says so, with the
@@ -5236,7 +5236,7 @@ pub(crate) fn run_scoped_test(
 }
 
 /// Run a test command. With a results file, refuse one that already exists,
-/// then name the file to the command. With `ask`, the command is a runner that the core
+/// then name the file to the command. With `ask`, the command is a runner that ADLC
 /// asks for its results: the arguments of `ask` follow the configured command.
 fn run_test(
     ctx: &Ctx,
@@ -5255,7 +5255,7 @@ fn run_test(
         Some(ask) => Some(ask.command(command, &results).ok_or_else(|| {
             PackError::new(
                 format!(
-                    "The core cannot name the results file `{}` to `{command}` as one word.",
+                    "ADLC cannot name the results file `{}` to `{command}` as one word.",
                     results.display()
                 ),
                 "Set the system temporary folder to a path without line breaks, then call done.",
@@ -5459,7 +5459,7 @@ pub struct ChecksSinceApproval {
     /// changed, were added or were removed.
     pub changed: Vec<ChangedCheck>,
     /// Each line for the review packet, in check order: the changed checks and the checks
-    /// whose files the core cannot compare, such as a file that it cannot name.
+    /// whose files ADLC cannot compare, such as a file that it cannot name.
     pub review: Vec<String>,
 }
 
@@ -5477,7 +5477,7 @@ fn command_key(number: usize, command: Option<&str>) -> String {
 }
 
 /// The Appendix checks compared with the last plan approval (contract §4, "Appendix checks at
-/// build"). `None` when the run log names no `planCommit`. An error when the core cannot read
+/// build"). `None` when the run log names no `planCommit`. An error when ADLC cannot read
 /// the approved spec, the current spec or a file that a check runs.
 pub fn checks_since_approval(ctx: &Ctx) -> Result<Option<ChecksSinceApproval>, PackError> {
     let Some((commit, approved)) = approved_spec(ctx)? else {
@@ -5540,7 +5540,7 @@ pub fn checks_since_approval(ctx: &Ctx) -> Result<Option<ChecksSinceApproval>, P
 
 /// The Appendix checks that changed after the last plan approval, and the files that the
 /// approved checks run that changed since, one line each (contract §4, "Appendix checks at
-/// build"). It also names each check whose files the core cannot compare. Build runs the
+/// build"). It also names each check whose files ADLC cannot compare. Build runs the
 /// current checks; the review packet and the gate comment show these.
 pub fn checks_changed_after_approval(ctx: &Ctx) -> Result<Vec<String>, PackError> {
     Ok(checks_since_approval(ctx)?
@@ -5593,10 +5593,10 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
     Ok(Some((commit, spec)))
 }
 
-/// The next action of a `build` refusal after the core reran only the named failed tests
+/// The next action of a `build` refusal after ADLC reran only the named failed tests
 /// first and one still failed (contract §6, "`build`: the named failed tests first on a
 /// retry").
-const FAILED_FIRST_NEXT: &str = "Dispatch the builder to fix the failed tests, then call done. The core runs only the named failed tests first; when they pass, it runs every build check and test command again.";
+const FAILED_FIRST_NEXT: &str = "Dispatch the builder to fix the failed tests, then call done. ADLC runs only the named failed tests first; when they pass, it runs every build check and test command again.";
 
 /// The result of the failed-tests-first rerun at `build`.
 enum FailedFirst {
@@ -5611,11 +5611,11 @@ enum FailedFirst {
 /// (contract §6, "`build` and `static-checks`: the named failed tests first on a retry"). Returns `Ok(Some(..))`
 /// when the build refuses at once: cause `test-failed` and a failed-test record when a test
 /// of the run still fails, or the timeout refusal when the rerun stops at the time limit.
-/// Returns `Ok(None)` when every named test passes, when the record names no test that the
-/// core can rerun by name, or when only tests outside the run's change failed on another
+/// Returns `Ok(None)` when every named test passes, when the record names no test that
+/// ADLC can rerun by name, or when only tests outside the run's change failed on another
 /// tree or command. The full build then decides on a flaky rerun, the run base or
 /// `test-first`. On the same tree and command key, a rerun that fails again runs no full
-/// command: when every failure is outside the change, the core asks the owner at once with
+/// command: when every failure is outside the change, ADLC asks the owner at once with
 /// the base verdict, or passes the build when the base fails the same way ("Tests that fail
 /// the same way on the run base").
 fn failed_tests_first(
@@ -5680,7 +5680,7 @@ fn failed_tests_first(
             let progress = crate::test_targets::CargoProgress::of(&full);
             if !progress.failed {
                 let mut facts = vec![format!(
-                    "{} (`{}`) ran for {} s, and the core stopped it at the step time limit.",
+                    "{} (`{}`) ran for {} s, and ADLC stopped it at the step time limit.",
                     check.label,
                     check.command,
                     ran.took.as_secs()
@@ -5777,12 +5777,12 @@ fn failed_tests_first(
                     }
                     crate::trace::cause(crate::base_failures::BUILD_CAUSE);
                     let why = if rule == crate::base_failures::Rule::KnownOnBase {
-                        "Each failed test is a known base failure: the core saw it fail on the run base earlier in this run. The base check did not fail them the same way this time."
+                        "Each failed test is a known base failure: ADLC saw it fail on the run base earlier in this run. The base check did not fail them the same way this time."
                     } else {
-                        "Each failed test also fails the same way on the run base, before the change: the core ran only those failed tests there, and the same tests failed with the same failure lines."
+                        "Each failed test also fails the same way on the run base, before the change: ADLC ran only those failed tests there, and the same tests failed with the same failure lines."
                     };
                     let message = format!(
-                        "Nothing changed since the last {step} check on this tree. The core ran only the named failed tests of `{}` again (`{}`), and they failed with {exit}. {why}\nThe earlier failure was:\n{}\n{}",
+                        "Nothing changed since the last {step} check on this tree. ADLC ran only the named failed tests of `{}` again (`{}`), and they failed with {exit}. {why}\nThe earlier failure was:\n{}\n{}",
                         named.command, check.command, earlier.tail, text
                     );
                     return Ok(Some(FailedFirst::OnBase(
@@ -5796,7 +5796,7 @@ fn failed_tests_first(
             };
             crate::trace::cause("test-failed");
             let mut message = format!(
-                "Nothing changed since the last {step} check on this tree. The core ran only the named failed tests of `{}` again (`{}`), and they failed with {exit}.\nThe earlier failure was:\n{}\n{}",
+                "Nothing changed since the last {step} check on this tree. ADLC ran only the named failed tests of `{}` again (`{}`), and they failed with {exit}.\nThe earlier failure was:\n{}\n{}",
                 named.command, check.command, earlier.tail, text
             );
             if let Some((verdict, _)) = base {
@@ -5811,7 +5811,7 @@ fn failed_tests_first(
                 }
                 crate::trace::cause(UNCHANGED_FAILURE_CAUSE);
                 next = format!(
-                    "The core asked the owner to decide how to go on. The question names the base verdict `{}`.",
+                    "ADLC asked the owner to decide how to go on. The question names the base verdict `{}`.",
                     verdict.as_str()
                 );
                 return Ok(Some(FailedFirst::Refuse(
@@ -5852,7 +5852,7 @@ fn failed_tests_first(
             next.push_str(crate::failed_tests::BASE_FAILURE_NEXT);
         }
         let message = format!(
-            "The core ran only the named failed tests of `{}` first (`{}`), and they failed with {exit}.\n{}\n{}",
+            "ADLC ran only the named failed tests of `{}` first (`{}`), and they failed with {exit}.\n{}\n{}",
             named.command,
             check.command,
             shown_output(ctx, step, &check, &ran),
@@ -5879,7 +5879,7 @@ pub fn base_verdict_sentence(verdict: &crate::base_failures::BaseVerdict) -> Str
         BaseVerdict::Differs => {
             "the run base gives another failure line or result for the failed tests.".into()
         }
-        BaseVerdict::NoVerdict(reason) => format!("the core has no usable base verdict: {reason}."),
+        BaseVerdict::NoVerdict(reason) => format!("ADLC has no usable base verdict: {reason}."),
     }
 }
 
@@ -5913,7 +5913,7 @@ fn build_check(
     })?;
     changes::save_built(ctx.run_dir, &built)?;
     // The tree was built and its tests ran, but the check failed in tests that fail the same
-    // way on the run base. The core records the failure and the run goes on. The failed-test
+    // way on the run base. ADLC records the failure and the run goes on. The failed-test
     // record must not start a failed-first rerun on a later build.
     if on_base.is_some() {
         crate::failed_tests::clear(ctx.run_dir)?;
@@ -5921,7 +5921,7 @@ fn build_check(
     on_base.map_or(Ok(()), Err)
 }
 
-/// The run file that names the flaky passes of the last passing test run. The core
+/// The run file that names the flaky passes of the last passing test run. ADLC
 /// records it as `flaky-test` evidence on the statement of `step` (contract §6).
 pub const FLAKY_FILE: &str = "flaky-tests.json";
 
@@ -6010,8 +6010,8 @@ pub fn statement_flaky(
 }
 
 /// The run file that names the frozen test files that the last passing test run did not
-/// prove to run. The core records it as `unproven-tests` evidence on the statement of
-/// `step` (contract §11.1, "Frozen tests that the core did not prove").
+/// prove to run. ADLC records it as `unproven-tests` evidence on the statement of
+/// `step` (contract §11.1, "Frozen tests that ADLC did not prove").
 pub const UNPROVEN_FILE: &str = "unproven-tests.json";
 
 /// The unproven-tests record of the last check in this process, by run folder: the step and
@@ -6292,7 +6292,7 @@ pub fn whole_suite_build_notice(ctx: &Ctx) -> Option<String> {
         other => format!("`{}`", other.as_str()),
     };
     Some(format!(
-        "The selected `build` test command `{command}` is the whole suite: narrowing fell back with {reason}. To narrow it, add a `test.scopes` entry on the base branch that covers the changed test files with a command the core can narrow, such as `cargo test -p <package>` or `cargo test --test <target>`."
+        "The selected `build` test command `{command}` is the whole suite: narrowing fell back with {reason}. To narrow it, add a `test.scopes` entry on the base branch that covers the changed test files with a command ADLC can narrow, such as `cargo test -p <package>` or `cargo test --test <target>`."
     ))
 }
 
@@ -6497,11 +6497,11 @@ fn known_broad_runner(command: &str) -> bool {
     true
 }
 
-/// The line of a failed custom command of a related-test plan: no pack knows it, so the core
+/// The line of a failed custom command of a related-test plan: no pack knows it, so ADLC
 /// cannot verify which tests it ran (contract §11.1, "Related test selection").
 fn unverified_text(command: &str) -> String {
     format!(
-        "The core could not verify the custom command `{}`: no pack knows it, so the core cannot tell which tests it ran or which of them failed. Read its log to find the failed tests.",
+        "ADLC could not verify the custom command `{}`: no pack knows it, so ADLC cannot tell which tests it ran or which of them failed. Read its log to find the failed tests.",
         capped(command)
     )
 }
@@ -6893,7 +6893,7 @@ fn command_identity(text: &str) -> Option<Vec<(String, bool)>> {
 }
 
 /// Refuse a selected command that is broad, cannot be parsed, or runs a program that the
-/// selection rules refuse ("Related test selection"). With `core`, the core selected the
+/// selection rules refuse ("Related test selection"). With `core`, ADLC selected the
 /// commands itself, so a Rust package command that runs only packages that a configured
 /// command tests is not broad (contract §11.1, "Rust changes").
 fn narrow_commands_only(
@@ -6917,7 +6917,7 @@ fn narrow_commands_only(
                 )
             });
         // A left-out package plan runs the whole configured command when every package can
-        // reach a changed file or the core cannot read the packages (contract §11.1,
+        // reach a changed file or ADLC cannot read the packages (contract §11.1,
         // "Left-out packages").
         let whole_left_out = core
             && (command.reason == crate::related_build::LEFT_OUT_REASON
@@ -7255,7 +7255,7 @@ fn mark_related_verified(
             .map(|test| test.path.as_str())
             .collect();
         let files: Vec<String> = paths.iter().map(|path| (*path).to_string()).collect();
-        // The core made the package commands of its own plan in this step.
+        // ADLC made the package commands of its own plan in this step.
         let constructed = (core && command.reason == PACKAGE_REASON)
             || configured.iter().any(|base| {
                 crate::test_targets::cargo_test_targets(ctx.top, base, &paths).as_deref()
@@ -7422,7 +7422,7 @@ fn mark_selected_custom_unproven(
 
 fn related_tests_needed() -> PackError {
     let mut error = PackError::new(
-        "The core cannot select related tests deterministically for this change.",
+        "ADLC cannot select related tests deterministically for this change.",
         "Investigate the related tests and return a selected plan for the current tree. Do not run a broad fallback or ask the owner to classify the tests.",
     );
     error.kind = crate::ErrorKind::Refusal("related-tests-needed");
@@ -7468,7 +7468,7 @@ pub(crate) fn narrowed_for(top: &Path, base: &str, covered: &[String]) -> Option
     (commands.len() == 1).then(|| commands.remove(0).0)
 }
 
-/// The core plan and the configured commands that it runs whole (contract §11.1, "A plan that
+/// ADLC's plan and the configured commands that it runs whole (contract §11.1, "A plan that
 /// leaves out no test").
 pub(crate) struct CorePlan {
     pub plan: crate::related_plan::Plan,
@@ -7740,7 +7740,7 @@ fn resolve_auto_inner(
     }
 }
 
-/// The reason of a command that the core selects for changed Rust source files.
+/// The reason of a command that ADLC selects for changed Rust source files.
 const PACKAGE_REASON: &str = "changed Rust packages and the tested packages that depend on them";
 
 /// For each selected configured command, the one command that runs every test of it that can
@@ -7822,7 +7822,7 @@ fn package_test_commands(
                 let related = |from: &str| {
                     crate::related_build::build_command(ctx.top, &run_base, packs, from, &covered)
                 };
-                // The core derives a scope from `test.command`, so a derived scope relates its
+                // ADLC derives a scope from `test.command`, so a derived scope relates its
                 // files through that command (contract §11, "Scoped test commands").
                 let (command, reason) = match related(base) {
                     Ok(found) => found,
@@ -7956,11 +7956,11 @@ pub(crate) fn narrowed_test_commands_with(
     Ok(commands)
 }
 
-/// The reason of a command that the core adds for a test that may reach a changed file through
+/// The reason of a command that ADLC adds for a test that may reach a changed file through
 /// a path built at run time.
 const RUN_TIME_REASON: &str =
     "a test that may reach a changed file through a path built at run time";
-/// The most test files that the core adds to one plan for paths built at run time.
+/// The most test files that ADLC adds to one plan for paths built at run time.
 const MAX_RUN_TIME_ADDED: usize = 32;
 /// The most missed test files that the record names one by one.
 const MAX_RUN_TIME_MISSED: usize = 20;
@@ -7968,7 +7968,7 @@ const MAX_RUN_TIME_MISSED: usize = 20;
 /// `plan` with each test that may reach one of the changed files `changed` through a path
 /// built at run time, and that no command runs (contract §11.1, "Paths built at run time").
 /// Such a test joins the plan as the pack's narrowed form of its configured command. A test
-/// that the core cannot add, and a scan that stopped at a limit, give the `runTimePathGaps`
+/// that ADLC cannot add, and a scan that stopped at a limit, give the `runTimePathGaps`
 /// value of the record. Without a gap the value is `None`.
 fn with_run_time_reach(
     ctx: &Ctx,
@@ -8237,7 +8237,7 @@ fn build_checked<'a>(
             _ => None,
         })
         .collect();
-    // For each test command: the command, its results file and how the core asked it.
+    // For each test command: the command, its results file and how ADLC asked it.
     let asked: Vec<Option<(String, PathBuf, crate::test_runner::Ask)>> = checks
         .iter()
         .map(|check| match &check.source {
@@ -8694,7 +8694,7 @@ fn build_checked<'a>(
         Err(error)
     }
 }
-/// Prove the `required` frozen test files from the results of the runners that the core
+/// Prove the `required` frozen test files from the results of the runners that ADLC
 /// asked (contract §11.1, "Runner results at `build`"). `asked` holds one entry for each
 /// test command, in run order.
 fn prove_runner(
@@ -9100,7 +9100,7 @@ pub(crate) fn without_check_outputs(
         record_check_output(top, run_dir, &path)?;
         std::fs::remove_file(top.join(&path)).map_err(|e| {
             PackError::new(
-                format!("A check created `{path}`, and the core cannot remove it: {e}."),
+                format!("A check created `{path}`, and ADLC cannot remove it: {e}."),
                 format!(
                     "Remove `{path}` or add it to a committed .gitignore, then call done again."
                 ),
@@ -9111,7 +9111,7 @@ pub(crate) fn without_check_outputs(
     Ok(kept)
 }
 
-/// The run state file that lists each check output the core removed.
+/// The run state file that lists each check output ADLC removed.
 pub const CHECK_OUTPUTS_FILE: &str = "check-outputs.jsonl";
 
 /// Append one removed check output, with the SHA-256 of its bytes, before the removal.
@@ -9120,7 +9120,7 @@ fn record_check_output(top: &Path, run_dir: &Path, path: &str) -> Result<(), Pac
     use std::io::Write;
     let fail = |e: std::io::Error| {
         PackError::new(
-            format!("Cannot record the check output `{path}` before the core removes it: {e}."),
+            format!("Cannot record the check output `{path}` before ADLC removes it: {e}."),
             format!("Make the run folder writable, or remove `{path}`, then call done again."),
         )
     };
@@ -9210,7 +9210,7 @@ pub fn built_snapshot_moved(ctx: &Ctx) -> Result<bool, PackError> {
     if head.git_tree == *tree {
         return Ok(false);
     }
-    // The core commits its own run record right after build. That commit moves the tree
+    // ADLC commits its own run record right after build. That commit moves the tree
     // without changing the product code, so static checks run the pack static checks only.
     Ok(!only_core_metadata_moved(
         ctx.top,
@@ -9221,7 +9221,7 @@ pub fn built_snapshot_moved(ctx: &Ctx) -> Result<bool, PackError> {
 }
 
 /// Whether the only difference between `built` and `head` is a single core record commit on
-/// top of `built`, whose changed paths are the core-generated record files of the run.
+/// top of `built`, whose changed paths are ADLC-generated record files of the run.
 fn only_core_metadata_moved(
     top: &Path,
     built: &str,
@@ -9829,7 +9829,7 @@ fn static_check(
             Ok(()) => {
                 result = Err(PackError::new(
                     message,
-                    "Dispatch the builder to fix every failed check, then call done. The core runs every check itself.",
+                    "Dispatch the builder to fix every failed check, then call done. ADLC runs every check itself.",
                 ))
             }
         }

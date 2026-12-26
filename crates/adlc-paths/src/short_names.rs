@@ -1,8 +1,8 @@
 //! Long spellings of Windows short names (contract section 8, "Path spelling and Windows").
 //!
 //! Windows can give a file or folder a second, short name, such as `RUNNER~1` for
-//! `runneradmin`. Both names reach the same place. The path rules compare text, so the
-//! core puts the long name in place of each short part before it compares a path with
+//! `runneradmin`. Both names reach the same place. The path rules compare text, so
+//! ADLC puts the long name in place of each short part before it compares a path with
 //! the repository root or a protected path.
 //!
 //! - Only a part that holds `~` is looked up. A part that does not exist keeps its text.

@@ -13,13 +13,13 @@ pub mod short_names;
 /// The text of a [`PathError::ShortName`] denial. Guards that act only on a named
 /// protected path also act on a path with this text, so they fail closed.
 pub const SHORT_NAME_UNPROVEN: &str =
-    "has a part with `~` that the core cannot spell with its long Windows name";
+    "has a part with `~` that ADLC cannot spell with its long Windows name";
 
 /// The text of a [`PathError::NetworkPath`] denial. Guards treat it as [`SHORT_NAME_UNPROVEN`].
 pub const NETWORK_PATH_UNPROVEN: &str =
-    "is a network or device path that the core cannot place inside the repository";
+    "is a network or device path that ADLC cannot place inside the repository";
 
-/// Whether a denial `reason` says that the core cannot place a path. A guard that acts only on
+/// Whether a denial `reason` says that ADLC cannot place a path. A guard that acts only on
 /// a named protected path acts on such a path too, so it fails closed.
 pub fn unproven_place(reason: &str) -> bool {
     reason.contains(SHORT_NAME_UNPROVEN) || reason.contains(NETWORK_PATH_UNPROVEN)
@@ -30,7 +30,7 @@ pub fn unproven_place(reason: &str) -> bool {
 pub enum PathError {
     /// The path leads outside the repository.
     OutsideRoot { raw: String },
-    /// The path starts with `~`, which the core does not expand.
+    /// The path starts with `~`, which ADLC does not expand.
     Home { raw: String },
     /// A part consists only of dots and spaces, but is not `.` or `..`.
     DotsOnly { raw: String },

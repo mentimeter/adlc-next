@@ -1,4 +1,4 @@
-//! The size of a fix diff (contract §6, "Review: the fix review"). The core sizes the diff
+//! The size of a fix diff (contract §6, "Review: the fix review"). ADLC sizes the diff
 //! with the same level rules as a request or a feedback round: quick, light, full or deep,
 //! with the carried risks of the fix. A minimal diff skips `reviewer.fix`.
 use crate::round_scope::{available, changed_paths, manifest_or_config};

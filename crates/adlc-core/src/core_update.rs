@@ -3,7 +3,7 @@
 //! - The request resolves the exact target: the executable that runs, and a release with the checksum of its
 //!   download, or one commit of the main branch, another branch, a pull request of this repository or a local
 //!   clone. The page shows it, and the confirmation binds it.
-//! - Only a click on the core's page installs it. The install reuses the checks of `adlc-next update`: the
+//! - Only a click on ADLC's page installs it. The install reuses the checks of `adlc-next update`: the
 //!   release checksum, the version check, the atomic swap and doctor. It holds the update lock throughout.
 
 use crate::build_info::REPOSITORY;
@@ -203,7 +203,7 @@ pub(crate) fn command_text(arguments: &str) -> Result<String, Refusal> {
         ));
     };
     Ok(format!(
-        "The owner asked to install a new adlc-next core. Call adlc_next with action confirm, kind {KIND}, params {params}, and the reason \"The owner asked with /{COMMAND}.\" Follow the reply's instruction to ask the owner, and wait for their choice. Then tell the owner the result in one or two sentences. Do not install the core in another way."
+        "The owner asked to install a new adlc-next core. Call adlc_next with action confirm, kind {KIND}, params {params}, and the reason \"The owner asked with /{COMMAND}.\" Follow the reply's instruction to ask the owner, and wait for their choice. Then tell the owner the result in one or two sentences. Do not install ADLC in another way."
     ))
 }
 
@@ -562,7 +562,7 @@ fn describe(plan: &Value) -> Option<String> {
         ));
     }
     lines.push(format!(
-        "Reason given by the agent, not checked by the core: {}",
+        "Reason given by the agent, not checked by ADLC: {}",
         text("reason")?
     ));
     lines.push(format!("After the install: {}", update::RESTART_NOTICE));

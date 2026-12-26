@@ -1,4 +1,4 @@
-//! The small line that ends the ADLC block and the run report: the core build and the date of
+//! The small line that ends the ADLC block and the run report: the adlc-next build and the date of
 //! the run or of the build, such as `ADLC 03ca49e (Dec 20, 2026)` for a branch build or
 //! `ADLC 0.1.0-alpha.6 (Dec 20, 2026)` for a release (contract §6, "`pull-request`: the ADLC
 //! block").
@@ -11,11 +11,11 @@ use serde_json::Value;
 /// The parts of the line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VersionLine {
-    /// The core version, such as `0.1.0-alpha.6`.
+    /// The adlc-next version, such as `0.1.0-alpha.6`.
     pub(crate) version: String,
     /// The full build commit, when the build names one.
     pub(crate) commit: Option<String>,
-    /// The day that the core was built, when the record knows it, else the day that the run's last
+    /// The day that ADLC was built, when the record knows it, else the day that the run's last
     /// step ended, in UTC, such as `Dec 20, 2026`.
     pub(crate) date: Option<String>,
 }
@@ -88,7 +88,7 @@ impl VersionLine {
     }
 }
 
-/// The day that the core was built, from its `commitTime` in Unix seconds, when it has one.
+/// The day that ADLC was built, from its `commitTime` in Unix seconds, when it has one.
 fn build_day(core: &Value) -> Option<String> {
     let seconds = u64::try_from(core["commitTime"].as_i64()?).ok()?;
     short_date(seconds.checked_mul(1000)?)

@@ -545,9 +545,9 @@ impl Engine {
         if let Some(reply) = self.adapter_handle(op, obj, &session, announce) {
             return reply;
         }
-        // Only the core's own routes record an answer's `source`, such as `prompt` for the
+        // Only ADLC's own routes record an answer's `source`, such as `prompt` for the
         // native question hook. The one exception is `proxy` (contract §12, "Proxy answers"),
-        // which the core checks against the run's trusted base before it records anything.
+        // which ADLC checks against the run's trusted base before it records anything.
         if crate::proxy_answer::request(op, obj)?.is_some()
             && obj
                 .get("question")
@@ -1069,7 +1069,7 @@ impl Engine {
                     return Err(serve_native_refusal("approve"));
                 }
                 // Under Claude Code, a relayed approval needs the trusted base's opt-in
-                // before the core reads anything else. The relay checks it again under the
+                // before ADLC reads anything else. The relay checks it again under the
                 // run lock (contract §8, "Plan approval in the chat under Claude Code").
                 let opt_in = self.claude_mcp || no_approve_action(&st);
                 if opt_in && !crate::chat_approval::allowed_by_base(&repo, &st) {
@@ -1130,7 +1130,7 @@ impl Engine {
                     }
                 })?;
                 Ok(
-                    json!({"ok":true,"run":st.run,"commit":commit,"text":"The core signed the plan approval. Call adlc_next with action done."}),
+                    json!({"ok":true,"run":st.run,"commit":commit,"text":"ADLC signed the plan approval. Call adlc_next with action done."}),
                 )
             })();
             return log_relay_approval(&dir, req, result, self.eval.is_some() || st.eval);
@@ -1281,7 +1281,7 @@ impl Engine {
             })?;
         }
         // A try handover saved before handovers named a need goes through the stop decision.
-        // The core writes no answer (contract §7.2, "Rules for `done`: the automatic retry").
+        // ADLC writes no answer (contract §7.2, "Rules for `done`: the automatic retry").
         if op == "next"
             && interrupted.is_none()
             && st.status == RunStatus::Open
@@ -1772,7 +1772,7 @@ impl Engine {
         } else {
             (false, None)
         };
-        // In a run with a later `plan-approval`, the core takes the recommendations of the
+        // In a run with a later `plan-approval`, ADLC takes the recommendations of the
         // planner questions that are still open, so the owner sees them once, with the plan
         // (contract §7.2, "Recommended answers").
         let recommended_taken = matches!(op, "next" | "done" | "answer")
@@ -2000,7 +2000,7 @@ impl Engine {
                 _ => notice,
             });
         }
-        // The core pushes the run branch so that commits survive a lost checkout (contract §9.1,
+        // ADLC pushes the run branch so that commits survive a lost checkout (contract §9.1,
         // "The run branch at done"). The push never changes the reply's result.
         // A mutation blocker can finish after its preflight; other blocker reports cannot.
         let did_done = (op == "done" && (!obj.contains_key("reason") || mutation_blocker_done))
@@ -2018,7 +2018,7 @@ impl Engine {
                     announce_publication(&repo, announce);
                 },
             );
-            // Before the first review step, the core opens a draft pull request (contract §6,
+            // Before the first review step, ADLC opens a draft pull request (contract §6,
             // "`pull-request`: the early draft"). Personal settings that cannot be read open
             // none, because they may hold the pull request.
             let hold = settings

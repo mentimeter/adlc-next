@@ -654,7 +654,7 @@ fn start_without_request_asks_nothing() {
     // The start also relays the run's size notice (contract §6).
     assert_eq!(
         reply["instruction"],
-        "Post each notice in sizeNotices to the owner first, word for word, with its line breaks. Do not ask the owner to choose a size. Call done: the core reads the pull request and the commit messages first."
+        "Post each notice in sizeNotices to the owner first, word for word, with its line breaks. Do not ask the owner to choose a size. Call done: ADLC reads the pull request and the commit messages first."
     );
     assert_eq!(
         reply["sizeNotices"].as_array().map(Vec::len),
@@ -1224,7 +1224,7 @@ fn approval_prompt_shows_owner_and_intent_source() {
 #[test]
 fn a_practice_signal_with_a_measure_keeps_its_pack_fields_out_of_the_retroactive_ticket() {
     // mm-js#43060: a retroactive `done` at `plan` copied `measure` and `static_only` from
-    // signals.json into ticket.json, and the ticket schema then refused the core's own file.
+    // signals.json into ticket.json, and the ticket schema then refused ADLC's own file.
     let mut f = Fixture::with_base_files(
         "existing-practice-measure",
         "Add CSV export for invoices",
@@ -1291,14 +1291,14 @@ fn a_practice_signal_with_a_measure_keeps_its_pack_fields_out_of_the_retroactive
 
 #[test]
 fn a_planner_reports_a_blocker_at_plan_after_a_refusal() {
-    // A refusal that no plan-file change fixes, such as a defect of the core, reaches the owner
+    // A refusal that no plan-file change fixes, such as a defect of ADLC, reaches the owner
     // through a blocker report at `plan` instead of spending every try (contract §7.2,
     // "Refusals").
     let mut f = Fixture::new("existing-plan-blocker", "Add CSV export for invoices");
     let run = f.start();
     let reply = f.ask("done", json!({}));
     assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
-    // A ticket that the schema refuses, as the core's own rewrite did in mm-js#43060.
+    // A ticket that the schema refuses, as ADLC's own rewrite did in mm-js#43060.
     f.write_plan(&run);
     let folder = adlc_evidence::run_folder::name(&run, None);
     let path = f.repo.join(format!(".adlc/changes/{folder}/ticket.json"));

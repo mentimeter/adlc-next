@@ -1287,7 +1287,7 @@ fn notification_handover_is_scrubbed_and_stop_notifies() {
     assert_eq!(support::auto_retries(&model.repo, run, "stub-one"), 1);
     let reply = ask_for_a_design_decision(&mut model);
     assert_eq!(reply["questions"][0]["id"], "handover-stub-one", "{reply}");
-    // A wait is left to the harness: the core sends nothing.
+    // A wait is left to the harness: ADLC sends nothing.
     model.one(Call::send("turn-ended"));
     stub.expect(&model.repo, &[]);
     model.one(Call::send("next"));
@@ -1684,7 +1684,7 @@ fn kill_mid_step_resumes_with_new_session() {
 fn flail_counter_ends_the_run_after_the_automatic_retry() {
     let mut model = Model::new("lifecycle-flail");
     let run = start(&mut model);
-    // The first times the tries run out, the core gives the agent automatic rounds and asks
+    // The first times the tries run out, ADLC gives the agent automatic rounds and asks
     // no one.
     let rounds = adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT as usize;
     for _ in 0..3 * rounds {
@@ -1694,7 +1694,7 @@ fn flail_counter_ends_the_run_after_the_automatic_retry() {
     let next = model.one(Call::send("next"));
     assert_eq!(next["waitingFor"], "agent", "{next}");
     assert!(next["questions"].is_null(), "{next}");
-    // The second time, the core ends the run and asks no one (contract §7.2, "Rules for
+    // The second time, ADLC ends the run and asks no one (contract §7.2, "Rules for
     // `done`: an unresolved end").
     let first = model.one(Call::send("done"));
     assert_refusal(&first, "not-ready");

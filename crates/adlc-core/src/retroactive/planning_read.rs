@@ -16,7 +16,7 @@ const PARAGRAPH_CHARS: usize = 600;
 
 /// The run field that holds the asked `D1` text. It stays out of the ticket and the evidence.
 pub(crate) const QUESTION_FIELD: &str = "intentQuestion";
-/// The run field that holds the login of the user of the core's GitHub token. It stays out
+/// The run field that holds the login of the user of ADLC's GitHub token. It stays out
 /// of the ticket and the evidence.
 pub(crate) const RUNNER_FIELD: &str = "runner";
 
@@ -29,7 +29,7 @@ pub struct StoppedRun {
     pub commits: usize,
 }
 
-/// The intent question `D1`. `subjects` are the first lines of the commits that the core read,
+/// The intent question `D1`. `subjects` are the first lines of the commits that ADLC read,
 /// oldest first. `context` is the start context, when the run has one. `stopped` names a
 /// stopped run that made some of the commits.
 pub fn question(
@@ -344,7 +344,7 @@ pub(crate) fn start_context(
 }
 
 /// Reads the owner of `head` from the host: the record, the pull request title and its body,
-/// and the login of the user of the core's GitHub token when the host names one.
+/// and the login of the user of ADLC's GitHub token when the host names one.
 fn read_owner(
     repo: &Repo,
     head: &str,
@@ -357,7 +357,7 @@ fn read_owner(
     (owner, title, body, runner)
 }
 
-/// Sets or clears the saved login of the user of the core's GitHub token.
+/// Sets or clears the saved login of the user of ADLC's GitHub token.
 fn set_runner(work: &mut Value, runner: Option<String>) {
     match runner {
         Some(login) => work[RUNNER_FIELD] = json!(login),
@@ -369,7 +369,7 @@ fn set_runner(work: &mut Value, runner: Option<String>) {
     }
 }
 
-/// Reads the owner again after the core moved the run's commits, when it read the owner before.
+/// Reads the owner again after ADLC moved the run's commits, when it read the owner before.
 /// Intent stays as it was read.
 pub(crate) fn reread_owner(repo: &Repo, st: &mut RunState) {
     let branch = st.branch.clone().unwrap_or_default();

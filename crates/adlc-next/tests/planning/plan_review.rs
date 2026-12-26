@@ -109,7 +109,7 @@ fn chat_with_env<'a>(
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    // The answered arguments are the ones that the core issued in the packet.
+    // The answered arguments are the ones that ADLC issued in the packet.
     let input = packet["approvalPrompt"]["args"].clone();
     assert!(input.is_object(), "{packet}");
     child
@@ -606,7 +606,7 @@ fn terminal(model: &Model, host: &pull_server::Server, args: &[&str], input: &st
     }
     child.wait().unwrap();
     let output: String = String::from_utf8_lossy(&output).into();
-    assert!(!deadline.passed(), "the core did not end in time: {output}");
+    assert!(!deadline.passed(), "ADLC did not end in time: {output}");
     output
 }
 
@@ -1053,9 +1053,9 @@ fn open_approval_with_spec(
 
 #[test]
 fn approval_packet_has_one_form_for_the_reported_capabilities() {
-    const PLAN_TEXT: &str = "Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing.";
-    const NOTICES: &str = "Show the core's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing.";
-    // (name, showSpec, capabilities, prompt, openSpec, planText): the core shows no approval
+    const PLAN_TEXT: &str = "Show ADLC's approval request once: post the approval question's text from questions as your reply, as written, and add nothing.";
+    const NOTICES: &str = "Show ADLC's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing.";
+    // (name, showSpec, capabilities, prompt, openSpec, planText): ADLC shows no approval
     // page, whatever the adapter reports. The setting only changes the packet beside the
     // approval prompt.
     for (index, (name, show_spec, capabilities, prompt, open_spec, plan_text)) in [
@@ -1356,7 +1356,7 @@ fn diagram_off_keeps_the_approval_packet() {
   "forward": "<forward>",
   "handle": "<folder>",
   "id": "r-3",
-  "instruction": "Show the core's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md, practices.json or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it.",
+  "instruction": "Show ADLC's approval request once: if the packet has approvalNotices, post its text as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using ADLC's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md, practices.json or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. If you asked the owner a plan question yourself, outside ADLC's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. ADLC records it as the agent's answer, or asks the owner to confirm it.",
   "mayWrite": [
     ".adlc/changes/<folder>/**"
   ],

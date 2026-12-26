@@ -1,6 +1,6 @@
 //! A stand-in for the harness subagents of the review roles in scenario tests.
 //!
-//! Review roles take only the harness route: the core writes a packet, and a subagent writes
+//! Review roles take only the harness route: ADLC writes a packet, and a subagent writes
 //! the answer file. The stand-in reads each answer from the model stub of the test, in
 //! dispatch order, so a test scripts reviewer, second-opinion, dismissal and eval answers as
 //! stub replies. The premortem subagent raises no item and uses no stub reply.

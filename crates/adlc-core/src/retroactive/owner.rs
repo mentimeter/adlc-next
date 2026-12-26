@@ -13,8 +13,8 @@ pub(crate) fn login_valid(login: &str) -> bool {
 }
 
 /// The line that says the run pushes commits to another author's pull request. `owner` is
-/// the owner record of the retroactive state; `runner` is the login of the user of the
-/// core's GitHub token. `None` when the run has no open pull request, when either login is
+/// the owner record of the retroactive state; `runner` is the login of the user of
+/// ADLC's GitHub token. `None` when the run has no open pull request, when either login is
 /// unknown or malformed, or when the pull request author is the runner.
 pub fn push_line(owner: &Value, runner: Option<&str>) -> Option<String> {
     let author = owner["pullRequest"]["author"]

@@ -14,7 +14,7 @@ pub const RULE_OFF_PREFIX: &str = "rule-off:";
 pub const FINDINGS: &str = "findings";
 
 /// The closing-evidence names that a normal run keeps: a run that is neither
-/// retroactive nor eval. The close drops every other name the core passes.
+/// retroactive nor eval. The close drops every other name ADLC passes.
 const NORMAL_RUN_EVIDENCE: &[&str] = &[
     "gate-record",
     FINDINGS,
@@ -29,7 +29,7 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
     close_run_with_evidence(req, &[])
 }
 
-/// Close a run with the core's structured evidence.
+/// Close a run with ADLC's structured evidence.
 pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRef]) -> CloseReport {
     close_run_with_usage(req, evidence, None)
 }
@@ -122,7 +122,7 @@ pub fn close_run_with_packs(
                     format!("Certificate refs and branch `{branch}` were pushed.")
                 }
                 (Some(branch), evidence::ClosingBranch::Merged(merge)) => format!(
-                    "Certificate refs were pushed. Origin's `{branch}` held an update from the default branch, so the core pushed `{merge}`, a merge of the certified commit and that update."
+                    "Certificate refs were pushed. Origin's `{branch}` held an update from the default branch, so ADLC pushed `{merge}`, a merge of the certified commit and that update."
                 ),
                 (Some(branch), evidence::ClosingBranch::Left) => format!(
                     "Certificate refs were pushed; branch `{branch}` was left out because it is origin's default branch."
@@ -243,7 +243,7 @@ fn close(
                 format!(
                     "Rule pack evidence `{name}` does not start with `{RULE_PACK_PREFIX}` or `{RULE_OFF_PREFIX}`."
                 ),
-                "Reinstall the core, then retry done.",
+                "Reinstall ADLC, then retry done.",
             ));
         }
         let mut entry =

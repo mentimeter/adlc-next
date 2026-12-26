@@ -5,13 +5,13 @@
 //! tree, and a stop ends the whole tree.
 //!
 //! - Unix: git starts in its own process group. A watchdog joins the group: a small `sh` that
-//!   holds a pipe from the core. When the core ends without a word on the pipe, the watchdog
+//!   holds a pipe from ADLC. When ADLC ends without a word on the pipe, the watchdog
 //!   reads end of file and sends `SIGKILL` to the group. While the watchdog lives, no other
 //!   process can take the group id, so a kill of the group never reaches another process. On
-//!   Linux, git also gets `SIGKILL` when the core thread that started it ends, which covers a
+//!   Linux, git also gets `SIGKILL` when ADLC's thread that started it ends, which covers a
 //!   core that ends before its watchdog starts.
 //! - Windows: git starts in a job object that ends its processes when the job closes. A stop
-//!   terminates the job, and the end of the core closes it. A helper that git started before it
+//!   terminates the job, and the end of ADLC closes it. A helper that git started before it
 //!   joined the job stays outside it.
 //!
 //! A process that calls `setsid` or `setpgid` leaves the group. No stop reaches it.
@@ -22,7 +22,7 @@
 
 use std::process::{Child, Command};
 
-/// The tree of one started network git. Call [`Tree::kill`] when the core stops waiting for
+/// The tree of one started network git. Call [`Tree::kill`] when ADLC stops waiting for
 /// it. Drop the tree after git was reaped: then the watchdog exits and ends no process.
 pub(crate) struct Tree {
     #[cfg(unix)]
@@ -101,14 +101,14 @@ impl Drop for Tree {
     }
 }
 
-/// Reads one line from the core. End of file before the line means that the core ended: the
+/// Reads one line from ADLC. End of file before the line means that ADLC ended: the
 /// group, the watchdog with it, gets `SIGKILL`. The kill runs as a job of its own group
 /// (`set -m`): on macOS a `SIGKILL` that a member sends to its own group ends the sender and
 /// can miss the other members.
 #[cfg(unix)]
 const WATCHDOG_SCRIPT: &str = r#"read -r line || { set -m; kill -s KILL -- "-$1" & wait; }"#;
 
-/// A member of the group that ends the group when the core ends.
+/// A member of the group that ends the group when ADLC ends.
 #[cfg(unix)]
 struct Watchdog {
     child: Child,
@@ -121,9 +121,9 @@ impl Watchdog {
         use std::os::unix::process::CommandExt;
         use std::process::Stdio;
         // The standard library opens the pipe close-on-exec. On Linux that is atomic, so no
-        // other child holds the end that the core writes to. On macOS a child that another
+        // other child holds the end that ADLC writes to. On macOS a child that another
         // thread starts at the same moment can keep that end: then the watchdog does not see
-        // the end of the core, and a stop still ends the group.
+        // the end of ADLC, and a stop still ends the group.
         let (reader, pipe) = std::io::pipe()?;
         let child = Command::new("/bin/sh")
             .args(["-c", WATCHDOG_SCRIPT, "adlc-next-git-watchdog"])
@@ -145,8 +145,8 @@ impl Watchdog {
     }
 }
 
-/// Sends `SIGKILL` to the command when the thread that started it ends, for example when the
-/// core is killed before the watchdog starts.
+/// Sends `SIGKILL` to the command when the thread that started it ends, for example when
+/// ADLC is killed before the watchdog starts.
 #[cfg(target_os = "linux")]
 fn end_with_parent(command: &mut Command) {
     use std::os::unix::process::CommandExt;
@@ -166,7 +166,7 @@ fn end_with_parent(command: &mut Command) {
             if prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            // The core ended before the signal was set: do not start.
+            // ADLC ended before the signal was set: do not start.
             if std::os::unix::process::parent_id() != parent {
                 return Err(std::io::Error::from_raw_os_error(ESRCH));
             }
@@ -184,7 +184,7 @@ fn signal_group(pgid: u32) -> std::io::Result<()> {
         fn kill(pid: i32, signal: std::ffi::c_int) -> std::ffi::c_int;
     }
     let pgid = i32::try_from(pgid).map_err(std::io::Error::other)?;
-    // A group id of 0 or 1 would signal the core's own group or every process.
+    // A group id of 0 or 1 would signal ADLC's own group or every process.
     if pgid <= 1 {
         return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
     }
@@ -207,7 +207,7 @@ mod job {
         SetInformationJobObject, TerminateJobObject,
     };
 
-    /// A job that holds one git and its helpers. Closing the job, also at the end of the core,
+    /// A job that holds one git and its helpers. Closing the job, also at the end of ADLC,
     /// ends every process that is still in it.
     pub(super) struct Job(HANDLE);
 

@@ -48,7 +48,7 @@ fn repository_config_is_accepted_by_every_reader() {
         "expected exactly one scope for .github/scripts"
     );
     assert_eq!(scripts[0]["command"], "node .github/scripts/run-tests.ts");
-    // The core's command runner refuses these characters (crates/adlc-packs/src/command.rs).
+    // ADLC's command runner refuses these characters (crates/adlc-packs/src/command.rs).
     // Until the config reader refuses them too (#285), keep them out of every test command.
     let commands = std::iter::once(&value["test"]["command"])
         .chain(scopes.iter().map(|scope| &scope["command"]));

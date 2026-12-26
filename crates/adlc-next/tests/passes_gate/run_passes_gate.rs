@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::process::Output;
 
 struct Run {
-    /// The `serve` process that answers `start` and `done`. The core looks up the repository
+    /// The `serve` process that answers `start` and `done`. ADLC looks up the repository
     /// and the run again for each request, so one process serves every call that has the same
     /// folder and environment. It is the first field, so it stops before its folder goes.
     serve: std::cell::RefCell<Option<Served>>,
@@ -137,7 +137,7 @@ fn approved_config_only_retroactive_passes_gate_without_a_test_claim() {
     );
     assert!(text.contains("No new test was required for this approved config-only change; no base-test proof was made."), "{text}");
     assert!(
-        !text.contains("The core proved them against the base"),
+        !text.contains("ADLC proved them against the base"),
         "{text}"
     );
 }
@@ -1490,7 +1490,7 @@ fn test_first_after_minimal_hands_over_when_the_delayed_proof_starts_red() {
         packet["questions"][0]["id"], "handover-test-first",
         "{packet}"
     );
-    // A red base waits for an owner decision, so the core does not retry it itself.
+    // A red base waits for an owner decision, so ADLC does not retry it itself.
     assert_eq!(support::auto_retries(&run.repo.0, &run.id, "test-first"), 0);
     assert!(
         packet["questions"][0]["text"]
@@ -1814,7 +1814,7 @@ fn build_statement_records_tests_of_test_first_that_the_core_did_not_prove() {
     ) {
         return;
     }
-    // The test command is no runner form that the core can ask for per-file results.
+    // The test command is no runner form that ADLC can ask for per-file results.
     let run = Run::open_with_command(true, Some("test -f src/ready.txt"));
     run.repo.commit(
         "tests/expected.test.js",
@@ -1836,7 +1836,7 @@ fn build_statement_records_tests_of_test_first_that_the_core_did_not_prove() {
     let notice = built["notice"].as_str().unwrap_or_default();
     assert!(
         notice.contains(
-            "Step `build` passed on the exit code of the test command. The core did not prove that the tests of test-first in `tests/expected.test.js` ran: it has no per-file results from `test -f src/ready.txt` for them."
+            "Step `build` passed on the exit code of the test command. ADLC did not prove that the tests of test-first in `tests/expected.test.js` ran: it has no per-file results from `test -f src/ready.txt` for them."
         ) && notice.contains("the `tests` reviewer and the gate comment name it"),
         "{built}"
     );
@@ -2595,7 +2595,7 @@ fn settings_read(args: &[Value]) -> bool {
 }
 
 /// Each read phase of `events` starts at most one filter and hook scan for each repository
-/// and scan form, and at most one `git remote`. A read phase ends where the core drops its
+/// and scan form, and at most one `git remote`. A read phase ends where ADLC drops its
 /// request reads, such as at a check boundary or before a person's program starts.
 fn assert_config_reads_once_per_phase(events: &[Value], label: &str) {
     let mut seen = std::collections::BTreeSet::new();
@@ -2658,9 +2658,9 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
     // still requested exactly once across the whole request, not once per batch.
     fixture::assert_batch_trace_phases(&trace, &expected, 3);
     let events = trace_events(&trace);
-    // The core's own git starts of this `done`, without the children of git itself. The
+    // ADLC's own git starts of this `done`, without the children of git itself. The
     // config scan and the remote list outlive the check boundary while no config file changes
-    // (contract §9.2, "Config reads within a request"). The ref batch outlives the core's own
+    // (contract §9.2, "Config reads within a request"). The ref batch outlives ADLC's own
     // ref changes, one evidence-ref listing answers its read phase, and one `ls-files
     // --others` serves each clean check ("Ref reads within a request").
     let own = events
@@ -3032,7 +3032,7 @@ fn evidence_failures_keep_the_step_open_until_a_retry_records_it_once() {
     assert_eq!(run.call(&["--run", &run.id, "next"])["step"], "build");
     git(&run.repo.0, &["checkout", "-q", "change"]);
 
-    // A signer that the core refuses: the step cannot finish without its statement.
+    // A signer that ADLC refuses: the step cannot finish without its statement.
     refused_signer(true);
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
@@ -3506,7 +3506,7 @@ fn a_planned_trust_root_file_is_covered_by_the_first_approval() {
     );
 }
 
-/// Checks that HEAD is the core's run record commit, which changes only the record, and
+/// Checks that HEAD is ADLC's run record commit, which changes only the record, and
 /// returns its parent: the head that the run's checks covered.
 /// The run record that `HEAD` holds.
 fn committed_record(run: &Run) -> Value {
@@ -6022,8 +6022,8 @@ fn a_flaky_test_outside_the_change_passes_build_and_is_in_the_run_record() {
 }
 
 /// A `build` failure that the agent cannot fix within its automatic rounds asks the owner
-/// nothing: the core records `build` as failed and goes on through the safe steps, and the one
-/// message says to ask the agent to move the run (contract §6, "Build failure: the core goes
+/// nothing: ADLC records `build` as failed and goes on through the safe steps, and the one
+/// message says to ask the agent to move the run (contract §6, "Build failure: ADLC goes
 /// on").
 #[test]
 fn a_build_failure_at_the_round_limit_goes_on_with_no_owner_question() {
@@ -6071,7 +6071,7 @@ fn a_build_failure_at_the_round_limit_goes_on_with_no_owner_question() {
             break;
         }
     }
-    let next = went_on.expect("the core went on after the round limit");
+    let next = went_on.expect("ADLC went on after the round limit");
     for part in [
         "`rounds.perCause`".to_string(),
         "the gate stays red".to_string(),
@@ -6716,7 +6716,7 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         ],
     );
     // The revert restores each path outside run data (contract §6, "Review: a fix that fails
-    // its checks"). The run folder differs: the core folded the accepted review files into the
+    // its checks"). The run folder differs: ADLC folded the accepted review files into the
     // run record (contract §7.2, "Folded run files").
     let folder = adlc_evidence::run_folder::name(&run.id, None);
     assert_eq!(
@@ -6765,7 +6765,7 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("the core reverted it"),
+        String::from_utf8_lossy(&output.stdout).contains("ADLC reverted it"),
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
@@ -7264,7 +7264,7 @@ fn signal_driven_runaway_guard_rows() {
         json!({"id":"handover-mutation","text":"The agent cannot finish step `mutation` without a decision or action. Its report is below.\n\nReply `retry` or `stop`.\n\nReply with one choice:","options":["retry","stop"],"ownerRequired":true}),
         json!({"id":"handover-mutation","text":"Files outside this step's commit scope are still changed.","options":["retry","stop"]}),
         json!({"id":"handover-mutation","text":"The agent could not finish step `mutation` after 3 tries: the change touched files that this step must not change.","options":["retry","stop"]}),
-        json!({"id":"handover-mutation","text":"The agent could not finish step `mutation` after 3 tries: the core could not publish the run's evidence to origin.","options":["retry","stop"]}),
+        json!({"id":"handover-mutation","text":"The agent could not finish step `mutation` after 3 tries: ADLC could not publish the run's evidence to origin.","options":["retry","stop"]}),
         json!({"id":"handover-mutation","text":"Accept tool-owned ignore files?","options":["accept","stop"]}),
     ] {
         let path = run.dir().join("state.json");
@@ -8645,7 +8645,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     // A pull request head that is neither the certified commit nor HEAD is not adopted.
     let other = reopen(&run, &"e".repeat(40), &["review-comment-61"], true).unwrap_err();
     assert_eq!(other.code, "head-moved", "{other:?}");
-    // The core retried some steps itself before the certificate. A round gives each step that
+    // ADLC retried some steps itself before the certificate. A round gives each step that
     // it queues again its own automatic retry, and keeps the mark of the other steps.
     let mut state = run.state();
     state["auto_retried"] = json!(["build", "review", "test-first"]);
@@ -9255,7 +9255,7 @@ fn on_branch(dir: &std::path::Path) -> bool {
         .success()
 }
 
-/// The owner moves an approved run onto a newer base on the core's page, in a top-level chat
+/// The owner moves an approved run onto a newer base on ADLC's page, in a top-level chat
 /// (contract §7.1, "Move an approved run onto a newer base"). The page shows the move's own
 /// text, and the click moves the run once. The newer base's gate only warns, so the move needs
 /// no verifier.
@@ -9413,7 +9413,7 @@ fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &s
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
     let to = advance_main(run, &files);
-    // The agent's own rebase at an approved step defers to the owner's move on the core's page.
+    // The agent's own rebase at an approved step defers to the owner's move on ADLC's page.
     let rebase = run.call(&["rebase"]);
     assert_eq!(
         rebase["refusal"]["code"], "rebase-needs-owner",
@@ -9470,7 +9470,7 @@ fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &s
         },
         "{name}: the build work waits until test-first passes again"
     );
-    // The core never forces origin's branch; it names the owner's push.
+    // ADLC never forces origin's branch; it names the owner's push.
     let published = git(&run.repo.0, &["rev-parse", "refs/remotes/origin/change"]);
     assert!(
         moved["push"].as_str().is_some_and(
@@ -9938,7 +9938,7 @@ fn an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate() 
         seen
     };
     finish(&run);
-    // Origin's branch: the core's merge of the certified commit and the person's update.
+    // Origin's branch: ADLC's merge of the certified commit and the person's update.
     let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
     let origin = git(&run.remote, &["rev-parse", "refs/heads/change"]);
     assert_eq!(

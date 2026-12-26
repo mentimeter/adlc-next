@@ -490,7 +490,7 @@ fn send(engine: &Engine, op: &str) -> Value {
     support::handle(engine, &json!({"op":op,"session":"gates-test"}))
 }
 
-/// Runs out of tries once. The core retries the step itself before any policy or person
+/// Runs out of tries once. ADLC retries the step itself before any policy or person
 /// decides a handover (contract §7.2, "Rules for `done`: the automatic retry").
 fn spend_the_automatic_retry(engine: &Engine, repo: &Path, run: &str) {
     let status = support::spend_the_automatic_retry(engine, "gates-test", repo, run, "stub-one");
@@ -916,7 +916,7 @@ fn any_doubt_of_the_model_approver_leaves_the_plan_to_a_person() {
             json!(["planApproval.sensitive-code"]),
             "{label}"
         );
-        // The core's own events name the cause, never the subagent's text. Only the
+        // ADLC's own events name the cause, never the subagent's text. Only the
         // request log keeps the `done` request as the agent sent it.
         assert!(
             !log.iter()
@@ -1021,7 +1021,7 @@ fn a_mixed_plan_names_the_approver_of_each_gate() {
     assert_eq!(packets.len(), 1);
 }
 
-/// Opens `question` in the run's state, as the core does when it asks the owner.
+/// Opens `question` in the run's state, as ADLC does when it asks the owner.
 fn open_question(model: &Model, run: &str, question: Value) {
     let path = model
         .repo
@@ -1030,7 +1030,7 @@ fn open_question(model: &Model, run: &str, question: Value) {
     saved["questions"] = json!([question]);
     saved["waiting_for"] = json!("owner");
     std::fs::write(&path, saved.to_string()).unwrap();
-    // The run's signals, as the core saves them once it computed them, with the run's
+    // The run's signals, as ADLC saves them once it computed them, with the run's
     // steps unchanged.
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
     let table: Value =
@@ -1142,7 +1142,7 @@ fn any_doubt_keeps_a_waiver_with_a_person() {
         // A change under `.adlc/` outside the run's folder keeps every decision after
         // the plan with a person: no model call.
         ("waiver-config-change", ALL_GATES.to_vec(), false, true),
-        // A trust-root change that the run's signal file does not record: the core reads
+        // A trust-root change that the run's signal file does not record: ADLC reads
         // the signals from the diff too, so no model call. The grant does not name
         // `trustRoot`, so the trust-root change keeps the waiver with a person.
         (
@@ -1289,7 +1289,7 @@ fn a_refreeze_that_the_core_refuses_never_reaches_the_model_approver() {
     else {
         return;
     };
-    // The run is at `plan`, not at `build`: the core's own checks refuse both stages.
+    // The run is at `plan`, not at `build`: ADLC's own checks refuse both stages.
     for request in [
         json!({"kind":"refreeze-tests","params":{"files":["tests/expected.rs"]},"reason":"The fixture did not run."}),
         json!({"kind":"refreeze-tests","reason":"Fixed the fixture."}),
@@ -1492,7 +1492,7 @@ fn a_codeowners_change_keeps_decisions_with_a_person_even_with_trust_root_open()
     assert_eq!(approver_dispatches(&model, &run), 0);
 }
 
-/// A base config key that this core does not know gives a `start` notice that the core may be older
+/// A base config key that this core does not know gives a `start` notice that ADLC may be older
 /// than the repository, with the update routes (contract §7.1, "A core older than the repository").
 #[test]
 fn start_says_the_core_is_older_for_a_base_key_it_does_not_know() {
@@ -1508,7 +1508,7 @@ fn start_says_the_core_is_older_for_a_base_key_it_does_not_know() {
         notice.contains("unknown key humanGates.futureKey")
             && notice.contains("This core may be older than the repository: adlc-next ")
             && notice.contains("does not know humanGates.futureKey, and a newer adlc-next may. If so, do not remove the key.")
-            && notice.contains("Update the core.")
+            && notice.contains("Update ADLC.")
             && notice.contains("Run adlc-next update in the shell"),
         "{reply}"
     );

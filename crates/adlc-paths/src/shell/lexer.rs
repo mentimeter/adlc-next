@@ -93,7 +93,7 @@ pub(super) fn arithmetic_expansion(rest: impl Iterator<Item = char>) -> Option<&
     const SUBSCRIPT: &str = "a `${…}` array subscript that is not `@`, `*` or a number";
     const SUBSTRING: &str = "a `${…}` substring offset or length that is not a number";
     const INDIRECT: &str = "an indirect `${!…}` expansion";
-    const UNREAD: &str = "a `${…}` form that the core does not read";
+    const UNREAD: &str = "a `${…}` form that ADLC does not read";
     const QUOTED: &str = "a quote, a backtick or a lone `{` inside `${…}`";
     const PROMPT: &str = "a `${…@P}` prompt expansion, which runs the commands in a value";
     // The reader also reads a copy with quoted glob characters masked. Read them as

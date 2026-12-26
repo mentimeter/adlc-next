@@ -45,7 +45,7 @@ pub struct State {
     pub follow_ups: Vec<Finding>,
     pub confirmed: Vec<Finding>,
     /// Each finding of the run that the run does not fix, with its stable id, in the order
-    /// the core named them. An entry is never renumbered or removed.
+    /// ADLC named them. An entry is never renumbered or removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unfixed: Vec<Unfixed>,
     /// The number of the last stable id that this step gave. An owner restart keeps it, so
@@ -53,7 +53,7 @@ pub struct State {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_id: u32,
     pub evidence: Vec<adlc_evidence::EvidenceRef>,
-    /// Read old run files, but only the core now owns statement recording.
+    /// Read old run files, but only ADLC now owns statement recording.
     #[serde(default, skip_serializing)]
     pub statement_written: bool,
     pub owner_reason: Option<String>,
@@ -101,14 +101,14 @@ pub struct State {
     /// as `medium`, the level those runs used.
     #[serde(default)]
     pub autofix: crate::config::Autofix,
-    /// The last fix of this step, while it can still be reverted: the core's checks after
+    /// The last fix of this step, while it can still be reverted: ADLC's checks after
     /// it may still fail. A new round clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_fix: Option<PendingFix>,
-    /// Each fix that failed its checks after the last try, and that the core reverted.
+    /// Each fix that failed its checks after the last try, and that ADLC reverted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<RevertedFix>,
-    /// The core reverted a fix after this step passed. The step must pass once more, so
+    /// ADLC reverted a fix after this step passed. The step must pass once more, so
     /// that its statement records the revert.
     #[serde(default, skip_serializing_if = "is_false")]
     pub restate: bool,
@@ -119,7 +119,7 @@ pub struct State {
     /// The verifier's decisions while the dismissal check runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_decisions: Vec<Decision>,
-    /// The round-1 reviewers whose answers the core took from the pre-review. The core wrote
+    /// The round-1 reviewers whose answers ADLC took from the pre-review. ADLC wrote
     /// each answer file, so no dispatch goes out for them (contract §6, "`mutation`:
     /// pre-review").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -133,7 +133,7 @@ pub struct State {
     #[serde(default, skip_serializing_if = "is_false")]
     pub resolution: bool,
     /// The work of the next feedback round, from the round's change (contract §6, "Round
-    /// scope"). The core sets it before the round starts and the reopened round takes it.
+    /// scope"). ADLC sets it before the round starts and the reopened round takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_scope: Option<RoundScope>,
     /// This round recorded `round-scoped`: the second opinion did not run on a round that
@@ -174,14 +174,14 @@ pub struct FixCheck {
     pub from: String,
     pub fixed: Vec<Finding>,
     pub pass: u8,
-    /// The model that the core chose for the fix review that waits for an answer.
+    /// The model that ADLC chose for the fix review that waits for an answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The effort that the core chose for the fix review that waits for an answer.
+    /// The effort that ADLC chose for the fix review that waits for an answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
-/// What the core did with one fix of a review or second-opinion step.
+/// What ADLC did with one fix of a review or second-opinion step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FixRecord {
@@ -216,13 +216,13 @@ pub struct RoundScope {
     #[serde(default, skip_serializing_if = "is_false")]
     pub record_only: bool,
 }
-/// A fix that the core can still revert, with what the state held before it.
+/// A fix that ADLC can still revert, with what the state held before it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PendingFix {
     /// The reviewed tree before the fix.
     pub reviewed: String,
-    /// The core's snapshot commit of that tree.
+    /// ADLC's snapshot commit of that tree.
     pub snapshot: String,
     /// The confirmed findings that the fix was for.
     pub findings: Vec<Finding>,
@@ -239,13 +239,13 @@ pub struct PendingFix {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixes: Vec<FixRecord>,
 }
-/// A fix that the core reverted.
+/// A fix that ADLC reverted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RevertedFix {
     /// The check that the fix failed: `test-command`, `static-checks` or `mutation`.
     pub check: String,
-    /// The paths that the core restored.
+    /// The paths that ADLC restored.
     pub paths: Vec<String>,
     /// The stable ids of the findings that the fix was for. They are now not fixed.
     pub ids: Vec<String>,
@@ -280,11 +280,11 @@ pub struct Unfixed {
     pub id: String,
     pub group: Group,
     pub finding: Finding,
-    /// The verifier's reason for a disputed finding, or the core's reason for a finding
-    /// whose fix the core reverted.
+    /// The verifier's reason for a disputed finding, or ADLC's reason for a finding
+    /// whose fix ADLC reverted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// The tree that the finding's line refers to: the tree under review when the core gave
+    /// The tree that the finding's line refers to: the tree under review when ADLC gave
     /// the finding its id. A run from before this field has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
@@ -442,7 +442,7 @@ pub fn save_kind(dir: &Path, state: &State, kind: crate::step::Kind) -> Result<(
     write(dir, &kind.file(".json"), state)
 }
 /// The findings that `review` and then `second-opinion` do not fix, each with its step id,
-/// from the core's saved review states and the findings that a stop kept
+/// from ADLC's saved review states and the findings that a stop kept
 /// ([`crate::stopped`]). A missing or unreadable state gives none.
 pub fn unfixed(dir: &Path) -> Vec<(&'static str, Unfixed)> {
     [crate::step::Kind::Review, crate::step::Kind::SecondOpinion]

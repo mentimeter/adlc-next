@@ -1,7 +1,7 @@
-//! The owner waits that the core may save after planning (contract §7.2, "Owner waits after
+//! The owner waits that ADLC may save after planning (contract §7.2, "Owner waits after
 //! planning"). A step outside `plan`, `questions` and `plan-approval` comes after planning, in
 //! every run. Each question and wait state that a run saves at such a step must match this
-//! list. A debug build checks each save, so a test that makes the core ask something new after
+//! list. A debug build checks each save, so a test that makes ADLC ask something new after
 //! planning fails until the list and its vectors name the new ask.
 use crate::state::{self, Question, RunState, RunStatus, WaitingFor};
 use adlc_packs::config::OnFailureSetting;
@@ -57,7 +57,7 @@ pub(crate) enum Match {
     /// `handover-` and the open step, or a step of the run when the open step is not known.
     Handover,
     /// `not-run-` and a step of [`NOT_RUN`], or a step that the signals want and the run's
-    /// step table does not have. `premortem` is not one of them: the core never asks about it.
+    /// step table does not have. `premortem` is not one of them: ADLC never asks about it.
     NotRun,
     /// The id is this text.
     Exact(&'static str),
@@ -114,7 +114,7 @@ impl Match {
     }
 }
 
-/// The owner questions that the core may save after planning, by the pattern that the
+/// The owner questions that ADLC may save after planning, by the pattern that the
 /// vectors name.
 pub(crate) const QUESTIONS: &[(&str, Match)] = &[
     // The handover at the open step: after the tries, for an immediate cause, after setup
@@ -235,7 +235,7 @@ fn unlisted_at(
     problems
 }
 
-/// Checks the questions that the core is about to ask, or a state before the core saves it.
+/// Checks the questions that ADLC is about to ask, or a state before ADLC saves it.
 /// Debug builds only: a release build never stops a person's run for this list.
 pub(crate) fn check(dir: &Path, st: &RunState, questions: &[Question]) {
     if cfg!(debug_assertions)
@@ -245,7 +245,7 @@ pub(crate) fn check(dir: &Path, st: &RunState, questions: &[Question]) {
     }
 }
 
-/// Checks a handover question at the open step `step` before the core asks it, as [`check`]
+/// Checks a handover question at the open step `step` before ADLC asks it, as [`check`]
 /// does. It knows only the open step, so it checks only at a step outside [`PLANNING`]. The
 /// save checks the question again with the run's whole step list.
 pub(crate) fn check_handover(
@@ -260,7 +260,7 @@ pub(crate) fn check_handover(
         // `done`: the automatic retry"). A saved one from before the field may have none.
         assert!(
             question.need.is_some(),
-            "The core opened `{}` after planning with no need. Open it through Engine::open_handover_with with the need that only the owner can meet, or give the agent a new round.",
+            "ADLC opened `{}` after planning with no need. Open it through Engine::open_handover_with with the need that only the owner can meet, or give the agent a new round.",
             question.id
         );
         let steps = [step.to_string()];
@@ -283,12 +283,12 @@ pub(crate) fn check_handover(
 fn assert_listed(problems: &[String]) {
     assert!(
         problems.is_empty(),
-        "The core asked the owner after planning in a way that crates/adlc-core/src/owner_waits.rs does not list: {}. Add it to the list and to conformance/vectors/run-state/post-plan-owner-waits.jsonl, or do not ask after planning.",
+        "ADLC asked the owner after planning in a way that crates/adlc-core/src/owner_waits.rs does not list: {}. Add it to the list and to conformance/vectors/run-state/post-plan-owner-waits.jsonl, or do not ask after planning.",
         problems.join(", ")
     );
 }
 
-/// Checks a state before the core saves it, as [`check`] does. Only what the save adds counts:
+/// Checks a state before ADLC saves it, as [`check`] does. Only what the save adds counts:
 /// a question whose id the saved state does not have, and a wait state that differs from the
 /// saved one. So a later save of a test fixture state does not fail for what the fixture wrote.
 /// A `state.json` that is not a regular file counts as no saved state, so all of it counts.

@@ -30,7 +30,7 @@ pub(crate) fn scope<T>(f: impl FnOnce() -> T) -> T {
     crate::host_load::forget();
     let _restore = Restore(ACTIVE.with(|active| {
         active.replace(Some(Timing {
-            started: Instant::now(),
+            started: adlc_base::clock::now(),
             phases: BTreeMap::new(),
             step: None,
         }))
@@ -51,7 +51,7 @@ pub(crate) fn step(step: Option<&str>) {
 pub(crate) const MACHINE_WAIT: &str = "machine-wait";
 
 pub(crate) fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
+    let start = adlc_base::clock::now();
     let result = f();
     ACTIVE.with(|active| {
         if let Some(timing) = active.borrow_mut().as_mut() {
@@ -64,7 +64,9 @@ pub(crate) fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
 }
 
 fn millis(start: Instant) -> u64 {
-    start.elapsed().as_millis().min(u64::MAX as u128) as u64
+    adlc_base::clock::since(start)
+        .as_millis()
+        .min(u64::MAX as u128) as u64
 }
 
 pub(crate) fn log_fields(request: &Value, reply: &Value) -> Map<String, Value> {
@@ -185,7 +187,7 @@ impl StepTiming {
     }
 }
 
-/// The core time of the `start` lines that open a step while no step is open.
+/// Core time of the `start` lines that open a step while no step is open.
 #[derive(Default)]
 struct StartTiming {
     seen: bool,
@@ -426,7 +428,7 @@ fn run_timing(entries: &[Value]) -> RunTiming {
     }
 }
 
-/// The core time of the `start` request that opened the run's first step, for `status`.
+/// Core time of the `start` request that opened the run's first step, for `status`.
 /// `None` without such a line, or when it has no `ms`.
 pub(crate) fn start_core(entries: &[Value]) -> Option<u64> {
     run_timing(entries).start.core_ms()
@@ -583,7 +585,7 @@ pub struct RunVisits {
     /// reply that reopens it to the next finish. The time between a finish and a reopen counts
     /// in no window. `None` when an anchor has no `ts`, or the run opened without a `start`.
     pub run_ms: Option<u64>,
-    /// The core time of the `start` that opened the first step, without the machine-lock wait.
+    /// Core time of the `start` that opened the first step, without the machine-lock wait.
     /// 0 without such a line.
     pub start_core_ms: u64,
     /// False when that line has no `ms`.

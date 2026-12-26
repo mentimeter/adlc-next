@@ -2,7 +2,7 @@
 //! (contract §11.1, "Rerun of failed tests by name").
 //!
 //! nextest writes one JSON object per line on standard output and its human report on
-//! standard error. The core sets `NEXTEST_MESSAGE_FORMAT=libtest-json-plus` with message
+//! standard error. ADLC sets `NEXTEST_MESSAGE_FORMAT=libtest-json-plus` with message
 //! format version 0.1 for each nextest command it runs. Each test event names the test as
 //! `<package>::<binary>$<test>`, and each suite event names the package, binary and kind.
 //! A failed test event carries the test's captured output in `stdout`.
@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// Environment variables that ask nextest for the structured output the core reads.
+/// Environment variables that ask nextest for the structured output ADLC reads.
 pub(crate) const ENV: [(&str, &str); 3] = [
     ("NEXTEST_MESSAGE_FORMAT", "libtest-json-plus"),
     ("NEXTEST_MESSAGE_FORMAT_VERSION", "0.1"),
@@ -431,7 +431,7 @@ pub(crate) fn filterset(tests: &[FailedTest]) -> Option<String> {
 
 /// The command that reruns only `tests` with a nextest filterset and `--no-fail-fast`.
 /// Earlier filtersets, name filters and `--` tails are left out; the kept options and
-/// environment assignments stay. `None` when the command has an option the core does not
+/// environment assignments stay. `None` when the command has an option ADLC does not
 /// know or a target a Cargo target entry does not name.
 pub(crate) fn rerun_command(command: &str, tests: &[FailedTest]) -> Option<String> {
     let filter = filterset(tests)?;
@@ -570,7 +570,7 @@ pub(crate) fn rerun_command(command: &str, tests: &[FailedTest]) -> Option<Strin
     Some(rerun)
 }
 
-/// One shell word for a command that the core builds.
+/// One shell word for a command that ADLC builds.
 fn shell_word(text: &str) -> String {
     crate::test_targets::shell_word(text)
 }

@@ -73,7 +73,7 @@ impl World {
         Self::create(label, true)
     }
 
-    /// Like [`World::new`], for tests whose owner signs on the core's page, not in a terminal:
+    /// Like [`World::new`], for tests whose owner signs on ADLC's page, not in a terminal:
     /// they need no `script`.
     fn for_pages(label: &str) -> Option<Self> {
         Self::create(label, false)
@@ -159,7 +159,7 @@ impl World {
         self.started_reply_with(model, gates, vec![])
     }
 
-    /// [`World::started_reply_on`], where the core also has each variable of `extra`.
+    /// [`World::started_reply_on`], where ADLC also has each variable of `extra`.
     fn started_reply_with(
         &self,
         model: Model,
@@ -199,7 +199,7 @@ impl World {
         (model, run, reply)
     }
 
-    /// A run at `plan` whose agent ended its turn after every reminder, so the core
+    /// A run at `plan` whose agent ended its turn after every reminder, so ADLC
     /// opened the owner question `handover-plan`.
     fn run_at_handover(&self, label: &str) -> (Model, String) {
         // The person, not the policy, answers handovers.
@@ -310,7 +310,7 @@ impl World {
         serde_json::from_str(&text[start..=end]).unwrap_or_else(|e| panic!("{e}: {text}"))
     }
 
-    /// The environment of the core in the owner's clone, where git signs with `key`.
+    /// The environment of ADLC in the owner's clone, where git signs with `key`.
     fn page_env(&self, clone: &Path, key: &Path) -> Vec<(&'static str, String)> {
         run_git(clone, &[], &["config", "gpg.format", "ssh"]);
         run_git(
@@ -363,7 +363,7 @@ impl World {
         serve.ask(&request.to_string(), wait).unwrap()
     }
 
-    /// Asks for the core's remote-decision page in the owner's clone.
+    /// Asks for ADLC's remote-decision page in the owner's clone.
     fn owner_page(&self, clone: &Path, key: &Path, params: &Value) -> Value {
         self.owner_request(
             clone,
@@ -468,7 +468,7 @@ impl World {
     }
 }
 
-/// Ends the agent's turn until the core opens `handover-plan`.
+/// Ends the agent's turn until ADLC opens `handover-plan`.
 fn open_handover(model: &mut Model) {
     for _ in 0..3 {
         let reply = model.one(Call::send("turn-ended"));
@@ -508,14 +508,14 @@ fn answer_command(packet: &Value, answer: &str) -> (String, Vec<String>) {
     (generation, words[1..].to_vec())
 }
 
-fn fresh_answer(run: &str, generation: &str, answers: u64, answer: &str, nonce: &str) -> Value {
+fn fresh_answer(run: &str, generation: &str, answers: u64, answer: &str, marker: &str) -> Value {
     let mut decision = fresh_stop(run);
     decision["action"] = json!("answer");
     decision["question"] = json!("handover-plan");
-    decision["nonce"] = json!(nonce);
+    decision["nonce"] = json!(marker);
     let object = decision.as_object_mut().unwrap();
     // The canonical order puts generation and answer before nonce.
-    let (nonce, issued, expires) = (
+    let (marker, issued, expires) = (
         object.remove("nonce").unwrap(),
         object.remove("issued").unwrap(),
         object.remove("expires").unwrap(),
@@ -523,7 +523,7 @@ fn fresh_answer(run: &str, generation: &str, answers: u64, answer: &str, nonce: 
     object.insert("generation".into(), json!(generation));
     object.insert("answers".into(), json!(answers));
     object.insert("answer".into(), json!(answer));
-    object.insert("nonce".into(), nonce);
+    object.insert("nonce".into(), marker);
     object.insert("issued".into(), issued);
     object.insert("expires".into(), expires);
     decision
@@ -1137,7 +1137,7 @@ fn a_remote_approval_covers_only_the_gated_signals_that_the_owner_signed() {
     let reply = model.one(Call::send("next"));
     assert_eq!(outcomes(&reply), ["applied"], "{reply}");
     let (_, statement) = approval(&model.repo, &run).unwrap();
-    // The statement carries the time at which the core checked the decision.
+    // The statement carries the time at which ADLC checked the decision.
     let checked = model
         .log(&run)
         .into_iter()
@@ -1366,7 +1366,7 @@ fn the_owner_answers_a_handover_from_another_clone_only_at_its_generation() {
     assert_eq!(answer_command(&again, "retry").0, first, "{again}");
 
     // An agent with push rights signs with an unlisted key. A listed key's answer names a
-    // generation that the core never showed, as a guess at a later handover would.
+    // generation that ADLC never showed, as a guess at a later handover would.
     let forged = fresh_answer(&run, &first, 0, "retry", "44444444444444444444444444444444");
     world.push_signed(&run, &world.agent_key, &forged, "20260101T000004Z");
     let guessed = fresh_answer(
@@ -1497,7 +1497,7 @@ fn a_rewritten_generation_does_not_let_an_old_decision_answer_a_later_handover()
     let packet = model.one(Call::send("next"));
     let (first, retry) = answer_command(&packet, "retry");
     // The owner signs two retries for the first handover. The first applies; the agent
-    // hides the second from origin before the core reads it.
+    // hides the second from origin before ADLC reads it.
     let clone = world.owner_clone("answer-tamper");
     let key = world.owner_key.to_str().unwrap();
     let mut args: Vec<&str> = retry.iter().map(String::as_str).collect();
@@ -1728,7 +1728,7 @@ release)
 esac
 "#;
 
-    // The release reports its own version and doctor result, then delegates serve to the core
+    // The release reports its own version and doctor result, then delegates serve to ADLC
     // under test so a restarted process can check the recorded decisions.
     const NEW_BINARY: &str = "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"adlc-next 9.9.9\" ;;\n  doctor) echo OK ;;\n  serve) exec \"$UPDATE_TEST_CORE\" \"$@\" ;;\nesac\n";
 
@@ -1751,7 +1751,7 @@ esac
             .collect()
     }
 
-    /// A synthetic release `v9.9.9` for this computer, the stub `gh`, and a copy of the core.
+    /// A synthetic release `v9.9.9` for this computer, the stub `gh`, and a copy of ADLC.
     struct Bed {
         root: PathBuf,
         installed: PathBuf,
@@ -1837,8 +1837,8 @@ esac
         }
     }
 
-    fn fresh_update(run: &str, target: &str, binary: &str, nonce: &str, lifetime: u64) -> Value {
-        signed_ago(run, target, binary, nonce, lifetime, 60)
+    fn fresh_update(run: &str, target: &str, binary: &str, marker: &str, lifetime: u64) -> Value {
+        signed_ago(run, target, binary, marker, lifetime, 60)
     }
 
     /// An update-core decision issued `age` seconds ago.
@@ -1846,7 +1846,7 @@ esac
         run: &str,
         target: &str,
         binary: &str,
-        nonce: &str,
+        marker: &str,
         lifetime: u64,
         age: u64,
     ) -> Value {
@@ -1862,7 +1862,7 @@ esac
         };
         json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"update-core",
             "question":"update-core","tag":format!("v{tag}"),"target":target,"binary":binary,
-            "nonce":nonce,"issued":adlc_evidence::timestamp_at(now - 60),
+            "nonce":marker,"issued":adlc_evidence::timestamp_at(now - 60),
             "expires":adlc_evidence::timestamp_at(now - 60 + lifetime)})
     }
 
@@ -2268,7 +2268,7 @@ fn the_owners_remote_approval_delegates_the_run_signer_by_default() {
     let until = adlc_signals::remote::seconds(decision["signerExpires"].as_str().unwrap()).unwrap();
     assert_eq!(until - issued, 7 * 24 * 60 * 60, "{decision}");
 
-    // A listed key delegates another key than the run's: the core signs nothing for it.
+    // A listed key delegates another key than the run's: ADLC signs nothing for it.
     let other = std::fs::read_to_string(world.agent_key.with_extension("pub")).unwrap();
     let other = other.trim().rsplit_once(' ').unwrap().0.to_string();
     let mut wrong = decision.clone();
@@ -2429,7 +2429,7 @@ fn the_core_checks_that_a_delegation_names_the_run_key() {
         return;
     };
     world.signing = json!({"mode":"git","emailDomain":"example.com"});
-    // A run that waits for the owner, so the core reads its decisions.
+    // A run that waits for the owner, so ADLC reads its decisions.
     let (mut model, run) = world.run_at_approval("remote-delegate-check");
     let clone = world.owner_clone("delegate-check");
     let key = world.owner_key.to_str().unwrap();
@@ -2485,7 +2485,7 @@ fn where_the_base_turns_delegated_signers_off_the_owner_cannot_delegate() {
     assert_eq!(decisions, "");
 }
 
-/// Writes the note of each step of the `stubs` table and calls done, so the core writes
+/// Writes the note of each step of the `stubs` table and calls done, so ADLC writes
 /// the closing statement. Returns the evidence names of that statement.
 fn close_stubs(model: &mut Model, run: &str) -> Vec<String> {
     let mut last = Value::Null;

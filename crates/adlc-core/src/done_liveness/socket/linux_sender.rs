@@ -27,7 +27,7 @@ pub(super) fn read(
     deadline: Instant,
 ) -> io::Result<()> {
     while !bytes.is_empty() {
-        if Instant::now() >= deadline {
+        if adlc_base::clock::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "Done liveness probe timed out",

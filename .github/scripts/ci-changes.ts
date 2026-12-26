@@ -83,7 +83,7 @@ const READERS: Reader[] = [
 ];
 
 // Paths that the site build reads: its own files, the workspace, the documents, the lint rule data, the schemas and
-// the core's step rules. apps/site/scripts/generate.ts lists the same sources.
+// ADLC's step rules. apps/site/scripts/generate.ts lists the same sources.
 const SITE = [
   /^apps\//,
   /^docs\//,

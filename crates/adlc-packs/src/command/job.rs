@@ -2,7 +2,7 @@
 //!
 //! Windows has no process groups that outlive their leader. A job holds the
 //! command and every process that it starts. The job answers how many of those
-//! processes still run, so the core can tell a process that holds the
+//! processes still run, so ADLC can tell a process that holds the
 //! command's output from a reader thread that the machine runs late.
 //!
 //! This is a boundary with the operating system: the standard library has no
@@ -18,7 +18,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 
 /// A job that holds one command and its descendants. Closing the job ends no
-/// process: the core stops processes with `taskkill` as before.
+/// process: ADLC stops processes with `taskkill` as before.
 pub(crate) struct Job(HANDLE);
 
 // SAFETY: a job handle is a kernel object handle. Any thread can use or close it.

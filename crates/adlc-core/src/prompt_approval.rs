@@ -2,7 +2,7 @@
 //! approval through the prompt"). It is off unless the run's trusted base sets
 //! `humanGates.promptApproval` to `allowed`.
 //!
-//! The core binds one prompt to one plan through a one-time code in a core-owned
+//! ADLC binds one prompt to one plan through a one-time code in a core-owned
 //! file. The agent can read the code, so the code is not a secret. It makes a prompt
 //! hold for one plan, one use and a short time. The `PreToolUse` hook records the
 //! exact prompt that the guard let through, and the `PostToolUse` hook signs only for
@@ -21,14 +21,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// The core-owned file next to `state.json`.
+/// ADLC-owned file next to `state.json`.
 pub const FILE: &str = "prompt-approval.json";
 /// The header of the approval prompt. It fits the tool's 12 characters.
 pub const HEADER: &str = "Approve plan";
 pub const APPROVE: &str = "Approve plan";
 pub const CHANGE: &str = "Change the plan";
 pub const STOP: &str = "Stop the run";
-/// How long a code holds after the core draws it: the prompt must open in this time.
+/// How long a code holds after ADLC draws it: the prompt must open in this time.
 pub const LIFETIME_MS: u64 = 30 * 60 * 1000;
 /// How long the person has to answer a prompt after the `PreToolUse` hook recorded it.
 pub const ANSWER_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
@@ -71,7 +71,7 @@ pub struct Code {
     pub code: String,
     pub question: String,
     pub digest: String,
-    /// The run's trusted base when the core drew the code. A move onto a newer base
+    /// The run's trusted base when ADLC drew the code. A move onto a newer base
     /// (`rebase`) voids it.
     #[serde(default)]
     pub base: String,
@@ -271,7 +271,7 @@ pub fn instruction(field: &Value) -> String {
 
 /// Records the prompt that the guard let through, when it is the current approval prompt.
 /// Called only from the `PreToolUse` hook, after the guard allowed the call.
-/// Returns the core's plan text for the person when it recorded the prompt.
+/// Returns ADLC's plan text for the person when it recorded the prompt.
 pub fn record_allowed(repo: &Repo, session: &str, call: &str, questions: &Value) -> Option<String> {
     let st = state::find_open_run_of(&repo.common_dir, session)?;
     if call.is_empty()
@@ -351,7 +351,7 @@ fn bound(
     }
     let now = crate::engine::now_millis();
     let Some(code) = read(&dir) else {
-        return Err("The core has no approval code for this run.".into());
+        return Err("ADLC has no approval code for this run.".into());
     };
     if code.used {
         return Err("The approval code was already used.".into());
@@ -361,13 +361,13 @@ fn bound(
     }
     let base = run_base(repo, st);
     if base.is_empty() || code.base != base {
-        return Err("The approval code is for another run base: the run moved onto a newer base after the core drew it.".into());
+        return Err("The approval code is for another run base: the run moved onto a newer base after ADLC drew it.".into());
     }
     if entry(repo, st, covered, &code.code).map(|entry| json!([entry])) != Some(questions.clone()) {
-        return Err("The prompt is not the core's approval prompt for the open plan.".into());
+        return Err("The prompt is not ADLC's approval prompt for the open plan.".into());
     }
     let allowed = code.allowed.as_ref().ok_or(
-        "The adlc-next PreToolUse hook did not record this prompt, so the core cannot tell that Claude Code showed it.",
+        "The adlc-next PreToolUse hook did not record this prompt, so ADLC cannot tell that Claude Code showed it.",
     )?;
     if completed["id"].as_str() != Some(allowed.call.as_str())
         || allowed.session != session
@@ -405,7 +405,7 @@ struct PromptConfirm<'a> {
 
 impl crate::approve::Confirm for PromptConfirm<'_> {
     fn confirm(&mut self, _text: &str, _digest: &str) -> bool {
-        // The prompt's text was checked against the core's rendering before signing.
+        // The prompt's text was checked against ADLC's rendering before signing.
         true
     }
 
@@ -491,7 +491,7 @@ fn stop(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> HookTex
 const AGAIN: &str = "Ask the owner again now, without waiting for a chat reply: call next, show the approval request, and call the tool with the packet's nativeQuestion.args exactly.";
 
 /// The hook's message to the person when their answer in an approval prompt acted on
-/// nothing. The core writes it, so the agent cannot hide it.
+/// nothing. ADLC writes it, so the agent cannot hide it.
 fn owner_refusal(reason: &str) -> String {
     // As in the plan message, control characters could hide or rewrite what the person reads.
     let reason: String = reason.chars().filter(|c| !c.is_control()).collect();
@@ -512,7 +512,7 @@ fn refused(reason: &str) -> HookText {
 }
 
 /// What the agent does after an approval prompt that no person may have answered.
-const UNATTENDED_NEXT: &str = "Do not ask through the approval prompt again in this session. Tell the owner that the plan waits for their approval: in their own words in this chat, which you relay where the run base allows a relayed chat approval (humanGates.chatApproval); on the approval page; on the core's remote-decision page in an OpenCode chat on their own clone; with `adlc-next approve --remote` from that clone; or with `adlc-next approve` in a terminal. Then end your turn.";
+const UNATTENDED_NEXT: &str = "Do not ask through the approval prompt again in this session. Tell the owner that the plan waits for their approval: in their own words in this chat, which you relay where the run base allows a relayed chat approval (humanGates.chatApproval); on the approval page; on ADLC's remote-decision page in an OpenCode chat on their own clone; with `adlc-next approve --remote` from that clone; or with `adlc-next approve` in a terminal. Then end your turn.";
 
 /// The texts for an approval prompt that no person may have answered, for `reason`.
 /// The agent does not ask through the prompt again: the owner approves another way.
@@ -524,7 +524,7 @@ fn unattended(repo: &Repo, st: &RunState, reason: &str) -> HookText {
             "adlc-next signed nothing from this prompt: {reason} {UNATTENDED_NEXT}"
         )),
         person: Some(format!(
-            "adlc-next: this plan approval prompt signed nothing. {reason} Approve in your own words in this chat where the run base allows it, on the approval page, on the core's remote-decision page in an OpenCode chat on your own clone, with `adlc-next approve --remote`, or with `adlc-next approve` in a terminal."
+            "adlc-next: this plan approval prompt signed nothing. {reason} Approve in your own words in this chat where the run base allows it, on the approval page, on ADLC's remote-decision page in an OpenCode chat on your own clone, with `adlc-next approve --remote`, or with `adlc-next approve` in a terminal."
         )),
     }
 }
@@ -1182,7 +1182,7 @@ mod tests {
         assert!(
             old.person
                 .as_deref()
-                .is_some_and(|text| text.contains("not the core's approval prompt")),
+                .is_some_and(|text| text.contains("not ADLC's approval prompt")),
             "{old:?}"
         );
         // A restart after the code expired draws a new code: the fresh prompt was not recorded.

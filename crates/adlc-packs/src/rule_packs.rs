@@ -1,6 +1,6 @@
 //! Rule packs that a repository chooses in `.adlc/config.json` `packs` (§11.2).
 //!
-//! The core reads the choice from the config of the run base, so a change cannot switch off
+//! ADLC reads the choice from the config of the run base, so a change cannot switch off
 //! the checks that judge it. A config without `packs` gets the recommended set. An opt-in pack,
 //! such as `storybook` or `visual-check`, is never in the recommended set.
 use crate::{PackError, manifest, visual_check};
@@ -81,7 +81,7 @@ fn digest(bytes: &[u8]) -> String {
 fn asset_error(message: String) -> PackError {
     PackError::new(
         message,
-        "Restore the built-in pack assets or reinstall the core, then repeat the request.",
+        "Restore the built-in pack assets or reinstall ADLC, then repeat the request.",
     )
 }
 
@@ -163,7 +163,7 @@ pub fn floor_rules() -> Result<&'static BTreeSet<String>, PackError> {
 }
 
 /// The ids of the recommended set. It holds every built-in pack that is not opt-in, so a
-/// repository without pack config keeps every check that the core had before packs could be
+/// repository without pack config keeps every check that ADLC had before packs could be
 /// chosen, and gets no opt-in check that it did not ask for.
 pub fn recommended() -> Result<Vec<String>, PackError> {
     Ok(builtin()?
@@ -336,7 +336,7 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
         if floor_rules()?.contains(named) {
             return Err(config_error(
                 format!(
-                    "packs.off names `{named}`, a floor rule. Floor rules protect the core's own guarantees and are never turned off."
+                    "packs.off names `{named}`, a floor rule. Floor rules protect ADLC's own guarantees and are never turned off."
                 ),
                 format!(
                     "Remove `{rule}` from packs.off. To keep one finding of `{named}`, use an adlc-lint ignore with a reason, then repeat the request."
@@ -447,7 +447,7 @@ pub struct Policy {
     pub locks: BTreeSet<String>,
 }
 
-/// The most nested `.adlc/config.json` files that the core reads in one run base.
+/// The most nested `.adlc/config.json` files that ADLC reads in one run base.
 pub const MAX_NESTED: usize = 32;
 
 fn policy_error(file: &str, message: impl Into<String>) -> PackError {

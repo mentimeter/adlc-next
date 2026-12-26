@@ -1,0 +1,806 @@
+{
+  "decisions": [
+    {
+      "answer": "one notice at start only, once per run; never use origin for ancestry, authorisation or consent.",
+      "answeredAt": 1798311625167,
+      "id": "D1",
+      "kind": "planning",
+      "question": "When an agent starts a run with no lead link, how should the core say so?",
+      "source": "context"
+    },
+    {
+      "answer": "check first; fix only a real gap, with a test first showing whether normal planner hand-back leaves a lasting gap.",
+      "answeredAt": 1798311625167,
+      "id": "D2",
+      "kind": "planning",
+      "question": "A subagent holder: check first, document now, or fix now?",
+      "source": "context"
+    },
+    {
+      "answer": "retry",
+      "answeredAt": 1798313101995,
+      "id": "handover-plan",
+      "kind": "handover",
+      "source": "owner"
+    },
+    {
+      "answer": "Lead calls status",
+      "answeredAt": 1798313285947,
+      "askedAt": 1798313241177,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Lead calls status",
+        "Message was delivered",
+        "Whichever comes first"
+      ],
+      "question": "A wake tells the lead chat that a child run waits for the owner. What should count as the lead having received it, so that the core stops sending it again?",
+      "source": "owner"
+    },
+    {
+      "answer": "Twice, one minute apart",
+      "answeredAt": 1798313286459,
+      "askedAt": 1798313241177,
+      "id": "D4",
+      "kind": "planning",
+      "options": [
+        "Twice, one minute apart",
+        "Once, after one minute",
+        "Five times, growing gaps"
+      ],
+      "question": "How often should the core send the wake again when the lead has not received it?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798313439137,
+      "id": "approval-50ca89630605",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "group": "disputed",
+      "id": "R4",
+      "line": 2900,
+      "path": "crates/adlc-next/tests/owner/remote_run.rs",
+      "reason": "The origin vector passed. HarnessJudge drives the actual start signal triage dispatch: contract §5 says the triage subagent returns via judge-dispatch, and replies_from treats judgeReplies and triageReplies as names for the same packet replies. Both vector labels exercise that dispatch, assert no notice on its refusal, then assert the fixed notice on the accepted start. A variant using the current field name can test that spelling, but the proposed separate triage refusal cannot exercise a different dispatch here.",
+      "reviewer": "spec-diff",
+      "risk": "missing-test",
+      "severity": "medium",
+      "step": "review",
+      "text": "Done when 5 says that a triage retry shows no notice, but the `triage-retry` vector shares the `judge-refusal` arm. That arm answers only the judge, with a `behavior-change`/`unclear-request` verdict, so no triage packet is ever dispatched or refused. The triage retry path of the start origin notice stays untested, although the vector name says that it is tested. Add a run where triage refuses and the retry then succeeds, and check that the triage refusal has no notice and the success has exactly one."
+    },
+    {
+      "group": "disputed",
+      "id": "R5",
+      "line": 937,
+      "path": "adapters/opencode/undo.mjs",
+      "reason": "Line 937 is in wake.aborted, not a continuation of wake. It invalidates the current owner and clears its timer synchronously before its first await. A delayed wake can only reach the guarded updates after its awaits; it cannot reach this deletion. The fake-timer probe held an old scheduled wake reply across an abort and a newer wake, then released the old reply first. The newer reply still armed its timer, and a subsequent abort cleared it. All three leader-notice tests passed. The suggested owns() guard cannot be used at line 937: owns is local to wake, and aborted must invalidate the current owner rather than check ownership of an earlier call.",
+      "reviewer": "fix",
+      "risk": "stale-owner-delete",
+      "severity": "medium",
+      "step": "review",
+      "text": "`owners.delete(id)` runs unconditionally. A delayed earlier wake call that resumed after a newer call stored its owner can reach this line and delete the newer call's entry. The newer call's later `owns()` checks then return false, so its delayed reply skips `clear(); arm(...)` and the wake loses its retry timer. Delete the entry only when `owns()` is true."
+    },
+    {
+      "group": "disputed",
+      "id": "R7",
+      "line": 3200,
+      "path": "crates/adlc-next/tests/owner/remote_run.rs",
+      "reason": "The cited assertion checks the immediate leader-notice delivery report, not a later lookup of the timer. The earlier turn-ended call arms only the owner-away wake. In adapter.rs:1600–1618 the delivery report samples now once, sets the new leader deadline to now + 60000, and passes that same now to set_reply_wake. When the leader wake is first, wake_remaining therefore returns exactly 60000; persist records the already computed reply without recalculating it. A millisecond between the two calls cannot shorten the newly armed delay. The nearby range assertions check wakes armed by earlier calls, where elapsed time does matter. The proposed range would pass here but would weaken the check of the 60-second resend in the approved spec. The targeted leader-wait vector test passed, including pending-wake-answered.",
+      "reviewer": "fix",
+      "risk": "flaky-test",
+      "severity": "medium",
+      "step": "review",
+      "text": "This assertion requires the returned remaining delay to equal wake_ms exactly. The deadline was set from the real clock in the earlier call, and wakeAfterMs is the remaining time at the later call, so a millisecond passing between the calls returns wake_ms - 1 and flakes. The other assertions in this fix use ranges (for example `remaining <= away_wake`), so allow a range here too, such as `remaining > 0 && remaining <= wake_ms`."
+    },
+    {
+      "group": "disputed",
+      "id": "S1",
+      "line": 937,
+      "path": "adapters/opencode/undo.mjs",
+      "reason": "The cited delete belongs to wake.aborted, not to completion of wake. It invalidates the current owner and clears the timer synchronously before awaiting the abort report. No delete runs when the abort reply arrives. Normal wake replies and delivery reports check owns() after their awaits, and observe also awaits each execution event before reading the next one. A controlled test of the actual turnEnded function held the abort reply, started a newer wake, then resolved the abort while the newer wake was pending. The newer reply still armed its timer. The proposed guard cannot be inserted as written: the cited abort callback has no owner local, and comparing against an earlier wake owner would change the intent of aborting the current wake. The focused adapter tests and configured fake-core test passed; direct unfiltered invocations failed in the separate real-core fixture at setup, not on the claimed race.",
+      "reviewer": "second-opinion",
+      "risk": "lost-wake",
+      "severity": "medium",
+      "step": "second-opinion",
+      "text": "The added `owners.delete(id)` has no `owns()` check in this hunk. Suppose an older wake call for the session finishes after a newer call has set its own owner. The older call then deletes the newer call's owner entry. Then `owns()` returns false for the newer call, so it skips `arm(...)` for its turn-ended reply and for its leader-notice report. The resend timer, or any other tracked wake, is never set. This is the same delayed-reply race that the `owners` map was added to stop, so the map does not fix it. A fix is to delete the entry only when `owners.get(id) === owner`."
+    },
+    {
+      "group": "disputed",
+      "id": "S2",
+      "line": 922,
+      "path": "adapters/opencode/undo.mjs",
+      "reason": "The cited adapter is identical to review revision 9ba20e0fa. The fix removes the outer ownership guard at line 922, but arm() still checks owns() at line 881 before clearing or setting any timer, with no await between that check and the timer operations. The proposed outer check would work but is redundant. The spec requires idle resends and delivery reports; the contract also says to preserve pending wakes of another kind. The in-memory test paused an older timer's delivery report until a newer turn armed a timer, then supplied a valid old wake and verified that only the newer timer was still active. An empty report from the current owner preserved its timer, and a valid report from the current owner replaced its timer. All three existing leader-notice delivery tests passed.",
+      "reviewer": "fix",
+      "risk": "stale-wake",
+      "severity": "medium",
+      "step": "second-opinion",
+      "text": "The fix deletes the `if (owns())` guard together with `clear()`, so `arm(report)` now runs even when the turn that produced the report no longer owns the session. A late report from a superseded turn can therefore arm its wake and replace the active turn's timer. Keep the ownership check and only drop the unconditional `clear()`."
+    },
+    {
+      "group": "followUps",
+      "id": "R1",
+      "line": 1430,
+      "path": "crates/adlc-core/src/engine/adapter.rs",
+      "reviewer": "security",
+      "risk": "unbounded-input",
+      "severity": "low",
+      "step": "review",
+      "text": "The new `leader-notice` op accepts any non-empty `wait` text with no length cap, unlike `startOrigin`, which is limited to 512 bytes. The core logs it through `log_delivery` and `persist` before it checks that the wait matches the open run. Each report appends the full string to `log.jsonl` and to the stored request. The caller is the local adapter for the holder session, so this is a small log-growth and consistency risk and not an exploitable hole. Cap the length, and skip the log write when `wait` is not the current wait."
+    },
+    {
+      "group": "followUps",
+      "id": "R2",
+      "line": 2588,
+      "path": "crates/adlc-next/tests/owner/remote_run.rs",
+      "reviewer": "spec-diff",
+      "risk": "weak-test",
+      "severity": "low",
+      "step": "review",
+      "text": "The `delivery-failed` arm checks `expect[\"notices\"] == 2` against the constant in the vector and never against a count from the core. The `new-wait` arm does the same with `firstNotices`/`secondNotices`. If someone edits the vector, the run fails, but the code is not checked. Count the notices that the replies return, as `resend-idle` does."
+    },
+    {
+      "group": "followUps",
+      "id": "R3",
+      "line": 2588,
+      "path": "crates/adlc-next/tests/owner/remote_run.rs",
+      "reviewer": "tests",
+      "risk": "weak-assertion",
+      "severity": "low",
+      "step": "review",
+      "text": "In the `\"delivery-failed\"` and `\"new-wait\"` arms (lines 2588, 2693 and 2727), `expect[\"notices\"]`, `expect[\"firstNotices\"]` and `expect[\"secondNotices\"]` are compared to hardcoded `json!(2)` and `json!(3)` literals instead of comparing a counted number of notices from the run against the vector fields."
+    },
+    {
+      "group": "followUps",
+      "id": "R6",
+      "line": 468,
+      "path": "crates/adlc-core/src/state.rs",
+      "reviewer": "spec-diff",
+      "risk": "out-of-scope-change",
+      "severity": "low",
+      "step": "review",
+      "text": "The fix adds a persisted `queued` chain to `TurnWake`, so one session can now hold several tracked wakes. `crates/adlc-core/src/state.rs` is not in the ticket scope. The change also departs from the spec's Implementation choice \"Resend uses the existing tracked-wake rules: a newer turn replaces the wake\": a scheduled turn now carries queued wakes forward instead of replacing them. The behavior traces to Done when 2, because it fixes the lost resend that round 2 confirmed, and §8 of `docs/contract.md` now describes it. The spec's Changes and Implementation choices do not list this new state field or the multi-wake model. Record the deviation in the pull request so the owner can see the change to the state format."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "scope rule",
+        "signal": "trust-root-change",
+        "to": "deep"
+      }
+    ],
+    "diff": {
+      "files": 8,
+      "lightLines": 50,
+      "lines": 614,
+      "modules": 4
+    },
+    "final": "deep",
+    "gates": {
+      "person": 4,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "planWarnings": [
+    "`docs/contract.md`: No check (inferred)",
+    "`crates/adlc-schema/src/lib.rs`: No check (inferred)",
+    "`planning/start-origin.jsonl`: No check (inferred)"
+  ],
+  "run": "T-01MASVKFEXJ38FJN3H81YAWFFD",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "The spec's Implementation choices keep the existing tracked-wake rule: a newer turn replaces the earlier wake, and each generation is handled once; the lead can still call status.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The spec promises resends until the lead calls status, but also says a newer turn replaces the holder's tracked wake. If the holder takes another turn while the same wait remains open, the pending resend can be lost without acknowledgement. Should the resend survive or be re-armed after a newer turn?"
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "The wait counts as received when the lead asks adlc-next for the run's status during that wait. A posted message alone does not stop a resend.",
+            "label": "Lead calls status"
+          },
+          {
+            "effect": "The wait counts as received when the plugin reports that the message reached the lead chat. The core sends it again only after a failed delivery.",
+            "label": "Message was delivered"
+          },
+          {
+            "effect": "Either a status call or a delivered message stops the resend.",
+            "label": "Whichever comes first"
+          }
+        ],
+        "reason": "Only a status call shows that the lead acted; a delivered message can sit unread in a busy chat.",
+        "recommended": "Lead calls status",
+        "text": "A wake tells the lead chat that a child run waits for the owner. What should count as the lead having received it, so that the core stops sending it again?"
+      },
+      {
+        "id": "D4",
+        "options": [
+          {
+            "effect": "At most three wakes for each wait: the first, then one 60 seconds after each earlier wake. Then the core stops and logs it.",
+            "label": "Twice, one minute apart"
+          },
+          {
+            "effect": "At most two wakes for each wait: the first and one 60 seconds later.",
+            "label": "Once, after one minute"
+          },
+          {
+            "effect": "At most six wakes for each wait, sent 1, 2, 4, 8 and 16 minutes after the one before.",
+            "label": "Five times, growing gaps"
+          }
+        ],
+        "reason": "It covers a lost message or a busy lead while it keeps repeats in the lead chat few.",
+        "recommended": "Twice, one minute apart",
+        "text": "How often should the core send the wake again when the lead has not received it?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1461,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "lost-retry",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "If another operation holds the run lock when the plugin reports a wake delivery, this returns success without recording the report or arming a resend. The plugin treats that reply as final, so a failed or unacknowledged wake is never retried while the child stays idle. This can occur when the lead or holder accesses the same run concurrently."
+        },
+        {
+          "line": 910,
+          "path": "adapters/opencode/undo.mjs",
+          "risk": "lost-wake",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "This clears whichever timer is currently stored for the session, not necessarily the one associated with this delivery. If delivery of a first wait is delayed while the child advances to a second wait and arms its retry, the first wait's later report returns without a wake and clears the second wait's timer. The second wait then has no retry even if its lead never calls status."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-fix1-1",
+          "reason": "The diff removes the caller-side guard, but the verifier identifies the synchronous ownership check inside arm() before any timer change and confirms that a stale report leaves the newer timer active.",
+          "upheld": true
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 937,
+          "path": "adapters/opencode/undo.mjs",
+          "risk": "stale-owner-delete",
+          "severity": "medium",
+          "tag": null,
+          "text": "`owners.delete(id)` runs unconditionally. A delayed earlier wake call that resumed after a newer call stored its owner can reach this line and delete the newer call's entry. The newer call's later `owns()` checks then return false, so its delayed reply skips `clear(); arm(...)` and the wake loses its retry timer. Delete the entry only when `owns()` is true."
+        }
+      ]
+    },
+    "review-r1-second-opinion-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 922,
+          "path": "adapters/opencode/undo.mjs",
+          "risk": "stale-wake",
+          "severity": "medium",
+          "tag": null,
+          "text": "The fix deletes the `if (owns())` guard together with `clear()`, so `arm(report)` now runs even when the turn that produced the report no longer owns the session. A late report from a superseded turn can therefore arm its wake and replace the active turn's timer. Keep the ownership check and only drop the unconditional `clear()`."
+        }
+      ]
+    },
+    "review-r1-second-opinion.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 937,
+          "path": "adapters/opencode/undo.mjs",
+          "risk": "lost-wake",
+          "severity": "medium",
+          "tag": null,
+          "text": "The added `owners.delete(id)` has no `owns()` check in this hunk. Suppose an older wake call for the session finishes after a newer call has set its own owner. The older call then deletes the newer call's owner entry. Then `owns()` returns false for the newer call, so it skips `arm(...)` for its turn-ended reply and for its leader-notice report. The resend timer, or any other tracked wake, is never set. This is the same delayed-reply race that the `owners` map was added to stop, so the map does not fix it. A fix is to delete the entry only when `owners.get(id) === owner`."
+        },
+        {
+          "line": 923,
+          "path": "adapters/opencode/undo.mjs",
+          "risk": "lost-wake",
+          "severity": "medium",
+          "tag": null,
+          "text": "After the leader-notice report, the plugin calls `clear()` before `arm(report)`, and it clears even when the report has no `wakeAfterMs`. The report has none when the wait is acknowledged, after three notices, when the wait changed, and on the silent returns in `Engine::leader_notice`. In those cases the plugin cancels a timer that the turn-ended reply `r` of the same call had just set, such as a spacing or decision wake. The core still keeps that wake in `turn_wakes`, but it never fires. On the core side, `leader_notice` also replaces the session's `turn_wakes` entry with the `leader-notice` wake whenever it arms one. So a pending wake of another kind is lost there too."
+        },
+        {
+          "line": 8,
+          "path": "conformance/vectors/planning/leader-wait.jsonl",
+          "risk": "missing-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "Spec check 2 says that a new wait restarts the count of at most three wakes. The `new-wait` line expects `firstNotices: 3` but only `secondNotices: 2` for the new wait. Either the runner stops before the new wait uses up its count, or the count does not fully restart. In both cases the line does not prove that a new wait gets three notices again. For example, a leftover handled generation with the same `wakeId: \"leader-notice\"` could drop a resend for the new wait, and this line would still pass. Expect three notices for the second wait, and a `leader-notice-exhausted` event for it."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1430,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "unbounded-input",
+          "severity": "low",
+          "text": "The new `leader-notice` op accepts any non-empty `wait` text with no length cap, unlike `startOrigin`, which is limited to 512 bytes. The core logs it through `log_delivery` and `persist` before it checks that the wait matches the open run. Each report appends the full string to `log.jsonl` and to the stored request. The caller is the local adapter for the holder session, so this is a small log-growth and consistency risk and not an exploitable hole. Cap the length, and skip the log write when `wait` is not the current wait."
+        }
+      ]
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 2900,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "Done when 5 says that a triage retry shows no notice, but the `triage-retry` vector shares the `judge-refusal` arm. That arm answers only the judge, with a `behavior-change`/`unclear-request` verdict, so no triage packet is ever dispatched or refused. The triage retry path of the start origin notice stays untested, although the vector name says that it is tested. Add a run where triage refuses and the retry then succeeds, and check that the triage refusal has no notice and the success has exactly one."
+        },
+        {
+          "line": 2806,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "The planner hand-back case should show whether the main holder's turn end after `next` still carries the wake (spec Changes, Holder check; D2). The test takes the notice from `planner_end` or else from `main_end`, so it passes whichever turn carries it. If the planner's turn end shows the notice, the main turn end is silent for that wait, and the test still passes. The contract now says that 'the main holder's turn end after `next` still carries the wake', and this case does not prove that sentence. Assert which turn end carries the notice."
+        },
+        {
+          "line": 2588,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "weak-test",
+          "severity": "low",
+          "tag": null,
+          "text": "The `delivery-failed` arm checks `expect[\"notices\"] == 2` against the constant in the vector and never against a count from the core. The `new-wait` arm does the same with `firstNotices`/`secondNotices`. If someone edits the vector, the run fails, but the code is not checked. Count the notices that the replies return, as `resend-idle` does."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 2900,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "The `\"judge-refusal\" | \"triage-retry\"` arm runs the same `HarnessJudge` (`judgeReplies`) flow for both vector lines and never triggers a triage refusal or sends `triageReplies`, so `start-origin.triage-retry` does not test a triage retry and runs a duplicate `Serve` subprocess."
+        },
+        {
+          "line": 2588,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "weak-assertion",
+          "severity": "low",
+          "text": "In the `\"delivery-failed\"` and `\"new-wait\"` arms (lines 2588, 2693 and 2727), `expect[\"notices\"]`, `expect[\"firstNotices\"]` and `expect[\"secondNotices\"]` are compared to hardcoded `json!(2)` and `json!(3)` literals instead of comparing a counted number of notices from the run against the vector fields."
+        }
+      ]
+    },
+    "review-r2-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1486,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "lost-retry",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "When a different tracked wake is already armed, this branch returns that wake instead of scheduling a leader-notice retry. When the other wake fires, `add_leader_notice` suppresses notices for scheduled wakes whose kind is not `leader-notice`, so no delivery report schedules a later retry either. If the initial delivery failed and the child remains idle, the lead never receives another notice despite the wait remaining open and unacknowledged."
+        }
+      ]
+    },
+    "review-r2-dismissal.json": {
+      "checks": [
+        {
+          "id": "R2-second-opinion-1",
+          "reason": "The diff confirms that the leader notice replaces the pending owner-away wake. The verifier describes a later callback that can recover the report, but that path is not shown in the diff, and the verifier concedes that an earlier owner-away deadline can still be missed.",
+          "upheld": false
+        }
+      ]
+    },
+    "review-r2-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-second-opinion-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-second-opinion.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1482,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "lost-wake",
+          "severity": "medium",
+          "tag": null,
+          "text": "The fix removes the `other_wake` branch, so `leader_notice` now always inserts the `leader-notice` wake into `current.turn_wakes` for the holder session. Any pending wake of another kind on that session is overwritten. The confirmed R2-correctness-1 trace shows the path: an unscheduled child turn end at adapter.rs about 2010-2023 can arm an owner-away wake and also return the first `leaderNotice`. The plugin's delivery report then reaches this code, which replaces the away wake in the core, and the plugin's `arm(report)` replaces its timer. The away wake never fires. After the third notice, or after the lead calls `status`, `leader_notice` arms nothing, so the owner-away report for that wait is lost for good. Before this change the same collision kept the other wake; now it drops it. The r1 finding on the core side named this same loss. The vector and the runner still have no line where a wake of another kind is pending when the delivery report arrives, so neither behaviour is tested. Schedule the leader resend without dropping the other wake, and add that line."
+        }
+      ]
+    },
+    "review-r2-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1485,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "lost-resend",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "Done when 2 says the core resends the wake every 60 seconds, up to three wakes per wait, until the lead calls `status`. The spec's Implementation choices say the resend follows the existing tracked-wake rules, where a newer wake replaces the old one. The new `other_wake` branch does something else: when the holder already has a pending wake of another kind, the `leader-notice` reply returns that wake and arms no `leader-notice` wake. When that other wake fires, `add_leader_notice` returns false for any scheduled wake that is not a `leader-notice` wake (`if scheduled && !leader_wake`). That reply has no `leaderNotice`, so the plugin sends no delivery report, and nothing arms a resend again. The rest of the wait's resends are lost even though the lead never called `status`. The contract sentence added at line 21670 states this behavior, but neither the spec nor the owner decision D4 asks for it."
+        },
+        {
+          "line": 1480,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "The new branch, where a pending wake of another kind stays armed and the `leader-notice` reply returns it in place of a 60000 ms resend, has no vector line or table row. Every `leader-wait.jsonl` scenario reports a delivery while no other wake is pending, so it reaches only the `else` arm. The contract change at docs/contract.md line 21670 comes without the matching vector that AGENTS.md requires. Add a line where the holder has a pending wake of another kind when it reports the delivery. Check what the reply returns, and whether the wait still gets its later notices."
+        }
+      ]
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1485,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "The new `other_wake` branch in `leader_notice` and the matching contract rule in `docs/contract.md` (lines 21670-21671) state that a pending wake of another kind stays armed and is returned with its identity instead of being replaced by a `leader-notice` resend wake, but no vector line in `conformance/vectors/planning/leader-wait.jsonl` or test in `crates/adlc-next/tests/owner/remote_run.rs` exercises `leader-notice` while a non-`leader-notice` wake is armed on the session."
+        }
+      ]
+    },
+    "review-r3-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 2879,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "This case only exercises a leader resend due before the owner-away wake. It does not check the contract's other ordering, where the pending wake fires first and the leader resend must remain armed. It also never compares the away wake's identity or remaining deadline with the original: manually invoking the last returned wake after editing the state can pass even if that wake was replaced or delayed. The new contract's deadline, identity, and earliest-wake guarantees therefore lack effective coverage."
+        }
+      ]
+    },
+    "review-r3-dismissal.json": {
+      "checks": [
+        {
+          "id": "R3-fix1-1",
+          "reason": "The assertion checks the delivery report that creates the leader wake, not a later read of that timer. As the verifier describes, the report uses the same clock sample to create the deadline and compute the delay, so time between calls only reduces the already-armed away wake.",
+          "upheld": true
+        }
+      ]
+    },
+    "review-r3-review-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 3200,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "flaky-test",
+          "severity": "medium",
+          "text": "This assertion requires the returned remaining delay to equal wake_ms exactly. The deadline was set from the real clock in the earlier call, and wakeAfterMs is the remaining time at the later call, so a millisecond passing between the calls returns wake_ms - 1 and flakes. The other assertions in this fix use ranges (for example `remaining <= away_wake`), so allow a range here too, such as `remaining > 0 && remaining <= wake_ms`."
+        }
+      ]
+    },
+    "review-r3-second-opinion.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r3-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r3-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 468,
+          "path": "crates/adlc-core/src/state.rs",
+          "risk": "out-of-scope-change",
+          "severity": "low",
+          "tag": null,
+          "text": "The fix adds a persisted `queued` chain to `TurnWake`, so one session can now hold several tracked wakes. `crates/adlc-core/src/state.rs` is not in the ticket scope. The change also departs from the spec's Implementation choice \"Resend uses the existing tracked-wake rules: a newer turn replaces the wake\": a scheduled turn now carries queued wakes forward instead of replacing them. The behavior traces to Done when 2, because it fixes the lost resend that round 2 confirmed, and §8 of `docs/contract.md` now describes it. The spec's Changes and Implementation choices do not list this new state field or the multi-wake model. Record the deviation in the pull request so the owner can see the change to the state format."
+        }
+      ]
+    },
+    "review-r3-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 384,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "`store_turn_wakes` and the contract rule in `docs/contract.md` (lines 21670-21671) state that when a `leader-notice` wake and a pending wake of another kind share the session, the reply returns whichever fires first with its remaining delay, and `prepare_turn_wake` (lines 438-440) drops a queued away wake when the question is no longer pending (`reply_wake_ms` is `None`). The `pending-wake` scenario in `crates/adlc-next/tests/owner/remote_run.rs` only sets a 5-minute away wake (`away_wake > wake_ms`) and leaves `D1` unanswered through all three leader notices, so neither the branch where the non-`leader-notice` wake has an earlier deadline nor the branch where `reply_wake_ms` is `None` during a `leader-notice` wake is exercised by a test."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch && git worktree list",
+                "exit": 0
+              },
+              {
+                "command": "git log -1 --oneline && git status --short --branch && git ls-files '*/2894-yawffd/*'",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2893'",
+                "exit": 3
+              },
+              {
+                "command": "git log -4 --oneline && git status --short",
+                "exit": 0
+              },
+              {
+                "command": "git show --format=short --stat 38b705287",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-next/tests/owner/remote_run.rs",
+              "crates/adlc-core/src/engine/adapter.rs",
+              "crates/adlc-core/src/engine.rs",
+              "conformance/vectors/planning/leader-wait.jsonl",
+              ".adlc/changes/2894-yawffd/spec.md"
+            ]
+          },
+          "id": "R3-fix1-1",
+          "reason": "The cited assertion checks the immediate leader-notice delivery report, not a later lookup of the timer. The earlier turn-ended call arms only the owner-away wake. In adapter.rs:1600–1618 the delivery report samples now once, sets the new leader deadline to now + 60000, and passes that same now to set_reply_wake. When the leader wake is first, wake_remaining therefore returns exactly 60000; persist records the already computed reply without recalculating it. A millisecond between the two calls cannot shorten the newly armed delay. The nearby range assertions check wakes armed by earlier calls, where elapsed time does matter. The proposed range would pass here but would weaken the check of the 60-second resend in the approved spec. The targeted leader-wait vector test passed, including pending-wake-answered.",
+          "verdict": "dismissed"
+        }
+      ]
+    },
+    "second-opinion-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder",
+                "exit": 0
+              },
+              {
+                "command": "node --test adapters/opencode/test/leader-notice.test.mjs",
+                "exit": 0
+              },
+              {
+                "command": "git log -8 --oneline",
+                "exit": 0
+              },
+              {
+                "command": "git show 62f0643c3 -- crates/adlc-core/src/engine/adapter.rs",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2893'",
+                "exit": 3
+              },
+              {
+                "command": "cargo nextest run -p adlc-next away_wakes_report_once_and_keep_nudge_budget",
+                "exit": 0
+              },
+              {
+                "command": "ls -l target/debug/adlc-next",
+                "exit": 0
+              },
+              {
+                "command": "node --input-type=module -e 'import assert from \"node:assert/strict\"; import {readFileSync} from \"node:fs\"; import {runInNewContext} from \"node:vm\"; const s=readFileSync(\"adapters/opencode/undo.mjs\",\"utf8\"); for(const ack of [false,true]) { const active=new Set(),timers=new Map(); const turnEnded=runInNewContext(s.slice(s.indexOf(\"function turnEnded(\"),s.indexOf(\"// Forward OpenCode\"))+\"\\nturnEnded\",{setTimeout(fn,ms){const t={fn,ms};active.add(t);return t;},clearTimeout(t){active.delete(t);}}); let turns=0,reports=0; const wake=turnEnded({session:{synthetic:async()=>{}}},async(_id,op)=>op===\"leader-notice\"?(++reports===3?{}:{wakeAfterMs:60000,wakeId:\"leader-notice\",wakeGeneration:reports}):{wakeAfterMs:300000,wakeId:\"away\",wakeGeneration:++turns,...(ack&&turns>1?{}:{leaderNotice:{session:\"lead\",wait:\"wait\",text:\"notice\"}})},timers,{apply(){}},{apply(){}},{current(){}}); await wake(\"holder\",false,\"first\"); assert.equal(timers.get(\"holder\").ms,60000); for(let i=0;i<(ack?1:2);i++)await wake(\"holder\",true,\"leader-notice\",i+1); assert.equal(timers.get(\"holder\").ms,300000); assert.equal(active.size,1); assert.equal(reports,ack?1:3); console.log(ack?\"acknowledgement\":\"exhaustion\",\"keeps the newly armed away timer\"); }'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2894-yawffd/spec.md",
+              ".adlc/changes/2894-yawffd/run-record.json",
+              ".adlc/changes/2894-yawffd/review-r2-second-opinion.json",
+              ".adlc/changes/2894-yawffd/ticket.json",
+              "crates/adlc-core/src/engine/adapter.rs",
+              "crates/adlc-core/src/engine/leader_wait.rs",
+              "crates/adlc-core/src/away.rs",
+              "adapters/opencode/undo.mjs",
+              "adapters/opencode/test/leader-notice.test.mjs",
+              "adapters/opencode/test/fake-core.mjs",
+              "conformance/vectors/planning/leader-wait.jsonl",
+              "crates/adlc-next/tests/owner/remote_run.rs",
+              "crates/adlc-next/tests/cli/adapter_ops.rs",
+              "crates/adlc-next/tests/support/planning.rs",
+              "crates/adlc-next/tests/support/model.rs",
+              "docs/contract.md",
+              "/Users/rafael/repos/work/adlc-next/.git/adlc-next/runs/T-01MASVKFEXJ38FJN3H81YAWFFD/second-opinion-findings.json"
+            ]
+          },
+          "id": "R2-second-opinion-1",
+          "reason": "The original timer is replaced, but the reported permanent loss does not follow. Git shows that 62f0643c3 removed the other-wake branch. The identified unscheduled turn can return both an away timer and the first notice (adapter.rs:2001–2014); the delivery report replaces the tracked wake (1482–1494), and undo.mjs replaces the timer. However, a leader resend is itself a scheduled turn-ended request. That request checks for due away answers and recalculates the remaining wait from the original asked time before it considers whether to attach a leader notice (adapter.rs:1908–1923, 2001–2014; away.rs:158–171, 193–205). If the recommendation is due, it is taken and reported; otherwise the turn reply rearms it. Lead status records acknowledgement without removing the outstanding timer. On the acknowledged callback no notice is returned, and on the third notice the delivery report has no delay, so arm(report) leaves the away timer already set by the turn reply. The Node fake-timer probe confirmed that adapter ordering for both endpoints. The leader vectors, owner-away tests and plugin delivery tests passed separately; the cited vector and runner do not cover the collision. An owner-away deadline earlier than the next resend can be delayed, but the idle path does not drop the away report for good. Simply restoring the old branch would not implement the proposed coexistence: an away-kind callback cannot emit the scheduled leader notice (adapter.rs:460–462), so it would suppress the approved 60-second resend instead.",
+          "verdict": "dismissed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "crates/adlc-core/src/engine/leader_wait.rs no longer defines 'notice_shown'.",
+        "signal": "removal"
+      },
+      {
+        "reason": "crates/adlc-next/tests/owner/remote_run.rs adds a comment that turns off a check.",
+        "signal": "test-lint-ignore"
+      },
+      {
+        "reason": "The change has 4 modules (limit 3)",
+        "signal": "wide-change"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "cores": [
+      {
+        "build": "0.1.0-alpha.6+commit.c904f0a2201867f46d2a76b2d081b22542e5e773",
+        "commitTime": 1798309154,
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "build": "0.1.0-alpha.6+commit.9402c0ea5405dcbd6cbcc0398160353287a8912b",
+        "commitTime": 1798311290,
+        "step": "plan",
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 4,
+            "id": "correctness",
+            "raised": 4
+          },
+          {
+            "dismissed": 2,
+            "disputed": 2,
+            "id": "fix",
+            "raised": 2
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "confirmed": 3,
+            "dismissed": 1,
+            "disputed": 1,
+            "followUps": 2,
+            "id": "spec-diff",
+            "raised": 6
+          },
+          {
+            "confirmed": 3,
+            "followUps": 1,
+            "id": "tests",
+            "raised": 4
+          }
+        ],
+        "rounds": 3,
+        "step": "review"
+      },
+      {
+        "reviewers": [
+          {
+            "dismissed": 1,
+            "disputed": 1,
+            "id": "fix",
+            "raised": 1
+          },
+          {
+            "confirmed": 3,
+            "dismissed": 1,
+            "disputed": 1,
+            "id": "second-opinion",
+            "raised": 4
+          }
+        ],
+        "rounds": 3,
+        "step": "second-opinion"
+      }
+    ],
+    "repeats": [
+      {
+        "count": 2,
+        "key": "7a00fd0b9f76",
+        "kind": "test",
+        "run": "T-01MASVKFEXJ38FJN3H81YAWFFD",
+        "steps": [
+          "second-opinion"
+        ],
+        "tree": "185c7aca5c92"
+      },
+      {
+        "count": 2,
+        "key": "7a00fd0b9f76",
+        "kind": "test",
+        "run": "T-01MASVKFEXJ38FJN3H81YAWFFD",
+        "steps": [
+          "second-opinion"
+        ],
+        "tree": "bb65746e964e"
+      }
+    ],
+    "scope": {
+      "changed": 23,
+      "unplanned": 1,
+      "unplannedPaths": [
+        "crates/adlc-core/src/state.rs"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":1}},"coreMs":25948,"ownerWaitMs":794103,"phase":1,"refusals":{"plan-rules":4,"unknown-question":1},"startedAt":1798311632996,"step":"plan","testMs":0,"usage":[{"costUsd":5.12886479,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":25431577,"cacheWrite":504379,"input":113065,"output":94228,"reasoning":23543}}],"wallMs":1608235},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":1.1,"otherActive":1,"otherChecks":1}},"coreMs":8397,"ownerWaitMs":55853,"phase":1,"refusals":{"plan-rules":1},"startedAt":1798313241231,"step":"questions","testMs":0,"usage":[{"costUsd":1.03736308,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":4052276,"cacheWrite":44250,"input":5604,"output":8749,"reasoning":3999}}],"wallMs":107471},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.8,"otherActive":1,"otherChecks":1}},"coreMs":2493,"ownerWaitMs":95143,"phase":1,"startedAt":1798313348702,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.7266161999999999,"role":"main","tokens":{"cacheRead":2464853,"cacheWrite":27422,"input":4780,"output":8711,"reasoning":3420}}],"wallMs":95143},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":0}},"coreMs":3965,"phase":1,"startedAt":1798313443845,"step":"premortem","testMs":0,"usage":[{"costUsd":0.00833204,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":5,"ms":9040,"tokens":1189},"tokens":{"cacheRead":1310208,"input":2068,"output":1264}},{"costUsd":0.0295131,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":7901,"tokens":481},"tokens":{"cacheRead":32957,"cacheWrite":20285,"input":9,"output":500}}],"wallMs":19700},
+      {"buildMs":98139,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":1,"otherChecks":0}},"coreMs":143678,"phase":3,"refusals":{"static-failed":1},"startedAt":1798313463545,"step":"test-first","testMs":23032,"usage":[{"costUsd":0.88154435,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":16778019,"cacheWrite":12594,"input":229729,"output":82606,"reasoning":2068}}],"wallMs":1030276},
+      {"buildMs":46741,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":2,"otherChecks":0}},"coreMs":584938,"phase":4,"rounds":[{"startedAt":1798314493821,"wallMs":785776},{"startedAt":1798316236567,"wallMs":59610},{"startedAt":1798317090230,"wallMs":61402},{"startedAt":1798318107598,"wallMs":60253},{"startedAt":1798319087790,"wallMs":115379},{"startedAt":1798319871857,"wallMs":69608}],"step":"build","testMs":292130,"usage":[{"costUsd":0.14796164999999997,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":45,"ms":785731,"tokens":48022},"tokens":{"cacheRead":8871680,"input":222109,"output":48076}}],"wallMs":1152028},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":2.8,"otherActive":1,"otherChecks":1}},"coreMs":193618,"phase":4,"rounds":[{"startedAt":1798315279597,"wallMs":59016},{"startedAt":1798316296177,"wallMs":26362},{"startedAt":1798317151632,"wallMs":30791},{"startedAt":1798318167851,"wallMs":30063},{"startedAt":1798319203169,"wallMs":34869},{"startedAt":1798319941465,"wallMs":23820}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00217973,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":58911,"tokens":135},"tokens":{"cacheRead":272896,"input":2721,"output":135}}],"wallMs":204921},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":2.1,"otherActive":1,"otherChecks":1}},"coreMs":8954,"phase":4,"rounds":[{"startedAt":1798315338613,"wallMs":9391},{"startedAt":1798316322539,"wallMs":1871},{"startedAt":1798317182423,"wallMs":1985},{"startedAt":1798318197914,"wallMs":2515},{"startedAt":1798319238038,"wallMs":2467},{"startedAt":1798319965285,"wallMs":2042}],"step":"removal-check","testMs":0,"usage":[{"costUsd":0.0038798,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":2,"ms":7861,"tokens":127},"tokens":{"cacheRead":623360,"input":2372,"output":170}}],"wallMs":20271},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":2.1,"otherActive":1,"otherChecks":1}},"coreMs":68446,"phase":4,"refusals":{"judge-dispatch":6},"rounds":[{"startedAt":1798315348004,"wallMs":37098},{"startedAt":1798316324410,"wallMs":19337},{"startedAt":1798317184408,"wallMs":19603},{"startedAt":1798318200429,"wallMs":17785},{"startedAt":1798319240505,"wallMs":22538},{"startedAt":1798319967327,"wallMs":19173}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00820033,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":5,"ms":36572,"tokens":1983},"tokens":{"cacheRead":1065216,"input":3501,"output":1999}},{"costUsd":0.00221768,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":4214,"tokens":423},"tokens":{"cacheRead":13058,"cacheWrite":15000,"input":6,"output":423}}],"wallMs":135534},
+      {"buildMs":57214,"conditions":{"start":{"loadPerCpu":2.0,"otherActive":1,"otherChecks":1}},"coreMs":460619,"phase":5,"refusals":{"reviewer-not-answered":2,"test-failed":1,"test-narrow-fallback":1,"unclassified":5},"rounds":[{"startedAt":1798315385102,"wallMs":851465},{"startedAt":1798317204011,"wallMs":903587},{"startedAt":1798319263043,"wallMs":608814}],"step":"review","testMs":261030,"usage":[{"costUsd":0.26617501000000005,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":121,"ms":545609,"tokens":73736},"tokens":{"cacheRead":27716352,"input":212873,"output":74375}},{"costUsd":0.2083878,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":30,"ms":126621,"tokens":7088},"tokens":{"cacheRead":922246,"cacheWrite":101306,"input":93,"output":7110}},{"costUsd":0.0412504,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"reviewer.dismissal","speed":{"messages":4,"ms":14935,"tokens":567},"tokens":{"cacheRead":88519,"cacheWrite":10509,"input":18,"output":609}},{"costUsd":0.03123155,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":4,"ms":111064,"tokens":25407},"tokens":{"cacheRead":111360,"input":20887,"output":25453}},{"costUsd":0.3919202,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":18,"ms":83325,"tokens":8798},"tokens":{"cacheRead":645237,"cacheWrite":95589,"input":42,"output":4126,"reasoning":4708}},{"costUsd":1.1133588,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.spec-diff","speed":{"messages":22,"ms":172665,"tokens":15353},"tokens":{"cacheRead":956769,"cacheWrite":122821,"input":50,"output":5232,"reasoning":10153}},{"costUsd":0.531452,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":9,"ms":134845,"tokens":7365},"tokens":{"cacheRead":328260,"input":79625,"output":7365}},{"costUsd":0.4757574,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":30,"ms":175582,"tokens":10223},"tokens":{"cacheRead":1064254,"cacheWrite":106468,"input":96,"output":10297}}],"wallMs":2363866},
+      {"buildMs":162712,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"coreMs":437153,"phase":5,"refusals":{"test-failed":2,"test-narrow-fallback":2},"rounds":[{"startedAt":1798316343747,"wallMs":746483},{"startedAt":1798318218214,"wallMs":869576},{"startedAt":1798319986500,"wallMs":107575}],"step":"second-opinion","testMs":193195,"usage":[{"costUsd":0.06875948,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":38,"ms":159456,"tokens":30760},"tokens":{"cacheRead":3037696,"input":91244,"output":30760}},{"costUsd":0.09061321,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":43,"ms":133948,"tokens":9806},"tokens":{"cacheRead":14664192,"input":28081,"output":10272}},{"costUsd":0.0203815,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"reviewer.dismissal","speed":{"messages":4,"ms":8402,"tokens":432},"tokens":{"cacheRead":81480,"cacheWrite":2975,"input":18,"output":476}},{"costUsd":0.01120028,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":43403,"tokens":9740},"tokens":{"cacheRead":57856,"input":4584,"output":9765}},{"costUsd":0.45684899999999995,"model":"vercel/vmc/adlc-frontier","role":"reviewer.second-opinion","speed":{"messages":8,"ms":66731,"tokens":6496},"tokens":{"cacheRead":237270,"cacheWrite":55735,"input":20,"output":2335,"reasoning":4197}},{"costUsd":0.4266651,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":28,"ms":150788,"tokens":9948},"tokens":{"cacheRead":1166636,"cacheWrite":84007,"input":87,"output":9981}}],"wallMs":1723634}
+    ]
+  }
+}

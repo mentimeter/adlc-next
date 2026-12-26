@@ -38,7 +38,7 @@ const run: Array<[string, string, string]> = [
       )
     }
   </div>
-  <figure class="terminal" aria-label="A run in the terminal: the core refuses a done that is not done, then signs the result">
+  <figure class="terminal" aria-label="A run in the terminal: ADLC refuses a done that is not done, then signs the result">
     <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
     <pre data-run>{run.map(([tone, step, text]) => <span class:list={["line", tone]}><b>{step}</b>{text}{"\n"}</span>)}</pre>
   </figure>

@@ -1,4 +1,4 @@
-//! The settle question: at the second plan change after the run's first review, the core asks
+//! The settle question: at the second plan change after the run's first review, ADLC asks
 //! the owner once whether to settle what is still undecided before the approval request
 //! (contract 7.1, "The settle question").
 use crate::state::{Answer, Question};

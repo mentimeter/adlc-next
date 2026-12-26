@@ -67,14 +67,14 @@ pub fn waiting_away(label: &str, setting: &str) -> (super::model::Model, String,
     (model, run, reply)
 }
 
-/// Existing scenarios that cross planning must commit the core's final run
+/// Existing scenarios that cross planning must commit ADLC's final run
 /// fields before their second done. The dedicated commit lifecycle checks the
 /// refusal and governed shell commands itself, without this helper.
 pub fn commit_after_refusal(repo: &Path, reply: &Value) -> bool {
     if reply["refusal"]["code"] != "uncommitted-changes"
         || !reply["refusal"]["next"]
             .as_str()
-            .is_some_and(|next| next.contains("the core has updated the run fields"))
+            .is_some_and(|next| next.contains("ADLC has updated the run fields"))
     {
         return false;
     }

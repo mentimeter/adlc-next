@@ -34,6 +34,10 @@ impl Kind {
 struct Scratch(PathBuf);
 
 impl Scratch {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a unique temporary folder name reads the system clock"
+    )]
     fn new() -> Option<Self> {
         // scratch: allow: production code; a private folder for the blob that git reads.
         let temp = std::env::temp_dir();

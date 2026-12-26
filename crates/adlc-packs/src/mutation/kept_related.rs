@@ -3,7 +3,7 @@
 //!
 //! `build` makes one command for all changed files from a configured command, such as
 //! `npx vitest run`, with the build form of the pack's related form. That command matches no
-//! related form. So the core finds the configured command that makes the same words for the
+//! related form. So ADLC finds the configured command that makes the same words for the
 //! mutated file, and the file gets the related plan of that command: its own related command,
 //! the switched build and the early stop. Every rule comes from the pack's data.
 use super::*;
@@ -28,7 +28,7 @@ pub(crate) fn source<'a>(
         .map(String::as_str)
 }
 
-/// The words of `command`, each as one literal word, as the core renders them.
+/// The words of `command`, each as one literal word, as ADLC renders them.
 fn rendered(command: &str) -> Option<Vec<String>> {
     words(command)
         .ok()?

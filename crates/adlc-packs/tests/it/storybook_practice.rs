@@ -1,5 +1,5 @@
 //! The reference `storybook` practice (contract §11.2, "The storybook practice"): the real pack
-//! folder and its Node script, run through the measurement of the core on a synthetic
+//! folder and its Node script, run through the measurement of ADLC on a synthetic
 //! repository. The story build and the story tests are short scripts.
 #![cfg(unix)]
 use crate::support;

@@ -1,7 +1,7 @@
 //! Runner results at `build` (contract §11.1, "Runner results at `build`").
 //!
 //! A pack can name test runner commands that report each test file themselves. When a
-//! `build` test command has such a form, the core appends the reporter arguments of the
+//! `build` test command has such a form, ADLC appends the reporter arguments of the
 //! pack and reads the results file that the runner writes. This module finds the form of a
 //! command and decides which frozen test files each command must prove.
 use crate::{
@@ -16,7 +16,7 @@ use std::{collections::BTreeMap, path::Path};
 /// The placeholder for the results file in the arguments of a runner form.
 const RESULTS: &str = "{results}";
 
-/// How the core asks one test command for runner results.
+/// How ADLC asks one test command for runner results.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ask {
     /// The words between the command and the runner arguments. `--` for an npm script.
@@ -30,7 +30,7 @@ pub(crate) struct Ask {
     /// The markers with which a test file leaves its own tests out: the focus and skip
     /// markers of the pack, then the skip markers of the form.
     pub skip_markers: Vec<String>,
-    /// How the core reads the failed tests from the output at `test-first`, such as `pytest`.
+    /// How ADLC reads the failed tests from the output at `test-first`, such as `pytest`.
     pub failure_summary: Option<String>,
     /// The folder where the runner runs, from its `folderOption`. `""` for the repository root.
     pub dir: String,
@@ -244,8 +244,8 @@ pub(crate) fn plain_script(text: &str) -> bool {
         })
 }
 
-/// How the core asks `command` for the runner results of `pack`, or `None` when the
-/// command has no form that the core knows.
+/// How ADLC asks `command` for the runner results of `pack`, or `None` when the
+/// command has no form that ADLC knows.
 ///
 /// - A command that runs the runner itself asks with the arguments of the form.
 /// - A command that runs a package script asks through the package manager, when the text of
@@ -349,7 +349,7 @@ pub(crate) fn failure_summary(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Required {
     pub path: String,
-    /// The indexes of the test commands that cover the file and that the core asks.
+    /// The indexes of the test commands that cover the file and that ADLC asks.
     pub runs: Vec<usize>,
     /// The markers with which the file can leave its own tests out.
     pub skip_markers: Vec<String>,
@@ -358,8 +358,8 @@ pub(crate) struct Required {
 /// `None` when the frozen test file `path` itself holds none of `markers`. Otherwise
 /// whether its frozen bytes skip each of its tests ([`crate::whole_skip::skips_each_test`]).
 ///
-/// A file with a marker leaves some of its own tests out. The core reads the file only when
-/// its bytes are the frozen bytes. A file that changed since the freeze, or that the core
+/// A file with a marker leaves some of its own tests out. ADLC reads the file only when
+/// its bytes are the frozen bytes. A file that changed since the freeze, or that ADLC
 /// cannot read, holds none. The match is the match of the `test-first` focus and skip check
 /// ([`adlc_paths::focus_markers`]).
 pub(crate) fn frozen_marker(
@@ -395,7 +395,7 @@ pub(crate) struct Unproven {
 /// What `build` asks of its test commands, and what it cannot prove.
 #[derive(Debug, Default)]
 pub(crate) struct Plan {
-    /// For each test command, in run order: how the core asks it for runner results.
+    /// For each test command, in run order: how ADLC asks it for runner results.
     pub asks: Vec<Option<Ask>>,
     pub required: Vec<Required>,
     pub unproven: Unproven,
@@ -408,10 +408,10 @@ pub(crate) struct Plan {
 /// test commands, each with the paths of its scopes, or `None` for `test.command`.
 ///
 /// - A command covers the file when it is `test.command` or its scope paths match the file.
-/// - The core asks a covering command when it has a form of the pack and the form's `files`
+/// - ADLC asks a covering command when it has a form of the pack and the form's `files`
 ///   match the file. The file is then required, unless it is a `go-json` test file that declares
 ///   no test.
-/// - A file with covering commands and none that the core asks is unproven.
+/// - A file with covering commands and none that ADLC asks is unproven.
 pub(crate) fn plan(
     top: &Path,
     base: &str,
@@ -465,7 +465,7 @@ pub(crate) fn plan(
                 .entry((at, *index))
                 .or_insert_with(|| ask(top, base, pack, runs[*index].0));
             // A Go test file that declares no test, such as a helper, has no entry in the
-            // results of `go test -json`. Without a module, the core cannot name the file of a
+            // results of `go test -json`. Without a module, ADLC cannot name the file of a
             // test, so it does not ask.
             if let Some(ask) = ask
                 && adlc_paths::glob::any_match(&ask.files, &file.path)

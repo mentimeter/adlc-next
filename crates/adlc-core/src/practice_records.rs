@@ -1,6 +1,6 @@
 //! The records of a practice that has a `plan` section (contract §4, "Practice sections").
 //!
-//! The planner writes `practices.json` next to `spec.md`. The core renders each practice's
+//! The planner writes `practices.json` next to `spec.md`. ADLC renders each practice's
 //! records as one table and requires the spec section to be exactly that table. So the text
 //! that the owner approves is the records. Every step that reads the records renders them
 //! again and compares the rendering with the covered text at the moment it uses them.
@@ -499,7 +499,7 @@ pub(crate) enum Need {
     /// What exists agrees: a section that no active practice declares, a records file that
     /// does not parse, and a section that is not the rendering of its records are refused. A
     /// practice that a late signal raised after the approval may still lack its entry and its
-    /// section, until the amendment that the core asks for (contract §5, "A late practice").
+    /// section, until the amendment that ADLC asks for (contract §5, "A late practice").
     WhatExists,
 }
 
@@ -1179,7 +1179,7 @@ fn globs(list: &[String]) -> String {
 /// guidance reaches the planner in the team rules file.
 fn brief_text(active: &[Planned], outcomes_hint: bool, retroactive: bool) -> String {
     let mut text = String::from(
-        "# Practice records\n\nThe practices below apply to this run. For each one, write its records in `practices.json` next to `spec.md`. Then write its section in `spec.md`: after the last built-in section and before the `---` line, in the order of this list. The section is exactly the rendering of the records, and nothing else. The core refuses a plan that differs from its records by one character.\n\n",
+        "# Practice records\n\nThe practices below apply to this run. For each one, write its records in `practices.json` next to `spec.md`. Then write its section in `spec.md`: after the last built-in section and before the `---` line, in the order of this list. The section is exactly the rendering of the records, and nothing else. ADLC refuses a plan that differs from its records by one character.\n\n",
     );
     if retroactive {
         text.push_str(

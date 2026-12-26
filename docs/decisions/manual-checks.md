@@ -22,7 +22,7 @@ a way to see the outcome in two ways, and both apply:
   Storybook, or a dev-server script. A story is enough when the change is one component.
 
 The builder reports one result for each check, with the tool or method that it used, such as "story `Button/Focus`"
-or "browser skill, settings page". The core records that report and trusts it; no adapter capability is needed. A
+or "browser skill, settings page". ADLC records that report and trusts it; no adapter capability is needed. A
 reviewer reads the method to judge whether it proves the outcome.
 
 | Result | Meaning | What happens |
@@ -39,9 +39,9 @@ evidence ref keeps them by digest, as it keeps the shots of `visual-check`. They
 ([`pull-request`: architecture tour](../contract.md#pull-request-architecture-tour)):
 
 - When the run makes a tour, the tour gets a section with the screenshots.
-- When the run makes no tour, the core publishes a tour that holds only the screenshots.
+- When the run makes no tour, ADLC publishes a tour that holds only the screenshots.
 
-The core inlines the images as `data:` URIs, as the visual diff does, and checks each digest. It accepts only the
+ADLC inlines the images as `data:` URIs, as the visual diff does, and checks each digest. It accepts only the
 images that the build result names. The builder captures only the app under change, with test data.
 
 **What the run records.** The `build` statement holds each result, its method, its reason and a short text of what
@@ -60,7 +60,7 @@ request for the owner, not to a wait in the run.
 
 ## Implementation plan
 
-1. The `manual:` form, its planning rules, the approval digest in the core and the gate, and the planner brief.
+1. The `manual:` form, its planning rules, the approval digest in ADLC and the gate, and the planner brief.
 2. The `tests` reviewer rules.
 3. `verify.tools`, the results and methods at `build`, `differs` as a build finding with its draft hold, the
    `not-run` line in the footer and the gate notice.

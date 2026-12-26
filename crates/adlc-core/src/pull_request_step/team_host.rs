@@ -1,4 +1,4 @@
-//! The core opens team review on the run branch without an agent or gh.
+//! ADLC opens team review on the run branch without an agent or gh.
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;

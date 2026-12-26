@@ -1,7 +1,7 @@
 //! Visual comparison of screenshots for the opt-in `visual-check` pack (contract §11.2,
 //! "Visual-check pack").
 //!
-//! The pack's commands capture PNG files. The core only decodes, compares and stores them.
+//! The pack's commands capture PNG files. ADLC only decodes, compares and stores them.
 //! The comparison is exact integer work on decoded pixels, so two readers of the same files
 //! always get the same outcome. No model judges an image.
 use crate::{Error, EvidenceKind, EvidenceRef};
@@ -353,7 +353,7 @@ pub struct VisualEvidence {
     pub retakes: u8,
     pub tolerance: Tolerance,
     pub shots: Vec<Shot>,
-    /// Where the stored images can be opened, when the core stored them and origin names
+    /// Where the stored images can be opened, when ADLC stored them and origin names
     /// one repository on github.com. A record without it has no links.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<ImageLinks>,
@@ -446,8 +446,8 @@ impl VisualEvidence {
 pub struct StoredShots {
     /// One entry per distinct stored file.
     pub entries: Vec<EvidenceRef>,
-    /// The notice when the distinct files hold more than [`MAX_RUN_SHOT_BYTES`]. Then the
-    /// core stores no image; the record still holds every outcome and digest.
+    /// The notice when the distinct files hold more than [`MAX_RUN_SHOT_BYTES`]. Then
+    /// ADLC stores no image; the record still holds every outcome and digest.
     pub notice: Option<String>,
 }
 
@@ -476,7 +476,7 @@ fn store_shots_with_cap(
         return Ok(StoredShots {
             entries: vec![],
             notice: Some(format!(
-                "The screenshots hold {total} bytes, more than the limit of {max_run_bytes} per run, so the core stored no image. The visual-check record still holds each outcome and digest."
+                "The screenshots hold {total} bytes, more than the limit of {max_run_bytes} per run, so ADLC stored no image. The visual-check record still holds each outcome and digest."
             )),
         });
     }

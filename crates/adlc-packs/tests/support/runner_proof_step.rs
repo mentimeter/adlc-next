@@ -485,7 +485,7 @@ fn build_refuses_a_marked_test_first_file_in_which_no_test_passed() {
 
 #[test]
 fn build_keeps_its_reporter_arguments_when_the_runner_config_sets_a_reporter() {
-    // The change adds a runner config that names its own reporter and output file. The core
+    // The change adds a runner config that names its own reporter and output file. ADLC
     // still appends its arguments, and the command line wins over the config in the runner.
     let s = vitest("runner-config-reporter", PASSED, "");
     std::fs::write(
@@ -548,7 +548,7 @@ fn build_refuses_runner_results_that_the_core_cannot_read() {
         (
             "runner-no-file",
             "rm \"$out\"",
-            "`./vitest run`: the command passed, but the runner wrote no results file, so the core cannot tell which test files ran.",
+            "`./vitest run`: the command passed, but the runner wrote no results file, so ADLC cannot tell which test files ran.",
         ),
         (
             "runner-old-file",
@@ -558,7 +558,7 @@ fn build_refuses_runner_results_that_the_core_cannot_read() {
         (
             "runner-not-json",
             "echo 'Test Files  1 passed' > \"$out\"",
-            "the core cannot read the results file of the runner. The results are not JSON.",
+            "ADLC cannot read the results file of the runner. The results are not JSON.",
         ),
         (
             "runner-other-json",
@@ -568,12 +568,12 @@ fn build_refuses_runner_results_that_the_core_cannot_read() {
         (
             "runner-folder",
             "rm \"$out\"; mkdir \"$out\"",
-            "is a symlink or not a regular file, so the core does not read it.",
+            "is a symlink or not a regular file, so ADLC does not read it.",
         ),
         (
             "runner-symlink",
             "mv \"$out\" \"$out.real\"; ln -s \"$out.real\" \"$out\"",
-            "is a symlink or not a regular file, so the core does not read it.",
+            "is a symlink or not a regular file, so ADLC does not read it.",
         ),
     ] {
         let s = vitest(label, PASSED, after);
@@ -583,11 +583,11 @@ fn build_refuses_runner_results_that_the_core_cannot_read() {
 
 #[test]
 fn build_notes_tests_of_test_first_that_an_unknown_command_form_does_not_prove() {
-    // The command is no form that the core knows, so the exit code alone decides. The run
-    // records the frozen test files that the core did not prove.
+    // The command is no form that ADLC knows, so the exit code alone decides. The run
+    // records the frozen test files that ADLC did not prove.
     for (label, command, program) in [
         ("runner-unknown", "./run-tests all", "run-tests"),
-        // The command sets its own reporter, so the core adds none.
+        // The command sets its own reporter, so ADLC adds none.
         (
             "runner-own-reporter",
             "./vitest run --reporter=junit",
@@ -596,7 +596,7 @@ fn build_notes_tests_of_test_first_that_an_unknown_command_form_does_not_prove()
     ] {
         let s = scenario(label, command, program, None, &runner(PASSED, ""));
         assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{command}");
-        // The core added no argument.
+        // ADLC added no argument.
         let own: Vec<&str> = command.split(' ').skip(1).collect();
         assert_eq!(received(&s), own, "{command}");
         let bytes = std::fs::read(s.state.join(steps::UNPROVEN_FILE)).unwrap();
@@ -643,7 +643,7 @@ fn a_new_build_removes_the_record_of_unproven_tests() {
 
 #[test]
 fn a_failed_runner_command_fails_as_before() {
-    // The runner fails. The refusal is the one of every failed test command: the core
+    // The runner fails. The refusal is the one of every failed test command: ADLC
     // reruns nothing and reads no results.
     let s = scenario(
         "runner-fails",

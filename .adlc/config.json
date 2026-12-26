@@ -2,6 +2,15 @@
   "gate": {
     "mode": "warn"
   },
+  "signals": {
+    "levels": {
+      "limits": {
+        "light": {
+          "lines": 150
+        }
+      }
+    }
+  },
   "signing": {
     "mode": "git",
     "emailDomain": "mentimeter.com"

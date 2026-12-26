@@ -116,7 +116,7 @@ impl BaseMoveRecord {
             return Some("does not end its replayed commits at the moved head");
         }
         let Some(test_first) = &self.test_first else {
-            // No test-first passed before the move: the core holds no work back.
+            // No test-first passed before the move: ADLC holds no work back.
             if self.no_test_proof {
                 return Some("claims a no-test proof without a test-first commit");
             }

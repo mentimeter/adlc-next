@@ -271,7 +271,7 @@ fn a_question_keeps_its_effects_and_scope_flag() {
     refused(q, "recommended must match exactly one option");
 }
 
-/// What the core reads from a question after its label, marker, list and limit rules.
+/// What ADLC reads from a question after its label, marker, list and limit rules.
 #[derive(Debug, PartialEq)]
 struct Read {
     options: Vec<String>,

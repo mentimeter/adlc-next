@@ -300,6 +300,10 @@ fn make_folder(_folder: &Path) -> io::Result<()> {
     Err(io::Error::other("ADLC keeps builds on Unix only"))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unique temporary file name reads the system clock"
+)]
 fn temp_name(folder: &Path) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

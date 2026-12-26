@@ -1,7 +1,7 @@
 //! The failed tests of the last test command that failed in any step (contract §6, "The
 //! failed tests of a step").
 //!
-//! The core saves the names of the failed tests and the end of the output in the run folder,
+//! ADLC saves the names of the failed tests and the end of the output in the run folder,
 //! and the refusal names them. So nobody has to run a broad suite again to find them. When a
 //! failed test also failed before the change, or the base test run failed, the refusal says
 //! so. The record only names failures: it makes no check pass, and the gate does not read it.
@@ -165,7 +165,7 @@ pub(crate) fn vitest_name(line: &str) -> Option<&str> {
 
 /// The failed tests that the Vitest summaries of `output` count: the sum of each
 /// `Tests  <n> failed` line, also after a turbo task prefix. `None` when no summary counts a
-/// failed test, so the core cannot tell that the failure headers name every failed test.
+/// failed test, so ADLC cannot tell that the failure headers name every failed test.
 pub(crate) fn vitest_failed_count(output: &str) -> Option<usize> {
     let mut total = 0usize;
     for line in crate::steps::strip_colors(output).lines() {
@@ -327,7 +327,7 @@ pub fn clear(run_dir: &Path) -> Result<(), crate::PackError> {
     }
 }
 
-/// One failed test command of a failed-test record that the core can rerun alone, by name.
+/// One failed test command of a failed-test record that ADLC can rerun alone, by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedRerun {
     /// The failed command that the record names.
@@ -340,7 +340,7 @@ pub struct NamedRerun {
 
 /// The command that reruns only `names` of `command`, alone, with the same form as `build`
 /// names its failed tests (contract §11.1, "Rerun of failed tests by name"). `None` when
-/// `command` is not a Cargo test command that the core can rerun, or when a name is not a
+/// `command` is not a Cargo test command that ADLC can rerun, or when a name is not a
 /// libtest test name.
 pub(crate) fn named_rerun(command: &str, names: &[String]) -> Option<String> {
     let mut unique: Vec<String> = Vec::new();
@@ -376,7 +376,7 @@ pub(crate) fn named_rerun_tests(
     crate::test_targets::cargo_rerun_named(command, &unique)
 }
 
-/// The failed test commands of a failed-test `record` of `step` that the core can rerun
+/// The failed test commands of a failed-test `record` of `step` that ADLC can rerun
 /// alone, each with the command that reruns only its named failed tests (contract §6,
 /// "`build` and `static-checks`: the named failed tests first on a retry"). Empty when the record is of another
 /// step, names no such tests, or names only tests that failed at `test-first` (`before`),
@@ -495,7 +495,7 @@ pub fn base_result(run_dir: &Path, names: &[String]) -> Option<String> {
             names.iter().cloned().partition(|name| known.contains(name));
         if !also.is_empty() {
             lines.push(format!(
-                "Base failure: tests named {} also failed at test-first, before the change. The core compares names only, so a test of the same name in another target counts too.",
+                "Base failure: tests named {} also failed at test-first, before the change. ADLC compares names only, so a test of the same name in another target counts too.",
                 backticked(&also)
             ));
         }
@@ -562,7 +562,7 @@ pub fn refusal_text(run_dir: &Path, failed: &[Failed]) -> String {
     for failed in failed {
         if failed.tests.is_empty() {
             lines.push(format!(
-                "`{}` failed with {}; its output names no failed test that the core can read.",
+                "`{}` failed with {}; its output names no failed test that ADLC can read.",
                 failed.command, failed.exit
             ));
         } else {
@@ -581,7 +581,7 @@ pub fn refusal_text(run_dir: &Path, failed: &[Failed]) -> String {
         }
     }
     lines.push(format!(
-        "The core saved the failed tests and the end of the output in {FILE} in the run folder."
+        "ADLC saved the failed tests and the end of the output in {FILE} in the run folder."
     ));
     if let Some(base) = base_result(run_dir, &all) {
         lines.push(base);

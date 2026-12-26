@@ -48,8 +48,8 @@ struct Token<'a> {
     line: usize,
 }
 
-/// `Ok` when the text of a test file skips each of its tests, or else the reason why the
-/// core cannot read it so.
+/// `Ok` when the text of a test file skips each of its tests, or else the reason why
+/// ADLC cannot read it so.
 pub fn skips_each_test(text: &str) -> Result<(), String> {
     let tokens = tokens(text)?;
     // For each open bracket: its closing byte, its line, and whether a call that skips
@@ -197,7 +197,7 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>, String> {
             }
             b'/' => {
                 return Err(format!(
-                    "line {line} holds a `/` outside a comment, and the core cannot tell a regular expression from a division"
+                    "line {line} holds a `/` outside a comment, and ADLC cannot tell a regular expression from a division"
                 ));
             }
             b'\'' | b'"' | b'`' => {
@@ -217,7 +217,7 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>, String> {
                         Some(b'\n') => line += 1,
                         Some(b'$') if byte == b'`' && bytes.get(at + 1) == Some(&b'{') => {
                             return Err(format!(
-                                "line {line} holds a template literal with `${{`, which the core does not read"
+                                "line {line} holds a template literal with `${{`, which ADLC does not read"
                             ));
                         }
                         Some(&close) if close == byte => break,

@@ -413,7 +413,7 @@ fn every_pack_off_at_the_base_still_runs_the_lint_core() {
     // No pack rule runs.
     write(&s, "src/sample.ts", "eval(source);\n");
     assert_eq!(check(&s), Verdict::Pass);
-    // The core still refuses a blanket disable comment and an ignore without a reason.
+    // ADLC still refuses a blanket disable comment and an ignore without a reason.
     write(&s, "src/sample.ts", "/* eslint-disable */\neval(source);\n");
     refusal(check(&s), "lint-off-blanket");
     write(

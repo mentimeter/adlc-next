@@ -31,7 +31,7 @@ impl Bed {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        // Git must be on PATH, so that the core finds the repository.
+        // Git must be on PATH, so that ADLC finds the repository.
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         let path = std::env::join_paths(
             std::iter::once(Path::new(support::BIN).parent().unwrap().to_path_buf())
@@ -236,7 +236,7 @@ fn setup_creates_the_settings_file_and_uninstall_removes_only_the_adapter() {
     bed.ok(&["setup", "claude-code"]);
     let settings = Bed::read(&bed.user_settings());
     assert_eq!(settings, serde_json::from_str::<Value>(ADAPTER).unwrap());
-    // The hook runs the core from an absolute pin, never from a bare program name.
+    // The hook runs ADLC from an absolute pin, never from a bare program name.
     let pin = Bed::read(&bed.home.join(".claude/adlc-next/binary.json"));
     let pin = Path::new(pin.as_str().unwrap());
     assert!(pin.is_absolute() && pin.is_file(), "{}", pin.display());

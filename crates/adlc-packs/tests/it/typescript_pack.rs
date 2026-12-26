@@ -1085,7 +1085,7 @@ fn located_diagnostics_are_file_and_location_errors_only() {
     }
 }
 
-/// A stand-in test command. It fails when the core gave it no results file and
+/// A stand-in test command. It fails when ADLC gave it no results file and
 /// `ready.txt` is absent, so `test-first` sees red. Otherwise it writes the results that `mode` names.
 const REPORT_SCRIPT: &str = r#"import { existsSync, writeFileSync } from "node:fs";
 const out = process.env.ADLC_NEXT_TEST_RESULTS;

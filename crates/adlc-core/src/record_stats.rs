@@ -188,7 +188,7 @@ fn read_records(top: &Path) -> Result<Read, Refusal> {
     let listing = crate::git::git_read(
         top,
         &[
-            // The trusted reader takes pathspecs literally. This one is the core's own glob.
+            // The trusted reader takes pathspecs literally. This one is ADLC's own glob.
             "--no-literal-pathspecs",
             "log",
             "--all",
@@ -679,7 +679,7 @@ pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
     totals
 }
 
-/// The core builds that took over a run after it started.
+/// ADLC builds that took over a run after it started.
 #[derive(Default)]
 struct CoreChanges {
     runs: u64,
@@ -750,7 +750,7 @@ impl RoundTotals {
             for step in round["steps"].as_array().into_iter().flatten() {
                 wall.add(step["wallMs"].as_u64());
             }
-            // A round that the core took without its usage has no `costUsd`.
+            // A round that ADLC took without its usage has no `costUsd`.
             if round.get("costUsd").is_none() {
                 self.cost_unknown = true;
                 continue;
@@ -776,7 +776,7 @@ impl RoundTotals {
     }
 }
 
-/// The version of the core build that took a section: the last of its `cores`, or `unknown`.
+/// The version of the adlc-next build that took a section: the last of its `cores`, or `unknown`.
 fn finishing_version(stats: &Value) -> &str {
     stats["cores"]
         .as_array()

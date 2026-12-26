@@ -50,7 +50,7 @@ fn broad_steps_check_unknown_commands_and_tools() {
             "xargs -n 1 cp -a src/a top",
         ],
         next(&[
-            "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies.",
+            "Run cp or mv on its own line, without a wrapper, so ADLC can check the links it copies.",
         ]),
     );
     shell(

@@ -1,4 +1,4 @@
-//! A feedback round from chat: the owner reopens a finished run on the core's confirmation
+//! A feedback round from chat: the owner reopens a finished run on ADLC's confirmation
 //! page (contract 7.2, "Feedback rounds from chat").
 //!
 //! Only the page confirms. The page binds the requesting chat, the run, the pull request
@@ -21,7 +21,7 @@ const NO: &str = "Keep the run finished";
 const BOUND: &str = "What the click does (checked again before it acts):";
 /// The fields that a request may hold.
 const PARAMS: [&str; 3] = ["run", "items", "commonDir"];
-/// The fields that the saved confirmation holds. The core writes them, never the agent.
+/// The fields that the saved confirmation holds. ADLC writes them, never the agent.
 const SAVED: [&str; 5] = ["run", "items", "commit", "round", "pullRequest"];
 /// The characters of an item's first line that the page shows.
 const FIRST_LINE: usize = 120;
@@ -258,9 +258,9 @@ pub(crate) fn request(
         }
     }
     detail.push_str(
-        "The run opens again at build. Each fix goes through the test command, the run's checks, mutation on changed lines and review of the new diff. A new certificate then updates the same pull request.\nThe core signs the round as your decision, with the source chat.\nThis page acts once, only for this chat. It does not move the run to this chat.",
+        "The run opens again at build. Each fix goes through the test command, the run's checks, mutation on changed lines and review of the new diff. A new certificate then updates the same pull request.\nADLC signs the round as your decision, with the source chat.\nThis page acts once, only for this chat. It does not move the run to this chat.",
     );
-    // The agent's words come last, after everything the core checked.
+    // The agent's words come last, after everything ADLC checked.
     detail.push_str(&format!(
         "\n\nAgent's reason (unverified): {}",
         shown(reason, REASON)

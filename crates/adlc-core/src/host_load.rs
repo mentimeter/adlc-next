@@ -1,5 +1,5 @@
 //! Run conditions: how busy the machine was when a step opened (contract §7.2, "Run
-//! conditions"). The core records them in `<run dir>/host.jsonl` for later timing analysis.
+//! conditions"). ADLC records them in `<run dir>/host.jsonl` for later timing analysis.
 //!
 //! This is data only. No decision reads it, and it can never make a request fail: each
 //! sample runs under `catch_unwind`, drops values that are not finite, and ignores write
@@ -129,8 +129,12 @@ fn raw_sample(runs: &Path, run: &str) -> Option<Sample> {
     if cfg!(feature = "quiet-host") {
         return injected();
     }
-    let (other_checks, other_active) =
-        counts(runs, run, SystemTime::now(), adlc_packs::steps::STEP_BUDGET);
+    let (other_checks, other_active) = counts(
+        runs,
+        run,
+        adlc_base::clock::system_now(),
+        adlc_packs::steps::STEP_BUDGET,
+    );
     Some(Sample {
         other_checks,
         other_active,

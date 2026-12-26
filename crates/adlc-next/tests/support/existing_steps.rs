@@ -715,7 +715,7 @@ impl Run {
         let reply = self.call(&["next"]);
         assert_eq!(reply["step"], "pull-request", "{reply}");
         let mut reply = self.call(&["done"]);
-        // The core writes its footer block into the body file; the agent edits the pull
+        // ADLC writes its footer block into the body file; the agent edits the pull
         // request with it.
         if let Some(next) = reply["refusal"]["next"].as_str()
             && reply["refusal"]["message"]

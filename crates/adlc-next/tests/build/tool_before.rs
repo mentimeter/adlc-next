@@ -18,7 +18,7 @@ fn tool_before(model: &mut Model, session: &str, parent: Option<&str>, path: &st
     model.one(Call::send_with("tool-before", request))
 }
 
-/// The root as git prints it, which is the form the core compares against.
+/// The root as git prints it, which is the form ADLC compares against.
 fn repository_root(model: &Model) -> String {
     let out = adlc_conformance::test_env::git()
         .args(["rev-parse", "--show-toplevel"])
@@ -98,7 +98,7 @@ fn a_step_decides_what_the_session_and_its_subagents_may_write() {
     assert_eq!(reply["decision"], "deny", "{reply}");
 
     // So is a subagent of that subagent, which the harness names only by its
-    // own parent: the core follows the link it saw on the child's first call.
+    // own parent: ADLC follows the link it saw on the child's first call.
     let reply = tool_before(&mut model, "grandchild", Some("child"), &inside);
     assert_eq!(reply["decision"], "allow", "{reply}");
     let reply = tool_before(&mut model, "grandchild", Some("child"), "src/lib.rs");
@@ -330,7 +330,7 @@ fn signing_commands_are_denied_even_with_broad_writes() {
     ) else {
         panic!("the agent must not run the terminal approval command");
     };
-    assert!(reason.contains("reserved for the core"), "{reason}");
+    assert!(reason.contains("reserved for ADLC"), "{reason}");
     for part in [
         "action approve",
         "id of the plan they approved as question",
@@ -661,14 +661,14 @@ fn a_session_outside_the_run_tree_writes_and_switches_branches_freely() {
     }
 }
 
-/// OpenCode names no scratchpad, so the core names a folder for a session that a run
+/// OpenCode names no scratchpad, so ADLC names a folder for a session that a run
 /// governs. A session that no run governs gets none, and so makes no folder.
 #[cfg(unix)]
 #[test]
 fn the_core_names_a_scratch_folder_for_a_governed_session() {
     let mut model = Model::new("tool-before-core-scratch");
     let session = "s-core-scratch";
-    // The core makes the folder only for a governed session, so remove any earlier one.
+    // ADLC makes the folder only for a governed session, so remove any earlier one.
     let folder = adlc_core::core_scratch::folder(session, &[]).expect("a temp folder");
     let _ = std::fs::remove_dir_all(&folder);
     let reply = tool_before(&mut model, session, None, "/nonexistent-elsewhere/x.md");
@@ -688,7 +688,7 @@ fn the_core_names_a_scratch_folder_for_a_governed_session() {
     // open run").
     let other = adlc_conformance::target_scratch!("tool-before-core-scratch-out");
     std::os::unix::fs::symlink(&*other, format!("{folder}/out")).unwrap();
-    // scratch: allow: names the core's hand-off folder; it makes no test folder
+    // scratch: allow: names ADLC's hand-off folder; it makes no test folder
     let hand_off = std::fs::canonicalize(std::env::temp_dir())
         .unwrap()
         .join("adlc/handoff-1-2/pasted.png");

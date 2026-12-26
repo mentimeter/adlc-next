@@ -1850,8 +1850,10 @@ fn large_repository_reads_stay_fast_and_complete() {
         std::fs::write(dir.join(format!("f{i}.rs")), format!("fn f{i:05}() {{}}\n")).unwrap();
     }
     commit(&top);
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
     // Files written in the last two seconds are hashed again on every read.
-    std::thread::sleep(std::time::Duration::from_millis(2100));
+    clock.advance(std::time::Duration::from_millis(2100));
     assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
     let started = std::time::Instant::now();
     assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());

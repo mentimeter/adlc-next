@@ -238,11 +238,11 @@ pub(crate) fn load_built_in(top: &Path, run_dir: &Path) -> Result<Value, PackErr
 /// makes one at each passing `done`, and none at a refused one.
 const RECORD_COMMITS_READ: usize = 32;
 
-/// Applies the core's record commits between the run base and `HEAD` to the snapshot `built`,
+/// Applies ADLC's record commits between the run base and `HEAD` to the snapshot `built`,
 /// and gives the paths that it applied (contract §7.2, "Folded run files").
 ///
-/// After a step passes, the core commits the run record of `folder` and deletes the run files
-/// that it folds. Those paths are the core's own, not a change of the step. A record commit has
+/// After a step passes, ADLC commits the run record of `folder` and deletes the run files
+/// that it folds. Those paths are ADLC's own, not a change of the step. A record commit has
 /// one parent, the run record added or changed as a regular file, and each other path a
 /// deleted run file that a record folds. The commits count also under later commits of another
 /// shape, such as an agent's test commit. A path takes its state at `HEAD` only when `built`
@@ -388,7 +388,7 @@ fn record_commit(top: &Path, folder: &str, line: &str) -> Result<Option<RecordCo
     }))
 }
 
-/// Whether `commit` has the shape of a record commit of `folder` (contract §7.2, "How the core
+/// Whether `commit` has the shape of a record commit of `folder` (contract §7.2, "How ADLC
 /// commits the record"): one parent, the run record added or changed as a regular file, and
 /// besides it only deleted run files that a record folds. A git failure gives `false`, so the
 /// caller still checks the commit.
@@ -589,7 +589,7 @@ pub fn base(run_dir: &Path) -> Result<String, PackError> {
 pub const CONFIG_BASE: &str = "config-base";
 
 /// The commit whose `.adlc/config.json` the run's checks read: the newer commit of origin's
-/// default branch that the core recorded in [`CONFIG_BASE`], or the run base without one.
+/// default branch that ADLC recorded in [`CONFIG_BASE`], or the run base without one.
 pub fn config_base(run_dir: &Path) -> Result<String, PackError> {
     match std::fs::read_to_string(run_dir.join(CONFIG_BASE)) {
         Ok(text) => {

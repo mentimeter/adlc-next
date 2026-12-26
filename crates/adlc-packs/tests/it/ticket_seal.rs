@@ -231,7 +231,7 @@ fn restore_is_one_action_with_absolute_shell_quoted_paths() {
     let relative = format!(".adlc/changes/{RUN}/ticket.json");
     let quoted = |path: &std::path::Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
     let expected = format!(
-        "Restore {relative} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
+        "Restore {relative} from ADLC's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
         quoted(&state.join("ticket-sealed.json")),
         quoted(&path),
     );

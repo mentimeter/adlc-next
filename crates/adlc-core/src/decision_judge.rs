@@ -1,8 +1,8 @@
 //! The judge's choices that replace an owner question: the long chat at `start` and the
 //! blocker report at `done` (contract §7.2, "A long chat at `start`" and "Refusals").
 //!
-//! The core writes the question as a packet, and the harness judge returns one JSON object
-//! with a `verdict` and a `reason`. The core checks the reply itself. A reply that is not one
+//! ADLC writes the question as a packet, and the harness judge returns one JSON object
+//! with a `verdict` and a `reason`. ADLC checks the reply itself. A reply that is not one
 //! such object counts as no answer, and the caller takes its fallback.
 
 use serde_json::Value;
@@ -13,7 +13,7 @@ pub(crate) const BLOCKER_VERDICTS: &[&str] = &["complete", "agent-fix", "owner-n
 /// The verdicts for a long chat, in the order of [`long_chat_packet`].
 pub(crate) const LONG_CHAT_VERDICTS: &[&str] = &["fresh", "here"];
 
-/// The longest reason that the core keeps from a reply, in characters.
+/// The longest reason that ADLC keeps from a reply, in characters.
 const REASON_LIMIT: usize = 500;
 
 /// One checked reply.
@@ -91,7 +91,7 @@ pub(crate) fn blocker_packet(
     };
     let plan = if step == "plan" {
         "At `plan`, a question about what to build belongs in the planner's own questions, so it is `agent-fix`. \
-         A refusal of a file that the core writes and the planner may not change, which no plan-file change fixes, is `owner-needed`.\n\n"
+         A refusal of a file that ADLC writes and the planner may not change, which no plan-file change fixes, is `owner-needed`.\n\n"
     } else {
         ""
     };
@@ -101,9 +101,9 @@ pub(crate) fn blocker_packet(
          Return only one JSON object: {{\"verdict\": \"...\", \"reason\": \"...\"}}. The reason is one or two plain sentences. \
          With `owner-needed`, you may also give \"headline\", \"why\" and \"tried\", each at most 200 characters.\n\n\
          Verdicts:\n\
-         - `complete`: the report says that the work of the step is done, or nothing blocks it. The core then runs the step's checks.\n\
-         - `agent-fix`: the agent can remove the blocker itself, for example by changing code, a test, a check command or a file in the repository. The core then gives the work back to the agent with your reason.\n\
-         - `owner-needed`: only the owner can act. The report needs a decision that changes the approved plan, or the owner's authority: signing, credentials, network routes, accounts or tracked configuration outside the change. The core then asks the owner.\n\n\
+         - `complete`: the report says that the work of the step is done, or nothing blocks it. ADLC then runs the step's checks.\n\
+         - `agent-fix`: the agent can remove the blocker itself, for example by changing code, a test, a check command or a file in the repository. ADLC then gives the work back to the agent with your reason.\n\
+         - `owner-needed`: only the owner can act. The report needs a decision that changes the approved plan, or the owner's authority: signing, credentials, network routes, accounts or tracked configuration outside the change. ADLC then asks the owner.\n\n\
          Choose `owner-needed` only when the report names such a decision or authority. A `Decide:` line that asks for nothing is not a decision.\n\n\
          {plan}The last refusal at the step:\n\n<<<refusal\n{refusal}\nrefusal>>>\n\n\
          The report:\n\n<<<report\n{report}\nreport>>>\n"

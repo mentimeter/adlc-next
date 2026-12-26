@@ -1,6 +1,6 @@
-//! The core build that last saved a run (contract §13, "The run's writer").
+//! The adlc-next build that last saved a run (contract §13, "The run's writer").
 //!
-//! Each save of `state.json` records the core version and build. A core older
+//! Each save of `state.json` records the adlc-next version and build. A core older
 //! than that writer refuses the run, so it never continues a run that a newer
 //! core shaped.
 
@@ -16,7 +16,7 @@ pub const CHANGED_EVENT: &str = "core-changed";
 /// A core build, as `state.json` records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Writer {
-    /// The core version, such as `0.1.0-alpha.6`.
+    /// The adlc-next version, such as `0.1.0-alpha.6`.
     pub version: String,
     /// The build identity: the version plus the build commit, or plus a
     /// fingerprint of the binary when the build has no commit.

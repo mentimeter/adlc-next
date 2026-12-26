@@ -11,14 +11,14 @@ use std::{
     time::Duration,
 };
 
-/// The most bytes of a package file that the core reads for `setup.bins`.
+/// The most bytes of a package file that ADLC reads for `setup.bins`.
 const MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// The notices for the tools that `setup.bins` found since the last [`take_bin_notices`].
 static FOUND: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// The notices that name each tool that `setup.bins` found under another file name, since
-/// the last call. The core adds them to its reply.
+/// the last call. ADLC adds them to its reply.
 pub fn take_bin_notices() -> Vec<String> {
     FOUND
         .lock()
@@ -131,7 +131,7 @@ pub fn tool_file(
     let shown = join(folder, &found);
     if let Ok(mut notices) = FOUND.lock() {
         notices.insert(format!(
-            "The core runs `{shown}` for the missing `{}`, because the `bin` field of `{manifest_path}` names it.",
+            "ADLC runs `{shown}` for the missing `{}`, because the `bin` field of `{manifest_path}` names it.",
             join(folder, tool)
         ));
     }
@@ -397,7 +397,7 @@ fn package_folders(top: &Path, package_file: &str, file: &str) -> Vec<String> {
 /// when the command names no setup tool, one run starts at the root after the
 /// root preflight. Otherwise each file runs in the nearest folder, from its
 /// nearest package up to the root, that holds every tool the command names.
-/// When no such folder exists, the core refuses as `setup` and names the
+/// When no such folder exists, ADLC refuses as `setup` and names the
 /// nearest package.
 pub(crate) fn syntax_runs(
     top: &Path,

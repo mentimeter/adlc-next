@@ -38,8 +38,8 @@ impl Slots {
     /// The slots for the checks of a run in the repository whose git common dir is
     /// `common_dir`, or `None` when the limit is off: in eval mode, in CI, under
     /// [`HELD_ENV`], or by [`LIMIT_ENV`].
-    /// `load_per_cpu` is the load of the machine for each CPU when the check starts, as the
-    /// core records it in its host samples.
+    /// `load_per_cpu` is the load of the machine for each CPU when the check starts, as
+    /// ADLC records it in its host samples.
     pub fn for_run(common_dir: &Path, eval: bool, load_per_cpu: Option<f64>) -> Option<Self> {
         let ci =
             std::env::var("CI").is_ok_and(|value| !matches!(value.as_str(), "" | "false" | "0"));

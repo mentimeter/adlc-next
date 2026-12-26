@@ -538,7 +538,7 @@ fn submission(
     Ok(result)
 }
 
-/// The core's question form for a question that the agent asked. The form shows the earlier
+/// ADLC's question form for a question that the agent asked. The form shows the earlier
 /// answer first, then the other options, then [`NO`]. The owner can also type another
 /// answer, which the harness adds to every form. `text` names the confirmation, so an old
 /// form never matches a newer one.
@@ -589,7 +589,7 @@ pub(crate) fn form(ask: &Value) -> Value {
     json!({"questions":[{"header":confirm::HEADER,"question":format!("{text}\n\nPick an answer, or type another one. Only the answer you give here is recorded."),"multiple":q.multiple,"options":options}]})
 }
 
-/// Reads the picks of the core's form against the bound question. All picks must be options,
+/// Reads the picks of ADLC's form against the bound question. All picks must be options,
 /// or the one pick is the owner's typed answer.
 fn form_answer(picks: &[&str], q: &Question) -> Result<String, Refusal> {
     let picks: Vec<&str> = picks
@@ -619,7 +619,7 @@ fn form_answer(picks: &[&str], q: &Question) -> Result<String, Refusal> {
     }
 }
 
-/// Records the owner's answer from the core's question form. The adapter forwarded the
+/// Records the owner's answer from ADLC's question form. The adapter forwarded the
 /// completed form with the confirmation's nonce, so the agent did not write it.
 pub(crate) fn confirmed_form(
     repo: &Repo,

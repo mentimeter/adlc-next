@@ -67,7 +67,7 @@ impl Reason {
     }
 
     /// Whether the pull request removes the learning's text and probes. Edited text belongs to
-    /// a person, so the core never removes it; the ledger only stops tracking it.
+    /// a person, so ADLC never removes it; the ledger only stops tracking it.
     pub fn removes(self) -> bool {
         self != Self::TargetEdited
     }

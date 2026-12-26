@@ -1,7 +1,7 @@
 //! The one question before a request moves (contract 7.1, "The question").
 //!
 //! The `command` operation saves the question for the session. The owner's answer comes back
-//! through `answer`, and the core then moves the request or starts it here.
+//! through `answer`, and ADLC then moves the request or starts it here.
 
 use super::{Choice, Work};
 use crate::git::Repo;

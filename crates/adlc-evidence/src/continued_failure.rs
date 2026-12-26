@@ -49,7 +49,7 @@ pub struct ContinuedFailure {
     /// The failed command, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// The core flagged the failure under `test.onFailure: "flag"` instead of the owner
+    /// ADLC flagged the failure under `test.onFailure: "flag"` instead of the owner
     /// choosing `continue`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flagged: bool,
@@ -89,7 +89,7 @@ impl ContinuedFailure {
         }
     }
 
-    /// The gate and the core also check the blob digest of the entry.
+    /// The gate and ADLC also check the blob digest of the entry.
     pub fn matches_statement(&self, statement: &Statement) -> bool {
         self.shape_problem().is_none()
             && valid_reference(statement)

@@ -148,7 +148,7 @@ mod tests {
     use super::*;
 
     /// The OpenCode tool description is hand-written JavaScript, so this guards it against
-    /// drifting from the core's rules; the Claude Code description is built from them.
+    /// drifting from ADLC's rules; the Claude Code description is built from them.
     #[test]
     fn opencode_description_carries_the_owner_rules() {
         for rule in [OWNER_TEXT_RULE, PROGRESS_RULE] {

@@ -2,7 +2,7 @@
 //!
 //! The question explains itself: the owner reads why the prompt appears without any
 //! other text. The first approval shows a short summary of the plan. A repeat approval
-//! says why it reopened and links a changes file that the core writes (contract §7.2,
+//! says why it reopened and links a changes file that ADLC writes (contract §7.2,
 //! "Packet field: `approvalPrompt`").
 use crate::{approve, git::Repo, refusal::Refusal, signals::LateCause, state};
 use adlc_signals::{FileChange, SignalId};
@@ -107,7 +107,7 @@ fn write_if_changed(path: &Path, text: &str) -> Result<(), Refusal> {
 }
 
 /// The first approval's question: the title, the intent and the done-when checks, so the
-/// owner decides from the prompt alone. The core writes it, so it does not depend on the
+/// owner decides from the prompt alone. ADLC writes it, so it does not depend on the
 /// agent to post the reply text above the prompt.
 fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &Path) -> String {
     let title = crate::planning::plan_title(&repo.top, &st.run);

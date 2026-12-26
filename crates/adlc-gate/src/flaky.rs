@@ -11,7 +11,7 @@ pub(crate) fn check(
     top: &Path,
     run: &str,
     statements: &[Statement],
-    secret: &Secret,
+    redactor: &Secret,
     findings: &mut Vec<String>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
@@ -28,7 +28,7 @@ pub(crate) fn check(
             continue;
         }
         match evidence(reader, top, run, statement) {
-            Ok(record) => lines.extend(describe(&record, secret)),
+            Ok(record) => lines.extend(describe(&record, redactor)),
             Err(why) => findings.push(format!(
                 "A passing {step} statement records a flaky pass, but its flaky-test evidence {why}; publish the run's original evidence ref, then retry verify."
             )),
@@ -59,7 +59,7 @@ fn evidence(
 }
 
 /// The comment lines for one record. Commands and test names are untrusted text.
-fn describe(record: &FlakyEvidence, secret: &Secret) -> Vec<String> {
+fn describe(record: &FlakyEvidence, redactor: &Secret) -> Vec<String> {
     record
         .reruns
         .iter()
@@ -67,14 +67,14 @@ fn describe(record: &FlakyEvidence, secret: &Secret) -> Vec<String> {
             let failed: Vec<String> = rerun
                 .failed
                 .iter()
-                .map(|target| report::name(&secret.scrub(target)))
+                .map(|target| report::name(&redactor.scrub(target)))
                 .collect();
             format!(
                 "Flaky pass at {}: {} failed in {}, then passed on one rerun of only the failed test files ({}). It spent no try.",
                 record.step,
                 failed.join(", "),
-                report::quoted(&secret.scrub(&rerun.command), 200),
-                report::quoted(&secret.scrub(&rerun.rerun), 200),
+                report::quoted(&redactor.scrub(&rerun.command), 200),
+                report::quoted(&redactor.scrub(&rerun.rerun), 200),
             )
         })
         .collect()

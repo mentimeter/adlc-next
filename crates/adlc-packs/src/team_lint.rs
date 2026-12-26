@@ -1,7 +1,7 @@
 //! Team lint rules: `adlc-lint` blocks in the base `REVIEW.md` files and their
 //! imports (contract §11.3, "Team lint rules").
 //!
-//! Each block is one `adlc.lint/1` document. The core loads each block alone. A
+//! Each block is one `adlc.lint/1` document. ADLC loads each block alone. A
 //! block that does not load stays prose for the reviewers and gets a notice; the
 //! other blocks still run. Team rules only add findings: a block cannot hold an
 //! ignore, and it never changes a pack rule or a review finding.
@@ -116,7 +116,7 @@ pub(crate) fn grammars(packs: &[Pack]) -> Result<Vec<Grammar>, PackError> {
             let bytes = manifest::builtin_file(&pack.id, &grammar.wasm).ok_or_else(|| {
                 PackError::new(
                     format!("Pack `{}` has no embedded `{}`.", pack.id, grammar.wasm),
-                    "Restore the built-in pack assets or reinstall the core, then repeat the request.",
+                    "Restore the built-in pack assets or reinstall ADLC, then repeat the request.",
                 )
             })?;
             out.push(Grammar {

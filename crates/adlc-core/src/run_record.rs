@@ -1,4 +1,4 @@
-//! The core-owned record of a run's decisions (contract 7.2, "The run record").
+//! ADLC-owned record of a run's decisions (contract 7.2, "The run record").
 //!
 //! The record is derived from the answers in run state. Agents never write it.
 use crate::refusal::Refusal;
@@ -211,7 +211,7 @@ fn resume_entries(resume: &crate::state::Resume, answers: &[&Answer]) -> Vec<Val
     entries
 }
 
-/// The entry for one move of the run onto a newer base. The agent asked for it, and the core
+/// The entry for one move of the run onto a newer base. The agent asked for it, and ADLC
 /// checked and made it.
 fn rebase_entry(rebase: &crate::state::Rebase) -> Value {
     json!({
@@ -430,7 +430,7 @@ pub(crate) fn refresh_follow_ups(st: &mut RunState, dir: &Path, finishing: bool)
 }
 
 /// Whether the record would have an entry without its `stats`. A record with no other entry is
-/// measurements only: the core writes it when it can, and a finish never depends on it.
+/// measurements only: ADLC writes it when it can, and a finish never depends on it.
 pub(crate) fn has_entries_without_stats(st: &RunState) -> bool {
     let mut plain = st.clone();
     plain.stats = None;
@@ -483,7 +483,7 @@ pub(crate) fn committed_stats(top: &Path, folder: &str) -> Option<Value> {
         .filter(|stats| !stats.is_null())
 }
 
-/// The exact bytes the core writes for a run's record: indented JSON, with each step of
+/// The exact bytes ADLC writes for a run's record: indented JSON, with each step of
 /// `stats` on one line (contract §7.2, "Run stats").
 pub fn bytes(st: &RunState) -> Vec<u8> {
     bytes_with(st, None)
@@ -503,8 +503,8 @@ pub fn bytes_with(st: &RunState, public: Option<&[String]>) -> Vec<u8> {
     text
 }
 
-/// The run base's `links.publicHosts`. A run whose base the core cannot find has none. A config
-/// that the core cannot read refuses, so a record never goes out with links it should hide.
+/// The run base's `links.publicHosts`. A run whose base ADLC cannot find has none. A config
+/// that ADLC cannot read refuses, so a record never goes out with links it should hide.
 fn public_hosts(top: &Path, st: &RunState) -> Result<Option<Vec<String>>, Refusal> {
     let common = crate::git::git(
         top,
@@ -541,14 +541,14 @@ fn format(record: &Value) -> String {
     format!("{head}{tail}")
 }
 
-/// The record that the core last committed for a run: the commit and the digest of its bytes.
+/// The record that ADLC last committed for a run: the commit and the digest of its bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Written {
     pub commit: String,
     pub sha256: String,
 }
 
-/// The commit message of the core's record commit.
+/// The commit message of ADLC's record commit.
 pub const COMMIT_MESSAGE: &str = "chore(adlc): record the run";
 
 fn forged(folder: &str, written: Option<&Written>) -> Refusal {
@@ -556,19 +556,19 @@ fn forged(folder: &str, written: Option<&Written>) -> Refusal {
     match written {
         None => Refusal::new(
             "run-record-forged",
-            format!("{path} exists, but the core has not written the run record."),
+            format!("{path} exists, but ADLC has not written the run record."),
             format!(
-                "Remove {path} and commit the removal, then call done. Only the core writes the run record."
+                "Remove {path} and commit the removal, then call done. Only ADLC writes the run record."
             ),
         ),
         Some(written) => Refusal::new(
             "run-record-forged",
             format!(
-                "{path} differs from the run record that the core wrote in commit {}.",
+                "{path} differs from the run record that ADLC wrote in commit {}.",
                 written.commit
             ),
             format!(
-                "Run `git checkout {} -- {path}` and commit the result, then call done. Only the core writes the run record.",
+                "Run `git checkout {} -- {path}` and commit the result, then call done. Only ADLC writes the run record.",
                 written.commit
             ),
         ),
@@ -583,8 +583,8 @@ fn unreadable(path: &str, error: impl std::fmt::Display) -> Refusal {
     )
 }
 
-/// Refuses a record in the working tree or at HEAD that the core did not write. Before the
-/// core writes the record, any copy is an agent write. After it writes one, a copy must hold
+/// Refuses a record in the working tree or at HEAD that ADLC did not write. Before
+/// ADLC writes the record, any copy is an agent write. After it writes one, a copy must hold
 /// the written bytes.
 pub(crate) fn check_unwritten(
     top: &Path,
@@ -643,24 +643,24 @@ pub(crate) fn check_unwritten(
     Ok(())
 }
 
-/// How the core put its own record back.
+/// How ADLC put its own record back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Restored {
-    /// The working tree or the index held other bytes. `HEAD` held the core's bytes.
+    /// The working tree or the index held other bytes. `HEAD` held ADLC's bytes.
     Checkout,
-    /// `HEAD` held other bytes. The core committed its bytes on top, with this commit.
+    /// `HEAD` held other bytes. ADLC committed its bytes on top, with this commit.
     Commit(String),
 }
 
-/// The commit message of the core's commit that puts its record back.
+/// The commit message of ADLC's commit that puts its record back.
 pub const RESTORE_MESSAGE: &str = "chore(adlc): restore the run record";
 
-/// Puts back the record that the core last committed, when the copy in the working tree, in the
+/// Puts back the record that ADLC last committed, when the copy in the working tree, in the
 /// index or at `HEAD` holds other bytes (contract §7.2, "The run record", "Agent writes"). Only
-/// the core writes the record, so the core repairs it and the agent gets no refusal.
+/// ADLC writes the record, so ADLC repairs it and the agent gets no refusal.
 ///
-/// `Ok(None)` when nothing changed, when the core has written no record, or when `HEAD` holds no
-/// record. The core does not restore a copy at a certified `HEAD`, or when `HEAD` is not the tip
+/// `Ok(None)` when nothing changed, when ADLC has written no record, or when `HEAD` holds no
+/// record. ADLC does not restore a copy at a certified `HEAD`, or when `HEAD` is not the tip
 /// of the run branch: [`check_unwritten`] then refuses as before.
 pub(crate) fn restore(top: &Path, st: &mut RunState) -> Result<Option<Restored>, Refusal> {
     let Some(written) = st.run_record.clone() else {
@@ -711,7 +711,7 @@ pub(crate) fn restore(top: &Path, st: &mut RunState) -> Result<Option<Restored>,
             std::fs::read(&file).map_err(|e| unreadable(&record, e))? != bytes
         }
         Ok(_) => return Ok(restored),
-        // The agent removed the file. A removal is not a change that the core repairs.
+        // The agent removed the file. A removal is not a change that ADLC repairs.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(unreadable(&record, error)),
     };
@@ -811,7 +811,7 @@ fn write_failed(message: impl Into<String>) -> Refusal {
     Refusal::new(
         "run-record-write",
         message,
-        "Fix the Git or file error, then call done again. The core writes the run record itself.",
+        "Fix the Git or file error, then call done again. ADLC writes the run record itself.",
     )
 }
 
@@ -866,7 +866,7 @@ pub(crate) fn refuse_replace_refs(top: &Path) -> Result<(), Refusal> {
     Err(Refusal::new(
         "replace-ref",
         format!(
-            "The clone holds the replace ref {name}. A replace ref makes git show one commit in place of another, so the core does not certify while one exists."
+            "The clone holds the replace ref {name}. A replace ref makes git show one commit in place of another, so ADLC does not certify while one exists."
         ),
         format!("Delete it with `git update-ref -d {name}`, then call done again."),
     ))
@@ -913,7 +913,7 @@ fn place(checkout: &Path, folder: &str, bytes: &[u8]) -> Result<(), Refusal> {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => {
                 return Err(write_failed(format!(
-                    "{} is not a folder, so the core cannot write the run record.",
+                    "{} is not a folder, so ADLC cannot write the run record.",
                     dir.display()
                 )));
             }
@@ -933,7 +933,7 @@ fn place(checkout: &Path, folder: &str, bytes: &[u8]) -> Result<(), Refusal> {
     match std::fs::symlink_metadata(&file) {
         Ok(meta) if !meta.is_file() => {
             return Err(write_failed(format!(
-                "{} is not a regular file, so the core cannot write the run record.",
+                "{} is not a regular file, so ADLC cannot write the run record.",
                 file.display()
             )));
         }
@@ -950,7 +950,7 @@ fn place(checkout: &Path, folder: &str, bytes: &[u8]) -> Result<(), Refusal> {
         .map_err(|e| write_failed(format!("Cannot write {}: {e}.", file.display())))
 }
 
-/// The refusal code for a write that the core skips on origin's default branch.
+/// The refusal code for a write that ADLC skips on origin's default branch.
 pub(crate) const SKIPPED_DEFAULT_BRANCH: &str = "run-record-default-branch";
 
 /// The short name of origin's default branch, when the clone knows it.
@@ -1001,7 +1001,7 @@ fn check_checkout_copy(
     Ok(())
 }
 
-/// A record commit that the core made, with what it needs to take the commit back.
+/// A record commit that ADLC made, with what it needs to take the commit back.
 #[derive(Debug)]
 pub(crate) struct Commit {
     pub commit: String,
@@ -1059,7 +1059,7 @@ fn run_files_at(top: &Path, tip: &str, folder: &str) -> Result<Vec<RunFile>, Ref
         let bytes = read(top, &["cat-file", "blob", blob])?;
         if !bytes.status.success() {
             return Err(write_failed(format!(
-                "The core cannot read {path} at the branch tip."
+                "ADLC cannot read {path} at the branch tip."
             )));
         }
         files.push(RunFile {
@@ -1150,12 +1150,12 @@ fn update_index_entry(
 /// its only parent. It folds the other run files at the tip into the record and deletes them,
 /// and changes nothing else (contract §7.2, "Folded run files"). When a worktree of the clone
 /// has the branch checked out, its files and index entries follow, so the tree stays clean.
-/// When the tip already holds the same bytes and no file to fold, the core makes no commit. On success, `st.run_record` names the
-/// commit that holds the bytes. Returns the new commit, if the core made one.
+/// When the tip already holds the same bytes and no file to fold, ADLC makes no commit. On success, `st.run_record` names the
+/// commit that holds the bytes. Returns the new commit, if ADLC made one.
 pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Refusal> {
     let Some(branch) = st.branch.clone() else {
         return Err(write_failed(
-            "The run has no branch, so the core cannot commit the run record.",
+            "The run has no branch, so ADLC cannot commit the run record.",
         ));
     };
     let record = path(st.folder());
@@ -1171,7 +1171,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     )?;
     if !tip.status.success() {
         return Err(write_failed(format!(
-            "Branch {branch} has no commit, so the core cannot commit the run record."
+            "Branch {branch} has no commit, so ADLC cannot commit the run record."
         )));
     }
     let tip = line(tip.stdout);
@@ -1179,7 +1179,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         return Err(Refusal::new(
             SKIPPED_DEFAULT_BRANCH,
             format!(
-                "Branch {branch} is origin's default branch, so the core does not commit the run record there."
+                "Branch {branch} is origin's default branch, so ADLC does not commit the run record there."
             ),
             "Run the work on its own branch to keep the run record in a commit.",
         ));
@@ -1500,7 +1500,7 @@ fn certified_commits(top: &Path, run: &str) -> Result<Vec<String>, String> {
 }
 
 /// Why a stop must not commit the record on the run branch, or `None` when it may. A stop
-/// never commits on top of a certified commit. When the core cannot read the run's
+/// never commits on top of a certified commit. When ADLC cannot read the run's
 /// statements, it cannot tell, so the stop makes no commit either.
 pub fn certified_reason(top: &Path, st: &RunState) -> Option<String> {
     let branch = st.branch.as_deref()?;
@@ -1518,7 +1518,7 @@ pub fn certified_reason(top: &Path, st: &RunState) -> Option<String> {
     .map(|output| line(output.stdout))?;
     match certified_commits(top, &st.run) {
         Err(error) => Some(format!(
-            "The core cannot read the run's statements ({error}), so the stop adds no commit that could follow a certified commit."
+            "ADLC cannot read the run's statements ({error}), so the stop adds no commit that could follow a certified commit."
         )),
         Ok(certified) => {
             let certified: Vec<&str> = certified.iter().map(String::as_str).collect();
@@ -1581,7 +1581,7 @@ pub(crate) fn after_done(top: &Path, dir: &Path, st: &mut RunState, step: &str) 
             });
             event["commit"] = json!(st.run_record.as_ref().map(|w| &w.commit));
             // The state names the new record at once, so the next check reads the committed
-            // copy as the core's own.
+            // copy as ADLC's own.
             if let Err(error) = crate::state::save_atomic(dir, st) {
                 event["outcome"] = json!("failed");
                 event["reason"] = json!(format!(
@@ -1627,7 +1627,7 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
     }
 }
 
-/// The commit at the tip of the run's branch, or `None` when the run has no branch or the core
+/// The commit at the tip of the run's branch, or `None` when the run has no branch or ADLC
 /// cannot read it.
 pub(crate) fn branch_tip(top: &Path, st: &RunState) -> Option<String> {
     let branch = st.branch.as_deref()?;
@@ -1858,7 +1858,7 @@ mod tests {
         let refusal = check_unwritten(top, "T-1", None).unwrap_err();
         assert_eq!(refusal.code, "run-record-forged");
         assert!(
-            refusal.next.contains("Only the core writes"),
+            refusal.next.contains("Only ADLC writes"),
             "{}",
             refusal.next
         );
@@ -2088,7 +2088,7 @@ mod tests {
         // Nothing changed: nothing to restore.
         assert_eq!(restore(top, &mut st).unwrap(), None);
 
-        // A changed copy in the working tree and the index goes back to the core's bytes.
+        // A changed copy in the working tree and the index goes back to ADLC's bytes.
         std::fs::write(&file, changed).unwrap();
         git(top, &["add", "--", &path("T-1")]).unwrap();
         assert_eq!(restore(top, &mut st).unwrap(), Some(Restored::Checkout));
@@ -2118,7 +2118,7 @@ mod tests {
         );
         check_unwritten(top, "T-1", st.run_record.as_ref()).unwrap();
 
-        // Off the run branch the core makes no commit, and the check still refuses.
+        // Off the run branch ADLC makes no commit, and the check still refuses.
         std::fs::write(&file, changed).unwrap();
         git(top, &["commit", "-q", "-am", "Change it again"]).unwrap();
         git(top, &["checkout", "-q", "--detach"]).unwrap();
@@ -2190,7 +2190,7 @@ mod tests {
         std::fs::write(top.join("notes.txt"), "staged\n").unwrap();
         git(top, &["add", "--", "notes.txt"]).unwrap();
 
-        // An untracked copy with other bytes stays, and the core makes no commit.
+        // An untracked copy with other bytes stays, and ADLC makes no commit.
         let mut st = written_state();
         let refusal = write(top, &mut st).unwrap_err();
         assert_eq!(refusal.code, "run-record-forged");
@@ -2425,7 +2425,7 @@ mod tests {
         let tip = head(top);
         assert_eq!(tip, first.commit);
 
-        // A newer answer changes the bytes, so the core commits again; then takes it back.
+        // A newer answer changes the bytes, so ADLC commits again; then takes it back.
         st.answers.push(answer(
             "D2",
             "Use the short form",

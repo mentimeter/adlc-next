@@ -1,8 +1,8 @@
 //! A re-pin from chat: confirm kind `repin` (contract §8, "Re-pinning a run's routes").
 //!
-//! The owner accepts the run's current re-pin offer on the core's page in a top-level chat of
+//! The owner accepts the run's current re-pin offer on ADLC's page in a top-level chat of
 //! the run's repository, as the terminal `adlc-next repin` does. The page binds the run, the
-//! offer and the new proxy addresses that the core checked. The click accepts the offer only
+//! offer and the new proxy addresses that ADLC checked. The click accepts the offer only
 //! while it is the same one.
 use crate::{git::Repo, refusal::Refusal, repin, state};
 use serde_json::{Value, json};
@@ -88,7 +88,7 @@ fn digest(params: &Value) -> String {
     adlc_evidence::sha256(&serde_json::to_vec(params).expect("params serialize"))
 }
 
-/// The run's current offer, with the addresses that the core checked against it.
+/// The run's current offer, with the addresses that ADLC checked against it.
 fn offer(repo: &Repo, parsed: &Value) -> Result<(state::RunState, Value, String), Refusal> {
     let run = parsed["run"].as_str().unwrap_or_default();
     let st = state::load(&repo.common_dir, run)?;
@@ -106,7 +106,7 @@ fn offer(repo: &Repo, parsed: &Value) -> Result<(state::RunState, Value, String)
         return Err(Refusal::new(
             "no-repin",
             format!("Run {run} has no re-pin that the owner can accept now."),
-            "Let the agent call next with the new values. When the core refuses route-changed and offers a re-pin, request the page for that offer.",
+            "Let the agent call next with the new values. When ADLC refuses route-changed and offers a re-pin, request the page for that offer.",
         ));
     };
     let pinned = st.routes.as_ref().ok_or_else(stale)?;

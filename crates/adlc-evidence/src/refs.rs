@@ -157,7 +157,7 @@ pub(crate) fn updated(repo: &Path, reference: &str, oid: &str) {
 
 /// Marks a git command that this thread runs. When `command` can change refs, every kept
 /// ref answer drops now and again when the returned guard drops, after the command ends.
-/// Every runner of git in the core calls this, so a ref answer never outlives a change that
+/// Every runner of git in ADLC calls this, so a ref answer never outlives a change that
 /// the request makes. The ref batches stay open: they read each ref again for each name.
 #[must_use = "keep the guard until the git command ends"]
 pub fn git_runs(command: &Command) -> GitRun {

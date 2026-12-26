@@ -1,4 +1,4 @@
-// Each way the core can fail gets its own message: a missed time limit, an exit, a refusal, or a bad reply.
+// Each way ADLC can fail gets its own message: a missed time limit, an exit, a refusal, or a bad reply.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
@@ -55,7 +55,7 @@ async function exercise(t, mode, args, queued = 0, received = []) {
   });
   // Shorten the 10 s request limit and the 60 s stall only after the fake core has answered once. A loaded
   // runner can take longer than a short limit to start the fake core, and the first limit would then fire
-  // before the core exits or replies. The 60 s first-answer wait is shortened only for a silent core, which
+  // before ADLC exits or replies. The 60 s first-answer wait is shortened only for a silent core, which
   // never answers. Other timers keep their length. A call with one mode per core expects replies, so it keeps
   // every limit: a short limit could fire on a loaded runner.
   const nativeSetTimeout = globalThis.setTimeout, silent = mode === "silent", short = !Array.isArray(mode);
@@ -101,7 +101,7 @@ function only(message, cause) {
   for (const [other, pattern] of Object.entries(causes)) if (other !== cause) assert.doesNotMatch(message, pattern);
 }
 
-test("a call that misses its time limit says the core is still running and names the next safe call", async t => {
+test("a call that misses its time limit says ADLC is still running and names the next safe call", async t => {
   const rows = [
     ["silent-start", { action: "start", request: "Edit README.md" }, /missed the start time limit and is still running/,
       /call adlc_next with action status to check it/],

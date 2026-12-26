@@ -444,7 +444,7 @@ fn an_eval_in_a_run_runs_uncached_trials_through_the_harness() {
     for (_, path, _) in &first {
         assert!(message.contains(path.as_str()), "{message}");
     }
-    // An answer that the core cannot take refuses and names its path.
+    // An answer that ADLC cannot take refuses and names its path.
     let (_, path, _) = &first[0];
     for (answer, problem) in [
         ("not json", "Invalid reviewer reply"),

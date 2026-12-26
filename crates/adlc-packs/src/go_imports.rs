@@ -2,7 +2,7 @@
 //! changes").
 //!
 //! A Go test can link a changed file only from the package that holds it, or from a package that
-//! imports it, directly or through other packages. The core reads the `import` declarations of
+//! imports it, directly or through other packages. ADLC reads the `import` declarations of
 //! the `.go` files as text and runs no Go tool. A text scan ignores build tags, so it can name
 //! more packages than the Go tool builds, and never fewer.
 use crate::manifest::{Pack, TestImports};
@@ -15,20 +15,20 @@ use std::path::Path;
 /// The reason of a command that runs only the packages that can reach a changed file.
 pub(crate) const IMPORTS_REASON: &str = "changed Go packages and the packages that import them";
 
-const NO_MODULE: Why = "the core cannot read the module path of the repository";
+const NO_MODULE: Why = "ADLC cannot read the module path of the repository";
 const NOT_OWNED: Why = "a changed file is not a Go source file, so a related run cannot trace it";
 const BUILD_FILE: Why = "a changed file is a build file that a related run cannot trace";
 const SKIPPED_FOLDER: Why =
     "a changed file is in a folder that the Go tool skips, or in another module";
-const UNREADABLE: Why = "the core cannot read every Go file of the repository";
+const UNREADABLE: Why = "ADLC cannot read every Go file of the repository";
 const NO_PACKAGE: Why = "no Go package that exists reaches the changed files";
 const NO_ALL: Why = "the test command does not select every package with one plain word";
 const UNSAFE_WORD: Why = "a word of the test command cannot be passed on as one plain word";
 const OPTION: Why = "the test command has an option that a related run does not keep";
 
-/// The most `.go` files that the core reads for one plan.
+/// The most `.go` files that ADLC reads for one plan.
 const MAX_FILES: usize = 50_000;
-/// The most bytes that the core reads of one file.
+/// The most bytes that ADLC reads of one file.
 const MAX_BYTES: u64 = 1024 * 1024;
 
 /// The command that runs the tests of the packages that can reach the changed `files`, for the

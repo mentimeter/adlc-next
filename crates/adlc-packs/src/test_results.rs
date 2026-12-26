@@ -1,8 +1,8 @@
 //! Per-test results: proof that each frozen test ran and passed.
 //!
-//! A pack names its result format in `test.results`. At `build`, the core gives
+//! A pack names its result format in `test.results`. At `build`, ADLC gives
 //! each test command a fresh file path in [`RESULTS_ENV`]. The command writes its
-//! results there, and the core reads them with this module. The core reads JUnit
+//! results there, and ADLC reads them with this module. ADLC reads JUnit
 //! XML, TAP and libtest JSON. It refuses any other format. A repository turns
 //! a format on for a shipped pack with `test.results` in `.adlc/config.json`.
 use crate::{PackError, manifest::Pack, test_record::FrozenFile};
@@ -49,11 +49,11 @@ pub fn read(format: &str, text: &str) -> Result<Vec<Case>, String> {
             .into_iter()
             .flat_map(|file| file.cases)
             .collect()),
-        other => Err(format!("The core cannot read `{other}` test results.")),
+        other => Err(format!("ADLC cannot read `{other}` test results.")),
     }
 }
 
-/// Whether the core can read this result format.
+/// Whether ADLC can read this result format.
 pub fn readable(format: &str) -> bool {
     FORMATS.contains(&format)
 }
@@ -157,7 +157,7 @@ pub fn prove(top: &Path, needed: &[(String, String)], files: &[PathBuf]) -> Resu
             if readable(own) {
                 format!("`{path}`: its pack names `{own}` results, but another test of test-first names `{format}`. Each results file holds one format.")
             } else {
-                format!("`{path}`: its pack names `{own}` results, which the core cannot read.")
+                format!("`{path}`: its pack names `{own}` results, which ADLC cannot read.")
             }
         })
         .collect();
@@ -192,15 +192,15 @@ pub fn prove(top: &Path, needed: &[(String, String)], files: &[PathBuf]) -> Resu
     }
 }
 
-/// One test command that the core asked for runner results.
+/// One test command that ADLC asked for runner results.
 pub struct RunnerResults<'a> {
     /// The test command as the repository configures it.
     pub command: &'a str,
-    /// The results file that the core named to the runner.
+    /// The results file that ADLC named to the runner.
     pub file: &'a Path,
     /// The format that the pack names for the runner.
     pub format: &'a str,
-    /// The arguments that the core added, for the next action.
+    /// The arguments that ADLC added, for the next action.
     pub args: &'a str,
     /// The folder where the runner ran, `""` for the repository root.
     pub dir: &'a str,
@@ -245,7 +245,7 @@ fn inside(tops: &[String], name: &str) -> Option<String> {
 }
 
 /// The files of one results file by their path from the repository top, or the reason why
-/// the core does not accept the file.
+/// ADLC does not accept the file.
 fn runner_files(
     top: &Path,
     tops: &[String],
@@ -253,7 +253,7 @@ fn runner_files(
 ) -> Result<Vec<(String, FileResult)>, String> {
     let Some((bytes, meta)) = read_file_meta(run.file)? else {
         return Err(
-            "the command passed, but the runner wrote no results file, so the core cannot tell which test files ran."
+            "the command passed, but the runner wrote no results file, so ADLC cannot tell which test files ran."
                 .into(),
         );
     };
@@ -268,7 +268,7 @@ fn runner_files(
         }
         _ => {
             return Err(
-                "the core cannot read the time of the results file, so it cannot tell that the results are the results of this run."
+                "ADLC cannot read the time of the results file, so it cannot tell that the results are the results of this run."
                     .into(),
             );
         }
@@ -276,12 +276,12 @@ fn runner_files(
     let files = String::from_utf8(bytes)
         .map_err(|_| "The results are not UTF-8.".to_string())
         .and_then(|text| read_runner(run.format, &text, top, run.dir))
-        .map_err(|error| format!("the core cannot read the results file of the runner. {error}"))?;
+        .map_err(|error| format!("ADLC cannot read the results file of the runner. {error}"))?;
     files
         .into_iter()
         .map(|file| match inside(tops, &file.file).or_else(|| {
             // A `junit-file` path can count from the repository top, where the command runs.
-            // A `go-json` path always does: the core made it from the folder of the package.
+            // A `go-json` path always does: ADLC made it from the folder of the package.
             (run.format == JUNIT_FILE || run.format == GO_JSON)
                 .then(|| relative(&file.file))
                 .flatten()
@@ -323,7 +323,7 @@ pub fn prove_runner(
         }
     }
     let mut problems = Vec::new();
-    // For each run: its files, or `None` when the core does not accept its results file.
+    // For each run: its files, or `None` when ADLC does not accept its results file.
     let mut read: Vec<Option<Vec<(String, FileResult)>>> = Vec::new();
     for run in runs {
         match runner_files(top, &tops, run) {
@@ -414,7 +414,7 @@ pub fn prove_runner(
             problems.join("\n- ")
         ),
         format!(
-            "Make the test command run every test of test-first again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. The core adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. A test can be skipped, pending or todo only when the frozen test file itself holds a skip or focus marker, such as `.skip` or `.todo`. Such a file still needs a test that passed, unless the frozen file skips each of its tests. When the runner of the test command never runs a frozen file, tell the owner: the builder cannot change a frozen test or the test command.",
+            "Make the test command run every test of test-first again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. ADLC adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. A test can be skipped, pending or todo only when the frozen test file itself holds a skip or focus marker, such as `.skip` or `.todo`. Such a file still needs a test that passed, unless the frozen file skips each of its tests. When the runner of the test command never runs a frozen file, tell the owner: the builder cannot change a frozen test or the test command.",
             args.join("` or `")
         ),
     )
@@ -440,17 +440,17 @@ fn read_runner(format: &str, text: &str, top: &Path, dir: &str) -> Result<Vec<Fi
         JEST_JSON => read_jest_json(text),
         JUNIT_FILE => read_junit_file(text),
         GO_JSON => crate::go_results::read(text, top, dir),
-        other => Err(format!("The core cannot read `{other}` runner results.")),
+        other => Err(format!("ADLC cannot read `{other}` runner results.")),
     }
 }
 
 /// The file whose time marks the start of the command that writes the results file `path`.
-/// The core writes it in [`prepare`], in the same folder, so both times come from one clock.
+/// ADLC writes it in [`prepare`], in the same folder, so both times come from one clock.
 fn start_marker(path: &Path) -> PathBuf {
     path.with_extension("start")
 }
 
-/// A fresh folder for the results files of one `build`. The core creates it
+/// A fresh folder for the results files of one `build`. ADLC creates it
 /// outside the working tree and removes it when the folder is dropped.
 pub struct Folder {
     dir: PathBuf,
@@ -543,7 +543,7 @@ fn read_file_meta(path: &Path) -> Result<Option<(Vec<u8>, std::fs::Metadata)>, S
     };
     if !before.file_type().is_file() {
         return Err(format!(
-            "`{shown}` is a symlink or not a regular file, so the core does not read it."
+            "`{shown}` is a symlink or not a regular file, so ADLC does not read it."
         ));
     }
     let mut file = std::fs::File::open(path).map_err(|e| format!("Cannot read `{shown}`: {e}."))?;
@@ -555,7 +555,7 @@ fn read_file_meta(path: &Path) -> Result<Option<(Vec<u8>, std::fs::Metadata)>, S
     {
         use std::os::unix::fs::MetadataExt;
         if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
-            return Err(format!("`{shown}` changed while the core opened it."));
+            return Err(format!("`{shown}` changed while ADLC opened it."));
         }
     }
     if !after.is_file() {
@@ -620,8 +620,7 @@ fn read_junit_with(text: &str, keys: &[&str], suites_count: bool) -> Result<Vec<
             rest = after(body, "?>")?;
         } else if rest.starts_with("<!") {
             return Err(
-                "The results have a document type declaration, which the core does not read."
-                    .into(),
+                "The results have a document type declaration, which ADLC does not read.".into(),
             );
         } else if let Some(body) = rest.strip_prefix("</") {
             let end = body.find('>').ok_or("The results end inside a tag.")?;
@@ -720,7 +719,7 @@ fn read_junit_with(text: &str, keys: &[&str], suites_count: bool) -> Result<Vec<
 /// Read TAP (version 13 or 14): test points `ok` and `not ok`, with the `SKIP`
 /// and `TODO` directives, `# Subtest:` names and YAML blocks. TAP has no file
 /// field, so the paths of a case come from a `file` or `location` key in its YAML
-/// block, then its description, then the enclosing `# Subtest:` names. The core
+/// block, then its description, then the enclosing `# Subtest:` names. ADLC
 /// refuses a missing version line, `Bail out!`, and a plan that does not match the
 /// test points of its level.
 pub fn read_tap(text: &str) -> Result<Vec<Case>, String> {
@@ -864,8 +863,8 @@ fn tap_location(value: &str) -> String {
 
 /// Read libtest JSON, one JSON object on each line. Stable Rust needs
 /// `-Z unstable-options` for it. A `test` event with `ok`, `ignored`, `failed`
-/// or `timeout` ends a case. The core reads the path of a case from its `file`
-/// or `source_path` field, which libtest does not write. The core refuses a line
+/// or `timeout` ends a case. ADLC reads the path of a case from its `file`
+/// or `source_path` field, which libtest does not write. ADLC refuses a line
 /// that is not JSON, a test that starts and does not end, and a suite that does
 /// not end or has another count of tests than it announced.
 pub fn read_libtest_json(text: &str) -> Result<Vec<Case>, String> {
@@ -957,7 +956,7 @@ pub fn read_libtest_json(text: &str) -> Result<Vec<Case>, String> {
 }
 
 /// The failed test files of a runner results file, by path from the repository top, sorted
-/// and unique. The core refuses a failed file that names no failed test, such as a file that
+/// and unique. ADLC refuses a failed file that names no failed test, such as a file that
 /// did not load, because it cannot tell which test of it the rerun must include.
 pub(crate) fn failed_files(top: &Path, text: &str, format: &str) -> Result<Vec<String>, String> {
     let files = read_runner(format, text, top, "")?;
@@ -1010,7 +1009,7 @@ pub struct FileResult {
 /// `testResults`, a list of test files. Each file has its path in `name` and its tests in
 /// `assertionResults`. A test passed only when its `status` is `passed`. `failed` did not
 /// pass. Any other status, such as `skipped`, `pending`, `todo` or `disabled`, was skipped.
-/// The core refuses text that is not this JSON.
+/// ADLC refuses text that is not this JSON.
 pub fn read_jest_json(text: &str) -> Result<Vec<FileResult>, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let value: serde_json::Value =
@@ -1074,14 +1073,14 @@ pub fn read_jest_json(text: &str) -> Result<Vec<FileResult>, String> {
 /// for each file, in the order of their first case. pytest writes it with
 /// `junit_family=xunit1`. A case with a `failure` or `error` child did not pass, and a case
 /// with a `skipped` child was skipped: pytest reports an expected failure (`xfail`) so. A
-/// collection or import error of a test file is a case of that file with an `error`. The core
+/// collection or import error of a test file is a case of that file with an `error`. ADLC
 /// refuses a case with no `file` attribute, because it cannot tell which file ran it.
 pub fn read_junit_file(text: &str) -> Result<Vec<FileResult>, String> {
     let mut files: Vec<FileResult> = Vec::new();
     for case in read_junit_with(text, &["file"], false)? {
         let Some(file) = case.files.first().cloned() else {
             return Err(format!(
-                "The results have the test case `{}` with no `file` attribute, so the core cannot tell which test file ran it.",
+                "The results have the test case `{}` with no `file` attribute, so ADLC cannot tell which test file ran it.",
                 case.name
             ));
         };

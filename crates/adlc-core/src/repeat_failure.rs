@@ -3,7 +3,7 @@
 //!
 //! The owner's `retry` runs the checks again. When they fail with the same tests on the same
 //! checkout and run base, more tries cannot help: only a change of the tree or the base can. So
-//! the core asks the owner at once, and says what it found with local git: the default-branch
+//! ADLC asks the owner at once, and says what it found with local git: the default-branch
 //! commit that changed the files of the failed tests after the run base, and whether a move onto
 //! a newer base is possible now.
 
@@ -30,7 +30,7 @@ pub struct Retried {
     /// The failed tests, sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<String>,
-    /// The digest of the local ignored files of the failure. `None` when the core could not
+    /// The digest of the local ignored files of the failure. `None` when ADLC could not
     /// read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignored: Option<String>,
@@ -72,9 +72,9 @@ pub(crate) fn on_retry(st: &RunState, run_dir: &Path, step: &str) -> Option<Retr
     })
 }
 
-/// Whether the local ignored files at `top` are the same as when the core refused the failure
+/// Whether the local ignored files at `top` are the same as when ADLC refused the failure
 /// that the owner retried. The checks of this `done` have not run yet, so their own output is
-/// the same as at that failure. A change, or a digest that the core cannot read, means that
+/// the same as at that failure. A change, or a digest that ADLC cannot read, means that
 /// a new failure does not repeat the retried one.
 pub(crate) fn same_ignored(retried: &Retried, top: &Path, run_dir: &Path) -> bool {
     retried.ignored.is_some() && retried.ignored == handover::ignored_digest(top, run_dir)
@@ -146,7 +146,7 @@ pub(crate) fn failed_test_files(top: &Path, run_dir: &Path, step: &str) -> Vec<S
                 continue;
             }
             if index > 0 && words[index - 1] == "--test" {
-                // Trusted git reads pathspecs literally, so the core matches the target files.
+                // Trusted git reads pathspecs literally, so ADLC matches the target files.
                 let tracked = tracked.get_or_insert_with(|| git(top, &["ls-files"]));
                 let target = format!("tests/{word}.rs");
                 let folder = format!("tests/{word}/");
@@ -213,7 +213,7 @@ fn short(oid: &str) -> &str {
 }
 
 /// The sentence that names the default-branch commit after the run base that changed the files
-/// of the failed tests. `None` when the core knows no such files or no default branch.
+/// of the failed tests. `None` when ADLC knows no such files or no default branch.
 pub(crate) fn commit_sentence(
     top: &Path,
     base: &str,

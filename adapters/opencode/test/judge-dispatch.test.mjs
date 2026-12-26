@@ -31,7 +31,7 @@ for (const [option, enabled] of [[undefined, true], [false, false], [true, true]
     const start = requests.find(r => r.op === "start");
     assert.equal(start.capabilities.judgeDispatch, enabled);
     assert.deepEqual(start.judgeReplies, replies);
-    // The run's artifacts level reaches the core unchanged.
+    // The run's artifacts level reaches ADLC unchanged.
     assert.equal(start.artifacts, "every");
     assert.equal(start.diagram, "most");
     assert.equal(schema.properties.reason.type, "string");
