@@ -1,0 +1,1 @@
+{"fixes":[{"carried":["frozen-test"],"review":"ran","size":"full","tier":"mid"}],"paths":["adapters/opencode/undo.mjs","crates/adlc-core/src/engine/adapter.rs","crates/adlc-next/tests/owner/remote_run.rs"],"schema":"adlc.fix-paths/1"}
