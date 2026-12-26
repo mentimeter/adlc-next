@@ -2857,6 +2857,120 @@ pub(crate) mod tests {
             save_atomic(&dir, &state).unwrap();
             state = load(&common, &state.run).unwrap();
         }
+        // A reply that asks for plan approval leaves out each raise, because the approval
+        // text already shows every raise. Pending raises still clear, other notices still
+        // post, and an earlier reply still posts the raise.
+        let raise = increase_note(
+            "light",
+            "full",
+            "the checks for this level",
+            "The run's signals and scope need more checks.",
+            false,
+        );
+        let limit_label = "light (repo rule: `levels.limits.light.lines: 100`)";
+        let limit = loosened_note(
+            limit_label,
+            "The repository set a looser level limit",
+            false,
+        );
+        let full_limit_label = "full (repo rule: `levels.limits.full.lines: 100`)";
+        let full_limit = loosened_note(
+            full_limit_label,
+            "The repository set a looser level limit",
+            false,
+        );
+        let approval_dir = temp_dir("state-plan-approval-notice");
+        std::fs::create_dir_all(&approval_dir).unwrap();
+        for (name, observed, size, rule, step, want, raised) in [
+            (
+                "planning questions reply",
+                Some("light"),
+                "full",
+                None,
+                Some("questions"),
+                json!([raise]),
+                true,
+            ),
+            (
+                "approval reply with a raise",
+                Some("light"),
+                "full",
+                None,
+                Some("plan-approval"),
+                json!([]),
+                true,
+            ),
+            (
+                "approval reply with the first level notice",
+                None,
+                "light",
+                None,
+                Some("plan-approval"),
+                json!([LIGHT_NOTE]),
+                false,
+            ),
+            (
+                "approval reply with a repository limit",
+                Some("light"),
+                "light",
+                Some(("levels.limits.light.lines: 100", "light")),
+                Some("plan-approval"),
+                json!([limit]),
+                false,
+            ),
+            (
+                "approval reply with a raise and another notice",
+                Some("light"),
+                "full",
+                Some(("levels.limits.full.lines: 100", "full")),
+                Some("plan-approval"),
+                json!([full_limit]),
+                true,
+            ),
+        ] {
+            let mut state = sample();
+            state.observed_size = observed.map(str::to_owned);
+            state.observed_size_steps = vec!["plan".into(), "review".into()];
+            state.observed_size_reviewers = Vec::new();
+            let level_rule =
+                rule.map(|(glob, level)| json!({"glob": glob, "level": level, "kind": "limit"}));
+            let signals = json!({"base":null,"signals":[],"steps":["plan","review"],"notRun":[],"reviewers":[],"size":size,"levelRule":level_rule});
+            std::fs::write(approval_dir.join("signals.json"), signals.to_string()).unwrap();
+            let rest = "Continue.";
+            let mut reply = json!({"instruction": rest});
+            if let Some(step) = step {
+                reply["step"] = json!(step);
+            }
+            crate::engine::size_notice::update(
+                &approval_dir,
+                &approval_dir,
+                &mut state,
+                &mut reply,
+                true,
+            )
+            .unwrap();
+            if want == json!([]) {
+                assert!(reply.get("sizeNotices").is_none(), "{name}: {reply}");
+                assert_eq!(reply["instruction"], json!(rest), "{name}: {reply}");
+            } else {
+                assert_eq!(reply["sizeNotices"], want, "{name}: {reply}");
+                assert_eq!(
+                    reply["instruction"],
+                    json!(format!("{} {rest}", crate::engine::size_notice::RELAY)),
+                    "{name}: {reply}"
+                );
+            }
+            assert!(state.pending_sizes.is_empty(), "{name}");
+            if raised {
+                assert_eq!(state.size_raises, vec![raise.clone()], "{name}");
+                let text = crate::engine::size_notice::approval_notice(
+                    &approval_dir,
+                    &approval_dir,
+                    &state,
+                );
+                assert_eq!(text.matches(&raise).count(), 1, "{name}: {text}");
+            }
+        }
         // The approval text keeps every raise, also one the agent did not post, each once.
         // The first size is no raise, so it does not show.
         let text = crate::engine::size_notice::approval_notice(&common, &dir, &state);

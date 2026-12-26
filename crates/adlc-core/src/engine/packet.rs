@@ -198,7 +198,7 @@ impl Engine {
         if finished
             && let Some(premortem) = crate::premortem_step::sentence(
                 &state_dir,
-                " Then list these premortem items for the owner. A cheap model raised them on the approved spec; they are its words, not checked facts:",
+                " Then list these premortem items for the owner. A cheap model raised them on the approved spec; they are its words, not checked facts. Name covered items in one line with their tests, and list dismissed and unrecorded items as open:",
             )
         {
             instruction.push_str(&premortem);

@@ -520,22 +520,64 @@ pub(crate) fn has_items(dir: &Path) -> bool {
     !list(dir).is_empty()
 }
 
-/// The items as one numbered sentence for an instruction, after `lead`.
-/// `None` when the run has none.
+/// The items as one covered line and one numbered open list for an instruction, after `lead`.
+/// A missing or invalid cover record leaves every item unrecorded. `None` when the run has none.
 pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
-    let items: Vec<String> = list(dir)
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            format!(
-                "{}. ({}) {}",
-                i + 1,
-                item["kind"].as_str().unwrap_or_default(),
-                item["text"].as_str().unwrap_or_default().trim()
-            )
-        })
-        .collect();
-    (!items.is_empty()).then(|| format!("{lead} {}", items.join(" ")))
+    let items = list(dir);
+    if items.is_empty() {
+        return None;
+    }
+    let record = read_cover(&dir.join(COVER_FILE))
+        .ok()
+        .flatten()
+        .filter(|record| covered(record, items.len()).is_ok());
+    let entries = record
+        .as_ref()
+        .and_then(|record| record["items"].as_array());
+    let punctuated = |text: String| {
+        if text.ends_with(['.', '!', '?']) {
+            text
+        } else {
+            format!("{text}.")
+        }
+    };
+    let mut covered_part: Vec<String> = Vec::new();
+    let mut open_part: Vec<String> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let number = index + 1;
+        let kind = item["kind"].as_str().unwrap_or_default();
+        let text = item["text"].as_str().unwrap_or_default().trim();
+        let entry = entries.and_then(|entries| entries.get(index));
+        match entry.and_then(|entry| entry["status"].as_str()) {
+            Some("covered") => {
+                let by = entry
+                    .and_then(|entry| entry["by"].as_str())
+                    .unwrap_or_default();
+                covered_part.push(format!(
+                    "{number}. ({kind}) {text} — {}",
+                    punctuated(format!("covered: {by}"))
+                ));
+            }
+            Some("dismissed") => {
+                let reason = entry
+                    .and_then(|entry| entry["reason"].as_str())
+                    .unwrap_or_default();
+                open_part.push(format!(
+                    "{number}. ({kind}) {text} — {}",
+                    punctuated(format!("dismissed: {reason}"))
+                ));
+            }
+            _ => open_part.push(format!("{number}. ({kind}) {text} — unrecorded.")),
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !covered_part.is_empty() {
+        parts.push(format!("Covered: {}", covered_part.join(" ")));
+    }
+    if !open_part.is_empty() {
+        parts.push(format!("Open: {}", open_part.join(" ")));
+    }
+    Some(format!("{lead} {}", parts.join(" ")))
 }
 
 /// The builder's cover record: one entry for each accepted item. The committed file is
@@ -779,19 +821,57 @@ mod tests {
 
     #[test]
     fn owner_sees_the_accepted_items_in_order() {
-        let dir = crate::testutil::temp_dir("premortem-owner");
-        assert!(list(&dir).is_empty());
-        assert_eq!(sentence(&dir, "Premortem:"), None);
         let items = vec![
             json!({"kind": "ambiguity", "text": "Empty input is not covered. "}),
             json!({"kind": "failure-cause", "text": "A retry could bill twice."}),
         ];
-        save_items(&dir, &items, "harness").unwrap();
-        assert_eq!(list(&dir), items);
-        assert_eq!(
-            sentence(&dir, "Premortem:").unwrap(),
-            "Premortem: 1. (ambiguity) Empty input is not covered. 2. (failure-cause) A retry could bill twice."
-        );
+        let cover = |entries: Value| json!({"schema": COVER_SCHEMA, "items": entries});
+        let unrecorded = "Premortem: Open: 1. (ambiguity) Empty input is not covered. — unrecorded. 2. (failure-cause) A retry could bill twice. — unrecorded.";
+        for (index, (name, record, want)) in [
+            ("no-cover", None, unrecorded),
+            ("invalid-cover", Some(cover(json!([]))), unrecorded),
+            (
+                "all-covered",
+                Some(cover(json!([
+                    {"item": 1, "status": "covered", "by": "tests/list.rs: quiet_prints_ids"},
+                    {"item": 2, "status": "covered", "by": "spec.md: Done when line 2"}
+                ]))),
+                "Premortem: Covered: 1. (ambiguity) Empty input is not covered. — covered: tests/list.rs: quiet_prints_ids. 2. (failure-cause) A retry could bill twice. — covered: spec.md: Done when line 2.",
+            ),
+            (
+                "covered-and-dismissed",
+                Some(cover(json!([
+                    {"item": 1, "status": "covered", "by": "tests/list.rs: quiet_prints_ids"},
+                    {"item": 2, "status": "dismissed", "reason": "The spec already says what an empty list prints."}
+                ]))),
+                "Premortem: Covered: 1. (ambiguity) Empty input is not covered. — covered: tests/list.rs: quiet_prints_ids. Open: 2. (failure-cause) A retry could bill twice. — dismissed: The spec already says what an empty list prints.",
+            ),
+            (
+                "all-dismissed",
+                Some(cover(json!([
+                    {"item": 1, "status": "dismissed", "reason": "The spec settles empty input."},
+                    {"item": 2, "status": "dismissed", "reason": "No Done-when line asks for retries."}
+                ]))),
+                "Premortem: Open: 1. (ambiguity) Empty input is not covered. — dismissed: The spec settles empty input. 2. (failure-cause) A retry could bill twice. — dismissed: No Done-when line asks for retries.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = crate::testutil::temp_dir(&format!("premortem-owner-{index}"));
+            assert!(list(&dir).is_empty());
+            assert_eq!(sentence(&dir, "Premortem:"), None);
+            save_items(&dir, &items, "harness").unwrap();
+            assert_eq!(list(&dir), items);
+            if let Some(record) = record {
+                std::fs::write(dir.join(COVER_FILE), record.to_string()).unwrap();
+            }
+            assert_eq!(
+                sentence(&dir, "Premortem:").as_deref(),
+                Some(want),
+                "{name}"
+            );
+        }
     }
 
     #[test]

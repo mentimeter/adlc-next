@@ -370,6 +370,7 @@ pub(crate) fn update(
     if relay && !st.pending_sizes.is_empty() {
         // Before notices were saved in full, pendingSizes held just the size names.
         let mut legacy_previous = None;
+        let approval = reply["step"].as_str() == Some("plan-approval");
         let lines: Vec<String> = st
             .pending_sizes
             .iter()
@@ -392,13 +393,16 @@ pub(crate) fn update(
                     notice.clone()
                 }
             })
+            .filter(|notice| !approval || !st.size_raises.contains(notice))
             .collect();
-        reply["sizeNotices"] = json!(lines);
-        // First, so that a question or the turn's last line cannot push the notice out.
-        reply["instruction"] = json!(match reply["instruction"].as_str() {
-            Some(rest) if !rest.is_empty() => format!("{RELAY} {rest}"),
-            _ => RELAY.to_string(),
-        });
+        if !lines.is_empty() {
+            reply["sizeNotices"] = json!(lines);
+            // First, so that a question or the turn's last line cannot push the notice out.
+            reply["instruction"] = json!(match reply["instruction"].as_str() {
+                Some(rest) if !rest.is_empty() => format!("{RELAY} {rest}"),
+                _ => RELAY.to_string(),
+            });
+        }
         st.pending_sizes.clear();
     }
     Ok(())
