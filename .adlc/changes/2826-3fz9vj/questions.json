@@ -10,5 +10,26 @@
     "recommended": "Two limits and stamps",
     "reason": "The issue allows several pull requests, and these two limits are the ones a test in the same process can move.",
     "scopeOnly": true
+  },
+  {
+    "id": "D2",
+    "text": "Some tests start the core as a separate process, so a manual clock in the test cannot reach it. Example: the stuck-git start test waits the real 15-second Git start limit. How should those tests get a short limit?",
+    "options": [
+      {"label": "Test-build limit setting", "effect": "Only a test build of the core reads a setting that shortens the Git start, doctor and zsh limits. A release build has no code that reads it, as with fixture step tables."},
+      {"label": "Shared clock file", "effect": "A test build of the core reads a time offset from a file that the test moves. More general, but every wait in the core must notice the file change."},
+      {"label": "Keep the real waits", "effect": "These tests keep their real limits and are listed as kept real tests. Less code, but the 15-second waits stay."}
+    ],
+    "recommended": "Test-build limit setting",
+    "reason": "It follows the existing test-only step table rule and keeps release builds unchanged."
+  },
+  {
+    "id": "D3",
+    "text": "The issue accepts a source check or a review list for the clock reads that stay direct. Which should this change ship?",
+    "options": [
+      {"label": "Lint check in CI", "effect": "A lint refuses a direct clock read in product code; each kept read names its reason in the code. It adds a step to the CI workflow file."},
+      {"label": "Review list only", "effect": "The pull request lists the remaining direct reads with their reasons. Nothing stops a new direct read later."}
+    ],
+    "recommended": "Lint check in CI",
+    "reason": "A check keeps new direct reads out; a list in one pull request goes stale."
   }
 ]

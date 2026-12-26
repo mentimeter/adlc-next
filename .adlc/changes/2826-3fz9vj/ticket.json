@@ -1,5 +1,13 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Everything the issue lists",
+      "by": "owner",
+      "id": "D1",
+      "question": "The issue lists more work than one light change can hold, and part of it is already on main. Which part should this change ship?",
+      "specSection": "Done when"
+    }
+  ],
   "id": "T-01MASSBK7P4D4ZZG6VQJ3FZ9VJ",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/2826",
@@ -7,7 +15,7 @@
       "parent": null
     }
   },
-  "pullRequestTitle": "test(core): run the token lookup and file-settle tests on the shared clock",
+  "pullRequestTitle": "test: run the remaining time-limit tests on the shared clock",
   "request": {
     "source": {
       "kind": "issue",
@@ -18,17 +26,18 @@
   "retractions": [
     {
       "id": "behavior-change",
-      "reason": "In production the shared clock returns the system clock (crates/adlc-base/src/clock.rs), so the product behaves the same; only tests can move time, and no test is deleted in this change."
+      "reason": "In production the shared clock returns the system clock (crates/adlc-base/src/clock.rs), so the product behaves the same; only tests can move time, and every limit keeps its production value."
     }
   ],
   "schema": "adlc.ticket/1",
   "scope": [
-    "crates/adlc-signals/Cargo.toml",
-    "crates/adlc-signals/src/diff.rs",
-    "crates/adlc-core/src/github_token.rs",
-    "crates/adlc-core/src/engine.rs",
-    "crates/adlc-next/src/completion.rs",
-    "Cargo.lock"
+    "crates",
+    "clippy.toml",
+    "Cargo.toml",
+    "Cargo.lock",
+    ".github/workflows/ci.yml",
+    "docs/testing.md",
+    "docs/contract.md"
   ],
   "signals": [
     {
@@ -55,5 +64,5 @@
     "required": false,
     "skipReason": "No behavior-change signal"
   },
-  "title": "Run the token lookup and file-settle tests on the shared clock"
+  "title": "Run the remaining time-limit tests on the shared clock"
 }
