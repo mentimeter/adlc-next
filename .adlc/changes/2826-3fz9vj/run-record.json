@@ -113,6 +113,17 @@
     },
     {
       "group": "followUps",
+      "id": "R6",
+      "line": 71,
+      "path": ".github/workflows/platforms.yml",
+      "reviewer": "spec-diff",
+      "risk": "out-of-scope",
+      "severity": "low",
+      "step": "review",
+      "text": "The spec and the ticket scope put the new clock-read lint step in `.github/workflows/ci.yml` only (Done when 1, Appendix Changes: `clippy.toml`, `Cargo.toml`, `.github/workflows/ci.yml`). This diff also adds the `cargo clippy (clock reads)` step to two jobs in `.github/workflows/platforms.yml` (lines 71 and 121). That file is not in the ticket scope or in the spec's Changes list, and it is a workflow file. No Done when line or Behavior choice asks for the lint on the platform jobs. Remove the two steps, or add the file to the plan."
+    },
+    {
+      "group": "followUps",
       "id": "S1",
       "line": 519,
       "path": "crates/adlc-core/src/engine.rs",
@@ -327,6 +338,30 @@
       ]
     },
     "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 71,
+          "path": ".github/workflows/platforms.yml",
+          "risk": "out-of-scope",
+          "severity": "low",
+          "text": "The spec and the ticket scope put the new clock-read lint step in `.github/workflows/ci.yml` only (Done when 1, Appendix Changes: `clippy.toml`, `Cargo.toml`, `.github/workflows/ci.yml`). This diff also adds the `cargo clippy (clock reads)` step to two jobs in `.github/workflows/platforms.yml` (lines 71 and 121). That file is not in the ticket scope or in the spec's Changes list, and it is a workflow file. No Done when line or Behavior choice asks for the lint on the platform jobs. Remove the two steps, or add the file to the plan."
+        }
+      ]
+    },
+    "review-r2-tests.json": {
       "complete": true,
       "findings": []
     },
