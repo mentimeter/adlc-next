@@ -44,6 +44,10 @@ pub(crate) struct VisualPage {
     pub same: usize,
     /// The run's readable handle, such as `ABC-12`. The page title starts with it.
     pub handle: Option<String>,
+    /// The Test proof summary of the run, when it has one.
+    pub test_proof: Option<super::test_proof::Summary>,
+    /// The published run report URL for the commit, when known.
+    pub report_url: Option<String>,
 }
 
 /// The order of shots on the page: findings first, then flaky shots, each by name.
@@ -315,6 +319,9 @@ impl VisualPage {
             number(self.tolerance.0),
             number(self.tolerance.1)
         );
+        if let Some(summary) = &self.test_proof {
+            out.push_str(&summary.visual_html(self.report_url.as_deref()));
+        }
         let _ = writeln!(out, "</main><script>{SCRIPT}</script></body></html>");
         out
     }

@@ -599,10 +599,13 @@ fn pages(
         pages.extend(measured);
         return pages;
     }
-    if let Some(page) = super::visual_report::VisualPage::read(top, dir, run) {
+    let report_url = published_url(dir, super::run_report::NAME, commit);
+    if let Some(mut page) = super::visual_report::VisualPage::read(top, dir, run) {
+        page.test_proof = super::test_proof::for_run(top, dir, run, commit);
+        page.report_url = report_url.clone();
         pages.push((super::visual_report::NAME.to_owned(), page.render(), None));
     }
-    if let Some(html) = super::tour::render_for(top, dir, commit) {
+    if let Some(html) = super::tour::render_for_run(top, dir, run, commit) {
         pages.push((super::tour::NAME.to_owned(), html, None));
     }
     pages.extend(measured);
@@ -922,9 +925,10 @@ pub(crate) fn publish_visual_early(top: &Path, dir: &Path, run: &str, eval: bool
     let Some((number, url)) = open_pull(dir) else {
         return;
     };
-    let Some(page) = super::visual_report::VisualPage::read(top, dir, run) else {
+    let Some(mut page) = super::visual_report::VisualPage::read(top, dir, run) else {
         return;
     };
+    page.test_proof = super::test_proof::for_run(top, dir, run, "HEAD");
     let Ok(host) = super::GitHubPullRequests::from_env(top) else {
         return;
     };

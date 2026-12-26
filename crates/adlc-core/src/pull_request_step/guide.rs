@@ -690,7 +690,17 @@ pub(crate) fn body_with_footer(
     // The pull request says nothing about mutation, so no mutation line goes here.
     let mut incomplete = crate::statements::base_failure_lines(top, run);
     incomplete.extend(crate::statements::continued_failure_lines(top, run));
-    incomplete.extend(crate::statements::passes_on_base_lines(dir));
+    match report {
+        Some(url) => match super::test_proof::for_run(top, dir, run, certified.unwrap_or("HEAD")) {
+            Some(summary) => {
+                if let Some(line) = summary.footer_line(url) {
+                    incomplete.push(line);
+                }
+            }
+            None => incomplete.extend(crate::statements::passes_on_base_lines(dir)),
+        },
+        None => incomplete.extend(crate::statements::passes_on_base_lines(dir)),
+    }
     // Each flagged failure is one short bullet item. The details stay in the run report.
     let flagged = crate::statements::flagged_failure_lines(top, run, report);
     if !flagged.is_empty() {

@@ -3616,7 +3616,8 @@ as `Done when <n>`, where `<n>` is its 1-based number in the approved spec's `##
 per-file base result and the numbers each changed test file names.
 
 When the run proves and a changed test file passed on the base and Run B did not fail it, the proof stands. The
-evidence labels that file `passes on base, not proof`, and the pull request lists it with the same words. This is a
+evidence labels that file `passes on base, not proof`. The run report shows each changed test file in its Test proof
+section, and the ADLC block of the description lists these labels only when the run report is not published. This is a
 label only. A file that passed on the base and whose changed test fails in Run B is part of the proof and gets no
 label. A moved file that is not proof has the label `moved, passes on base, not proof` and follows the same rules.
 
@@ -9622,6 +9623,16 @@ is the number of Done-when lines and P the number of `Check` rows whose record p
 some lines are `Not checked`, ` · K assumed` when some outside states are `Assumed`, and ` · premortem not run` when
 the premortem did not run. A run without a readable spec at the commit has no such line.
 
+When the run has a passing `base-proof` statement and a published run report, the block shows one Test proof line when
+at least one changed test file is not proof or proves only by a build or load failure:
+`🧪 Test proof: 1 test file passes on the base and is not proof · 1 proves only by a build or load failure. Details in
+[the run report](<url>#test-proof).` The line links the Test proof section of the report. A moved file that is not
+proof counts as not proof in the line. The block has no Test proof line when every changed test file proves by a test
+failure, and it has none for the preserved-behaviour route. When the run report is not published, the block keeps the
+per-file list of changed test files that do not prove the change, such as
+`` ⚠️ Changed tests that do not prove the change: `<path>` (passes on base, not proof). `` The form is in
+[test_proof.rs](../crates/adlc-core/src/pull_request_step/test_proof.rs).
+
 The heavy load line comes right after the duration line, and only when the block has that line. It is a list item
 and reads `- ⚠️ The machine was under heavy load during this run.` The line shows under the same rule as the note on the run
 report page (§6, "`pull-request`: artifacts"): the unrounded load for each CPU is 1.0 or more at the start of any step
@@ -9837,6 +9848,7 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 | Disputed (n severity): a folded list of each disputed finding as the follow-ups list shows it, with `Verifier reason:` and the reason. The summary names the counts by severity, such as `Disputed (1 medium)` | The review records |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Done when (n): one row for each Done-when line, each outside state and the premortem, with what backs it and what the records show | The spec at the commit, the statements of the certificate chain, and the premortem records of the run folder. See "The Done-when table" below |
+| Test proof: a counts line and a folded per-file table, with the path, the base result, the Run B failure, the `Done when` lines and the moved note. A preserved-behaviour run shows the route, the kept behaviours and the tests reviewer's result in place of the table. A run without a `base-proof` statement has no section | The latest passing `base-proof` statement's evidence, the `baseTests` stats, the spec's `- Keeps:` lines, the tests reviewer's result and the run log. See "The Test proof section" below |
 | Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
 | Review: one line with the totals, such as `7 raised · 5 confirmed · 2 follow-ups`, a folded table of the findings by step and reviewer, and the planned scope | The `stats` section of the run record |
 | Added after approval: one line for each signal that the run raised after the plan approval, with its id and short reason. A named file that the certified commit holds links to its page there | `addedAfterApproval` in the `stats` section of the run record (§5, "Signals after approval"). The page shows it even when the section has no step |
@@ -9906,6 +9918,30 @@ A promise or a reason longer than 160 characters is cut, with `…`. A row never
 never says "proven" or "verified". [evidence-table.jsonl](../conformance/vectors/run-state/evidence-table.jsonl) pins
 the rows and the ADLC block line.
 
+##### The Test proof section
+
+The run report shows a **Test proof** section after Done when when the run has a passing `base-proof` statement with
+per-file results. A run without a `base-proof` statement has no section. The section reads records only.
+
+- The counts line starts with `Test proof: ` and joins the non-zero counts with ` · `, such as
+  `Test proof: 1 fails on the base · 1 fails only by build or load · 1 passes on the base (not proof)`. The counts are
+  `fails on the base`, `fails only by build or load`, `passes on the base (not proof)`, `moved, not proof`,
+  `was not run` and `is unknown`, each in singular or plural.
+- The folded table has one row for each changed test file: its path as a scrubbed code span, the base result, the
+  Run B failure, the `Done when` numbers its tests name, and the note `moved, not proof` for a moved file that is not
+  proof, or `strengthened after a refusal` for a file that a pass-on-base refusal named and that later failed by a
+  test failure.
+- For the preserved-behaviour route, the section shows the route, the `- Keeps:` behaviours of the spec and the
+  tests reviewer's result in place of the counts line and the table.
+- When a run publishes `Visual diff` or `Visual code tour`, that page shows the same Test proof summary in its own
+  style. It links the run report's Test proof section when the report has a published URL for the commit. Otherwise
+  it names the run report in plain text. A run without a visual page publishes no extra page.
+
+[test-proof.jsonl](../conformance/vectors/run-state/test-proof.jsonl) pins the section, the footer line and the
+fallback. `test_proof::tests::report`, `test_proof::tests::footer` and `test_proof::tests::visual` in
+[test_proof/tests.rs](../crates/adlc-core/src/pull_request_step/test_proof/tests.rs) run the vectors and the visual
+page rows.
+
 After the summary, the page holds its **detail** when the level wants it: always at `every`, and at `complex` and
 `most` only when the run has an **exception**:
 
@@ -9960,7 +9996,9 @@ The core reads the record and the images only from the run's evidence ref, and c
 images as `data:` URIs. A page inlines at most 3 MiB of PNG files. Over that budget, the page leaves out the images of
 the later shots and names their evidence links instead. A run where every shot is `same` publishes no visual diff.
 
-A run can also publish `Visual code tour` (see "`pull-request`: architecture tour").
+A run can also publish `Visual code tour` (see "`pull-request`: architecture tour"). Both visual pages show the Test
+proof summary of the run in their own style, with a link to the run report section when the report is published for the
+commit (see "The Test proof section"). A run without a visual page publishes no extra page.
 
 A run with a `measure` statement for a practice that has `measure.report` also publishes that report, at every level
 (§11.2, "The measurement report"). A refused publish puts the report in the description instead.

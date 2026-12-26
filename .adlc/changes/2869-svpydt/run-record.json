@@ -1,0 +1,262 @@
+{
+  "decisions": [
+    {
+      "answer": "approve",
+      "answeredAt": 1798288910610,
+      "id": "approval-d725ab338480",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 10,
+      "lightLines": 50,
+      "lines": 486,
+      "modules": 3
+    },
+    "final": "full",
+    "gates": {
+      "person": 1,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "run": "T-01MAS5PTBS89RAX5E7WASVPYDT",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "test_proof::tests::visual row preserved-behaviour on a visual page shows the route, kept behaviours and tests reviewer result instead of the table",
+          "item": 1,
+          "status": "covered"
+        },
+        {
+          "by": "test_proof::tests::visual row no base proof on a visual page shows no Test proof section and no report link",
+          "item": 2,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "For a preserved-behaviour run with a visual page, should the visual page show the preserved-route facts instead of the counts and table? The spec replaces the table for this route but also requires the same counts and table on every published visual page."
+        },
+        {
+          "kind": "ambiguity",
+          "text": "For a run with no base proof and a visual page, should the visual page omit Test proof and its report link? The report has no section in this case, but the visual-page rule requires a summary and a link to that section."
+        }
+      ]
+    },
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 297,
+          "path": "crates/adlc-core/src/pull_request_step/test_proof.rs",
+          "risk": "incorrect-review-result",
+          "severity": "medium",
+          "text": "A tests reviewer result can contain preserved behaviours without a `testWeakened` value: `reviewer_result` explicitly accepts that case. Here a missing or null value is treated as `false`, so the published report and visual pages claim `no test weakened` even though the reviewer did not supply that result."
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 693,
+          "path": "crates/adlc-core/src/pull_request_step/guide.rs",
+          "risk": "weaker-warning-on-new-path",
+          "severity": "medium",
+          "text": "On the base, the description footer always listed every changed test file that passes on the base (`passes_on_base_lines`, read from the run's `base-proof.json`). With a published run report, the footer now shows that warning only if `test_proof::for_run` returns a summary and `footer_line` finds a non-zero count. `for_run` returns `None` when the evidence chain or evidence file is unreadable, when the latest passing `base-proof` statement has no `base-proof` evidence entry, or when `baseResults` is empty. In each case the footer now has no warning and no per-file fallback, although the base would have named the files. The footer counts come from the committed `baseTests` stats when they exist. Those stats are read with `unwrap_or(0)` per key, so a missing or renamed key (for example `passes` or `movedNotProof`) makes a not-proof file count as zero and drops the line, even though the table rows from `base-proof` still show it. Fall back to the per-file list, or count from the rows, when the summary is missing or the counts disagree with the rows."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2869'",
+                "exit": 3
+              },
+              {
+                "command": "cargo nextest run -p adlc-core 'test_proof::tests'",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-review tests_reviewer_reports_preserved_behaviours_on_the_signed_result",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2869-svpydt/spec.md",
+              "docs/contract.md",
+              "crates/adlc-core/src/pull_request_step/test_proof.rs",
+              "crates/adlc-core/src/pull_request_step/test_proof/tests.rs",
+              "crates/adlc-core/src/pull_request_step/run_report.rs",
+              "crates/adlc-core/src/pull_request_step/artifacts.rs",
+              "crates/adlc-review/src/run.rs",
+              "crates/adlc-review/src/state.rs",
+              "crates/adlc-review/src/findings.rs",
+              "crates/adlc-review/src/step.rs",
+              "conformance/vectors/run-state/test-proof.jsonl"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "Confirmed for the saved review state that the report reads. ReviewResult deserializes missing or null testWeakened as None independently of preservedBehaviours, and load_kind does not validate the pair. reviewer_result accepts the nonempty behaviour list, serializes None as null, and preserved_review turns that null into false and renders ‘no test weakened’ through the shared report and visual renderer. The fresh-review parser does require an explicit boolean for packets with kept behaviours; the passing reviewer test checks that guard, not the report's saved-state path. The three report/footer/visual tests also passed; their preserved-behaviour vector uses explicit false, so the edge case is confirmed by code inspection rather than covered by those tests.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2869'",
+                "exit": 3
+              },
+              {
+                "command": "git show 2194c40244ef8bf08c161ee8b4e25f90650842f3:crates/adlc-core/src/pull_request_step/guide.rs | grep -n -C 7 'passes_on_base_lines'",
+                "exit": 0
+              },
+              {
+                "command": "git show 2194c40244ef8bf08c161ee8b4e25f90650842f3:crates/adlc-core/src/statements.rs | grep -n -A 31 'fn passes_on_base_lines'",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-core 'test_proof::tests'",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-core text_that_adlc_writes_passes_the_checks_that_read_it",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2869-svpydt/spec.md",
+              "docs/contract.md",
+              "crates/adlc-core/src/pull_request_step/guide.rs",
+              "crates/adlc-core/src/pull_request_step/test_proof.rs",
+              "crates/adlc-core/src/pull_request_step/test_proof/tests.rs",
+              "crates/adlc-core/src/pull_request_step/run_report.rs",
+              "crates/adlc-core/src/pull_request_step/artifacts.rs",
+              "crates/adlc-core/src/statements.rs",
+              "crates/adlc-core/src/run_stats/parts.rs",
+              "crates/adlc-core/src/run_record.rs",
+              "crates/adlc-core/src/round_trip_tests.rs",
+              "conformance/vectors/run-state/test-proof.jsonl"
+            ]
+          },
+          "id": "R1-security-1",
+          "reason": "The base commit unconditionally called the per-file reader. Now the Some(report) arm adds nothing if for_run cannot read the chain or proof, the passing statement lacks the evidence entry, or the proof has no rows, even if the separate base-proof.json still contains labeled files. The run report can publish without a Test proof section. With readable proof, a present results object missing passes or movedNotProof defaults that key to zero, even though the matching row is rendered; with no other warning count this suppresses the footer line. The normal stats writer emits all keys. The three Test proof tests and existing footer round-trip test passed, but do not cover conflicting or missing evidence or partial stats. The proposed fixes are viable at their respective call sites: count from the proof rows when stats disagree, and consult the existing per-file reader when there is no summary to link (a fallback cannot link a missing section).",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "crates/adlc-core/src/pull_request_step/test_proof.rs adds a comment that turns off a check.",
+        "signal": "lint-ignore"
+      },
+      {
+        "reason": "crates/adlc-core/src/pull_request_step/tour.rs no longer defines 'render_for'.",
+        "signal": "removal"
+      },
+      {
+        "reason": "crates/adlc-core/src/pull_request_step/test_proof/tests.rs adds a comment that turns off a check.",
+        "signal": "test-lint-ignore"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "cores": [
+      {
+        "build": "0.1.0-alpha.6+commit.f1f7bcc477f34f587d77df521a8dcfc6e6a04f90",
+        "commitTime": 1798285572,
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "confirmed": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 15
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":0,"otherChecks":0}},"coreMs":4591,"phase":1,"refusals":{"plan-rules":1},"startedAt":1798288670944,"step":"plan","testMs":0,"usage":[{"costUsd":0.8995405600000002,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1419628,"cacheWrite":59039,"input":3248,"output":12308,"reasoning":6271}}],"wallMs":169492},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"coreMs":1012,"ownerWaitMs":72630,"phase":1,"startedAt":1798288840436,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.07636726,"role":"main","tokens":{"cacheRead":337811,"cacheWrite":5048,"input":15648,"output":15085,"reasoning":86}}],"wallMs":72630},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"coreMs":3184,"phase":1,"startedAt":1798288913066,"step":"premortem","testMs":0,"usage":[{"costUsd":0.0030288,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":5,"ms":9808,"tokens":1014},"tokens":{"cacheRead":322560,"input":1548,"output":1029}},{"costUsd":0.02334235,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":6716,"tokens":425},"tokens":{"cacheRead":28417,"cacheWrite":15750,"input":9,"output":445}}],"wallMs":16266},
+      {"buildMs":82046,"conditions":{"start":{"loadPerCpu":1.7,"otherActive":0,"otherChecks":0}},"coreMs":250799,"phase":3,"refusals":{"static-failed":1},"startedAt":1798288929332,"step":"test-first","testMs":108085,"usage":[{"costUsd":0.18303768,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":10254336,"input":214780,"output":78071}}],"wallMs":837283},
+      {"buildMs":35505,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"coreMs":207594,"phase":4,"rounds":[{"startedAt":1798289766615,"wallMs":529462},{"startedAt":1798290875998,"wallMs":81638}],"step":"build","testMs":140160,"usage":[{"costUsd":0.11429511000000002,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":36,"ms":529063,"tokens":39830},"tokens":{"cacheRead":12143872,"input":54983,"output":39830}}],"wallMs":611100},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"coreMs":150915,"phase":4,"refusals":{"lint-failed":1},"rounds":[{"startedAt":1798290296077,"wallMs":156244},{"startedAt":1798290957636,"wallMs":13433}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.01301069,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":6,"ms":156149,"tokens":1132},"tokens":{"cacheRead":2252288,"input":2469,"output":1132}}],"wallMs":169677},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"coreMs":2620,"phase":4,"rounds":[{"startedAt":1798290452321,"wallMs":6071},{"startedAt":1798290971069,"wallMs":1698}],"step":"removal-check","testMs":0,"usage":[{"costUsd":0.0032841599999999995,"role":"main","tokens":{"cacheRead":498432,"input":1856,"output":328}}],"wallMs":7769},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"coreMs":15867,"phase":4,"refusals":{"judge-dispatch":2},"rounds":[{"startedAt":1798290458392,"wallMs":29609},{"startedAt":1798290972767,"wallMs":27062}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00416381,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":5,"ms":26985,"tokens":1864},"tokens":{"cacheRead":320512,"input":2789,"output":1864}},{"costUsd":0.002264865,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":5959,"tokens":684},"tokens":{"cacheRead":12989,"cacheWrite":14339,"input":6,"output":684}}],"wallMs":56671},
+      {"buildMs":22419,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"coreMs":106749,"phase":5,"startedAt":1798290488001,"step":"review","testMs":60671,"usage":[{"costUsd":0.048485170000000015,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":30,"ms":119182,"tokens":22218},"tokens":{"cacheRead":2057984,"input":63909,"output":22218}},{"costUsd":0.01597826,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":15,"ms":131606,"tokens":4386},"tokens":{"cacheRead":1745152,"input":10570,"output":4610}},{"costUsd":0.16617840000000003,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":29,"ms":100015,"tokens":5811},"tokens":{"cacheRead":797743,"cacheWrite":77625,"input":90,"output":5834}},{"costUsd":0.0031907899999999998,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":8175,"tokens":1680},"tokens":{"cacheRead":49408,"input":4967,"output":1702}},{"costUsd":0.17860410000000002,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":8,"ms":30725,"tokens":3253},"tokens":{"cacheRead":217731,"cacheWrite":49706,"input":18,"output":1914,"reasoning":1339}},{"costUsd":0.3428776,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":10,"ms":54090,"tokens":1083},"tokens":{"cacheRead":231628,"input":68603,"output":1107}},{"costUsd":0.18135140000000002,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":11,"ms":69890,"tokens":3086},"tokens":{"cacheRead":330629,"cacheWrite":46945,"input":33,"output":3086}}],"wallMs":387997}
+    ]
+  }
+}

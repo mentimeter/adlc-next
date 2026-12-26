@@ -993,7 +993,7 @@ pub(crate) fn submit(top: &Path, dir: &Path, run: &str, graph: &Value) -> Result
     if let Some(((number, url), commit)) = pull
         && run_level(top, dir, false) != ArtifactsLevel::Off
         && let Ok(host) = super::GitHubPullRequests::from_env(top)
-        && let Some(html) = render_for(top, dir, &target.commit)
+        && let Some(html) = render_for_run(top, dir, run, &target.commit)
     {
         let published = super::artifacts::publish(dir, &host, (number, &url), NAME, &html, commit);
         if let Some(text) = super::artifacts::notice(std::slice::from_ref(&published)) {
@@ -1011,16 +1011,20 @@ fn bytecount_lines(bytes: &[u8]) -> u64 {
 }
 
 /// The page of the tour that the run keeps for `commit`, when it keeps one.
+#[cfg(test)]
 pub(crate) fn render_for(top: &Path, dir: &Path, commit: &str) -> Option<String> {
+    let run = dir.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    render_for_run(top, dir, run, commit)
+}
+
+/// The page of the tour that the run `run` keeps for `commit`, when it keeps one.
+pub(crate) fn render_for_run(top: &Path, dir: &Path, run: &str, commit: &str) -> Option<String> {
     let base = adlc_packs::changes::base(dir).ok()?;
     let graph = accepted(dir, &change_key(top, &base, commit)?)?;
     let link = |path: &str, start: u64, end: u64| {
         super::view_url(top, commit, path).map(|url| format!("{url}#L{start}-L{end}"))
     };
-    let handle = dir
-        .file_name()
-        .and_then(|run| run.to_str())
-        .and_then(|run| crate::state::readable_handle_in_dir(dir, run));
+    let handle = crate::state::readable_handle_in_dir(dir, run);
     let destination =
         super::resolve_destination(top, std::env::var("GITHUB_REPOSITORY").ok(), false).ok();
     let commit_url = destination
@@ -1041,6 +1045,8 @@ pub(crate) fn render_for(top: &Path, dir: &Path, commit: &str) -> Option<String>
                     == format!("https://{}/{}/pull/{number}", dest.host, dest.repository)
             })
         });
+    let test_proof = super::test_proof::for_run(top, dir, run, commit);
+    let report_url = super::artifacts::published_url(dir, super::run_report::NAME, commit);
     Some(render(
         &graph,
         commit,
@@ -1049,10 +1055,14 @@ pub(crate) fn render_for(top: &Path, dir: &Path, commit: &str) -> Option<String>
         pull.as_ref().map(|(number, url)| (*number, url.as_str())),
         super::run_report::current_size(dir),
         link,
+        test_proof.as_ref(),
+        report_url.as_deref(),
     ))
 }
 
 /// The page of `graph`. `link` gives the web link of a tour stop, when the host has one.
+/// `summary` is the Test proof summary, with the published run report URL when known.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render(
     graph: &Value,
     commit: &str,
@@ -1061,6 +1071,8 @@ pub(crate) fn render(
     pull: Option<(u64, &str)>,
     size: Option<&str>,
     link: impl Fn(&str, u64, u64) -> Option<String>,
+    summary: Option<&super::test_proof::Summary>,
+    report_url: Option<&str>,
 ) -> String {
     let known = adlc_evidence::known_from_env();
     let known: Vec<&str> = known.iter().map(String::as_str).collect();
@@ -1301,6 +1313,9 @@ pub(crate) fn render(
         out.push_str("</ul></details>");
     }
     out.push_str("</section>");
+    if let Some(summary) = summary {
+        out.push_str(&summary.visual_html(report_url));
+    }
     let _ = writeln!(out, "</main><script>{SCRIPT}</script></body></html>");
     out
 }
@@ -1619,6 +1634,8 @@ mod tests {
                     "https://github.com/example/project/blob/{sha}/{path}#L{s}-L{e}"
                 ))
             },
+            None,
+            None,
         );
         assert!(!html.contains("<img"), "markup leaked");
         // GitHub's content filter takes the page as published.
@@ -1664,7 +1681,17 @@ mod tests {
         small["flows"] = json!([]);
         small["couplingNotes"] = json!([]);
         small["stops"] = json!([]);
-        let plain = render(&small, &sha, None, None, None, None, |_, _, _| None);
+        let plain = render(
+            &small,
+            &sha,
+            None,
+            None,
+            None,
+            None,
+            |_, _, _| None,
+            None,
+            None,
+        );
         for absent in [
             "Code tour",
             "Flow details",
@@ -1674,7 +1701,17 @@ mod tests {
         ] {
             assert!(!plain.contains(absent), "unexpected {absent}");
         }
-        let plain_stop = render(&graph(), &sha, None, None, None, None, |_, _, _| None);
+        let plain_stop = render(
+            &graph(),
+            &sha,
+            None,
+            None,
+            None,
+            None,
+            |_, _, _| None,
+            None,
+            None,
+        );
         assert!(plain_stop.contains("<code>src/drawer.ts:3-9</code>"));
         assert!(!plain_stop.contains("href="));
         for (state, label) in [("before", "gone"), ("after", "added"), ("both", "kept")] {
@@ -1682,7 +1719,17 @@ mod tests {
             looping["flows"] = json!([
                 {"from": "stage", "to": "stage", "label": "retry", "state": state}
             ]);
-            let page = render(&looping, &sha, None, None, None, None, |_, _, _| None);
+            let page = render(
+                &looping,
+                &sha,
+                None,
+                None,
+                None,
+                None,
+                |_, _, _| None,
+                None,
+                None,
+            );
             assert!(page.contains(&format!("class=\"flow {state}\"><path")));
             assert!(page.contains(&format!("retry <span class=\"badge\">{label}</span>")));
         }
