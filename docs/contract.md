@@ -4073,10 +4073,12 @@ A wide test command, such as a whole shared test target, can fail in a test that
 failure proves nothing about the missing behavior. So at `test-first` in the working checkout, a failed test command
 is proof only when one of the run's tests failed, or when the output names no failed test.
 
-- The core reads the failed tests from libtest's `test <name> ... FAILED` lines of the full log. When the log is cut at
-  its size limit, it reads the output tail, and only when each `failures:` list of the tail has the count of its
-  `test result: FAILED` line and the lists name as many tests as the `FAILED` lines. A cut list can leave out a run
-  test.
+- The core reads the failed tests from libtest's `test <name> ... FAILED` lines of the full log. For a `cargo
+  nextest run` command it reads the failed test events of nextest's structured libtest-json-plus output instead
+  (§6, "The failed tests of a step"). When the log is cut at its size limit, it reads the output tail, and only when
+  each `failures:` list of the tail has the count of its `test result: FAILED` line and the lists name as many tests
+  as the `FAILED` lines. A nextest log is read only when its structured report covers every started test. A cut list
+  can leave out a run test.
 - A failed test is a run test when the last part of its name, or the part before it, is a function name from the run's
   changed test files. A test-case macro makes a module named after the run function and puts its cases in it, so
   such a case counts. A matrix macro nests more modules, so a name with more than two parts whose first part is a run
@@ -4395,6 +4397,17 @@ A failed test command in any step keeps its failed tests, so nobody has to run a
   once, at most 200 per command. The line is the `mutation.stopAt` of the pack that "Mutation: stopping at the first
   failed test" picks for the command. Output without a command, such as a CI log, reads only lines with a prefix. A name with a backtick or a control character is left
   out. Output with no such line names no test, and the refusal says so.
+- For a `cargo nextest run` command, the core reads nextest's structured libtest-json-plus output, message format
+  version `0.1`, not its human text. It sets `NEXTEST_MESSAGE_FORMAT=libtest-json-plus`,
+  `NEXTEST_MESSAGE_FORMAT_VERSION=0.1` and `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1` when it runs the command. Each
+  failed test event names `<package>::<binary>$<test>`, and each suite event names the package, binary and kind. The
+  core maps the test to the Cargo target entry `-p <package> --lib`, `-p <package> --bin <binary>` or
+  `-p <package> --test <binary>`, the same `FailedTest` record that `cargo test` failures use. The package, binary
+  and test names have only ASCII letters, digits, `_`, `-` or `::` as their kind allows. Only the `lib`, `proc-macro`,
+  `bin` and `test` kinds are read. When the output holds no coherent nextest events, the command names no test and the
+  refusal says so. Human nextest output counts for no test.
+- A command entry of `failed-tests.json` for a nextest command also holds `targets`, the failed tests as
+  `{target, name}` pairs. The `tests` list keeps the plain test names, in output order, each once.
 - A Vitest failure header also names a failed test: `FAIL  [project]  <file> > <suite> > <test>`. The project, as
   `[name]` or `|name|`, is optional. The core reads the header after colour codes and after a turbo task prefix such as
   `web:test: `. The name is `<file> > <suite> > <test>`, and `<file>` must be a test file of the TypeScript pack. A
@@ -4422,7 +4435,9 @@ A failed test command in any step keeps its failed tests, so nobody has to run a
 
 The pinning tests are `the_failed_test_record_names_only_failed_test_lines` and
 `a_failed_test_that_failed_before_the_change_is_a_base_failure` in
-[`failed_tests.rs`](../crates/adlc-packs/src/failed_tests.rs), and
+[`failed_tests.rs`](../crates/adlc-packs/src/failed_tests.rs),
+`a_nextest_report_names_each_failed_test_by_package_binary_and_name` in
+[`nextest.rs`](../crates/adlc-packs/src/nextest.rs), and
 `a_failed_selected_baseline_names_its_failed_tests_and_whether_they_are_the_runs` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs).
 
@@ -4641,14 +4656,18 @@ The core reads a **complete report** from each run, or none ([`report`](../crate
 - The command exited with a nonzero exit code. No process held the output open after the exit, the core holds the
   whole standard error, and the log is under its size limit.
 - The Cargo pack names each failed test by its target and its name (§11.1, "Rerun of failed tests by name"). The
-  target names the package and the test binary, such as `-p shipping --test api` or `-p core --lib`. Each failure
-  list, summary and target line of the output agrees with these names.
+  target names the package and the test binary, such as `-p shipping --test api` or `-p core --lib`. For `cargo test`,
+  each failure list, summary and target line of the output agrees with these names. For `cargo nextest run`, the core
+  reads the structured libtest-json-plus output: each suite that started ended, every started test ended, each suite
+  started and ended as many tests as its `test_count`, and its passed and failed counts agree with the test events.
+  A fail-fast nextest run that started fewer tests than its `test_count` gives no complete report.
 - A command that stops at its first failed target can skip the targets after it. Such a command gives a complete
   report of its own only when it names one package with `-p` and one integration test target with `--test`, and no
   other target. A command with one `--test` target and no `-p` hid no target either, but the core cannot tell its
   package, so it verifies nothing. For any other `cargo test` command without `--no-fail-fast` and without a `--`
   argument, after the narrow base run and when its expected time fits the remaining budget, the core runs the command
-  once more on the checked tree with `--no-fail-fast` after its `test` word ("The base verdict"). Its log is
+  once more on the checked tree with `--no-fail-fast` after its `test` word ("The base verdict"). For a `cargo nextest
+  run` command without `--no-fail-fast`, the same completion run gets `--no-fail-fast` after `run`. Its log is
   `output/<step>/<id>-complete.log`. That run must give a complete report that holds each failed test of the first
   run. The core then compares it with a base run of only those failed tests, and the record names the
   `--no-fail-fast` command. `no_fail_fast` in [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the
@@ -4656,7 +4675,8 @@ The core reads a **complete report** from each run, or none ([`report`](../crate
   `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
   [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin it.
 - Each failed test has its output block, from `---- <name> stdout ----` to the next block or list, with at least one
-  failure line. A test that the output names twice gives no report.
+  failure line. A test that the output names twice gives no report. For a nextest command, the output block is the
+  `stdout` field of the failed test event, and it must hold at least one failure line.
 
 The **failure lines** of a test are the lines of its block, made the same as in "Static checks that failed on the
 base": no color codes, no white space at the ends, `.` for the folder of the command, `/` for each `\`, `0` for each
@@ -5008,15 +5028,21 @@ The pinning tests are `a_failing_build_refusal_lists_each_static_check_result_an
 #### `build` and `static-checks`: the named failed tests first on a retry
 
 After a `build` or `static-checks` refusal with cause `test-failed` whose failed-test record (§6, "The failed tests of
-a step") is of that step and names failed tests of a Cargo test command, the next check of that step runs only those
-named failed tests first.
+a step") is of that step and names failed tests of a Cargo test or `cargo nextest run` command, the next check of
+that step runs only those named failed tests first.
 
-- The core reads each failed Cargo test command of the record, in record order. Each recorded test name must be a libtest test name
-  (§11.1, "Rerun of failed tests by name"). A command whose record names no such test, a command that is not a Cargo test
-  command, a command with an option that the core does not know, or a command whose `--` tail holds an execution option such
-  as `--test-threads` or `--ignored` gives no rerun.
-- The rerun command keeps the recorded command's environment assignments and its package, target and feature options. It leaves
-  out the command's earlier name filters and its `--` tail, then adds `-- --exact` and each recorded test name once.
+- The core reads each failed Cargo test or nextest command of the record, in record order. Each recorded test name must be a
+  libtest test name (§11.1, "Rerun of failed tests by name"). A command whose record names no such test, a command that is
+  not a Cargo test or nextest command, a command with an option that the core does not know, or a Cargo test command whose
+  `--` tail holds an execution option such as `--test-threads` or `--ignored` gives no rerun. A nextest command whose
+  record has no `targets` gives no rerun.
+- The rerun command of a `cargo test` command keeps the recorded command's environment assignments and its package,
+  target and feature options. It leaves out the command's earlier name filters and its `--` tail, then adds `-- --exact`
+  and each recorded test name once.
+- The rerun command of a nextest command keeps the recorded command's environment assignments and its known package,
+  target, feature, profile and output options. It leaves out earlier filtersets (`-E` or `--filterset`), name filters
+  and its `--` tail, then adds `--no-fail-fast` and one `-E` filterset for the recorded `targets` (§11.1, "Rerun of
+  failed tests by name").
 - When every named failed test passes, the build goes on with the full done-when checks and selected test commands as usual. The
   rerun makes no check pass by itself.
 - When a rerun command fails with an exit code and a test of the run is one of the failed tests, the step refuses at once with cause
@@ -5053,8 +5079,9 @@ files, once. A pass on that rerun is a **flaky pass**, never a plain pass.
 
 At `build`, in the build checks of `static-checks` and in the review quick rerun, when the selected test command is
 the configured `test.command`, a whole-suite `cargo test` command with `--workspace` or without a package selection
-gets `--no-fail-fast` after its `test` word on its first run. A failure then needs no second full run to complete its
-report. `upfront_no_fail_fast` in
+gets `--no-fail-fast` after its `test` word on its first run. The same holds for a whole-suite `cargo nextest run`
+command, which gets `--no-fail-fast` after `run`. A failure then needs no second full run to complete its report.
+`upfront_no_fail_fast` in
 [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the complete-report row of
 `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin it.
@@ -5079,11 +5106,14 @@ The core reruns a failed test command only when all of these hold:
   report of the command is complete, as that section says, and no failed test is in the module.
 - The whole output of the command agrees with the failed test files that the pack selected (§11.1, "Rerun: the whole
   output must agree"). The tests of the run print into that output, so its last lines alone prove nothing.
-- For a filtered or targeted Cargo command (including commands of a related-test plan), the rerun command strips the
-  command's earlier target and name filters and runs only the failed target(s) with `-- --exact <names>`. When the
-  command stops at its first failed target (no `--no-fail-fast`), passing alone is not enough: the whole command runs
-  once more and must pass too, so a partially executed command never counts as a complete pass. Both the original
-  failure log and the rerun log remain visible in `flaky-tests.json` and `flaky-test` statement evidence.
+- For a filtered or targeted Cargo test command (including commands of a related-test plan), the rerun command
+  strips the command's earlier target and name filters and runs only the failed target(s) with `-- --exact <names>`.
+  For a nextest command, the rerun command strips earlier filtersets, name filters and its `--` tail, and runs only
+  the failed tests with `--no-fail-fast -E <filterset>` (§11.1, "Rerun of failed tests by name"). When the command
+  stops at its first failed target (no `--no-fail-fast`), passing alone is not enough: the whole command runs once
+  more and must pass too, so a partially executed command never counts as a complete pass. nextest stops at its first
+  failure by default, so this applies to a nextest command without `--no-fail-fast`. Both the original failure log and
+  the rerun log remain visible in `flaky-tests.json` and `flaky-test` statement evidence.
 
 The pack selects the failed test files when it can. Otherwise it reruns the failed tests alone, by name. The rerun runs
 the pack's rerun command under the same step budget. Its log is `output/<step>/<id>-rerun.log`, such as
@@ -5095,9 +5125,11 @@ pass too, or the failure is real. A pass proves the tests of test-first again: t
 file before it starts.
 
 This run of the whole command uses fewer test threads, so a test that fails only under load has fewer tests beside it.
-The core adds `--test-threads=<n>` to libtest's arguments, after the command's `--` or after a new `--`. `<n>` is half
-of the threads that the machine can run, and at least 1. A command whose `--` tail already sets `--test-threads`, or
-holds a second `--`, runs as configured. The check is `cargo_fewer_threads_sets_the_thread_count_once` in
+The core adds `--test-threads=<n>` to libtest's arguments, after the command's `--` or after a new `--`. For a nextest
+command it adds `--test-threads=<n>` before its `--` or at the end. `<n>` is half of the threads that the machine can
+run, and at least 1. A command whose `--` tail already sets `--test-threads`, or holds a second `--`, runs as
+configured. A nextest command that already sets `-j`, `--jobs` or `--test-threads` runs as configured. The check is
+`cargo_fewer_threads_sets_the_thread_count_once` in
 [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
 
 | Rerun | Result |
@@ -28497,8 +28529,10 @@ core cannot prove these:
 - **Settings outside the run.** When the run base, the environment or a config file outside the repository sets quiet
   output or a target runner, output with no result line keeps the exit code only. The core does not read a file that a
   config `include` names.
-- **Other commands.** A command that is not a plain `cargo test`, such as `cargo nextest run`, keeps the exit code only.
-  So does a command with `-q`, a wrapper, or a crate that sets its test targets at the run base.
+- **Other commands.** A command that is not a plain `cargo test`, such as `cargo nextest run`, prints no libtest
+  result line that this check reads, so the tests of test-first keep the exit code only. A nextest command still names
+  its failed tests for failures (§6, "The failed tests of a step"). A command with `-q`, a wrapper, or a crate that
+  sets its test targets at the run base keeps the exit code only too.
 
 One limit refuses an honest run. A test command that prints more than 1 MiB before the line of a test of test-first is
 refused, as "A cut log" says.
@@ -29417,7 +29451,7 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 | Runner | Configured command | Narrowed command |
 |---|---|---|
 | Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--lib` for library test modules, one `--test <name>` per integration target, and `-- <module>::` filters for test modules of a target, added modules of a changed harness, library test modules and shared test files. A test module that another file of its target names runs its whole target with `--test <name>` and no filter |
-| cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset per target: `package(=<p>) & kind(=test) & binary(=<t>)`, and `test(/^<module>::/)` for test modules |
+| cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset appended to the command, the OR of one clause for each covered target: `package(=<p>) & kind(=test) & binary(=<t>)` with `& (test(/^<module>::/))` for an integration test module (a whole target has no test filter), and `package(=<p>) & (kind(=lib) | kind(=proc-macro)) & (test(/^<module>::/))` for a library test module |
 | Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
 | Vitest, Jest | A pnpm script with more than one workspace filter | `pnpm --dir <folder>`, the narrowed script of the one filtered package that holds every changed test file |
 | Vitest, Jest | `turbo run <task>`, directly or through a root `package.json` script, such as a `--affected` run | `turbo run <task> --filter=<package> -- <files>` for the one workspace package that holds every changed test file |
@@ -29483,6 +29517,8 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 `a_build_form_names_its_files_once_and_has_no_package` in
 [`typescript_pack.rs`](../crates/adlc-packs/tests/it/typescript_pack.rs),
 `nextest_selection_is_targeted_or_refused` in [`related_cargo.rs`](../crates/adlc-packs/src/related_cargo.rs),
+`repository_config_is_accepted_by_every_reader` in
+[`repo_config.rs`](../crates/adlc-next/tests/cli/repo_config.rs),
 `tests_that_build_a_path_at_run_time_reach_the_changed_file`, `the_scan_names_the_tests_that_no_command_runs` and
 `a_gap_record_reads_back_only_in_its_own_shape` in [`related_reach.rs`](../crates/adlc-packs/src/related_reach.rs) and
 `build_selects_the_packages_of_rust_changes_or_asks_an_agent` in
@@ -29875,8 +29911,9 @@ matches the run's own tests by target name: `<crate>/tests/<name>.rs` and `<crat
 
 The whole output must agree with this list. See "Rerun: the whole output must agree".
 
-Other packs select no failed test files this way. A Vitest, Jest or turbo command gets the rerun of §6, "`build`: a
-failed test command", from its Vitest failure headers.
+A `cargo nextest run` command selects no failed test files this way: its failed tests are rerun by name with a
+nextest filterset ("Rerun of failed tests by name"). Other packs select no failed test files this way. A Vitest, Jest
+or turbo command gets the rerun of §6, "`build`: a failed test command", from its Vitest failure headers.
 
 The checks are `cargo_failed_targets_reads_the_complete_no_fail_fast_list` and
 `cargo_failed_targets_refuses_what_it_cannot_select` in
@@ -29885,8 +29922,8 @@ The checks are `cargo_failed_targets_reads_the_complete_no_fail_fast_list` and
 #### Rerun of failed tests by name
 
 When the Rust pack cannot select failed test files, it can still name each failed test. A failed library unit test is
-an example. The core then reruns those tests alone (§6, "`build`: a failed test command"). The pack names them only
-when all of these hold:
+an example. The core then reruns those tests alone (§6, "`build`: a failed test command"). For a `cargo test` command,
+the pack names them only when all of these hold:
 
 - The command is `cargo test` with only package, feature, profile, job and network options. It has no target, test
   name filter or `--` argument. It can stop at its first failed target, or have `--no-fail-fast`.
@@ -29901,8 +29938,37 @@ when all of these hold:
 The core reads the full log of the command, or its tail when the log is cut at its size limit. The rerun command is the
 configured command with each failed target once, in output order, then `-- --exact` and each failed test name once.
 
+For a `cargo nextest run` command, the pack names a failed test only from nextest's structured libtest-json-plus
+output, message format version `0.1` (§6, "The failed tests of a step"). The core sets the three `NEXTEST_*`
+variables that ask nextest for that output when it runs a nextest command. It names each failed test when these hold:
+
+- The command is `cargo nextest run`.
+- Each failed test event names `<package>::<binary>$<test>`, a suite event names that package, binary and kind, and the
+  package and binary names have only ASCII letters, digits, `_` and `-`. The kind is `lib`, `proc-macro`, `bin` or
+  `test`. Each test name has only ASCII letters, digits, `_` and `::`, in at most 256 bytes. A test of another kind,
+  such as an example or bench, gives no names.
+- Every test event has a suite event, starts once and ends once, and every failed test event belongs to a named
+  suite. Duplicate or malformed events give no names.
+
+Each named test is a `FailedTest` record with a target and a name: `-p <package> --lib` for a library or proc-macro
+test, `-p <package> --bin <binary>` for a bin test, and `-p <package> --test <binary>` for an integration test.
+Human nextest output, output of another program, and output with no nextest events name no test, so the command keeps
+the exit code only and the refusal says that its output names no failed test that the core can read.
+
+The nextest rerun command keeps the configured command's environment assignments and its known package, target,
+feature, profile and output options. It leaves out earlier filtersets (`-E` and `--filterset`), test name filters and
+the `--` tail, then adds `--no-fail-fast` and one `-E` filterset. An option the core does not know gives no rerun. The
+filterset is the OR of one clause for each failed target, in output order: `package(=<p>) & kind(=test) &
+binary(=<b>) & <names>` for an integration test, `package(=<p>) & kind(=bin) & binary(=<b>) & <names>` for a bin
+test, and `package(=<p>) & (kind(=lib) | kind(=proc-macro)) & <names>` for a library test. `<names>` is `test(=<n>)`
+for one test or `(test(=<n>) | test(=<n>))` for several. Each test name appears once.
+
 The checks are `cargo_failed_tests_names_each_failed_test_by_target_and_name` and
 `cargo_failed_tests_refuses_what_it_cannot_name` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
+The nextest reader and filterset are in [`nextest.rs`](../crates/adlc-packs/src/nextest.rs), with the checks
+`a_nextest_report_names_each_failed_test_by_package_binary_and_name` and
+`a_nextest_rerun_selects_the_failed_tests_with_a_filterset`. The
+[`failed-first.nextest-command`](../conformance/vectors/packs/failed-first.jsonl) vector pins the rerun command.
 
 
 #### Rerun: the whole output must agree

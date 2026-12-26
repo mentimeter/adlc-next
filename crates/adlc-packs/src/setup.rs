@@ -742,7 +742,16 @@ pub(crate) fn outside_run_refusal(
     run: &RunTests,
     own: impl Fn(&str) -> bool,
 ) -> Option<PackError> {
-    let failed = failed_test_names(text);
+    outside_run_names(failed_test_names(text), label, run, own)
+}
+
+/// As [`outside_run_refusal`], with the failed test names that the caller read.
+pub(crate) fn outside_run_names(
+    failed: Vec<String>,
+    label: &str,
+    run: &RunTests,
+    own: impl Fn(&str) -> bool,
+) -> Option<PackError> {
     if failed.is_empty() || failed.iter().any(|name| run.named_in(name) || own(name)) {
         return None;
     }
