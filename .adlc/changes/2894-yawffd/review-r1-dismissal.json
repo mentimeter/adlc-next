@@ -1,0 +1,1 @@
+{"checks":[{"id":"R1-second-opinion-1","upheld":true,"reason":"The deletion runs synchronously in the abort handler, not when an older wake reply completes. The verifier held the abort reply across a newer wake and confirmed that the newer wake still armed its timer."}]}
