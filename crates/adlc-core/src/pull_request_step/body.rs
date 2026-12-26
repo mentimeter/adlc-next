@@ -656,6 +656,14 @@ fn core_lines(visible: &[&str]) -> Vec<bool> {
     lines
 }
 
+/// Whether `line` is the fold of a finding card that ADLC writes: one line with the full text
+/// escaped, so it holds no other tag.
+fn is_card_fold(line: &str) -> bool {
+    line.strip_prefix(super::follow_ups::CARD_FOLD_OPEN)
+        .and_then(|rest| rest.strip_suffix("</details>"))
+        .is_some_and(|text| !text.contains('<'))
+}
+
 /// The entry IDs in ADLC's own folded group, not in other folded content. Status lines and
 /// other top-level folds may come before the group, but a nested group does not count.
 fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
@@ -701,9 +709,10 @@ fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
             continue;
         }
         if inside {
-            // Core entries escape tags. Any other details tag ends recognition, so a nested
-            // or later hidden block cannot supply an ID.
-            if DETAILS.is_match(&tags) {
+            // Core entries escape tags. A card's own fold line, with escaped text, may stand
+            // between entries. Any other details tag ends recognition, so a nested or later
+            // hidden block cannot supply an ID.
+            if DETAILS.is_match(&tags) && !is_card_fold(text) {
                 inside = false;
             } else if state.hidden
                 && let Some((id, _)) = text

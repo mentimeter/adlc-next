@@ -1961,7 +1961,7 @@ mod tests {
         );
         assert_eq!(
             instruction(&dir, "Open it.".into(), false, &[], &[], false),
-            "Open it. ADLC adds the review findings that the run did not fix (R2, R1) to the description, in the section \"ADLC\". The run report lists the disputed findings. When ADLC cannot publish the report, it adds them in the section \"ADLC: disputed\". Do not write those sections or list the findings yourself. The length rules skip them."
+            "Open it. ADLC adds the review findings that the run did not fix (R1) to the description, in the section \"ADLC\". Do not write those sections or list the findings yourself. The length rules skip them."
         );
         // A design change for the owner keeps the pull request a draft, whatever the setting.
         crate::review_findings::tests::write_state(
@@ -2313,7 +2313,7 @@ mod tests {
             crate::review_findings::tests::write_state(
                 &pull.dir,
                 "review",
-                &[("R1", "follow-up", severity, &long, None)],
+                &[("R1", "follow-up", severity, &long, Some(&long))],
             );
             let file = pull.dir.join(guide::BODY_FILE);
             std::fs::write(&file, &previous).unwrap();

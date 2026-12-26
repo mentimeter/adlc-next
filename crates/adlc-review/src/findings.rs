@@ -29,6 +29,12 @@ struct ReportedFinding {
     line: u32,
     text: String,
     #[serde(default)]
+    problem: Option<String>,
+    #[serde(default)]
+    impact: Option<String>,
+    #[serde(default)]
+    fix: Option<String>,
+    #[serde(default)]
     risk: Option<String>,
     #[serde(default)]
     tag: Option<adlc_evidence::review_tags::ReviewTag>,
@@ -79,6 +85,16 @@ pub struct Finding {
     pub path: String,
     pub line: u32,
     pub text: String,
+    /// What goes wrong, in one plain sentence for a reader who does not write code. People see
+    /// it on the finding's card; agents read `text`. See [`short_text`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Why it matters, or why the risk is small, in one plain sentence for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact: Option<String>,
+    /// The suggested fix, in one plain sentence for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
     /// The short kind of risk that the finding names, such as `overflow`. With the path and
     /// the line, it is the finding's risk key: the final summary lists findings with the same
     /// key as one item.
@@ -100,6 +116,54 @@ pub struct Source {
     pub id: String,
     pub reviewer: String,
 }
+/// The most characters of one short field (`problem`, `impact` or `fix`) of a finding.
+pub const MAX_SHORT_CHARS: usize = 140;
+/// What the schema says about `problem`.
+pub const PROBLEM_RULE: &str = "One plain sentence for a person who does not write code: what goes wrong. At most 120 characters. Use no code names, file paths or section numbers.";
+/// What the schema says about `impact`.
+pub const IMPACT_RULE: &str = "One plain sentence for a person who does not write code: why it matters, or why the risk is small. At most 120 characters. Use no code names, file paths or section numbers.";
+/// What the schema says about `fix`.
+pub const SHORT_FIX_RULE: &str = "One plain sentence for a person who does not write code: the suggested fix. At most 120 characters. Use no code names, file paths or section numbers. If you did not check that a fix works, say what to check.";
+
+/// A short field of a finding as ADLC keeps it: scrubbed, on one line, and at most
+/// [`MAX_SHORT_CHARS`] characters. A longer text is kept as far as its last whole sentence that
+/// fits, else cut at a word with `…`. `None` when nothing is left. The full text stays in `text`.
+pub fn short_text(text: &str) -> Option<String> {
+    let scrubbed = crate::scrub::evidence_text(&scrub(text));
+    let line = scrubbed
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= MAX_SHORT_CHARS {
+        return Some(line);
+    }
+    let window: String = line.chars().take(MAX_SHORT_CHARS).collect();
+    let sentence_end = window
+        .char_indices()
+        .filter(|(_, ch)| matches!(ch, '.' | '!' | '?'))
+        .map(|(at, ch)| at + ch.len_utf8())
+        .rfind(|end| window[*end..].is_empty() || window[*end..].starts_with(' '));
+    if let Some(end) = sentence_end
+        && window[..end].chars().count() >= MAX_SHORT_CHARS / 3
+    {
+        return Some(window[..end].to_owned());
+    }
+    let kept: String = line.chars().take(MAX_SHORT_CHARS - 1).collect();
+    let cut = kept
+        .rsplit_once(' ')
+        .map_or(kept.as_str(), |(head, _)| head);
+    Some(format!(
+        "{}…",
+        cut.trim_end_matches([',', ';', ':', ' ']).trim_end()
+    ))
+}
+
 /// The most characters of a finding's risk kind.
 pub const MAX_RISK_CHARS: usize = 40;
 /// What the reviewer schema says about `risk`.
@@ -234,7 +298,7 @@ pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec
         if f.text.trim().is_empty() || !packet.files.iter().any(|file| file.path == f.path && file.changed_lines.contains(&f.line)) {
             return Err("A finding does not cite a changed line or deletion anchor. Retry this reviewer with changed paths and their listed lines only.".into());
         }
-        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), risk: f.risk.as_deref().and_then(risk_kind), tag: f.tag.filter(|_| reviewer != UNTAGGED_REVIEWER && reviewer != crate::fix_review::ROLE), merged: vec![] })
+        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), problem: f.problem.as_deref().and_then(short_text), impact: f.impact.as_deref().and_then(short_text), fix: f.fix.as_deref().and_then(short_text), risk: f.risk.as_deref().and_then(risk_kind), tag: f.tag.filter(|_| reviewer != UNTAGGED_REVIEWER && reviewer != crate::fix_review::ROLE), merged: vec![] })
     }).collect()
 }
 /// The removal confirmations of a reviewer answer. Only the `tests` reviewer confirms removals,
@@ -367,7 +431,7 @@ pub fn schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["severity", "path", "line", "text", "risk"],
+                    "required": ["severity", "path", "line", "text", "problem", "impact", "fix", "risk"],
                     "properties": {
                         "severity": {
                             "type": "string",
@@ -380,7 +444,13 @@ pub fn schema() -> Value {
                             "minimum": 1,
                             "description": DELETION_RULE
                         },
-                        "text": {"type": "string"},
+                        "text": {
+                            "type": "string",
+                            "description": "The full finding, for agents that fix or check it."
+                        },
+                        "problem": {"type": "string", "description": PROBLEM_RULE},
+                        "impact": {"type": "string", "description": IMPACT_RULE},
+                        "fix": {"type": "string", "description": SHORT_FIX_RULE},
                         "risk": {
                             "type": ["string", "null"],
                             "description": RISK_RULE
@@ -436,4 +506,40 @@ pub fn harness_schema() -> Value {
     schema["properties"]["complete"] =
         json!({"type":"boolean","const":true,"description":COMPLETE_RULE});
     schema
+}
+
+#[cfg(test)]
+mod short_text_tests {
+    use super::*;
+
+    #[test]
+    fn a_short_field_is_one_line_cut_best_effort() {
+        let long_sentences = format!(
+            "{} {}",
+            "The first sentence is long enough to be a good short form.",
+            "second part runs on ".repeat(12)
+        );
+        let one_long_run = "word ".repeat(60);
+        for (name, text, want) in [
+            ("blank", "  \n ", None),
+            (
+                "one line",
+                "A  plain\n sentence.",
+                Some("A plain sentence."),
+            ),
+            ("control bytes", "A\u{7}b\tc", Some("A b c")),
+            (
+                "cut at the last whole sentence",
+                long_sentences.as_str(),
+                Some("The first sentence is long enough to be a good short form."),
+            ),
+        ] {
+            assert_eq!(short_text(text).as_deref(), want, "{name}");
+        }
+        let cut = short_text(&one_long_run).unwrap();
+        assert!(
+            cut.ends_with('…') && cut.chars().count() <= MAX_SHORT_CHARS,
+            "{cut}"
+        );
+    }
 }

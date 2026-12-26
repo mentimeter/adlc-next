@@ -933,13 +933,11 @@ fn a_dismissal_writes_one_rich_pass_statement_with_no_owner_handoff() {
     );
     run.commit();
     let reply = run.call("done");
-    // The run finishes with no owner question, and lists the disputed finding by its id.
+    // The run finishes with no owner question, and the instruction never lists the disputed
+    // finding.
     assert!(reply["questions"].is_null(), "{reply}");
     assert!(
-        reply["instruction"]
-            .as_str()
-            .unwrap()
-            .contains("Disputed: R1 (🔴 high) `src/a.rs:1` (review, correctness)"),
+        !reply["instruction"].as_str().unwrap().contains("R1"),
         "{reply}"
     );
     // The pass reviewed the committed verdict reply, so HEAD matches the
