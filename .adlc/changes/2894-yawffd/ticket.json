@@ -5,16 +5,14 @@
       "by": "context",
       "id": "D1",
       "question": "When an agent starts a run with no lead link, how should the core say so?",
-      "specSection": "Done when",
-      "confirms": true
+      "specSection": "Behavior choices"
     },
     {
       "answer": "check first; fix only a real gap, with a test first showing whether normal planner hand-back leaves a lasting gap.",
       "by": "context",
       "id": "D2",
       "question": "A subagent holder: check first, document now, or fix now?",
-      "specSection": "Behavior choices",
-      "confirms": true
+      "specSection": "Behavior choices"
     }
   ],
   "id": "T-01MASVKFEXJ38FJN3H81YAWFFD",

@@ -21,8 +21,10 @@ prompts. Today leads create unlinked children, a lost wake is never sent again, 
 
 ## Behavior choices
 
-- The core never uses the starting session to find a lead, to allow an action or as the owner's consent.
-- A planner or other helper agent that holds the run gets a fix only when the check in outcome 2 shows a lasting gap.
+- Unlinked start: one notice at start only, once per run; never use origin for ancestry, authorisation or consent.
+  The core never uses the starting session to find a lead, to allow an action or as the owner's consent.
+- Helper agent that holds the run: check first; fix only a real gap, with a test first showing whether normal planner
+  hand-back leaves a lasting gap.
 - A child without the question tool still returns the ask block to its lead unchanged.
 - The core sends a wake again only after the plugin reported a delivery. Claude Code reports none, so its lead asks
   with `status`.
