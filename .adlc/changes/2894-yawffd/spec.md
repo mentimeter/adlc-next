@@ -11,9 +11,8 @@ prompts. Today leads create unlinked children, a lost wake is never sent again, 
 1. A test drives the real core through the plugin. A child with OpenChamber's lead-child metadata waits on a planner
    question. The lead chat gets the core's wake text, and the owner's form answer is recorded with source
    `leader-prompt`.
-2. When the lead does not call `status` for a wait, the core sends the wake again 60 seconds after each earlier wake,
-   also while the child stays idle. A wait gets at most three wakes. A status call, a new wait or a repeated turn
-   stops the resend. The cases also show whether a planner hand-back leaves the lead without a wake.
+2. Until the lead calls `status`, the core resends the wake every 60 seconds, at most three wakes per wait, even
+   while the child stays idle. A new wait restarts the count. A case shows whether a planner hand-back loses the wake.
 3. The plugin tells the core whether each wake reached the lead chat. Its wake test uses the core's wake text.
 4. The plugin sends the session that started the child, read from the starting message, and keeps it across judge and
    triage retries.
