@@ -1,61 +1,16 @@
 {
   "verdicts": [
     {
-      "id": "R1-correctness-1",
-      "verdict": "confirmed",
-      "reason": "The lock test passed and shows that contention gives try_lock a run-busy error. leader_notice turns that error into {ok:true} before logging delivery or arming a wake. The OpenCode caller consumes that reply without retrying, and the core has already counted the emitted notice. If the same wait remains open and unacknowledged, neither the adapter nor the idle child has a timer to continue the resend. The focused leader tests passed but do not contend for this lock.",
+      "id": "R1-fix1-1",
+      "verdict": "dismissed",
+      "reason": "Line 937 is in wake.aborted, not a continuation of wake. It invalidates the current owner and clears its timer synchronously before its first await. A delayed wake can only reach the guarded updates after its awaits; it cannot reach this deletion. The fake-timer probe held an old scheduled wake reply across an abort and a newer wake, then released the old reply first. The newer reply still armed its timer, and a subsequent abort cleared it. All three leader-notice tests passed. The suggested owns() guard cannot be used at line 937: owns is local to wake, and aborted must invalidate the current owner rather than check ownership of an earlier call.",
       "checked": {
-        "paths": ["crates/adlc-core/src/engine/adapter.rs", "crates/adlc-core/src/engine/leader_wait.rs", "crates/adlc-core/src/state.rs", "adapters/opencode/undo.mjs", "crates/adlc-next/tests/owner/remote_run.rs", "conformance/vectors/planning/leader-wait.jsonl", "docs/contract.md", ".adlc/changes/2894-yawffd/spec.md"],
+        "paths": ["adapters/opencode/undo.mjs", "adapters/opencode/test/leader-notice.test.mjs", ".adlc/changes/2894-yawffd/spec.md", ".adlc/changes/2894-yawffd/review-verdicts.json"],
         "commands": [
-          {"command": "cargo nextest run -p adlc-core a_dropped_run_lock_frees_the_lock_while_another_handle_is_open", "exit": 0},
-          {"command": "cargo nextest run -p adlc-next -E 'test(an_unlinked_start_from_another_session_shows_one_notice) | test(a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder)'", "exit": 0}
-        ]
-      },
-      "tagVerdict": {"verdict": "confirmed", "reason": "Lock contention violates the documented delivery-report and unacknowledged idle-wait resend behavior in contract §§8 and 12."}
-    },
-    {
-      "id": "R1-correctness-2",
-      "verdict": "confirmed",
-      "reason": "The fake-clock probe evaluated the actual turnEnded function. It fired wait A's scheduled callback, delayed its delivery, armed wait B from a regular turn end, then completed A's delivery with the same no-wake reply the core sends on a wait mismatch. The probe showed that A clears B's timer. The event observer serializes regular turn ends, but timer callbacks call wake directly and do not wait for the observer. All three existing plugin delivery tests passed; they do not interleave the deliveries.",
-      "checked": {
-        "paths": ["adapters/opencode/undo.mjs", "adapters/opencode/test/leader-notice.test.mjs", "crates/adlc-core/src/engine/adapter.rs", "crates/adlc-core/src/engine/leader_wait.rs", "docs/contract.md", ".adlc/changes/2894-yawffd/spec.md"],
-        "commands": [
+          {"command": "git status --short --branch", "exit": 0},
+          {"command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2893'", "exit": 3},
           {"command": "node --test adapters/opencode/test/leader-notice.test.mjs", "exit": 0},
-          {"command": "node --input-type=module -e 'import assert from \"node:assert/strict\"; import fs from \"node:fs\"; const src=fs.readFileSync(\"adapters/opencode/undo.mjs\",\"utf8\").split(\"function turnEnded(\")[1].split(\"// Forward OpenCode\")[0]; const timers=new Set(), wakes=new Map(); const make=new Function(\"setTimeout\",\"clearTimeout\",`return function turnEnded(${src}`); const turnEnded=make(cb=>(timers.add(cb),cb),cb=>timers.delete(cb)); let release,entered,oldInFlight=false; const delayed=new Promise(r=>{release=r}), deliveryStarted=new Promise(r=>{entered=r}); const arm={ok:true,wakeAfterMs:60000,wakeId:\"leader-notice\",wakeGeneration:1}; const ask=async(id,op,args)=>{if(op===\"leader-notice\")return args.wait===\"a\"&&oldInFlight?{ok:true}:arm; const wait=args.wake||args.turnId===\"a\"?\"a\":\"b\"; return {ok:true,leaderNotice:{session:\"lead\",text:args.wake?\"delayed\":wait,wait}}}; const wake=turnEnded({session:{synthetic:async({text})=>{if(text===\"delayed\"){oldInFlight=true;entered();await delayed}}}},ask,wakes,{apply(){}},{apply(){}},{current(){}}); await wake(\"child\",false,\"a\"); const old=wakes.get(\"child\"); assert.ok(timers.delete(old)); old(); await deliveryStarted; await wake(\"child\",false,\"b\"); const newer=wakes.get(\"child\"); assert.ok(timers.has(newer)); release(); await new Promise(setImmediate); assert.equal(timers.has(newer),false); assert.equal(wakes.has(\"child\"),false); console.log(\"Stale wait-a delivery clears the armed wait-b timer\");'", "exit": 0}
-        ]
-      },
-      "tagVerdict": {"verdict": "confirmed", "reason": "A stale delivery report can cancel the documented resend for a newer, unacknowledged wait."}
-    },
-    {
-      "id": "R1-spec-diff-1",
-      "verdict": "dismissed",
-      "reason": "The origin vector passed. HarnessJudge drives the actual start signal triage dispatch: contract §5 says the triage subagent returns via judge-dispatch, and replies_from treats judgeReplies and triageReplies as names for the same packet replies. Both vector labels exercise that dispatch, assert no notice on its refusal, then assert the fixed notice on the accepted start. A variant using the current field name can test that spelling, but the proposed separate triage refusal cannot exercise a different dispatch here.",
-      "checked": {
-        "paths": ["crates/adlc-next/tests/owner/remote_run.rs", "conformance/vectors/planning/start-origin.jsonl", "crates/adlc-conformance/src/core.rs", "crates/adlc-core/src/signals/harness_judge.rs", "crates/adlc-core/src/engine/start.rs", "docs/contract.md", ".adlc/changes/2894-yawffd/spec.md"],
-        "commands": [
-          {"command": "cargo nextest run -p adlc-next -E 'test(an_unlinked_start_from_another_session_shows_one_notice) | test(a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder)'", "exit": 0}
-        ]
-      }
-    },
-    {
-      "id": "R1-spec-diff-2",
-      "verdict": "confirmed",
-      "reason": "The leader vectors passed, but the planner-handback assertion uses planner_end first and only reads main_end.leaderNotice if planner_end had none. It therefore cannot prove the contract's narrower promise that the main holder's turn end after next carries the wake. Asserting main_end directly fits the existing sequence: next has returned successfully before the main turn end is collected.",
-      "checked": {
-        "paths": ["crates/adlc-next/tests/owner/remote_run.rs", "conformance/vectors/planning/leader-wait.jsonl", "docs/contract.md", ".adlc/changes/2894-yawffd/spec.md", ".adlc/changes/2894-yawffd/run-record.json"],
-        "commands": [
-          {"command": "cargo nextest run -p adlc-next -E 'test(an_unlinked_start_from_another_session_shows_one_notice) | test(a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder)'", "exit": 0}
-        ]
-      }
-    },
-    {
-      "id": "R1-tests-1",
-      "verdict": "dismissed",
-      "reason": "The origin test passed. The two rows do start equivalent Serve subprocesses and neither sends the literal triageReplies field, but the claimed missing triage retry is not real: judgeReplies is its supported alias, judgeDispatch is the supported alias for triageDispatch, and judge-dispatch is the triage refusal code. The harness retry reaches the same start handler and both rows assert that the refusal has no origin notice.",
-      "checked": {
-        "paths": ["crates/adlc-next/tests/owner/remote_run.rs", "conformance/vectors/planning/start-origin.jsonl", "crates/adlc-conformance/src/core.rs", "crates/adlc-core/src/signals/harness_judge.rs", "crates/adlc-core/src/engine/start.rs", "docs/contract.md", ".adlc/changes/2894-yawffd/spec.md"],
-        "commands": [
-          {"command": "cargo nextest run -p adlc-next -E 'test(an_unlinked_start_from_another_session_shows_one_notice) | test(a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder)'", "exit": 0}
+          {"command": "node --input-type=module -e 'import assert from \"node:assert/strict\"; import fs from \"node:fs\"; const source = fs.readFileSync(\"adapters/opencode/undo.mjs\", \"utf8\").split(\"function turnEnded(\")[1].split(\"// Forward OpenCode\")[0]; const timers = new Set(), wakes = new Map(); const turnEnded = new Function(\"setTimeout\", \"clearTimeout\", `return function turnEnded(${source}`)(fn => (timers.add(fn), fn), fn => timers.delete(fn)); const retry = {wakeAfterMs: 60000}; let finishOld, finishNew; const oldReply = new Promise(r => {finishOld = r}); const newReply = new Promise(r => {finishNew = r}); const wake = turnEnded({}, (_id, _op, args) => args.aborted ? Promise.resolve({}) : args.wake ? oldReply : args.turnId === \"new\" ? newReply : Promise.resolve(retry), wakes, {apply(){}}, {apply(){}}, {current(){}}); await wake(\"child\", false, \"initial\"); const fired = wakes.get(\"child\"); assert.ok(timers.delete(fired)); fired(); await wake.aborted(\"child\"); const newer = wake(\"child\", false, \"new\"); finishOld(retry); await Promise.resolve(); assert.equal(wakes.has(\"child\"), false); finishNew(retry); await newer; assert.ok(timers.has(wakes.get(\"child\"))); await wake.aborted(\"child\"); assert.equal(timers.size, 0); console.log(\"Late old wake leaves the new owner intact; an abort clears the active timer.\");'", "exit": 0}
         ]
       }
     }
