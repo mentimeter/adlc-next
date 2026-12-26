@@ -908,6 +908,115 @@ fn review_rerun_failure_counts_and_keeps_the_fixer() {
     let state = adlc_review::state::load(&dir).unwrap().unwrap();
     assert_eq!(state.phase, adlc_review::state::Phase::Fixing);
     assert_eq!(state.round, 1);
+    #[cfg(unix)]
+    review_rerun_timeout_rows();
+}
+
+/// Rows for a timed-out review rerun: a second `done` on the same tree does not start the
+/// command again and asks the owner at once under `test.onFailure: "ask"`, without a try
+/// (contract §6, "A test command that timed out on this tree").
+#[cfg(unix)]
+fn review_rerun_timeout_rows() {
+    const COMMAND: &str = "./slow-review";
+    let name = "review-rerun-timeout-ask";
+    let repo = Repo::default();
+    let config = json!({
+        "signing":{"mode":"unsigned"},
+        "test":{
+            "command":COMMAND,
+            "selection":"configured",
+            "onFailure":"ask",
+            "scopes":[{"paths":["src/**"],"command":COMMAND}]
+        }
+    });
+    repo.write(".adlc/config.json", &config.to_string());
+    repo.write(
+        "slow-review",
+        "#!/bin/sh\nprintf 'x\\n' >> .git/slow-calls\n[ -f .git/slow-now ] && exit 0\ntouch .git/slow-started\nwhile [ ! -f .git/slow-release ]; do :; done\nexit 0\n",
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        repo.top.join("slow-review"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    commit(&repo);
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(
+        ask(&engine, "done")["dispatch"]["role"],
+        "verifier",
+        "{name}"
+    );
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer", "{name}");
+    repo.write("src/a.rs", "fixed\n");
+    commit(&repo);
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let marker = repo.top.join(".git/slow-started");
+    let advance_clock = clock.clone();
+    let budget = adlc_packs::steps::STEP_BUDGET;
+    let waiter = std::thread::spawn(move || {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !marker.exists() {
+            if std::time::Instant::now() >= limit {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        advance_clock.advance(budget);
+    });
+    let first = ask(&engine, "done");
+    waiter.join().unwrap();
+    assert_eq!(first["ok"], false, "{name}: {first}");
+    std::fs::write(repo.top.join(".git/slow-now"), "now\n").unwrap();
+    let calls = |repo: &Repo| -> usize {
+        std::fs::read_to_string(repo.top.join(".git/slow-calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    assert_eq!(calls(&repo), 1, "{name}");
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let before = ask(&engine, "status");
+    let tries = before["flail"]["count"].as_u64().unwrap_or(0);
+    let second = ask(&engine, "done");
+    assert_eq!(
+        calls(&repo),
+        1,
+        "{name}: the timed-out command ran again: {second}"
+    );
+    assert_eq!(second["ok"], false, "{name}: {second}");
+    let next = second["refusal"]["next"].as_str().unwrap_or_default();
+    assert!(next.contains("handover-review"), "{name}: {second}");
+    let status = ask(&engine, "status");
+    assert_eq!(status["waitingFor"], "owner", "{name}: {status}");
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert_eq!(state.phase, adlc_review::state::Phase::Fixing, "{name}");
+    let third = ask(&engine, "done");
+    assert_eq!(
+        third["refusal"]["code"], "waiting-for-owner",
+        "{name}: {third}"
+    );
+    let after = ask(&engine, "status");
+    assert_eq!(
+        after["flail"]["count"].as_u64().unwrap_or(0),
+        tries,
+        "{name}: {after}"
+    );
+    let ledger: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("test-overlap.json")).unwrap()).unwrap();
+    let entry = ledger["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["result"] == "timeout")
+        .expect("a timeout entry in the test ledger");
+    assert_eq!(entry["step"], "review", "{name}");
+    assert_eq!(entry["result"], "timeout", "{name}");
 }
 
 #[test]

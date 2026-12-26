@@ -20,6 +20,8 @@ pub const CONTINUED_FAILURE_STEPS: &[&str] = &[
     "build",
     "static-checks",
     "mutation",
+    "review",
+    "second-opinion",
 ];
 
 /// One build or mutation failure carried forward after the owner chose `continue`.
@@ -168,7 +170,7 @@ mod tests {
                 },
                 true,
             ),
-            ("other step", |r| r.step = "review".into(), false),
+            ("other step", |r| r.step = "plan".into(), false),
             ("short tree", |r| r.tree = "a".into(), false),
             ("empty summary", |r| r.summary.clear(), false),
             (

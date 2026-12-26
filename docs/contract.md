@@ -4880,7 +4880,7 @@ The core flags the failure and continues when all of these hold:
   repeat on an unchanged tree, a static check that failed on the base, a red base or the owner time limit, flags at
   once. A cause that the agent can repair gets its tries and automatic rounds first; when they are spent, or when the
   time limit is crossed, the core flags it and continues.
-- The step is a check step after plan approval: `test-first`, `base-proof`, `build`, `static-checks` or `mutation`.
+- The step is a check step after plan approval: `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review` or `second-opinion`.
 - The run is signal-driven and has a step after the open one.
 - It is no eval run.
 
@@ -5239,6 +5239,33 @@ The pinning tests are `a_test_command_stopped_at_its_time_limit_goes_to_the_owne
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
 `a_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
 [`engine.rs`](../crates/adlc-core/src/engine.rs).
+
+#### A test command that timed out on this tree
+
+A test command that stopped at its time limit is recorded in `test-overlap.json` of the run folder with `result`
+`timeout`. The entry holds the tree, the step, the command key, the change snapshot, the step budget and the command's
+time limit and time.
+
+Before a step starts a test command, the core settles the commands against this ledger. It does not start the command
+again when the tree and snapshot are unchanged, the command is the same and the step budget and time limit are not
+larger than the recorded ones. The rule applies at every step that runs test commands: `base-proof` retries, `build`,
+`static-checks`, mutation baselines and the `review` and `second-opinion` reruns.
+
+Before the core starts a test command that has a recorded time in `check-command-times.json` of this run, it compares
+that time with the budget left in the step. When the recorded time does not fit, the command does not start. The first
+run of a command has no record and starts as today.
+
+The refusal of such a command has the cause `test-command-timed-out`. The core settles it with the check settler
+(`test.onFailure`): under `flag` it records the step as `fail` with `build-failure-continued` evidence and goes on,
+so the gate stays red; under `ask` the step uses its existing owner path. The `review` and `second-opinion` reruns use
+the same settler as the other check steps. At `test-first`, `build`, `review` and `second-opinion`, the owner question
+opens at once and spends no try.
+
+A new commit, a changed command or a larger step budget clears the timeout entry. The rows
+`timeout_guard_rows` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs), the rows `timeout_guard_rows` in
+[`base_proof.rs`](../crates/adlc-packs/tests/it/base_proof.rs), the rows `timeout_baseline_rows` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) and the rows
+`review_rerun_timeout_rows` in [`review.rs`](../crates/adlc-next/tests/it/review.rs) pin the rule.
 
 #### `build`: the failure text
 
@@ -14887,6 +14914,10 @@ state checks and the reply. A test command may use the whole remaining budget. O
 cap.
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in [`engine.rs`](../crates/adlc-core/src/engine.rs) pins
 this margin.
+
+Before the core starts a test command, it compares the command's recorded time in `check-command-times.json` of the
+run with the budget left in the step. When the recorded time is longer than the budget left, the command does not
+start. The rule is under "A test command that timed out on this tree" in §6.
 
 `start` and `done` use a longer reply limit from the core (§7.3). An answer to an retroactive choice can resume
 `start` and gets a combined limit. Other operations keep their 10 s limit.
@@ -25336,7 +25367,8 @@ reads the record only when it is valid, names the step and tree of its statement
 A check step whose failure was carried forward while the owner answers `handover-build`, after the owner chose
 `continue`, or after the core flagged it under `test.onFailure: "flag"` (§6, "Build failure: fix or continue" and
 "Build failure: the core goes on"), has one `build-failure-continued` evidence entry. It appears only on a `test-first`,
-`base-proof`, `build`, `static-checks` or `mutation` statement with result `fail`, so it never rides on a pass. The chain
+`base-proof`, `build`, `static-checks`, `mutation`, `review` or `second-opinion` statement with result `fail`, so it
+never rides on a pass. The chain
 check refuses another placement or a repeated entry as `bad-result`. The `statements.build-failure-continued-*`
 vectors in [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin this.
 
@@ -26883,7 +26915,7 @@ the finding and the lines.
 
 #### Continued check failures
 
-A `test-first`, `base-proof`, `build`, `static-checks` or `mutation` statement with `build-failure-continued`
+A `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review` or `second-opinion` statement with `build-failure-continued`
 evidence (§6, "Build failure: fix or continue" and "Build failure: the core goes on") has result `fail`. The gate
 keeps it red:
 
@@ -29918,6 +29950,11 @@ missing list with `ci`.
 
 The run reads both keys from its config (§6, "The run's config"). The `build`, `static-checks` and `certificate`
 statements then record `broad-tests` evidence (§9), which names the CI checks.
+
+With either `ci` or `local`, a test command that timed out on this tree never starts again there with the same command
+and budget, and a command whose recorded time does not fit the budget left does not start (§6, "A test command that
+timed out on this tree"). The core settles the timeout through `test.onFailure`: `flag` records the step as failed and
+goes on; `ask` keeps the owner question.
 
 In a feedback round with `broadTests: "ci"`, the round's test selection starts from the round baseline (§6, "Round
 scope") instead of the run base. Frozen tests and the tests of test-first stay in the selection. A test script reads

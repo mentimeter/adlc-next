@@ -1126,6 +1126,14 @@ fn run_test_first_at_head(
             continue;
         }
         let id = command_id("test", index);
+        let remaining = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
+        if let Some(error) =
+            crate::test_command_guard::before_command(ctx, &settled, command, remaining)
+        {
+            return Err(error);
+        }
         let limits = limits(ctx, "test-first", &id)?;
         let before = changes::snapshot(ctx.top, ctx.run_dir).ok();
         let ran = run_scoped_test(ctx, command, &limits)
@@ -1186,6 +1194,15 @@ fn run_test_first_at_head(
             // at that limit goes to the owner at once (contract §6, "`test-first`: what
             // passes through and what refuses").
             Exit::TimedOut => {
+                crate::test_overlap::record_timeout(
+                    ctx,
+                    "test-first",
+                    command,
+                    &id,
+                    u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
+                    step_budget(ctx.top, ctx.run_dir),
+                    limits.timeout,
+                );
                 let mut facts = vec![format!(
                     "The test command `{command}` ran for {} s, and the core stopped it at the step time limit.",
                     ran.took.as_secs()
@@ -4369,6 +4386,19 @@ fn run_checks_with(
         let batch_result = batch
             .and(check_number)
             .and_then(|number| batch_results.remove(&number));
+        if matches!(check.source, CheckSource::Test { .. })
+            && reused_test.is_none()
+            && batch_result.is_none()
+        {
+            let remaining = ctx
+                .deadline
+                .saturating_duration_since(adlc_base::clock::now());
+            if let Some(error) =
+                crate::test_command_guard::before_command(ctx, &settled, command, remaining)
+            {
+                return Err(error);
+            }
+        }
         let before_test = if matches!(check.source, CheckSource::Test { .. })
             && reused_test.is_none()
             && batch_result.is_none()
@@ -4381,6 +4411,9 @@ fn run_checks_with(
         } else {
             None
         };
+        let command_available = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
         let started = adlc_base::clock::now();
         let (result, watched) = if let Some(batch_result) = batch_result {
             match batch_result {
@@ -4525,6 +4558,17 @@ fn run_checks_with(
                 }
             }
             Ok(ran) => {
+                if matches!(check.source, CheckSource::Test { .. }) && ran.exit == Exit::TimedOut {
+                    crate::test_overlap::record_timeout(
+                        ctx,
+                        step,
+                        command,
+                        &check.id,
+                        u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
+                        step_budget(ctx.top, ctx.run_dir),
+                        command_available,
+                    );
+                }
                 let rerun = reruns.as_deref().map_or(Rerun::None, |reruns| {
                     reruns.attempt(ctx, step, &check, &ran)
                 });
@@ -5600,6 +5644,15 @@ fn failed_tests_first(
                 ask: None,
             },
         };
+        let remaining = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
+        let settled = crate::test_overlap::settle(ctx, step, std::slice::from_ref(&check.command));
+        if let Some(error) =
+            crate::test_command_guard::before_command(ctx, &settled, &check.command, remaining)
+        {
+            return Err(error);
+        }
         let ran = match crate::trace::command_rerun(|| {
             crate::trace::without_causes(|| check.run(ctx, step))
         }) {
@@ -5610,6 +5663,15 @@ fn failed_tests_first(
             continue;
         }
         if ran.exit == Exit::TimedOut {
+            crate::test_overlap::record_timeout(
+                ctx,
+                step,
+                &check.command,
+                &check.id,
+                u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
+                step_budget(ctx.top, ctx.run_dir),
+                remaining,
+            );
             crate::failed_tests::clear(ctx.run_dir)?;
             let full = full_output(ctx, step, &check, &ran);
             let progress = crate::test_targets::CargoProgress::of(&full);

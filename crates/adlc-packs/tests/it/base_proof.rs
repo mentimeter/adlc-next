@@ -121,6 +121,58 @@ fn tests_that_fail_on_base_prove_the_change() {
         before
     );
     assert!(!s.top.join("target").exists());
+    timeout_guard_rows();
+}
+
+/// Rows for a base-proof retry whose test command timed out on this tree before: it does
+/// not start again on the same tree or with the same budget, and the refusal carries the
+/// existing timeout cause for the settler (contract §6, "A test command that timed out on
+/// this tree").
+#[cfg(unix)]
+fn timeout_guard_rows() {
+    for (name, ci) in [
+        ("base-proof-timeout-ci", true),
+        ("base-proof-timeout-local", false),
+    ] {
+        let s = Scenario::new(CARGO, true);
+        let mut config = json!({"test":{"command":CARGO}});
+        if ci {
+            config["test"]["broadTests"] = json!("ci");
+            config["test"]["ciChecks"] = json!(["tests (ubuntu-latest)"]);
+        }
+        write(&s.top, ".adlc/config.json", &config.to_string());
+        support::commit(&s.top);
+        let base = support::git(&s.top, &["rev-parse", "HEAD"]);
+        changes::record_base_at(&s.top, &s.state, &base).unwrap();
+        let s = Scenario { base, ..s };
+        s.change();
+        assert!(adlc_packs::test_overlap::record_timeout(
+            &s.ctx(),
+            "base-proof",
+            CARGO,
+            "run-a",
+            1500,
+            steps::STEP_BUDGET,
+            steps::STEP_BUDGET,
+        ));
+        let error = base_proof::check(&s.ctx(), &s.base).expect_err(name);
+        assert_eq!(error.cause, Some(steps::TIMED_OUT_CAUSE), "{name}: {error}");
+        assert!(
+            error.message.contains("did not start it again"),
+            "{name}: {error}"
+        );
+        assert!(
+            !s.state.join("output/base-proof/run-a.log").exists(),
+            "{name}: the timed-out command ran again"
+        );
+        let ledger: Value =
+            serde_json::from_slice(&std::fs::read(s.state.join("test-overlap.json")).unwrap())
+                .unwrap();
+        let entries = ledger["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{name}: {ledger}");
+        assert_eq!(entries[0]["result"], "timeout", "{name}");
+        assert_eq!(entries[0]["step"], "base-proof", "{name}");
+    }
 }
 
 #[test]
@@ -1001,7 +1053,6 @@ fn red_base_reruns_failed_tests_before_calling_the_base_red() {
                 adlc_packs::test_targets::fewer_test_threads(),
             );
             let times = json!({
-                COMMAND: {"ms": 9_000_000, "exit": 101, "at": 0},
                 whole: {"ms": 9_000_000, "exit": 101, "at": 0}
             });
             std::fs::write(

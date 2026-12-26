@@ -3731,4 +3731,53 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
             );
         }
     }
+    timeout_baseline_rows();
+}
+
+/// Rows for a mutation baseline whose test command timed out on this tree before: it does
+/// not start again on the same tree or with the same budget, and the refusal carries the
+/// existing timeout cause for the settler (contract §6, "A test command that timed out on
+/// this tree").
+#[cfg(unix)]
+fn timeout_baseline_rows() {
+    const COMMAND: &str = "git diff --no-index --quiet -- .git/green .git/green";
+    for (name, ci) in [
+        ("mutation-baseline-timeout-ci", true),
+        ("mutation-baseline-timeout-local", false),
+    ] {
+        let mut test = json!({"command": COMMAND});
+        if ci {
+            test["broadTests"] = json!("ci");
+            test["ciChecks"] = json!(["tests (ubuntu-latest)"]);
+        }
+        let s = Scenario::with_test(true, Some(test));
+        let _ = fs::remove_file(s.state.join("build-baseline.json"));
+        assert!(crate::test_overlap::record_timeout(
+            &s.ctx(),
+            "mutation",
+            COMMAND,
+            "baseline",
+            1500,
+            crate::steps::STEP_BUDGET,
+            crate::steps::STEP_BUDGET,
+        ));
+        let (result, trace) =
+            crate::trace::recording(|| crate::mutation::check_with_totals(&s.ctx()));
+        let verdict = result.expect_err(name);
+        assert!(
+            matches!(verdict, Verdict::NotReady { .. }),
+            "{name}: {verdict:?}"
+        );
+        assert!(
+            trace.causes.contains(&crate::steps::TIMED_OUT_CAUSE),
+            "{name}: {:?}",
+            trace.causes
+        );
+        let ledger: Value =
+            serde_json::from_slice(&fs::read(s.state.join("test-overlap.json")).unwrap()).unwrap();
+        let entries = ledger["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{name}: {ledger}");
+        assert_eq!(entries[0]["result"], "timeout", "{name}");
+        assert_eq!(entries[0]["step"], "mutation", "{name}");
+    }
 }

@@ -48,6 +48,7 @@ pub mod static_overlap;
 pub mod steps;
 pub mod team_lint;
 pub mod team_rules;
+pub mod test_command_guard;
 pub mod test_data;
 pub mod test_failure;
 mod test_imports;

@@ -18,6 +18,8 @@ fixture-tables = []
 quiet-host = []
 
 [dependencies]
+# The clock that test budgets read, so a test can move it with a manual clock.
+adlc-base = { path = "../adlc-base" }
 adlc-gate = { path = "../adlc-gate" }
 adlc-review = { path = "../adlc-review" }
 adlc-signals = { path = "../adlc-signals" }

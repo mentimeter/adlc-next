@@ -401,8 +401,21 @@ fn run_in_tree(
     id: &str,
     commands: &[&str],
 ) -> Result<(RunResult, Option<String>, String), PackError> {
+    let owned: Vec<String> = commands
+        .iter()
+        .map(|command| (*command).to_owned())
+        .collect();
+    let settled = crate::test_overlap::settle(ctx, step, &owned);
     let mut last = None;
     for (index, command) in commands.iter().enumerate() {
+        let remaining = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
+        if let Some(error) =
+            crate::test_command_guard::before_command(ctx, &settled, command, remaining)
+        {
+            return Err(error);
+        }
         let run_id = steps::command_id(id, index);
         let (result, first_stderr_line) = run_one_in_tree(ctx, step, tree, id, &run_id, command)?;
         let passed = result.exit == Exit::Code(0);
@@ -476,6 +489,17 @@ fn run_one_in_tree(
         (crate::test_results::FILES_ENV, files.into_os_string()),
     ];
     let (ran, first_stderr_line) = run_in_export(tree, command, &limits, &scope)?;
+    if ran.exit == Exit::TimedOut {
+        crate::test_overlap::record_timeout(
+            ctx,
+            step,
+            command,
+            id,
+            u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
+            steps::step_budget(ctx.top, ctx.run_dir),
+            limits.timeout,
+        );
+    }
     crate::setup::fixture_not_run(
         &ran,
         &limits,
@@ -1416,6 +1440,21 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     proof.command = Some(selected.label());
     proof.scope = scrubbed_scope(&selected);
     let commands = selected.commands();
+    let command_texts: Vec<String> = commands
+        .iter()
+        .map(|command| (*command).to_owned())
+        .collect();
+    let settled = crate::test_overlap::settle(ctx, "base-proof", &command_texts);
+    for command in &commands {
+        let remaining = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
+        if let Some(error) =
+            crate::test_command_guard::before_command(ctx, &settled, command, remaining)
+        {
+            return Err(error);
+        }
+    }
     // A test file that no selected command collects cannot prove anything. Refuse before
     // any export, and name the command, the file and the log.
     let collects = collect_globs(packs, &commands);
@@ -1457,8 +1496,21 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
                 .zip(&commands)
                 .all(|(narrow, full)| narrow != full);
         if every_narrowed {
+            let narrowed_owned: Vec<String> = narrowed_commands
+                .iter()
+                .map(|command| (*command).to_owned())
+                .collect();
+            let settled = crate::test_overlap::settle(ctx, "base-proof", &narrowed_owned);
             let mut passed = true;
             for (index, command) in narrowed_commands.iter().enumerate() {
+                let remaining = ctx
+                    .deadline
+                    .saturating_duration_since(adlc_base::clock::now());
+                if let Some(error) =
+                    crate::test_command_guard::before_command(ctx, &settled, command, remaining)
+                {
+                    return Err(error);
+                }
                 let id = steps::command_id("head-precheck", index);
                 let limits = steps::limits(ctx, "base-proof", &id)?;
                 let ran =
@@ -1486,8 +1538,21 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
                 .zip(&commands)
                 .all(|(narrow, full)| narrow != full);
         if every_narrowed {
+            let narrowed_owned: Vec<String> = narrowed_commands
+                .iter()
+                .map(|command| (*command).to_owned())
+                .collect();
+            let settled = crate::test_overlap::settle(ctx, "base-proof", &narrowed_owned);
             let mut failure: Option<(String, String, Exit)> = None;
             for (index, command) in narrowed_commands.iter().enumerate() {
+                let remaining = ctx
+                    .deadline
+                    .saturating_duration_since(adlc_base::clock::now());
+                if let Some(error) =
+                    crate::test_command_guard::before_command(ctx, &settled, command, remaining)
+                {
+                    return Err(error);
+                }
                 let id = steps::command_id("head-precheck", index);
                 let limits = steps::limits(ctx, "base-proof", &id)?;
                 let ran =

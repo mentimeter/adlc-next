@@ -2436,6 +2436,13 @@ impl Engine {
                 "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
                 "the agent calls done again, and the core runs the test command again.",
             )),
+            "review" | "second-opinion" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => {
+                Some(immediate(
+                    "The core stopped a test command of the review rerun at its time limit, or did not start it again on the same tree. The agent has nothing to fix.",
+                    "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
+                    "the agent calls done again, and the core runs the review rerun again. Choose it only when a fix reaches this run, such as a fixed machine.",
+                ))
+            }
             "build" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
                 "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
@@ -6203,6 +6210,15 @@ mod tests {
         ))
     }
 
+    fn review_times_out(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause(adlc_packs::steps::TIMED_OUT_CAUSE);
+        Outcome::NotReady {
+            message: "The test command `./cargo test` ran for 1497 s on this tree in this run, and the core stopped it at the step time limit (1500 s). The core did not start it again on the same tree with the same command and budget."
+                .into(),
+            next: "Do not change code for this: no test failed.".into(),
+        }
+    }
+
     fn test_first_times_out(_: &CheckCtx) -> Outcome {
         adlc_packs::trace::cause(adlc_packs::steps::TIMED_OUT_CAUSE);
         Outcome::NotReady {
@@ -6687,7 +6703,7 @@ mod tests {
     #[test]
     fn a_failed_check_after_plan_approval_is_flagged_and_the_next_step_opens() {
         type Check = fn(&CheckCtx) -> Outcome;
-        let rows: [(&str, &str, Check, &str); 5] = [
+        let rows: [(&str, &str, Check, &str); 7] = [
             (
                 "test-first",
                 "base-proof",
@@ -6717,6 +6733,18 @@ mod tests {
                 "review",
                 mutation_baseline_fails,
                 "baseline-failed",
+            ),
+            (
+                "review",
+                "second-opinion",
+                test_first_times_out_flag,
+                "test-command-timed-out",
+            ),
+            (
+                "second-opinion",
+                "measure",
+                test_first_times_out_flag,
+                "test-command-timed-out",
             ),
         ];
         for (step, next, check, cause) in rows {
@@ -7307,12 +7335,18 @@ mod tests {
             fn(&CheckCtx) -> Outcome,
             &'static str,
         );
-        let rows: [Row; 6] = [
+        let rows: [Row; 7] = [
             (
                 "build-test-timeout",
                 "build",
                 build_times_out,
                 "stopped at its time limit",
+            ),
+            (
+                "review-test-timeout",
+                "review",
+                review_times_out,
+                "time limit",
             ),
             (
                 "test-first-test-timeout",

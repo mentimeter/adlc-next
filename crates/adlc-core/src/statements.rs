@@ -2454,26 +2454,30 @@ fn record_inner(
     )
     .map_err(failure)?;
     let review = if crate::second_opinion_step::review_like(step) {
-        Some(
-            crate::second_opinion_step::terminal(&state::run_dir(&repo.common_dir, &st.run), step)
-                .map_err(|message| {
-                    Refusal::new(
-                        "evidence",
-                        message,
-                        format!("Restore {step}.json and retry done."),
-                    )
-                })?
-                .ok_or_else(|| {
-                    Refusal::new(
-                        "evidence",
-                        format!(
-                            "{} has no terminal result to record.",
-                            adlc_review::step::Kind::for_step(step).title()
-                        ),
-                        format!("Call next to see what {step} still needs. Do that work, then call done."),
-                    )
-                })?,
-        )
+        if continued.is_some() {
+            None
+        } else {
+            Some(
+                crate::second_opinion_step::terminal(&state::run_dir(&repo.common_dir, &st.run), step)
+                    .map_err(|message| {
+                        Refusal::new(
+                            "evidence",
+                            message,
+                            format!("Restore {step}.json and retry done."),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            "evidence",
+                            format!(
+                                "{} has no terminal result to record.",
+                                adlc_review::step::Kind::for_step(step).title()
+                            ),
+                            format!("Call next to see what {step} still needs. Do that work, then call done."),
+                        )
+                    })?,
+            )
+        }
     } else {
         None
     };

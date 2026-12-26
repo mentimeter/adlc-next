@@ -6787,6 +6787,7 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
     }
     // A review rerun of a kept related selection verifies its failed commands the same way.
     kept_selection_rerun_rows();
+    timeout_guard_rows();
     fail_fast_rows();
     cheapest_evidence_rows();
     unchanged_tree_rows();
@@ -7724,6 +7725,230 @@ fn static_checks_repeat_rows() {
                 .is_some()
     );
     assert!(adlc_packs::failed_tests::last(&s.state).is_none());
+}
+
+/// Rows for the rule that a test command that timed out on a tree never runs again there with
+/// the same command and budget, and that a command whose recorded time does not fit the time
+/// left does not start (contract §6, "A test command that timed out on this tree").
+#[cfg(unix)]
+fn timeout_guard_rows() {
+    use adlc_packs::test_overlap;
+    const BUDGET: Duration = Duration::from_secs(1500);
+    let slow = "#!/bin/sh\nprintf 'x\\n' >> .git/guard-calls\n[ -f .git/guard-now ] && exit 0\ntouch .git/guard-started\nwhile [ ! -f .git/guard-release ]; do :; done\nexit 0\n";
+    let calls = |s: &Scenario| -> usize {
+        std::fs::read_to_string(s.top.join(".git/guard-calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let ledger = |s: &Scenario| -> Vec<Value> {
+        std::fs::read(s.state.join("test-overlap.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|value| value["entries"].as_array().cloned())
+            .unwrap_or_default()
+    };
+
+    // A timed-out review rerun, then a second done on the same tree: no second run.
+    {
+        let s = Scenario::new("guard-review-rerun", false, "./check");
+        s.script(slow);
+        assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+        let clock = adlc_base::clock::Manual::new();
+        let _clock = clock.install();
+        let _advance = support::AdvanceAfter::new(&clock, s.top.join(".git/guard-started"), BUDGET);
+        let first = adlc_packs::command::recording_groups_in(&s.state, || {
+            steps::review_tests(&s.ctx(), "review", &["./check".to_string()])
+        });
+        assert!(first.is_err(), "the first review rerun times out");
+        std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+        let (second, trace) = adlc_packs::trace::recording(|| {
+            adlc_packs::command::recording_groups_in(&s.state, || {
+                steps::review_tests(&s.ctx(), "review", &["./check".to_string()])
+            })
+        });
+        let error = second.expect_err("the second review rerun does not start the command");
+        assert_eq!(error.cause, Some(steps::TIMED_OUT_CAUSE), "{error}");
+        assert!(
+            trace.causes.contains(&steps::TIMED_OUT_CAUSE),
+            "{:?}",
+            trace.causes
+        );
+        assert_eq!(calls(&s), 1, "the timed-out command ran again");
+        let entries = ledger(&s);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0]["result"], "timeout");
+        assert_eq!(entries[0]["step"], "review");
+    }
+
+    for name in [
+        "first-run",
+        "local-second-done-refuses",
+        "new-commit-runs-again",
+        "larger-budget-runs-again",
+        "fit-check-refuses",
+        "static-checks-refuses",
+    ] {
+        let s = Scenario::new(&format!("guard-build-{name}"), false, "./check");
+        s.script(slow);
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        match name {
+            "first-run" => {
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{name}");
+                assert_eq!(calls(&s), 1, "{name}");
+                assert!(
+                    ledger(&s).iter().all(|entry| entry["result"] != "timeout"),
+                    "{name}"
+                );
+            }
+            "local-second-done-refuses" => {
+                let clock = adlc_base::clock::Manual::new();
+                let _clock = clock.install();
+                let _advance =
+                    support::AdvanceAfter::new(&clock, s.top.join(".git/guard-started"), BUDGET);
+                let first =
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()));
+                assert!(
+                    matches!(first, Verdict::NotReady { .. }),
+                    "{name}: {first:?}"
+                );
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                let (second, trace) = adlc_packs::trace::recording(|| {
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()))
+                });
+                let Verdict::NotReady { message, .. } = second else {
+                    panic!("{name}: expected a refusal, got {second:?}");
+                };
+                assert!(
+                    trace.causes.contains(&steps::TIMED_OUT_CAUSE),
+                    "{name}: {:?}",
+                    trace.causes
+                );
+                assert!(
+                    message.contains("did not start it again"),
+                    "{name}: {message}"
+                );
+                assert_eq!(calls(&s), 1, "{name}");
+                let entries = ledger(&s);
+                assert!(
+                    entries
+                        .iter()
+                        .any(|entry| entry["result"] == "timeout" && entry["step"] == "build"),
+                    "{name}: {entries:?}"
+                );
+            }
+            "new-commit-runs-again" => {
+                let clock = adlc_base::clock::Manual::new();
+                let _clock = clock.install();
+                let _advance =
+                    support::AdvanceAfter::new(&clock, s.top.join(".git/guard-started"), BUDGET);
+                let first =
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()));
+                assert!(
+                    matches!(first, Verdict::NotReady { .. }),
+                    "{name}: {first:?}"
+                );
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                std::fs::write(s.top.join("src/change.rs"), "pub fn changed() {}\n").unwrap();
+                support::commit(&s.top);
+                let second =
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()));
+                assert_eq!(second, Verdict::Pass, "{name}");
+                assert_eq!(calls(&s), 2, "{name}");
+            }
+            "larger-budget-runs-again" => {
+                assert!(test_overlap::record_timeout(
+                    &s.ctx(),
+                    "build",
+                    "./check",
+                    "test",
+                    7,
+                    Duration::from_secs(10),
+                    Duration::from_secs(10),
+                ));
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                let second =
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()));
+                assert_eq!(second, Verdict::Pass, "{name}");
+                assert_eq!(calls(&s), 1, "{name}");
+            }
+            "fit-check-refuses" => {
+                std::fs::write(
+                    s.state.join(adlc_packs::command::running::TIMES_FILE),
+                    json!({"./check": {"ms": 5_000_000, "exit": 0, "at": 1}}).to_string(),
+                )
+                .unwrap();
+                let (verdict, trace) = adlc_packs::trace::recording(|| {
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()))
+                });
+                let Verdict::NotReady { message, .. } = verdict else {
+                    panic!("{name}: expected a refusal, got {verdict:?}");
+                };
+                assert!(
+                    trace.causes.contains(&steps::TIMED_OUT_CAUSE),
+                    "{name}: {:?}",
+                    trace.causes
+                );
+                assert!(message.contains("only"), "{name}: {message}");
+                assert_eq!(calls(&s), 0, "{name}: the over-budget command started");
+            }
+            "static-checks-refuses" => {
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                assert_eq!(
+                    steps::build(&s.ctx()),
+                    Verdict::Pass,
+                    "{name}: prepare build"
+                );
+                std::fs::write(s.top.join("src/change.rs"), "pub fn changed() {}\n").unwrap();
+                support::commit(&s.top);
+                std::fs::remove_file(s.top.join(".git/guard-now")).unwrap();
+                let clock = adlc_base::clock::Manual::new();
+                let _clock = clock.install();
+                let _advance =
+                    support::AdvanceAfter::new(&clock, s.top.join(".git/guard-started"), BUDGET);
+                let first = adlc_packs::command::recording_groups_in(&s.state, || {
+                    steps::static_checks(&s.ctx())
+                });
+                assert!(
+                    matches!(first, Verdict::NotReady { .. }),
+                    "{name}: {first:?}"
+                );
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                let ran = calls(&s);
+                let (verdict, trace) = adlc_packs::trace::recording(|| {
+                    adlc_packs::command::recording_groups_in(&s.state, || {
+                        steps::static_checks(&s.ctx())
+                    })
+                });
+                let Verdict::NotReady { message, .. } = verdict else {
+                    panic!("{name}: expected a refusal, got {verdict:?}");
+                };
+                assert!(
+                    trace.causes.contains(&steps::TIMED_OUT_CAUSE),
+                    "{name}: {:?}",
+                    trace.causes
+                );
+                assert!(
+                    message.contains("did not start it again"),
+                    "{name}: {message}"
+                );
+                assert_eq!(calls(&s), ran, "{name}: the timed-out command ran again");
+                let entries = ledger(&s);
+                assert!(
+                    entries.iter().any(|entry| {
+                        entry["result"] == "timeout" && entry["step"] == "static-checks"
+                    }),
+                    "{name}: {entries:?}"
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
 }
 
 /// A fake `cargo`, committed at the run base, modelled on a review rerun of a kept related

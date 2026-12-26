@@ -42,6 +42,10 @@ pub(crate) struct Entry {
     pub step: String,
     pub ms: u64,
     pub log: String,
+    /// The step budget of a timed-out command.
+    pub budget_ms: Option<u64>,
+    /// The time limit of a timed-out command.
+    pub available_ms: Option<u64>,
 }
 
 /// The snapshots around a test command: before it ran and after the checks ran.
@@ -84,15 +88,28 @@ impl ReusedResult {
     }
 }
 
-/// The commands that a round reuses, by command text.
+/// A test command that timed out on this tree earlier in this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimedOut {
+    pub ms: u64,
+    pub budget_ms: u64,
+    pub available_ms: u64,
+}
+
+/// The commands that a round reuses, by command text, and the commands that must not start
+/// again on this tree because they timed out there.
 #[derive(Debug, Default)]
 pub(crate) struct Settled {
     reused: BTreeMap<String, ReusedResult>,
+    timed_out: BTreeMap<String, TimedOut>,
 }
 
 impl Settled {
     pub(crate) fn reused(&self, command: &str) -> Option<&ReusedResult> {
         self.reused.get(command)
+    }
+    pub(crate) fn timed_out(&self, command: &str) -> Option<&TimedOut> {
+        self.timed_out.get(command)
     }
 }
 
@@ -109,7 +126,7 @@ fn normalized(folder: &str, snapshot: &Value) -> Value {
 }
 
 fn entry_json(entry: &Entry) -> Value {
-    json!({
+    let mut value = json!({
         "commandKey": entry.key,
         "cwd": entry.cwd,
         "base": entry.base,
@@ -122,7 +139,14 @@ fn entry_json(entry: &Entry) -> Value {
         "step": entry.step,
         "ms": entry.ms,
         "log": entry.log,
-    })
+    });
+    if let Some(ms) = entry.budget_ms {
+        value["budgetMs"] = json!(ms);
+    }
+    if let Some(ms) = entry.available_ms {
+        value["availableMs"] = json!(ms);
+    }
+    value
 }
 
 fn parse_entry(value: &Value) -> Option<Entry> {
@@ -141,6 +165,8 @@ fn parse_entry(value: &Value) -> Option<Entry> {
         step: value["step"].as_str()?.to_owned(),
         ms: value["ms"].as_u64()?,
         log: value["log"].as_str()?.to_owned(),
+        budget_ms: value["budgetMs"].as_u64(),
+        available_ms: value["availableMs"].as_u64(),
     };
     (entry.cwd == "." && !entry.key.is_empty() && !entry.tree.is_empty()).then_some(entry)
 }
@@ -235,11 +261,85 @@ pub(crate) fn record_with_snapshots(
         step: step.to_owned(),
         ms,
         log: format!("output/{step}/{id}.log"),
+        budget_ms: None,
+        available_ms: None,
     };
-    let mut entries = load(ctx.run_dir);
+    store(ctx.run_dir, entry)
+}
+
+/// Records that `command_text` timed out at `step` in this run. The entry keeps the tree,
+/// the step, the time the command ran and the budget it had, so `settle` refuses to start
+/// the same command again on the same tree with the same or a smaller budget.
+pub fn record_timeout(
+    ctx: &Ctx,
+    step: &str,
+    command_text: &str,
+    id: &str,
+    ms: u64,
+    budget: std::time::Duration,
+    available: std::time::Duration,
+) -> bool {
+    let Ok(before) = changes::snapshot(ctx.top, ctx.run_dir) else {
+        return false;
+    };
+    record_timeout_at(
+        ctx.top,
+        ctx.run_dir,
+        ctx.folder,
+        step,
+        command_text,
+        id,
+        ms,
+        &before,
+        budget,
+        available,
+    )
+}
+
+/// [`record_timeout`] for a run folder without a [`Ctx`], such as a mutation baseline.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_timeout_at(
+    top: &Path,
+    run_dir: &Path,
+    folder: &str,
+    step: &str,
+    command_text: &str,
+    id: &str,
+    ms: u64,
+    before: &Value,
+    budget: std::time::Duration,
+    available: std::time::Duration,
+) -> bool {
+    let Ok(base) = changes::base(run_dir) else {
+        return false;
+    };
+    let Some(tree) = head_tree(top) else {
+        return false;
+    };
+    let entry = Entry {
+        key: command::running::key(command_text),
+        cwd: ".".into(),
+        base,
+        binary_version: crate::binary_version().to_owned(),
+        config_digest: crate::steps::config_digest(top, run_dir),
+        env_policy: ENV_POLICY.into(),
+        snapshot: normalized(folder, before),
+        result: "timeout".into(),
+        tree,
+        step: step.to_owned(),
+        ms,
+        log: format!("output/{step}/{id}.log"),
+        budget_ms: Some(u64::try_from(budget.as_millis()).unwrap_or(u64::MAX)),
+        available_ms: Some(u64::try_from(available.as_millis()).unwrap_or(u64::MAX)),
+    };
+    store(run_dir, entry)
+}
+
+fn store(run_dir: &Path, entry: Entry) -> bool {
+    let mut entries = load(run_dir);
     entries.retain(|existing| !(existing.key == entry.key && existing.cwd == entry.cwd));
     entries.push(entry);
-    let path = ctx.run_dir.join(OVERLAP_FILE);
+    let path = run_dir.join(OVERLAP_FILE);
     loop {
         if entries.len() > MAX_ENTRIES {
             let drop_count = entries.len() - MAX_ENTRIES;
@@ -673,10 +773,8 @@ pub(crate) fn settle_with(
         return settled;
     }
     // A static-checks call with no known built tree runs a fresh build check, not a repeat
-    // of an earlier passing build.
-    if step == "static-checks" && ctx.built_tree.is_none() {
-        return settled;
-    }
+    // of an earlier passing build. It still honors a timeout record from this tree.
+    let repeat_passes = !(step == "static-checks" && ctx.built_tree.is_none());
     let entries = load(ctx.run_dir);
     if entries.is_empty() {
         return settled;
@@ -716,6 +814,15 @@ pub(crate) fn settle_with(
     let scripts_changed = ci
         && !script_commands.is_empty()
         && crate::test_proof::scripts_unchanged(ctx.top, &base, &script_commands).is_err();
+    let current_tree = head_tree(ctx.top);
+    let step_budget = u64::try_from(crate::steps::step_budget(ctx.top, ctx.run_dir).as_millis())
+        .unwrap_or(u64::MAX);
+    let remaining = u64::try_from(
+        ctx.deadline
+            .saturating_duration_since(adlc_base::clock::now())
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX);
 
     for command_text in commands {
         let key = command::running::key(command_text);
@@ -726,12 +833,33 @@ pub(crate) fn settle_with(
         else {
             continue;
         };
-        if entry.result != "pass"
-            || entry.base != base
+        if entry.base != base
             || entry.binary_version != binary
             || entry.config_digest != config_digest
             || entry.env_policy != ENV_POLICY
         {
+            continue;
+        }
+        if entry.result == "timeout" {
+            let budget = entry.budget_ms.unwrap_or(step_budget);
+            let available = entry.available_ms.unwrap_or(budget);
+            if entry.snapshot == current
+                && current_tree.as_deref() == Some(entry.tree.as_str())
+                && step_budget <= budget
+                && remaining <= available.saturating_add(1_000)
+            {
+                settled.timed_out.insert(
+                    command_text.clone(),
+                    TimedOut {
+                        ms: entry.ms,
+                        budget_ms: budget,
+                        available_ms: available,
+                    },
+                );
+            }
+            continue;
+        }
+        if entry.result != "pass" || !repeat_passes {
             continue;
         }
         if !ci {
