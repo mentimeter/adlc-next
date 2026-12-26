@@ -1048,6 +1048,16 @@ fn present_owned_values_and_this_repository_are_unchanged() {
         assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
         for key in ["test", "signing", "models", "rule packs"] { assert!(text.contains(&format!("{key}: kept")), "{text}"); }
     }
+    let r = Repo::new();
+    r.put(
+        ".adlc/config.json",
+        r#"{"test":{"command":"cargo test","scopes":[{"paths":["docs/**"],"command":"cargo test"}]}}"#,
+    );
+    let text = r.success();
+    assert!(
+        text.contains("non-code-scope: warning: test.scopes paths `docs/**` map to the broad command `cargo test`. A change to them runs whole packages or the whole suite. Fix: give those paths their own scope with a command that names the tests that read them."),
+        "{text}"
+    );
 }
 
 #[test]

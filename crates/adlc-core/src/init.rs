@@ -1156,6 +1156,7 @@ fn initialize(
     ));
     // A formatter must not rewrite run documents (contract §7.1, "Formatters and run documents").
     lines.extend(crate::formatter_ignore::doctor_lines(&repo.top));
+    lines.extend(crate::doctor::non_code_scope_lines(&repo.top));
     if let Some(signing) = learn_ci {
         let (line, added) = learn_ci_line(&repo.top, signing)?;
         lines.push(line);
