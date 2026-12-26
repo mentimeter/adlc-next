@@ -43,6 +43,8 @@ pub(crate) struct TestsData {
     pub outside_states: bool,
     /// `visualChanges`, which every reviewer's packet carries.
     pub visual_changes: bool,
+    /// `branchTestChanges` and `branchTestRemovals` of a retroactive run.
+    pub branch_test_removals: bool,
 }
 impl TestsData {
     pub(crate) const ALL: Self = Self {
@@ -56,6 +58,7 @@ impl TestsData {
         build_only_tests: true,
         outside_states: true,
         visual_changes: true,
+        branch_test_removals: true,
     };
 }
 /// The instructions for a packet without tests data or lint ignores.
@@ -88,6 +91,9 @@ pub(crate) fn instructions_for(spec: &ReviewerSpec, data: TestsData, lint_ignore
                 data.build_only_tests || !line.starts_with("- Each file in `buildOnlyTests` ")
             })
             .filter(|line| data.outside_states || !line.starts_with("- Read `## Outside states` "))
+            .filter(|line| {
+                data.branch_test_removals || !line.starts_with("- Only when `branchTestRemovals` ")
+            })
             .collect()
     } else {
         prompt(spec).to_string()

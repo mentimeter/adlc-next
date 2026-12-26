@@ -40,6 +40,14 @@ pub struct ReviewResult {
     /// prove which model wrote it, or that a reviewer wrote it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub harness: bool,
+    /// The tests reviewer's confirmations of branch test removals, one for each entry in the
+    /// packet's `branchTestRemovals`.
+    #[serde(
+        default,
+        rename = "removalConfirmations",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub removal_confirmations: Vec<adlc_packs::test_removal::Confirmation>,
 }
 pub(crate) struct PromptProvider<'a> {
     provider: &'a dyn Provider,
@@ -293,6 +301,7 @@ pub fn run_second_opinion(
         findings,
         error,
         harness: false,
+        removal_confirmations: vec![],
     })
 }
 pub fn run_reviewers(
@@ -418,6 +427,7 @@ pub(crate) fn run_packet_variants(
                 findings,
                 error,
                 harness: false,
+                removal_confirmations: vec![],
             });
         }
         Ok(results)

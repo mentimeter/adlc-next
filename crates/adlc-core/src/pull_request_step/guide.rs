@@ -590,6 +590,77 @@ fn leader_decisions_line(dir: &Path) -> Option<String> {
     Some(line)
 }
 
+/// One pull request footer line for a recorded and confirmed branch test removal, with all
+/// fields of its record.
+fn removal_description_line(
+    recorded: &str,
+    record: &adlc_packs::test_removal::Removal,
+    confirmation: &adlc_packs::test_removal::Confirmation,
+) -> String {
+    let one_line = |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('`', "'")
+    };
+    let reason = match record.reason.kind {
+        adlc_packs::test_removal::ReasonKind::Duplicate => "duplicate",
+        adlc_packs::test_removal::ReasonKind::Incorrect => "incorrect against the approved spec",
+    };
+    let replacement = record
+        .replacement
+        .as_ref()
+        .map(|test| {
+            format!(
+                "; replacement `{}::{}`",
+                one_line(&test.path),
+                one_line(&test.test)
+            )
+        })
+        .unwrap_or_default();
+    let spec = record
+        .reason
+        .spec
+        .as_deref()
+        .map(|quote| format!("; spec \"{}\"", one_line(quote)))
+        .unwrap_or_default();
+    format!(
+        "- 🗑️ Removed branch test `{}` in `{}` after the recorded head `{recorded}`: blob `{}`, commit `{}`, base {} (`{}`), HEAD {} (`{}`); reason {reason}: {}{spec}{replacement}; confirmed by `tests`: {}.",
+        one_line(&record.test),
+        one_line(&record.path),
+        one_line(&record.blob),
+        one_line(&record.commit),
+        one_line(&record.base.result),
+        one_line(&record.base.log),
+        one_line(&record.head.result),
+        one_line(&record.head.log),
+        one_line(&record.reason.detail),
+        one_line(&confirmation.reason),
+    )
+}
+
+/// The tests reviewer's confirmations of branch test removals, from the latest tests result
+/// of the run's review state.
+fn confirmed_removals(dir: &Path) -> Vec<adlc_packs::test_removal::Confirmation> {
+    let Ok(Some(review)) = adlc_review::state::load(dir) else {
+        return Vec::new();
+    };
+    review
+        .results
+        .iter()
+        .rev()
+        .find(|result| result.id == "tests")
+        .or_else(|| {
+            review
+                .history
+                .iter()
+                .rev()
+                .find(|result| result.id == "tests")
+        })
+        .map(|result| result.removal_confirmations.clone())
+        .unwrap_or_default()
+}
+
 /// Add the core's footer without changing the author's text or exceeding the host's limit.
 /// `checks` are the Appendix checks that the owner decides on (contract §4, "Appendix checks at
 /// build"). `report` is the URL of the published run report for `certified`: with it, the ADLC
@@ -631,11 +702,33 @@ pub(crate) fn body_with_footer(
         incomplete.extend(crate::run_record::head_failure_lines(&state));
         // Each test at the recorded head that the change after it changed or removed,
         // with its blob id at the recorded head so that it can be restored (contract §6,
-        // "Retroactive mode").
+        // "Retroactive mode"). A recorded and confirmed removal is listed with its record.
+        let head = certified.unwrap_or("HEAD");
+        let mut removed_paths = std::collections::BTreeSet::new();
+        if let Ok(tests) = crate::signals::TestFiles::of_run(top, dir)
+            && let Ok(Some((recorded, records, _removed))) =
+                crate::signals::retroactive_removals(top, &state, head, &tests)
+        {
+            let confirmations = confirmed_removals(dir);
+            for record in &records.removals {
+                let Some(confirmation) = confirmations.iter().find(|confirmation| {
+                    confirmation.path == record.path
+                        && adlc_packs::test_removal::names_test(&record.test, &confirmation.test)
+                        && confirmation.confirmed
+                }) else {
+                    continue;
+                };
+                removed_paths.insert(record.path.clone());
+                incomplete.push(removal_description_line(&recorded, record, confirmation));
+            }
+        }
         if let Ok((recorded, changes)) =
-            crate::signals::retroactive_test_changes(top, dir, &state, certified.unwrap_or("HEAD"))
+            crate::signals::retroactive_test_changes(top, dir, &state, head)
         {
             for (path, blob) in changes {
+                if removed_paths.contains(&path) {
+                    continue;
+                }
                 let path = path.replace('`', "'");
                 incomplete.push(format!(
                     "- ⚠️ The run changed branch test `{path}` after the recorded head `{recorded}`: restore blob `{blob}`."
@@ -888,6 +981,52 @@ pub(crate) fn save_description(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_confirmed_removal_is_listed_with_every_record_field() {
+        let record = adlc_packs::test_removal::Removal {
+            path: "tests/behavior.rs".into(),
+            test: "answer".into(),
+            blob: "a".repeat(40),
+            commit: "b".repeat(40),
+            base: adlc_packs::test_removal::ResultLog {
+                result: "passed".into(),
+                log: "test answer ... ok".into(),
+            },
+            head: adlc_packs::test_removal::ResultLog {
+                result: "absent".into(),
+                log: "no test named answer".into(),
+            },
+            reason: adlc_packs::test_removal::Reason {
+                kind: adlc_packs::test_removal::ReasonKind::Duplicate,
+                detail: "It duplicates the test that stays.".into(),
+                spec: None,
+            },
+            replacement: Some(adlc_packs::test_removal::TestRef {
+                path: "tests/behavior.rs".into(),
+                test: "stays".into(),
+            }),
+        };
+        let confirmation = adlc_packs::test_removal::Confirmation {
+            path: "tests/behavior.rs".into(),
+            test: "answer".into(),
+            confirmed: true,
+            reason: "The other test checks the same answer.".into(),
+        };
+        let line = removal_description_line("c".repeat(40).as_str(), &record, &confirmation);
+        for wanted in [
+            "Removed branch test `answer` in `tests/behavior.rs`",
+            &format!("blob `{}`", "a".repeat(40)),
+            &format!("commit `{}`", "b".repeat(40)),
+            "base passed (`test answer ... ok`)",
+            "HEAD absent (`no test named answer`)",
+            "reason duplicate: It duplicates the test that stays.",
+            "replacement `tests/behavior.rs::stays`",
+            "confirmed by `tests`: The other test checks the same answer.",
+        ] {
+            assert!(line.contains(wanted), "{wanted}: {line}");
+        }
+    }
 
     #[test]
     fn the_lines_after_the_duration_line() {

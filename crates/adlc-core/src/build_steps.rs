@@ -129,6 +129,11 @@ pub(crate) fn test_first_brief(joined: bool, at_start: bool) -> &'static str {
         (true, true) => JOINED_TEST_BRIEF_AT_START,
     }
 }
+macro_rules! existing_removal_rule {
+    () => {
+        " You may remove a test that exists at the recorded head H only when it is a semantic duplicate of a test that stays, or independently shown incorrect against the approved spec; passing on the base, no assertion or no product call alone is not enough. Record each removal in .adlc/changes/{folder}/test-removals.json as {\"schema\":\"adlc.test-removals/1\",\"removals\":[{\"path\":\"<file>\",\"test\":\"<name>\",\"blob\":\"<blob at H>\",\"commit\":\"<removing commit>\",\"base\":{\"result\":\"<result>\",\"log\":\"<log>\"},\"head\":{\"result\":\"<result>\",\"log\":\"<log>\"},\"reason\":{\"kind\":\"<duplicate or incorrect>\",\"detail\":\"<why>\",\"spec\":\"<approved spec quote for incorrect>\"},\"replacement\":{\"path\":\"<file>\",\"test\":\"<test that stays>\"}}]}, with replacement for a duplicate. Commit the removal, then commit the record. "
+    };
+}
 macro_rules! existing_build_brief {
     () => {
         concat!(
@@ -136,6 +141,7 @@ macro_rules! existing_build_brief {
             adlc_review::core_only!(),
             " ",
             run_checks_here!(),
+            existing_removal_rule!(),
             blocker_note!(full)
         )
     };

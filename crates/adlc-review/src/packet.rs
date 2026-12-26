@@ -192,6 +192,15 @@ struct ChangedTest {
     path: String,
     reason: String,
 }
+/// One test file changed after the recorded head of a retroactive run, with its diff against
+/// that head and its blob id there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BranchTestChange {
+    path: String,
+    #[serde(rename = "blobAtHead")]
+    blob_at_head: String,
+    diff: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Packet {
     pub round: u8,
@@ -199,6 +208,9 @@ pub struct Packet {
     pub to: String,
     pub documents_from: String,
     pub files: Vec<File>,
+    /// The run folder under `.adlc/changes/`. Never serialized.
+    #[serde(skip)]
+    folder: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<Earlier>,
     #[serde(
@@ -239,6 +251,21 @@ pub struct Packet {
         skip_serializing_if = "Vec::is_empty"
     )]
     unproven_tests: Vec<UnprovenTest>,
+    /// The `H`-relative diff of each test file that changed after a retroactive run's
+    /// recorded head `H` (contract §6, "Retroactive mode").
+    #[serde(
+        default,
+        rename = "branchTestChanges",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    branch_test_changes: Vec<BranchTestChange>,
+    /// The removal records of branch tests (contract §5, "`existing-test-change`").
+    #[serde(
+        default,
+        rename = "branchTestRemovals",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    branch_test_removals: Vec<adlc_packs::test_removal::Removal>,
     #[serde(
         default,
         rename = "buildOnlyTests",
@@ -612,6 +639,7 @@ impl Packet {
             build_only_tests: self.has_build_only_tests(),
             outside_states: self.has_outside_states(),
             visual_changes: !self.visual_changes.is_empty(),
+            branch_test_removals: self.has_branch_test_removals(),
         }
     }
 
@@ -687,6 +715,90 @@ impl Packet {
 
     pub(crate) fn has_unproven_tests(&self) -> bool {
         !self.unproven_tests.is_empty()
+    }
+
+    pub(crate) fn has_branch_test_removals(&self) -> bool {
+        !self.branch_test_removals.is_empty() || !self.branch_test_changes.is_empty()
+    }
+
+    pub(crate) fn branch_test_removals(&self) -> &[adlc_packs::test_removal::Removal] {
+        &self.branch_test_removals
+    }
+
+    /// Add the `H`-relative test diff and the removal records of a retroactive run. The
+    /// `tests` reviewer reads them to confirm that coverage stays after a removal. A run that
+    /// is not retroactive adds nothing.
+    pub(crate) fn add_branch_test_removals(&mut self, top: &Path) -> Result<()> {
+        let folder = self.folder.as_str();
+        let ticket_path = format!(".adlc/changes/{folder}/ticket.json");
+        let Some(ticket) = base_text(top, &self.to, &ticket_path)? else {
+            return Ok(());
+        };
+        let Ok(ticket) = serde_json::from_str::<Value>(&ticket) else {
+            return Ok(());
+        };
+        let Some(recorded) = ticket["retroactive"]["head"].as_str() else {
+            return Ok(());
+        };
+        let packs = adlc_pack_model::manifest::builtin().map_err(|e| e.to_string())?;
+        let data = adlc_packs::test_data::TestData::default();
+        let diff = adlc_signals::diff_between_trees_renames(top, recorded, &self.to)
+            .map_err(|e| format!("Cannot read the test diff after the recorded head: {e}"))?;
+        let changed = adlc_packs::existing_test_change::changes(&diff, packs, &data);
+        let plain = snapshot::Plain::open(top)?;
+        for entry in changed {
+            let blob = snapshot::text(top, &["rev-parse", &format!("{recorded}:{}", entry.path)])
+                .map_err(|e| {
+                format!(
+                    "Cannot read the blob of `{}` at the recorded head: {e}",
+                    entry.path
+                )
+            })?;
+            let raw = plain.diff(recorded, &self.to, Some(entry.path))?;
+            let shown = reviewed_diff(packs, entry.path, raw)?;
+            self.branch_test_changes.push(BranchTestChange {
+                path: scrub(entry.path),
+                blob_at_head: blob.trim().to_owned(),
+                diff: scrub(&shown),
+            });
+        }
+        let record_path = format!(".adlc/changes/{folder}/{}", adlc_packs::test_removal::FILE);
+        let bytes = match base_text(top, &self.to, &record_path)? {
+            Some(text) => Some(text.into_bytes()),
+            None => {
+                let record_path = format!(".adlc/changes/{folder}/run-record.json");
+                base_text(top, &self.to, &record_path)?
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .and_then(|record| {
+                        let value = record
+                            .get("runFiles")?
+                            .get(adlc_packs::test_removal::FILE)?
+                            .clone();
+                        match value {
+                            Value::String(text) => Some(text.into_bytes()),
+                            other => serde_json::to_vec(&other).ok(),
+                        }
+                    })
+            }
+        };
+        let Some(bytes) = bytes else {
+            return Ok(());
+        };
+        let records = adlc_packs::test_removal::parse_records(&bytes)?;
+        self.branch_test_removals = records
+            .removals
+            .into_iter()
+            .map(|mut entry| {
+                entry.base.log = scrub(&entry.base.log);
+                entry.head.log = scrub(&entry.head.log);
+                entry.reason.detail = scrub(&entry.reason.detail);
+                if let Some(spec) = &mut entry.reason.spec {
+                    *spec = scrub(spec);
+                }
+                entry
+            })
+            .collect();
+        Ok(())
     }
 
     /// List the frozen test files that the run's passing `build` and `static-checks`
@@ -1162,6 +1274,7 @@ impl Packet {
             to: to.into(),
             documents_from: documents_from.into(),
             files,
+            folder: folder.to_string(),
             earlier: vec![],
             test_neighbors: BTreeMap::new(),
             changed_tests: vec![],
@@ -1171,6 +1284,8 @@ impl Packet {
             flaky_tests: vec![],
             unproven_tests: vec![],
             build_only_tests: vec![],
+            branch_test_changes: vec![],
+            branch_test_removals: vec![],
             visual_changes: visual_changes(top, run),
             changed_checks: vec![],
             plan_warnings: vec![],
@@ -1211,6 +1326,8 @@ impl Packet {
             fields.remove("flakyTests");
             fields.remove("unprovenTests");
             fields.remove("buildOnlyTests");
+            fields.remove("branchTestChanges");
+            fields.remove("branchTestRemovals");
         }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {

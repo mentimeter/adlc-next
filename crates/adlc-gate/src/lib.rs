@@ -210,6 +210,7 @@ fn verify_scoped(
         config_only_no_test,
         changed_tests,
         changed_branch_tests,
+        removed_branch_tests,
         no_test_proof,
         changed_checks,
         flaky,
@@ -428,6 +429,13 @@ fn verify_scoped(
             report::name(&input.secret.scrub(path)),
             report::name(&input.secret.scrub(blob)),
             report::name(&input.secret.scrub(head)),
+        ));
+    }
+    for (path, test) in &removed_branch_tests {
+        text.push_str(&format!(
+            "Removed branch test {} in {} after the recorded head; recorded and confirmed by tests review.\n",
+            report::name(&input.secret.scrub(test)),
+            report::name(&input.secret.scrub(path)),
         ));
     }
     if let Some(reason) = &no_test_proof {

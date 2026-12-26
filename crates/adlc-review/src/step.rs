@@ -1142,12 +1142,14 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         variant.add_flaky_tests(ctx.top, ctx.run);
         variant.add_unproven_tests(ctx.top, ctx.run);
         variant.add_build_only_tests(ctx.top, ctx.run);
+        variant.add_branch_test_removals(ctx.top)?;
         (variant.has_new_tests()
             || variant.has_changed_tests()
             || variant.has_flaky_tests()
             || variant.has_unproven_tests()
             || variant.has_build_only_tests()
-            || variant.has_mutation_explanations())
+            || variant.has_mutation_explanations()
+            || variant.has_branch_test_removals())
         .then_some(variant)
     } else {
         None
@@ -1558,6 +1560,20 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.round,
         &state.documents_from,
     )?;
+    let tests_packet = if waiting.iter().any(|id| id == "tests") {
+        let mut variant = packet.clone();
+        variant.add_branch_test_removals(ctx.top)?;
+        Some(variant)
+    } else {
+        None
+    };
+    let packet_for = |id: &str| {
+        if id == "tests" {
+            tests_packet.as_ref().unwrap_or(&packet)
+        } else {
+            &packet
+        }
+    };
     let builder = adlc_models::resolve(ctx.config, &adlc_models::Role::Builder);
     // Check every waiting answer before taking any, so the refusal names each problem.
     let mut problems = Vec::new();
@@ -1586,8 +1602,8 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             });
             continue;
         }
-        match read_answer(ctx, state.round, &packet, &id) {
-            Ok(findings) => answers.push((id, findings)),
+        match read_answer_full(ctx, state.round, packet_for(&id), &id) {
+            Ok(answer) => answers.push((id, answer)),
             Err(error) => problems.push(Problem {
                 missing: false,
                 // Each answer error names its problem first, then its own recovery action.
@@ -1637,7 +1653,8 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .then(|| state::load(ctx.run_dir))
         .transpose()?
         .map(|review| reviewer_families(ctx, review.as_ref()));
-    for (id, findings) in answers {
+    for (id, answer) in answers {
+        let findings = answer.findings;
         let model = harness_model(ctx.run_dir, state.round, &id)?;
         let (same_family, assumed_family) = match &reviewer_families {
             Some(families) => {
@@ -1676,12 +1693,15 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             findings,
             error: None,
             harness: true,
+            removal_confirmations: answer.confirmations,
         });
     }
     // Answers from an earlier round state may have changed since they were taken. Bind
     // every result to the final answer files before advancing the reviewed tree.
     for result in &mut state.results {
-        result.findings = read_answer(ctx, state.round, &packet, &result.id)?;
+        let answer = read_answer_full(ctx, state.round, packet_for(&result.id), &result.id)?;
+        result.findings = answer.findings;
+        result.removal_confirmations = answer.confirmations;
     }
     state.results.sort_by(|a, b| a.id.cmp(&b.id));
     state.to = after.clone();
@@ -1730,7 +1750,11 @@ fn read_answer_file(top: &Path, path: &str) -> std::io::Result<Vec<u8>> {
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
-fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Vec<Finding>> {
+struct Answer {
+    findings: Vec<Finding>,
+    confirmations: Vec<adlc_packs::test_removal::Confirmation>,
+}
+fn read_answer_full(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Answer> {
     let path = answer_path(ctx.folder, round, id);
     let cannot_read = || {
         format!(
@@ -1738,16 +1762,20 @@ fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Resul
         )
     };
     let bytes = read_answer_file(ctx.top, &path).map_err(|_| cannot_read())?;
-    check_answer(&path, packet, id, &bytes)
+    check_answer_full(&path, packet, id, &bytes)
 }
 /// The findings of the answer of reviewer `id` to `packet`, after every check of
-/// [`check_answer`].
+/// [`check_answer_full`].
 pub(crate) fn answer_findings(packet: &Packet, id: &str, bytes: &[u8]) -> Result<Vec<Finding>> {
-    check_answer(&format!("the answer of reviewer.{id}"), packet, id, bytes)
+    check_answer_full(&format!("the answer of reviewer.{id}"), packet, id, bytes)
+        .map(|answer| answer.findings)
 }
 /// The findings of a reviewer answer, after every check that `done` makes on it. `path` names
 /// the answer file in each refusal.
 fn check_answer(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<Vec<Finding>> {
+    check_answer_full(path, packet, id, bytes).map(|answer| answer.findings)
+}
+fn check_answer_full(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<Answer> {
     if bytes.len() > MAX_ANSWER_BYTES {
         return Err(format!(
             "reviewer.{id} answer exceeds 64 KiB. Dispatch reviewer.{id} again to shorten {path} to at most 64 KiB, commit it, then call done."
@@ -1789,9 +1817,15 @@ fn check_answer(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<V
     {
         return Err(copied());
     }
-    Ok(findings)
+    let confirmations = crate::findings::parse_confirmations(&value, packet, id)
+        .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    Ok(Answer {
+        findings,
+        confirmations,
+    })
 }
 fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
+    write_removal_confirmations(ctx, state)?;
     // Persist normalized, scrubbed answers only. Never archive arbitrary reply data
     // that could echo the packet's diff (including invalid replies).
     let fix_pass = state
@@ -2558,6 +2592,7 @@ fn start_fix_review(
             findings,
             error: None,
             harness: false,
+            removal_confirmations: vec![],
         });
         state.fix_passes = pass;
         state.fix_check = None;
@@ -2644,6 +2679,7 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         findings,
         error: None,
         harness: true,
+        removal_confirmations: vec![],
     });
     state.fix_passes = check.pass;
     state.fix_check = None;
@@ -3039,6 +3075,50 @@ fn add_evidence(state: &mut State, evidence: adlc_evidence::EvidenceRef) {
     if !state.evidence.contains(&evidence) {
         state.evidence.push(evidence);
     }
+}
+
+/// Write the tests reviewer's removal confirmations as one evidence record on the review
+/// statement. The latest tests answer of the step is the authority, including a round with
+/// no removals that clears an earlier confirmation.
+fn write_removal_confirmations(ctx: &StepContext, state: &mut State) -> Result<()> {
+    use adlc_packs::test_removal::{CONFIRMATION_EVIDENCE, CONFIRMATION_SCHEMA, Confirmed};
+    let result = state
+        .results
+        .iter()
+        .rev()
+        .find(|result| result.id == "tests")
+        .or_else(|| {
+            state
+                .history
+                .iter()
+                .rev()
+                .find(|result| result.id == "tests")
+        });
+    let confirmations = result
+        .map(|result| result.removal_confirmations.clone())
+        .unwrap_or_default();
+    state
+        .evidence
+        .retain(|entry| entry.name != CONFIRMATION_EVIDENCE);
+    if confirmations.is_empty() {
+        return Ok(());
+    }
+    let record = Confirmed {
+        schema: CONFIRMATION_SCHEMA.into(),
+        removals: confirmations,
+    };
+    let bytes = serde_json::to_vec(&record)
+        .map_err(|_| "Cannot encode the removal confirmation record. Retry done.".to_string())?;
+    let mut evidence = adlc_evidence::put_evidence(
+        ctx.top,
+        ctx.run,
+        adlc_evidence::EvidenceKind::TestOutput,
+        &bytes,
+    )
+    .map_err(|e| e.to_string())?;
+    evidence.name = CONFIRMATION_EVIDENCE.into();
+    add_evidence(state, evidence);
+    Ok(())
 }
 
 /// Keep the paths of the confirmed findings across rounds in one evidence record, so the
