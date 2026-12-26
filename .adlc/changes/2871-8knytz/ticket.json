@@ -1,0 +1,47 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [],
+  "id": "T-01MASPDP12PMTE6A108R8KNYTZ",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2871",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(next): find a run by its id from any directory",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2871"
+    },
+    "text": "GitHub issue #2871 in mentimeter/adlc-next: feat(next): find a run by its id from any directory for stop and the other --run verbs"
+  },
+  "scope": [
+    "crates/adlc-next/src/cli.rs",
+    "crates/adlc-core/src/state.rs",
+    "crates/adlc-core/src/dashboard/repos.rs",
+    "docs/contract.md",
+    "crates/adlc-next/tests/cli/cli.rs",
+    "crates/adlc-next/tests/lifecycle/stop.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Adds cross-repository lookup of runs by id for stop and other --run verbs, changing refusals and behavior outside the run's repository."
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Find a run by its id from any directory"
+}
