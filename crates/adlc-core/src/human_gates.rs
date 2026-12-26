@@ -374,8 +374,13 @@ pub(crate) fn lapsed(
             .filter(|decision| decision["question"] == question)
             .filter_map(|decision| decision["gate"].as_str().map(str::to_owned))
             .collect();
-        let (changed_tests, outside_states) = plan_sections(repo, st);
-        for gate in adlc_signals::gates::approval_gates(signals, changed_tests, outside_states) {
+        let (changed_tests, outside_states, linked_agreed) = plan_gate_causes(repo, st);
+        for gate in adlc_signals::gates::approval_gates(
+            signals,
+            changed_tests,
+            outside_states,
+            linked_agreed,
+        ) {
             if !gates.contains(&gate) {
                 gates.push(gate);
             }
@@ -415,13 +420,14 @@ pub(crate) fn lapsed(
     gates.iter().find_map(|gate| policy.decision_lapse(gate))
 }
 
-/// Whether the run's covered plan has a `## Changed tests` and an `## Outside states` section.
-/// A plan that cannot be read has neither.
-fn plan_sections(repo: &Repo, st: &RunState) -> (bool, bool) {
-    crate::planning::covered_plan(&repo.top, &st.run).map_or((false, false), |covered| {
+/// Whether the run's covered plan has a `## Changed tests` section, an `## Outside states`
+/// section, or a spec-linked agreed decision. A plan that cannot be read has none.
+fn plan_gate_causes(repo: &Repo, st: &RunState) -> (bool, bool, bool) {
+    crate::planning::covered_plan(&repo.top, &st.run).map_or((false, false, false), |covered| {
         (
             covered.changed_tests.is_some(),
             covered.outside_states.is_some(),
+            covered.linked_agreed,
         )
     })
 }
@@ -1165,9 +1171,14 @@ impl Engine {
             let signals =
                 crate::signals::signal_ids(&state::run_dir(&repo.common_dir, &st.run), &self.table)
                     .unwrap_or_default();
-            let (changed_tests, outside_states) = plan_sections(repo, st);
-            let gates = crate::approve::approval_gates_of(&signals, changed_tests, outside_states)
-                .unwrap_or_default();
+            let (changed_tests, outside_states, linked_agreed) = plan_gate_causes(repo, st);
+            let gates = crate::approve::approval_gates_of(
+                &signals,
+                changed_tests,
+                outside_states,
+                linked_agreed,
+            )
+            .unwrap_or_default();
             let open: Vec<String> = gates
                 .iter()
                 .filter(|gate| !policy.decides(gate))

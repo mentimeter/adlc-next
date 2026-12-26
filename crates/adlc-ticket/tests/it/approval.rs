@@ -302,6 +302,7 @@ fn hash_is_pinned() {
         changed_tests: None,
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
+        linked_agreed: false,
         // The question is shown text only: the pinned digests below stay the same.
         questions: vec![("D1".into(), "Which format?".into())],
         retroactive: None,
@@ -614,6 +615,7 @@ fn approval_digest_vectors_contract() {
             changed_tests: None,
             outside_states: None,
             decisions: vec![("D1".into(), "CSV".into())],
+            linked_agreed: false,
             questions: Vec::new(),
             retroactive: None,
             tests: base.tests,
@@ -665,6 +667,7 @@ fn approval_evidence_vectors_contract() {
         changed_tests: None,
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
+        linked_agreed: false,
         questions: Vec::new(),
         retroactive: None,
         tests: Some(Tests {

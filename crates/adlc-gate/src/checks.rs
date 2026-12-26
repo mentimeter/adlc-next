@@ -1122,10 +1122,22 @@ pub(crate) fn check(
         )
     });
     // A light run holds `questions` and `plan-approval` only for a low-risk cause: an owner
-    // decision, `## Changed tests` or `## Outside states` (contract §5, "Run levels").
-    // `test-first` never belongs to a light run.
+    // decision, a spec-linked agreed decision, `## Changed tests` or `## Outside states`
+    // (contract §5, "Run levels"). `test-first` never belongs to a light run.
     let owner_decision = signals.contains(SignalId::OwnerDecision);
-    let plan_asks = owner_decision || changed_tests || outside_states;
+    let decisions = ticket["decisions"].as_array().map(|_| {
+        adlc_ticket::approval::light_decisions(
+            &adlc_ticket::ticket::decisions(ticket),
+            owner_decision,
+        )
+    });
+    let linked_agreed = decisions
+        .as_ref()
+        .is_some_and(|decisions| decisions.linked_agreed);
+    let decisions_ok = decisions
+        .as_ref()
+        .is_some_and(|decisions| decisions.allowed);
+    let plan_asks = owner_decision || linked_agreed || changed_tests || outside_states;
     let light_forbids = |step: &str| match step {
         "test-first" => true,
         "questions" => !owner_decision,
@@ -1143,9 +1155,7 @@ pub(crate) fn check(
             .flatten()
             .filter_map(Value::as_str)
             .any(light_forbids)
-        && ticket["decisions"]
-            .as_array()
-            .is_some_and(|decisions| decisions.is_empty() || owner_decision);
+        && decisions_ok;
     let bounded = light_plan
         && diff_bounded
         && merge.as_ref().is_some_and(|base| {
@@ -1198,7 +1208,9 @@ pub(crate) fn check(
         bounded,
         recorded_size.as_deref(),
     )?;
-    if (changed_tests || outside_states) && !required.iter().any(|step| step == "plan-approval") {
+    if (changed_tests || outside_states || linked_agreed)
+        && !required.iter().any(|step| step == "plan-approval")
+    {
         required.push("plan-approval".into());
     }
     let verification = match (&policy.signing.signer, &policy.signing.domain) {
@@ -1225,7 +1237,8 @@ pub(crate) fn check(
         }
     }
     let ids: Vec<SignalId> = signals.iter().map(|signal| signal.id).collect();
-    let approval_gates = adlc_signals::gates::approval_gates(&ids, changed_tests, outside_states);
+    let approval_gates =
+        adlc_signals::gates::approval_gates(&ids, changed_tests, outside_states, linked_agreed);
     let mut violations = vec![];
     if size_present && recorded_size.is_none() {
         violations.push("The closing run-size evidence is missing, malformed or unreadable; publish the original closing statement and evidence.".into());
@@ -1366,7 +1379,7 @@ pub(crate) fn check(
         crate::github_approval::check(
             ticket,
             policy.human_gates.as_ref(),
-            &adlc_signals::gates::approval_gates(&ids, false, false),
+            &adlc_signals::gates::approval_gates(&ids, false, false, linked_agreed),
             &changed,
             plan_no_new_test,
             &clock.host(),

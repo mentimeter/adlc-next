@@ -22,6 +22,8 @@ pub struct Covered {
     pub changed_tests: Option<String>,
     pub outside_states: Option<String>,
     pub decisions: Vec<(String, String)>,
+    /// Whether a `by: context` decision names a `specSection` link.
+    pub linked_agreed: bool,
     /// The question of each decision, as (decision id, question) pairs. The owner reads it next
     /// to the answer. It is not in the digest, so it changes no approval.
     pub questions: Vec<(String, String)>,
@@ -584,6 +586,29 @@ pub fn canonical(text: &str) -> String {
     lines[start..end].join("\n")
 }
 
+/// What the ticket's decisions add to the light path (contract §5, "Run levels").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LightDecisions {
+    /// A `by: context` decision names a `specSection`, so the run needs plan approval.
+    pub linked_agreed: bool,
+    /// The decisions do not keep a run off the light path: none, an owner answer with
+    /// `owner-decision`, or only agreed decisions.
+    pub allowed: bool,
+}
+
+/// Reports which decisions of a ticket count for the light path (contract §5,
+/// "Run levels"). `owner_decision` is the `owner-decision` signal of the run.
+pub fn light_decisions(decisions: &[Decision], owner_decision: bool) -> LightDecisions {
+    LightDecisions {
+        linked_agreed: decisions
+            .iter()
+            .any(|decision| decision.by == "context" && decision.spec_section.is_some()),
+        allowed: decisions.is_empty()
+            || owner_decision
+            || decisions.iter().all(|decision| decision.by == "context"),
+    }
+}
+
 pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
     let text = |section| canonical(spec.section(section).unwrap_or_default());
     Covered {
@@ -599,6 +624,7 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
             .iter()
             .map(|d| (d.id.clone(), d.answer.clone()))
             .collect(),
+        linked_agreed: light_decisions(decisions, false).linked_agreed,
         questions: decisions
             .iter()
             .filter(|d| !d.question.trim().is_empty())
@@ -660,6 +686,7 @@ impl Covered {
             changed_tests: self.changed_tests.as_deref().map(canonical),
             outside_states: self.outside_states.as_deref().map(canonical),
             decisions,
+            linked_agreed: self.linked_agreed,
             questions: {
                 let mut questions: Vec<_> = self
                     .questions
@@ -1092,6 +1119,7 @@ impl Covered {
                     ))
                 })
                 .collect::<io::Result<_>>()?,
+            linked_agreed: false,
             // Shown text only: a request saved without it still reads.
             questions: value["questions"]
                 .as_array()

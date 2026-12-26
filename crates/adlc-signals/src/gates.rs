@@ -611,11 +611,13 @@ pub fn why_person(signals: &[crate::SignalId]) -> Option<String> {
 
 /// The plan-approval gates of a set of signals: one for each signal that adds
 /// `plan-approval`, in signal order, without repeats. A plan with a `## Changed tests` or an
-/// `## Outside states` section needs plan approval too, so each section adds its gate.
+/// `## Outside states` section needs plan approval too, so each section adds its gate. A
+/// spec-linked agreed decision adds the `planApproval.owner-decision` gate once.
 pub fn approval_gates<'a>(
     signals: impl IntoIterator<Item = &'a crate::SignalId>,
     changed_tests: bool,
     outside_states: bool,
+    linked_agreed: bool,
 ) -> Vec<String> {
     let mut gates = Vec::new();
     for id in signals {
@@ -629,8 +631,9 @@ pub fn approval_gates<'a>(
     for (needed, gate) in [
         (changed_tests, CHANGED_TESTS_APPROVAL),
         (outside_states, OUTSIDE_STATES_APPROVAL),
+        (linked_agreed, "planApproval.owner-decision"),
     ] {
-        if needed {
+        if needed && !gates.iter().any(|existing| existing == gate) {
             gates.push(gate.to_string());
         }
     }

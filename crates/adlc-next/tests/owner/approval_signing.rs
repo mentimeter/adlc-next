@@ -2516,6 +2516,7 @@ fn chat_prompt_shows_the_tests_fields() {
         behavior_choices: "".into(),
         out_of_scope: "".into(),
         decisions: vec![],
+        linked_agreed: false,
         questions: vec![],
         tests: None,
         retractions: Vec::new(),

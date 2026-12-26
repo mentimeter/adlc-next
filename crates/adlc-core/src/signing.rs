@@ -148,13 +148,16 @@ pub fn chain_report_entries(
             .iter()
             .any(|actor| matches!(actor.as_str(), "express" | "policy" | "leader"))
         {
-            let (changed_tests, outside_states) = crate::planning::covered_plan(&repo.top, run)
-                .map_or((false, false), |covered| {
-                    (
-                        covered.changed_tests.is_some(),
-                        covered.outside_states.is_some(),
-                    )
-                });
+            let (changed_tests, outside_states, linked_agreed) = crate::planning::covered_plan(
+                &repo.top, run,
+            )
+            .map_or((false, false, false), |covered| {
+                (
+                    covered.changed_tests.is_some(),
+                    covered.outside_states.is_some(),
+                    covered.linked_agreed,
+                )
+            });
             match state::load(&repo.common_dir, run) {
                 Ok(st) => {
                     if let Some(base) = crate::signals::trusted_run_base(repo, &st)? {
@@ -170,6 +173,7 @@ pub fn chain_report_entries(
                                     &signals,
                                     changed_tests,
                                     outside_states,
+                                    linked_agreed,
                                 ),
                             )
                             && policy.human_gates.as_ref().is_some_and(|table| {
@@ -189,13 +193,16 @@ pub fn chain_report_entries(
                         // The GitHub author's approval of a retroactive run holds only as the
                         // plan's one approval gate. The gate also checks the author on the host.
                         if by_github && let Some(changed) = &changed {
-                            allow_policy =
-                                adlc_signals::gates::approval_gates(&signals, false, false)
-                                    == [adlc_signals::gates::RETROACTIVE]
-                                    && adlc_signals::gates::github_approval(
-                                        policy.human_gates.as_ref(),
-                                        changed,
-                                    );
+                            allow_policy = adlc_signals::gates::approval_gates(
+                                &signals,
+                                false,
+                                false,
+                                linked_agreed,
+                            ) == [adlc_signals::gates::RETROACTIVE]
+                                && adlc_signals::gates::github_approval(
+                                    policy.human_gates.as_ref(),
+                                    changed,
+                                );
                         } else if let Some(table) = &policy.human_gates
                             && let Some(changed) = &changed
                         {
@@ -208,6 +215,7 @@ pub fn chain_report_entries(
                                     &signals,
                                     changed_tests,
                                     outside_states,
+                                    linked_agreed,
                                 ),
                                 changed,
                                 grant.as_ref().map(|held| &held.grant),

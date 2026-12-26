@@ -2355,9 +2355,10 @@ turns a provisional `full` into `light`. A level that the run already has still 
 signal set.
 
 A light run can hold `questions` and `plan-approval` when the plan has a planner question (`owner-decision`), a
-`## Changed tests` section or an `## Outside states` section. These causes add owner steps, not risk. The run stays
-`light` and shows no raise notice. The human gates `planApproval.owner-decision`, `planApproval.changed-tests` and
-`planApproval.outside-states` settle these approvals (§12). A light run has no `test-first`, so the check of
+spec-linked agreed decision (§7.2), a `## Changed tests` section or an `## Outside states` section. These causes add
+owner steps, not risk. The run stays `light` and shows no raise notice. The human gates
+`planApproval.owner-decision`, `planApproval.changed-tests` and `planApproval.outside-states` settle these approvals
+(§12). A light run has no `test-first`, so the check of
 `## Outside states` runs before `review`: each state needs a changed test file or a reason in the plan. Any
 signal with a level effect still gives the run `full` or `deep`, with its approvals.
 
@@ -17720,6 +17721,9 @@ is the spec at the first `done` that finds the decision. A later `done` does not
   approving the plan.
 - With `questions.agentAnswers` off, the core records none of them. The planner hands each to the owner's confirmation
   (§4, "Questions the agent asked").
+- A decision with `by: context` that links a `specSection` adds a plan approval on a light run, with the gate
+  `planApproval.owner-decision`. A decision with no `specSection` link adds no plan approval and does not change the
+  level.
 
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 

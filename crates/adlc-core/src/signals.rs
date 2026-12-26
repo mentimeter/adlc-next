@@ -3204,7 +3204,9 @@ fn reopens_approval(
     let steps = &run.derived.steps;
     let covered_sections = crate::planning::covered_plan(&repo.top, &st.run)
         .ok()
-        .is_some_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some());
+        .is_some_and(|plan| {
+            plan.changed_tests.is_some() || plan.outside_states.is_some() || plan.linked_agreed
+        });
     if table.index_of("plan-approval").is_none()
         || (!derived.steps.iter().any(|id| id == "plan-approval") && !covered_sections)
         || !steps
@@ -4841,13 +4843,23 @@ pub(crate) fn after_with_eval(
     // reason for a plan or a question keeps the run off the light path.
     let covered = crate::planning::covered_plan(&repo.top, &st.run).ok();
     let owner_decision = run.signals.contains(SignalId::OwnerDecision);
+    let decisions = ticket["decisions"].as_array().map(|_| {
+        adlc_ticket::approval::light_decisions(
+            &adlc_ticket::ticket::decisions(&ticket),
+            owner_decision,
+        )
+    });
+    let linked_agreed = decisions
+        .as_ref()
+        .is_some_and(|decisions| decisions.linked_agreed);
     let plan_asks = owner_decision
+        || linked_agreed
         || covered
             .as_ref()
             .is_some_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some());
-    let decisions_ok = ticket["decisions"]
-        .as_array()
-        .is_some_and(|decisions| decisions.is_empty() || owner_decision);
+    let decisions_ok = decisions
+        .as_ref()
+        .is_some_and(|decisions| decisions.allowed);
     let plan_ungated = mode.is_none()
         && covered.is_some()
         && !retracted_now(&run)
@@ -4969,6 +4981,7 @@ pub(crate) fn after_with_eval(
             .position(|id| matches!(id.as_str(), "premortem" | "test-first" | "build"))
         && table.index_of("plan-approval").is_some()
         && (retracted_now(&run)
+            || linked_agreed
             || crate::planning::covered_plan(&repo.top, &st.run)
                 .is_ok_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some()))
     {

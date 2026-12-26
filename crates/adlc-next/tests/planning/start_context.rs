@@ -20,6 +20,10 @@ fn repo(label: &str) -> adlc_conformance::fixture::Scratch {
         r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
     )
     .unwrap();
+    if label.contains("agreed-decision-stays-light") {
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/rows.rs"), "pub fn rows() {}\n").unwrap();
+    }
     support::git(&repo, &["add", "."]);
     support::git(&repo, &["commit", "-m", "Synthetic base"]);
     repo
@@ -217,7 +221,7 @@ fn start_context_vectors() {
             assert_eq!(signals["size"], *level, "{at}: {signals}");
         }
         if expect.get("raiseNotice") == Some(&json!(false)) {
-            assert!(started.get("sizeNotices").is_none(), "{at}: {started}");
+            assert!(!raises_level(&started), "{at}: {started}");
         }
         for part in expect["judgeIncludes"].as_array().into_iter().flatten() {
             let part = part.as_str().unwrap();
@@ -267,6 +271,16 @@ fn start_context_vectors() {
             );
         }
     }
+}
+
+/// Whether a packet carries a notice that the run level rose.
+fn raises_level(reply: &Value) -> bool {
+    reply["sizeNotices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|notice| notice.contains("now needs more checks"))
 }
 
 fn packet_id(reply: &Value) -> &str {
@@ -410,10 +424,14 @@ fn reach_approval(
         .as_object()
         .cloned()
         .unwrap_or_default();
-    if !planner_links.is_empty() {
+    let light = expect.get("level").and_then(Value::as_str) == Some("light");
+    if !planner_links.is_empty() || light {
         let path = change.join("ticket.json");
         let mut ticket: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        if light {
+            ticket["scope"] = json!(["src/rows.rs"]);
+        }
         for (id, link) in &planner_links {
             let answer = state["answers"]
                 .as_array()
@@ -471,7 +489,7 @@ fn reach_approval(
         assert_eq!(signals["size"], *level, "{at}: {signals}");
     }
     if expect.get("raiseNotice") == Some(&json!(false)) {
-        assert!(reply.get("sizeNotices").is_none(), "{at}: {reply}");
+        assert!(!raises_level(&reply), "{at}: {reply}");
     }
     let ticket: Value =
         serde_json::from_str(&std::fs::read_to_string(change.join("ticket.json")).unwrap())

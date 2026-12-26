@@ -2347,6 +2347,13 @@ pub const SPECS: &[Spec] = &[
                 // With valid plan files, `done` reaches plan approval without a refusal, and
                 // the ticket keeps each `contextAnswers` id with `by: context`.
                 opt("reachesApproval", Ty::Bool),
+                // With valid plan files and no plan approval, `done` reaches build without
+                // a refusal, and the ticket keeps each `contextAnswers` id with `by: context`.
+                opt("reachesBuild", Ty::Bool),
+                // The run's level after start and after the plan.
+                opt("level", Ty::OneOf(&["quick", "light", "full", "deep"])),
+                // Whether a raise notice is shown when the run level rises.
+                opt("raiseNotice", Ty::Bool),
                 // Decisions with `by: context` that the planner writes into `ticket.json` before
                 // the first `done`, by id: their `specSection` and `confirms` link.
                 opt("plannerLinks", Ty::Obj),

@@ -1859,6 +1859,7 @@ fn is_github_approval(
         &ids,
         covered.changed_tests.is_some(),
         covered.outside_states.is_some(),
+        covered.linked_agreed,
     );
     Ok(gates.len() == 1 && gates[0] == adlc_signals::gates::RETROACTIVE)
 }
