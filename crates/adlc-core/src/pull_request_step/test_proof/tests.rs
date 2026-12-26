@@ -91,10 +91,9 @@ fn statement(
     }
 }
 
-/// A synthetic repository with `spec` at the run folder and a passing `base-proof`
-/// statement whose evidence is `proof`. The run folder also holds `base-proof.json`, the
-/// log lines and a minimal run state, as a real run does.
-fn repo_with_proof(
+/// A synthetic repository with `spec` at the run folder and its run files, without a
+/// `base-proof` statement.
+fn repo_with_proof_file(
     label: &str,
     spec: &str,
     proof: &Value,
@@ -123,6 +122,19 @@ fn repo_with_proof(
     }))
     .unwrap();
     crate::state::save_atomic(&dir, &st).unwrap();
+    (repo, dir)
+}
+
+/// A synthetic repository with `spec` at the run folder and a passing `base-proof`
+/// statement whose evidence is `proof`. The run folder also holds `base-proof.json`, the
+/// log lines and a minimal run state, as a real run does.
+fn repo_with_proof(
+    label: &str,
+    spec: &str,
+    proof: &Value,
+    log: &[Value],
+) -> (crate::testutil::Scratch, std::path::PathBuf) {
+    let (repo, dir) = repo_with_proof_file(label, spec, proof, log);
     let digest = adlc_evidence::subject(&repo, "HEAD", None).unwrap();
     let bytes = serde_json::to_vec(proof).unwrap();
     let mut entry =
@@ -436,6 +448,34 @@ fn footer() {
     assert!(
         full.contains(moved.get("expect")["footer"].as_str().unwrap()),
         "{full}"
+    );
+    // Without a readable summary there is no report section to link, so the footer keeps
+    // the per-file list from base-proof.json.
+    let (repo, dir) = repo_with_proof_file(
+        "test-proof-footer-no-summary",
+        mixed.str("spec"),
+        proof,
+        &[],
+    );
+    let no_summary = guide::body_with_footer(
+        &repo,
+        &dir,
+        RUN,
+        None,
+        "Synthetic change.\n",
+        false,
+        &[],
+        Some(url),
+        &[],
+    )
+    .unwrap();
+    assert!(no_summary.contains(fallback), "{no_summary}");
+    assert!(!no_summary.contains("🧪 Test proof:"), "{no_summary}");
+    assert!(
+        body::check(&no_summary, &body::Rules::default())
+            .refusals
+            .is_empty(),
+        "{no_summary}"
     );
 }
 

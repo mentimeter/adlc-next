@@ -259,19 +259,25 @@ pub(crate) fn summary(
             }
         })
         .collect();
+    let row_counts = count_results(base_results);
     let results = match base_tests.and_then(|tests| tests.get("results")) {
         Some(counts) => {
             let count = |key: &str| counts[key].as_u64().unwrap_or(0);
-            Counts {
+            let stats = Counts {
                 fails_by_test: count("failsByTestFailure"),
                 fails_by_build: count("failsByBuildOrLoad"),
                 passes: count("passes"),
                 moved: count("movedNotProof"),
                 not_run: count("notRun"),
                 unknown: count("unknown"),
+            };
+            if stats == row_counts {
+                stats
+            } else {
+                row_counts
             }
         }
-        None => count_results(base_results),
+        None => row_counts,
     };
     Some(Summary {
         counts: counts_line(results),
@@ -294,10 +300,10 @@ fn preserved_review(review: Option<&Value>) -> String {
         .iter()
         .filter(|entry| entry["preserved"] == true)
         .count();
-    let weakened = if review["testWeakened"].as_bool().unwrap_or(false) {
-        "a test was weakened"
-    } else {
-        "no test weakened"
+    let weakened = match review["testWeakened"].as_bool() {
+        Some(true) => "a test was weakened",
+        Some(false) => "no test weakened",
+        None => "test weakening was not reported",
     };
     format!("tests reviewer: {preserved} of {total} kept behaviours preserved; {weakened}.")
 }
