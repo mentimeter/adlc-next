@@ -98,11 +98,11 @@ pub struct Home<'a> {
 pub const ZSH_LIMIT: Duration = Duration::from_secs(3);
 
 fn zsh_limit() -> Duration {
-    #[cfg(feature = "fixture-tables")]
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
     {
         crate::test_limits::duration("zsh", ZSH_LIMIT)
     }
-    #[cfg(not(feature = "fixture-tables"))]
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
     {
         ZSH_LIMIT
     }

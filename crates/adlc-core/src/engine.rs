@@ -225,11 +225,11 @@ const HOST_REPLY_LIMIT: Duration = Duration::from_secs(600);
 const GIT_START_LIMIT: Duration = Duration::from_secs(15);
 
 fn git_start_limit() -> Duration {
-    #[cfg(feature = "fixture-tables")]
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
     {
         crate::test_limits::duration("git-start", GIT_START_LIMIT)
     }
-    #[cfg(not(feature = "fixture-tables"))]
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
     {
         GIT_START_LIMIT
     }

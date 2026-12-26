@@ -12,11 +12,11 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The limit that a lookup waits. A test build can shorten it with `ADLC_NEXT_TEST_LIMITS`.
 pub(crate) fn timeout() -> Duration {
-    #[cfg(feature = "fixture-tables")]
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
     {
         crate::test_limits::duration("github-token", TIMEOUT)
     }
-    #[cfg(not(feature = "fixture-tables"))]
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
     {
         TIMEOUT
     }

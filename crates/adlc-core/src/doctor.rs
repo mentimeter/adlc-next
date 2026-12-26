@@ -100,11 +100,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const GITHUB_READ_LIMIT: Duration = Duration::from_secs(10);
 
 fn github_read_limit() -> Duration {
-    #[cfg(feature = "fixture-tables")]
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
     {
         crate::test_limits::duration("github-read", GITHUB_READ_LIMIT)
     }
-    #[cfg(not(feature = "fixture-tables"))]
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
     {
         GITHUB_READ_LIMIT
     }
@@ -126,11 +126,11 @@ fn pack_tools(
 const VERSION_LIMIT: Duration = Duration::from_secs(5);
 
 fn version_limit() -> Duration {
-    #[cfg(feature = "fixture-tables")]
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
     {
         crate::test_limits::duration("version", VERSION_LIMIT)
     }
-    #[cfg(not(feature = "fixture-tables"))]
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
     {
         VERSION_LIMIT
     }
