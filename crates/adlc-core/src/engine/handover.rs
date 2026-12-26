@@ -229,9 +229,12 @@ pub(crate) fn refusal_cause(step: &str, code: &str) -> Option<&'static str> {
         return None;
     }
     let plan_step = matches!(step, "plan" | "questions" | "plan-approval");
+    // The causes of [`CAUSES`] come first, most specific first. Every other cause of
+    // [`CHECK_CAUSES`] follows, so the settler sees each failed check cause.
     CAUSES
         .iter()
         .map(|(cause, _)| *cause)
+        .chain(CHECK_CAUSES.iter().copied())
         .filter(|cause| *cause != "evidence" && (plan_step || *cause != "plan-rules"))
         .find(|cause| adlc_packs::trace::noted(cause))
 }
@@ -888,6 +891,17 @@ fn lines(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_names_each_check_cause_that_it_notes() {
+        for cause in CHECK_CAUSES {
+            let (found, _) = adlc_packs::trace::recording(|| {
+                adlc_packs::trace::cause(cause);
+                refusal_cause("build", "not-ready")
+            });
+            assert_eq!(found, Some(*cause), "{cause}");
+        }
+    }
 
     #[test]
     fn pairs_each_problem_with_its_fix() {

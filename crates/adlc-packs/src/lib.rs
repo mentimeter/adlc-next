@@ -2,6 +2,7 @@
 
 pub mod auto_selection;
 pub mod base_failures;
+pub mod base_note;
 pub mod base_packs;
 pub mod base_proof;
 pub mod changes;

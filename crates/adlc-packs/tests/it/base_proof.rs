@@ -774,6 +774,38 @@ fn base_proof_vectors_run_in_process() {
     for line in include_str!("../../../../conformance/vectors/retroactive/base-proof.jsonl").lines()
     {
         let v: Value = serde_json::from_str(line).unwrap();
+        // A run with a `log` must read from that log what the row says it reads.
+        for run in ["runA", "runB"] {
+            let Some(log) = v[run].get("log") else {
+                continue;
+            };
+            let mut output = String::new();
+            for text in log["lines"].as_array().unwrap() {
+                output.push_str(text.as_str().unwrap());
+                output.push('\n');
+            }
+            let padding = log["padBytes"].as_u64().unwrap() as usize;
+            while output.len() < padding + log["lines"].to_string().len() {
+                output
+                    .push_str("    Finished `test` profile [unoptimized + debuginfo] target(s)\n");
+            }
+            let read = base_proof::read_log(
+                log["command"].as_str().unwrap(),
+                &output,
+                if run == "runA" { "run-a" } else { "run-b" },
+            );
+            assert_eq!(
+                read.reported_test_failure,
+                v[run]["reportedTestFailure"] == true,
+                "{} {run}",
+                v["id"]
+            );
+            let named: Vec<String> = v[run]
+                .get("failedTests")
+                .map(|names| serde_json::from_value(names.clone()).unwrap())
+                .unwrap_or_default();
+            assert_eq!(read.failed, named, "{} {run}", v["id"]);
+        }
         let run = |v: &Value| RunResult {
             exit: if v["timeout"] == true {
                 adlc_packs::command::Exit::TimedOut
@@ -3359,4 +3391,51 @@ fn a_test_that_timed_out_in_run_b_is_not_proof() {
         "{error}"
     );
     assert!(error.next.contains("fail fast"), "{error}");
+}
+
+/// A base run that gives no proof for one of the covered causes leaves the note that `build`
+/// repairs. The run that follows an accepted note leaves no new note.
+#[cfg(unix)]
+#[test]
+fn a_failed_base_run_leaves_its_note() {
+    // (script body, cause, failed tests the note names)
+    let rows: [(&str, &str, &[&str]); 3] = [
+        (
+            "echo 'sh: no such tool' >&2\nexit 127",
+            "base-proof-no-test-ran",
+            &[],
+        ),
+        (
+            "echo '   Compiling synthetic v0.0.0'\nexit 1",
+            "base-proof-command-failed",
+            &[],
+        ),
+        (
+            "echo 'running 1 test'\necho 'test tests::added ... FAILED'\necho\necho 'failures:'\necho '    tests::added'\necho\necho 'test result: FAILED. 0 passed; 1 failed; 0 ignored'\nexit 101",
+            "base-proof-base-red",
+            &["tests::added"],
+        ),
+    ];
+    for (body, cause, tests) in rows {
+        let s = scripted(&format!("if test -f tests/new.rs; then exit 1; fi\n{body}"));
+        s.change();
+        let (result, _) = adlc_packs::trace::recording(|| base_proof::check(&s.ctx(), &s.base));
+        let error = result.unwrap_err();
+        assert_eq!(error.cause, Some(cause), "{cause}: {error}");
+        let note = adlc_packs::base_note::current(&s.state).expect("a note");
+        assert_eq!(note["cause"], cause);
+        assert_eq!(note["command"], "./check", "{cause}");
+        assert_eq!(note["log"], "output/base-proof/run-a.log", "{cause}");
+        assert_eq!(note["accepted"], false, "{cause}");
+        let named: Vec<String> = adlc_packs::base_note::tests(&note);
+        assert_eq!(named, tests, "{cause}");
+        // ADLC accepts the note. The next run, after `build`, leaves it as it is.
+        assert!(adlc_packs::base_note::accept(&s.state));
+        let (again, _) = adlc_packs::trace::recording(|| base_proof::check(&s.ctx(), &s.base));
+        assert!(again.is_err(), "{cause}");
+        assert_eq!(
+            adlc_packs::base_note::accepted(&s.state).expect("the accepted note")["cause"],
+            cause
+        );
+    }
 }
