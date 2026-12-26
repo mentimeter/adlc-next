@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [],
   "id": "T-01MASKAGJVWA370V3VBRDX3QZC",
   "links": {
@@ -16,6 +15,7 @@
     },
     "text": "#2822"
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/resume.rs",
     "crates/adlc-core/src/test_report.rs",
@@ -37,20 +37,29 @@
     {
       "from": "request",
       "id": "behavior-change",
-      "reason": "harness judge: It changes text that the agent model reads (resume::stopped_next, and possibly next text in engine.rs),\\u0020which the criteria count as behavior, and also changes logic in name_resume_at_stop, not only ow"
+      "reason": "harness judge: It changes text that the agent model reads (resume::stopped_next, and possibly next text in engine.rs), which the criteria count as behavior, and also changes logic in name_resume_at_stop, not only ow"
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
     }
   ],
-  "size": "light",
+  "size": "full",
   "steps": [
     "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
     "build",
     "static-checks",
     "mutation",
     "review"
   ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Drop CLI commands from owner-facing text"
 }
