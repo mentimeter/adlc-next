@@ -6,7 +6,7 @@ The owner should hear about each new phase once, and should not see the same sta
 
 ## Done when
 
-1. After the `builder` moves the run into a new phase, the main agent's next reply carries that phase's intro line, also when the open step is not the first step of the phase.
+1. After the `builder` moves the run into a new phase, the main agent's next reply carries that phase's intro line. This holds also when the open step is not the first step of the phase.
 2. The main agent gets each phase intro once. Its later replies in the same phase carry no intro, also at the same step.
 3. A `planner` or `builder` never gets a phase intro.
 4. Two turn-end reminders in a row with no change in the run give at most one instruction to post a status line. The second reminder tells the agent to write no message to the owner about it.
@@ -27,6 +27,8 @@ The owner should hear about each new phase once, and should not see the same sta
 
 - `crates/adlc-next/tests/fixtures/human_gates_no_section.json`: five plan replies in a row repeat the P1 intro today; only the first keeps it.
 - `crates/adlc-next/tests/planning/planning.rs`: `start_dispatches_the_planner` expects the P1 intro on `next`; it moves to the first reply that reaches the main agent, if `start` already carried it.
+- `crates/adlc-next/tests/support/builder_session.rs`: two builder scenarios add checks for the intro once in P4 and none for the builder.
+- `crates/adlc-next/tests/cli/adapter_ops.rs`: `nudge_handover_opens_and_retries` gets a row for two reminders in a row.
 
 ---
 
@@ -55,10 +57,25 @@ The owner should hear about each new phase once, and should not see the same sta
 ### Test plan
 
 Test: `crates/adlc-core/src/phase_intro.rs`: table rows for `for_step` with a recorded phase: P1 or P3 to a later P4 step, P4 to P4, P5 to P4.
-Test: `crates/adlc-next/tests/support/builder_session.rs`: in `second_signal_keeps_two_builder_dispatches`, a second main `next` in P4 has no intro; in `rust_fixture_one_builder_session_runs_from_test_first_to_mutation`, builder replies have none and the main agent's review reply has the P5 intro.
-Test: `crates/adlc-next/tests/cli/adapter_ops.rs`: a row in `nudge_handover_opens_and_retries` with two turn ends in a row; only the second has the no-message sentence.
 - Unchanged: the wait line once per dispatch is already covered.
   - `crates/adlc-core/src/dispatch_wait.rs`
+- Unchanged: they name `adapter`, `packet` or `for_step` in other senses and do not check the intro or the reminder text.
+  - `crates/adlc-core/src/claude_code/tests.rs`
+  - `crates/adlc-next/tests/build/build_steps.rs`
+  - `crates/adlc-next/tests/cli/opencode_adapter.rs`
+  - `crates/adlc-next/tests/passes_gate/run_passes_gate.rs`
+  - `crates/adlc-next/tests/retroactive/retroactive.rs`
+  - `crates/adlc-next/tests/review/review.rs`
+  - `crates/adlc-next/tests/review/review_listed_commands.rs`
+  - `crates/adlc-review/tests/it/binary_files.rs`
+  - `crates/adlc-review/tests/it/external_packs.rs`
+  - `crates/adlc-review/tests/it/harness.rs`
+  - `crates/adlc-review/tests/it/round.rs`
+  - `crates/adlc-review/tests/it/scrub.rs`
+  - `crates/adlc-review/tests/it/team_rules.rs`
+  - `crates/adlc-review/tests/support/lint_packet.rs`
+- Unchanged: it only declares the `dispatch_wait` test module.
+  - `crates/adlc-next/tests/lifecycle/main.rs`
 
 ### Checks
 
