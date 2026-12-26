@@ -170,6 +170,15 @@ fn step_env(step: &Value, cwd: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+/// An isolated command for a process that Claude Code starts. It also drops the test
+/// runner's `ADLC_NEXT_NOTIFIER`: under Claude Code the core refuses a launch variable that the
+/// session-start hook did not record. A step's `env` can still set it.
+fn claude_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = core::isolated_command(program);
+    command.env_remove("ADLC_NEXT_NOTIFIER");
+    command
+}
+
 fn hook_step(
     shim: &Path,
     core_bin: &Path,
@@ -178,7 +187,7 @@ fn hook_step(
     event: &str,
     step: &Value,
 ) -> Result<(), String> {
-    let mut child = core::isolated_command("node")
+    let mut child = claude_command("node")
         .arg(shim)
         .arg(event)
         .current_dir(cwd)
@@ -261,7 +270,7 @@ fn hook_step(
 /// Runs the binary in the repository, or in the step's `cwd` folder below it.
 fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
     let session = step["session"].as_str().unwrap();
-    let mut command = core::isolated_command(bin);
+    let mut command = claude_command(bin);
     let folder = step["cwd"]
         .as_str()
         .map_or_else(|| cwd.to_path_buf(), |dir| cwd.join(dir));
@@ -312,7 +321,7 @@ fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
 /// Starts `adlc-next mcp`, initializes it, and calls its `adlc_next` tool with the step's
 /// `mcp` arguments. The tool result's text is ADLC's reply.
 fn mcp_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
-    let mut child = core::isolated_command(bin)
+    let mut child = claude_command(bin)
         .arg("mcp")
         .current_dir(cwd)
         .env("CLAUDE_PROJECT_DIR", cwd)
@@ -383,7 +392,7 @@ fn mcp_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
 /// Runs `adlc-next doctor` in the repository with the step's `env`, and checks the line that
 /// starts with `expect.line`. Doctor's exit code is not checked: other lines may fail.
 fn doctor_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
-    let mut command = core::isolated_command(bin);
+    let mut command = claude_command(bin);
     command
         .arg("doctor")
         .current_dir(cwd)
