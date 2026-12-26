@@ -20,12 +20,6 @@ pub(crate) struct EvidenceRow {
     pub record: String,
 }
 
-impl EvidenceRow {
-    fn done_when(&self) -> bool {
-        !self.number.is_empty()
-    }
-}
-
 const CHECK: &str = "Check";
 const TEST: &str = "Test";
 const ASSUMED: &str = "Assumed";
@@ -188,73 +182,10 @@ fn premortem_record(
     }
 }
 
-/// The line of the ADLC block, or `None` without Done-when rows.
-pub(crate) fn block_line(rows: &[EvidenceRow]) -> Option<String> {
-    let lines = rows.iter().filter(|row| row.done_when()).count();
-    if lines == 0 {
-        return None;
-    }
-    let passing = rows
-        .iter()
-        .filter(|row| row.done_when() && row.backed_by == CHECK && row.record.starts_with("Passed"))
-        .count();
-    let mut line = format!("- 🧾 **Done when**: {passing} of {lines} lines have a passing check");
-    let not_checked = rows
-        .iter()
-        .filter(|row| row.done_when() && row.backed_by == NOT_CHECKED)
-        .count();
-    if not_checked > 0 {
-        line.push_str(&format!(" · {not_checked} not checked"));
-    }
-    let assumed = rows.iter().filter(|row| row.backed_by == ASSUMED).count();
-    if assumed > 0 {
-        line.push_str(&format!(" · {assumed} assumed"));
-    }
-    if rows
-        .iter()
-        .any(|row| row.promise == "Premortem" && row.record.starts_with(PREMORTEM_NOT_RUN))
-    {
-        line.push_str(" · premortem not run");
-    }
-    Some(line)
-}
-
 /// One JSON file of the run folder, or `None` when it is absent or cannot be read.
 pub(crate) fn state_json(dir: &Path, name: &str) -> Option<Value> {
     let bytes = std::fs::read(dir.join(name)).ok()?;
     serde_json::from_slice(&bytes).ok()
-}
-
-/// The rows of a run, from the spec at `commit`, the chain and the run folder.
-pub(crate) fn for_run(top: &Path, dir: &Path, run: &str, commit: &str) -> Vec<EvidenceRow> {
-    let folder = crate::state::folder_in_dir(dir, run);
-    let Some(spec) = super::run_report::git(
-        top,
-        &["show", &format!("{commit}:.adlc/changes/{folder}/spec.md")],
-    )
-    .and_then(|bytes| String::from_utf8(bytes).ok()) else {
-        return Vec::new();
-    };
-    let steps: Vec<(String, String)> = adlc_evidence::read_chain(top, run)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(&bytes).ok())
-        .map(|statement| {
-            let result = match statement.predicate.result {
-                adlc_evidence::StepResult::Pass => "pass",
-                adlc_evidence::StepResult::Fail => "fail",
-                adlc_evidence::StepResult::NeedsAttention => "needs attention",
-                adlc_evidence::StepResult::NotRun { .. } => "not run",
-            };
-            (statement.predicate.step, result.to_owned())
-        })
-        .collect();
-    rows(
-        &spec,
-        &steps,
-        state_json(dir, crate::premortem_step::ITEMS_FILE).as_ref(),
-        state_json(dir, crate::premortem_step::COVER_FILE).as_ref(),
-    )
 }
 
 #[cfg(test)]
@@ -262,7 +193,7 @@ mod tests {
     use super::*;
 
     /// Runs `conformance/vectors/run-state/evidence-table.jsonl`. Each line is a synthetic spec,
-    /// the chain's steps and the premortem records, with the rows and the ADLC line they give.
+    /// the chain's steps and the premortem records, with the rows they give.
     #[test]
     fn evidence_table_vectors_pass() {
         let cases = adlc_conformance::vectors::load("run-state/evidence-table.jsonl")
@@ -307,14 +238,6 @@ mod tests {
                         case.at()
                     ));
                 }
-            }
-            let line = block_line(&rows).map_or(Value::Null, Value::from);
-            if line != expect["line"] {
-                failures.push(format!(
-                    "{}: line should be {}, not {line}",
-                    case.at(),
-                    expect["line"]
-                ));
             }
             let words = rows
                 .iter()
