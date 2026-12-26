@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [],
   "id": "T-01MASKA7HGGHG80SNEFWAGCYJ7",
   "links": {
@@ -16,6 +15,7 @@
     },
     "text": "Fix GitHub issue #2708: Planner dispatch record outlives an accepted done at plan-approval on Claude Code"
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/dispatch_state.rs",
     "crates/adlc-core/src/engine/dispatch.rs",
@@ -32,6 +32,7 @@
   "size": "light",
   "steps": [
     "plan",
+    "plan-approval",
     "build",
     "static-checks",
     "mutation",
