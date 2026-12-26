@@ -28,6 +28,7 @@ At plan approval, the owner now gets the plan in the chat, the spec file opening
 
 - `crates/adlc-next/tests/cli/settings.rs`: the lists of keys, defaults, saved values and phases gain the new setting.
 - `crates/adlc-next/tests/planning/plan_review.rs`: the approval form table gains rows per choice, and the approval packet snapshot loses the spec opening under the new default.
+- `crates/adlc-next/tests/cli/claude_chat_approval.rs`: the chat route test gains a row with "Prompt only" and still expects the plan text in the chat.
 - `crates/adlc-next/tests/owner/approval_signing.rs`: the prompt test expects the spec opening only when the choice asks for it.
 - `crates/adlc-next/tests/owner/remote_run.rs`: the leader status test expects the spec opening only when the choice asks for it.
 - `crates/adlc-conformance/tests/it/openchamber_approval.rs`: the test reads the spec path from the prompt link, or sets a choice that opens the file.
@@ -66,9 +67,19 @@ At plan approval, the owner now gets the plan in the chat, the spec file opening
 
 - Test: `crates/adlc-next/tests/cli/settings.rs`: rows for the key list, default, round trip and phase.
 - Test: `crates/adlc-next/tests/planning/plan_review.rs`: rows in `approval_packet_has_one_form_for_the_reported_capabilities` for each value, with and without `approvalPrompt`, asserting `openSpec` and the instruction's first sentence.
-- Test: `crates/adlc-next/tests/cli/claude_chat_approval.rs`: a row in `the_trusted_base_chat_route_leads_the_packet_and_signs_as_chat` with the personal value `off`, asserting the instruction still asks the agent to post the approval text.
 - Unchanged: the prompt text does not change.
   - `crates/adlc-core/src/approval_request.rs`
+- Unchanged: `adapters/opencode/test/confirmation-forward.test.mjs`: the plugin still opens a path only when `openSpec` is present and its option allows it.
+- Unchanged: `adapters/opencode/test/session-capabilities.test.mjs`: the plugin still reports the same capabilities.
+- Unchanged: review packets are not the plan approval packet.
+  - `crates/adlc-next/tests/review/review.rs`
+  - `crates/adlc-review/tests/it/binary_files.rs`
+  - `crates/adlc-review/tests/it/external_packs.rs`
+  - `crates/adlc-review/tests/it/harness.rs`
+  - `crates/adlc-review/tests/it/round.rs`
+  - `crates/adlc-review/tests/it/scrub.rs`
+  - `crates/adlc-review/tests/it/team_rules.rs`
+  - `crates/adlc-review/tests/support/lint_packet.rs`
 
 ### Checks
 
