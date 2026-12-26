@@ -49,17 +49,20 @@
       "reason": "harness judge: Fixes the core's draft-hold decision so turn-ended reads held checks from the run's own checkout, changing runtime behavior."
     }
   ],
-  "size": "light",
+  "size": "full",
   "steps": [
     "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
     "build",
     "static-checks",
     "mutation",
     "review"
   ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Hold the pull request as a draft only for a real reason, and say why"
 }
