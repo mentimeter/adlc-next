@@ -280,10 +280,15 @@ pub(crate) fn draft_hold_line(top: &Path, dir: &Path, run: &str) -> Option<Strin
         return None;
     }
     let failed = checks.iter().any(is_compare_failed);
-    let next = if failed {
-        "The owner restores the named state or asks the agent to call `next` to compare the checks again, then marks the pull request ready."
-    } else {
-        "The owner decides each item, then marks the pull request ready."
+    let other = !ids.is_empty() || checks.iter().any(|check| !is_compare_failed(check)) || on_base;
+    let next = match (failed, other) {
+        (true, true) => {
+            "The owner restores the named state or asks the agent to call `next` to compare the checks again, and decides each other item, then marks the pull request ready."
+        }
+        (true, false) => {
+            "The owner restores the named state or asks the agent to call `next` to compare the checks again, then marks the pull request ready."
+        }
+        (false, _) => "The owner decides each item, then marks the pull request ready.",
     };
     Some(format!(
         " The pull request stays a draft: the run leaves {what}. {next}"
