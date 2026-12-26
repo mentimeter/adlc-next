@@ -1,0 +1,68 @@
+{
+  "decisions": [
+    {
+      "answer": "three PRs, grouped as A (draft hold: #2873, #2874, #2875), B (approval and finish messages: #2877, #2878), C (progress updates: #2876, #2879).",
+      "by": "context",
+      "id": "D1",
+      "question": "How many pull requests for #2873–#2879?",
+      "specSection": null
+    },
+    {
+      "answer": "latest main.",
+      "by": "context",
+      "id": "D2",
+      "question": "Where do the PRs start from?",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MASBKJJ99R4VJE22TR1GNTS9",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2876",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(core): give the main agent each phase intro once and skip status lines with no change",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2876"
+    },
+    "text": "Fix https://github.com/mentimeter/adlc-next/issues/2876 and https://github.com/mentimeter/adlc-next/issues/2879 in one pull request: fix(core): give the main agent each phase intro once and skip status lines with no change"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/src/engine/packet.rs",
+    "crates/adlc-core/src/phase_intro.rs",
+    "crates/adlc-core/src/state.rs",
+    "crates/adlc-core/src/engine/adapter.rs",
+    "docs/contract.md",
+    "crates/adlc-next/tests/support/builder_session.rs",
+    "crates/adlc-next/tests/cli/adapter_ops.rs",
+    "crates/adlc-next/tests/fixtures/human_gates_no_section.json",
+    "crates/adlc-next/tests/planning/planning.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The change alters what the main agent receives in packets: it adds phaseIntro when a subagent moves the phase and skips status lines with no change, which changes runtime behavior."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Give the main agent each phase intro once and skip repeated status lines"
+}

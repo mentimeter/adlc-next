@@ -4205,13 +4205,17 @@ fn planner_brief_alone_yields_a_valid_first_plan() {
 
 #[test]
 fn start_dispatches_the_planner() {
-    let (mut model, run) = start("planning-dispatch");
+    let mut model = Model::asking_first("planning-dispatch");
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows as text"}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
     let reply = model.one(Call::send("next"));
     assert_packet(&reply, "plan", [1, 7]);
-    assert_eq!(
-        reply["phaseIntro"],
-        "**P1 Plan:** writing the plan and how we'll know it's done."
-    );
+    let intro = "**P1 Plan:** writing the plan and how we'll know it's done.";
+    assert_eq!(started["phaseIntro"], intro, "{started}");
+    assert!(reply.get("phaseIntro").is_none(), "{reply}");
     assert_eq!(reply["dispatch"]["role"], "planner");
     assert!(reply["dispatch"]["model"].is_null());
     assert!(reply["dispatch"]["effort"].is_null());

@@ -18541,13 +18541,18 @@ is `a_second_fixer_waits_while_the_first_is_outstanding` in
 agent tells it to the owner word for word, once, before its other text. The tool descriptions say so (§8, "The
 `adlc_next` MCP tool").
 
-A packet has it when all of these hold:
+The core keeps one record per run of the phase of the last intro that the main agent got. It writes the record only
+when the reply reaches the main agent. A packet has it when all of these hold:
 
 - the run is open and outside eval mode;
-- the open step is the run's first step, or its phase differs from the phase of the step before it in the run's
-  schedule;
+- the open step's phase differs from the recorded phase, or from the phase of the step before the open step in the
+  run's schedule when the run has no record;
 - the packet is not `quiet`;
 - the session that asks is not the run's planner or builder.
+
+The main agent gets each phase intro once. Its later replies in the same phase have none, also at the same step. A new
+main session after a resume does not get the current phase intro again. A run with no record, such as an older run,
+uses the step before the open step in its schedule. A subagent's own dispatch has none.
 
 | Move | Line |
 | --- | --- |
@@ -18561,8 +18566,7 @@ A packet has it when all of these hold:
 | Back to P4 from P5, any other reason | `**P4 Build again:** fixing the flagged findings, then re-checking.` |
 | Into P5 | `**P5 Review:** reviewers check the diff before the pull request.` |
 
-A step inside the same phase has no `phaseIntro`, and neither has a subagent's own dispatch. The lines are
-`line` in [`phase_intro.rs`](../crates/adlc-core/src/phase_intro.rs).
+The lines are `line` in [`phase_intro.rs`](../crates/adlc-core/src/phase_intro.rs).
 
 #### Packet field: `nextStep`
 
@@ -21602,7 +21606,9 @@ lists an idle event but never emits it.
   spends one, so an agent that does not act still reaches the handover. Other scheduled wakes keep their own rules.
   Claude Code, and an adapter that sends no `turnId` or no `harness`, get one reminder for each turn end.
 - Each reminder after the first for a try at a step adds: "A question that you ask the owner in your own words does
-  not pause the run. Only the core's questions and confirmations wait for the owner."
+  not pause the run. Only the core's questions and confirmations wait for the owner." It also adds: "Nothing changed
+  since the last reminder, so write no message to the owner about it." A returned dispatch or a counted refusal
+  starts a new count, so the next reminder is a first reminder again.
 - A refused `done` that counts as a flail (§7.2) starts a new count.
 - A refusal that does not count as a flail keeps the count. An example is a first planning `uncommitted-changes`
   refusal.

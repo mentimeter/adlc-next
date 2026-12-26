@@ -1625,7 +1625,8 @@ impl Engine {
             && st.status == RunStatus::Open
             && packet["quiet"] != true
             && !Self::is_subagent_holder(st)
-            && let Some(intro) = crate::phase_intro::for_step(&state_dir, st.open)
+            && let Some(intro) =
+                crate::phase_intro::for_step(&state_dir, st.open, st.last_intro_phase)
         {
             packet["phaseIntro"] = json!(intro);
         }

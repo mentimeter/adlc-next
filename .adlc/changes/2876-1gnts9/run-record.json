@@ -1,0 +1,213 @@
+{
+  "decisions": [
+    {
+      "answer": "three PRs, grouped as A (draft hold: #2873, #2874, #2875), B (approval and finish messages: #2877, #2878), C (progress updates: #2876, #2879).",
+      "answeredAt": 1798294851392,
+      "id": "D1",
+      "kind": "planning",
+      "question": "How many pull requests for #2873–#2879?",
+      "source": "context"
+    },
+    {
+      "answer": "latest main.",
+      "answeredAt": 1798294851392,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Where do the PRs start from?",
+      "source": "context"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798295250626,
+      "id": "approval-775658ebc260",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan gate",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 6,
+      "lightLines": 50,
+      "lines": 103,
+      "modules": 1
+    },
+    "final": "full",
+    "gates": {
+      "person": 1,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "planWarnings": [
+    "D1: no spec link; `Done when` (confirms: false)",
+    "D2: no spec link; `Done when` (confirms: false)"
+  ],
+  "run": "T-01MASBKJJ99R4VJE22TR1GNTS9",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "The spec settles the no-record case: an older run without a record uses the phase of the step before the open step in its schedule. The new intro applies when the recorded phase differs from the open step's phase.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The no-record fallback uses the schedule's previous step, which suppresses the intro at a later step in the same phase. That conflicts with the requirement to introduce a phase after a builder moves into it even when the open step is not its first step, for example on an older run with no recorded intro. Should older runs be exempt, or should a missing record trigger the current phase intro?"
+        }
+      ]
+    },
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 4217,
+          "path": "crates/adlc-next/tests/planning/planning.rs",
+          "risk": "weakened-test",
+          "severity": "medium",
+          "text": "`start_dispatches_the_planner` passes a deterministic request (`\"Export rows as text\"`) with `Model::asking_first`, where `start` always builds a packet for the main agent and records the P1 `phaseIntro`. The `if started.get(\"phaseIntro\").is_some() ... else ...` branch makes the assertion conditional so the test passes even if `start` drops `phaseIntro`; assert directly that `started[\"phaseIntro\"] == intro` and `reply.get(\"phaseIntro\").is_none()`."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-next --test planning start_dispatches_the_planner",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2876'",
+                "exit": 3
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2876-1gnts9/spec.md",
+              ".adlc/changes/2876-1gnts9/run-record.json",
+              "crates/adlc-next/tests/planning/planning.rs",
+              "crates/adlc-next/tests/support/model.rs",
+              "crates/adlc-next/tests/support/planning.rs",
+              "crates/adlc-conformance/src/core.rs",
+              "crates/adlc-core/src/engine/start.rs",
+              "crates/adlc-core/src/engine/dispatch.rs",
+              "crates/adlc-core/src/engine/packet.rs",
+              "crates/adlc-core/src/phase_intro.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-tests-1",
+          "reason": "The focused planner dispatch test passed. Model::asking_first uses the planning table and sends start and next as the same main session. The approved spec and packet contract put the P1 intro on the first eligible main-agent reply. Here start builds that packet at plan, then records phase 1 and persists it before returning; next at plan therefore omits the intro. The test's else arm nevertheless accepts a reply sequence where start omits the intro and next supplies it. The two proposed direct assertions match this order and would reject that regression without changing the approved behavior.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "cores": [
+      {
+        "build": "0.1.0-alpha.6+commit.69faf2fed1009d6caa4997fadb2924220a9f4bc5",
+        "commitTime": 1798291681,
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "correctness"
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "id": "security"
+          },
+          {
+            "confirmed": 1,
+            "id": "tests",
+            "raised": 1
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [
+      {
+        "count": 2,
+        "key": "ea9438b9da0f",
+        "kind": "test",
+        "run": "T-01MASBKJJ99R4VJE22TR1GNTS9",
+        "steps": [
+          "review"
+        ],
+        "tree": "11c46d83f9da"
+      }
+    ],
+    "scope": {
+      "changed": 14,
+      "unplanned": 2,
+      "unplannedPaths": [
+        "crates/adlc-core/src/engine/dispatch.rs",
+        "crates/adlc-core/src/engine/start.rs"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":2,"otherChecks":0}},"coreMs":4556,"phase":1,"refusals":{"plan-rules":2},"startedAt":1798294853389,"step":"plan","testMs":0,"usage":[{"costUsd":2.028868379999999,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":4107683,"cacheWrite":117316,"input":3238,"output":18296,"reasoning":15227}}],"wallMs":330579},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":2,"otherChecks":0}},"coreMs":1033,"ownerWaitMs":68877,"phase":1,"startedAt":1798295183968,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.12360747,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":471600,"cacheWrite":5171,"input":21093,"output":13133,"reasoning":342}}],"wallMs":68877},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":2,"otherChecks":0}},"coreMs":3312,"phase":1,"startedAt":1798295252845,"step":"premortem","testMs":0,"usage":[{"costUsd":0.0033723,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":4,"ms":7069,"tokens":1176},"tokens":{"cacheRead":341760,"input":1714,"output":1235}},{"costUsd":0.02304335,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":6519,"tokens":365},"tokens":{"cacheRead":28462,"cacheWrite":15745,"input":9,"output":386}}],"wallMs":18763},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":2,"otherChecks":0}},"coreMs":79333,"phase":3,"startedAt":1798295271608,"step":"test-first","testMs":0,"usage":[{"costUsd":0.09970745000000003,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":45,"ms":608566,"tokens":39950},"tokens":{"cacheRead":5309440,"input":132729,"output":39978}}],"wallMs":608973},
+      {"buildMs":34271,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":2,"otherChecks":1}},"coreMs":320674,"phase":4,"rounds":[{"startedAt":1798295880581,"wallMs":404316},{"startedAt":1798297958582,"wallMs":138447}],"step":"build","testMs":213800,"usage":[{"costUsd":0.07494781,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":38,"ms":403948,"tokens":18564},"tokens":{"cacheRead":8384512,"input":57845,"output":18564}}],"wallMs":542763},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":1.0,"otherActive":1,"otherChecks":0}},"coreMs":97252,"phase":4,"rounds":[{"startedAt":1798296284897,"wallMs":90432},{"startedAt":1798298097029,"wallMs":10457}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00153073,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":90372,"tokens":100},"tokens":{"cacheRead":247296,"input":777,"output":100}}],"wallMs":100889},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":1.1,"otherActive":1,"otherChecks":1}},"coreMs":14578,"phase":4,"refusals":{"judge-dispatch":2},"rounds":[{"startedAt":1798296375329,"wallMs":28837},{"startedAt":1798298107486,"wallMs":33020}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.0057758900000000005,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":5,"ms":24641,"tokens":1030},"tokens":{"cacheRead":822528,"input":2385,"output":1067}},{"costUsd":0.00207346,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":4139,"tokens":299},"tokens":{"cacheRead":12986,"cacheWrite":14348,"input":6,"output":299}}],"wallMs":61857},
+      {"buildMs":1131,"conditions":{"start":{"loadPerCpu":3.0,"otherActive":1,"otherChecks":1}},"coreMs":738988,"phase":5,"refusals":{"test-failed":1},"startedAt":1798296404166,"step":"review","testMs":708600,"usage":[{"costUsd":0.00741317,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":11,"ms":17536,"tokens":2988},"tokens":{"cacheRead":246784,"input":12765,"output":2988}},{"costUsd":0.04047865999999999,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":20,"ms":1466975,"tokens":7776},"tokens":{"cacheRead":2968832,"input":70390,"output":8037}},{"costUsd":0.03672675,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":2,"ms":3975,"tokens":205},"tokens":{"cacheRead":39780,"cacheWrite":26867,"input":9,"output":229}},{"costUsd":0.00115956,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":2805,"tokens":352},"tokens":{"cacheRead":45312,"input":2228,"output":376}},{"costUsd":0.1194635,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":2,"ms":5027,"tokens":508},"tokens":{"cacheRead":63900,"cacheWrite":43015,"input":8,"output":328,"reasoning":224}},{"costUsd":0.1476198,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":2,"ms":10695,"tokens":274},"tokens":{"cacheRead":43459,"input":33232,"output":300}},{"costUsd":0.1348255,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":10,"ms":39743,"tokens":2561},"tokens":{"cacheRead":255920,"cacheWrite":33291,"input":33,"output":2594}}],"wallMs":1554416}
+    ]
+  }
+}

@@ -24,6 +24,9 @@ pub const NUDGE_SPACING_MS: u64 = 60_000;
 pub const DECISION_HOLD_MS: u64 = 10 * 60_000;
 /// The sentence that every reminder after the first adds.
 pub const OWN_QUESTION: &str = "A question that you ask the owner in your own words does not pause the run. Only the core's questions and confirmations wait for the owner.";
+/// The sentence that a repeated reminder with no change adds beside `OWN_QUESTION`.
+pub const NO_CHANGE: &str =
+    "Nothing changed since the last reminder, so write no message to the owner about it.";
 pub const CAPABILITIES: [&str; 16] = [
     "toolHook",
     "subagents",
@@ -2452,6 +2455,8 @@ impl Engine {
         if later {
             nudge.push(' ');
             nudge.push_str(OWN_QUESTION);
+            nudge.push(' ');
+            nudge.push_str(NO_CHANGE);
         }
         if let Some(text) = hook_order_text(step.id) {
             nudge.push(' ');
