@@ -417,7 +417,12 @@ fn next_stats(runs: &[&CachedRun], from: u64, to: u64) -> Value {
     let mut questions = 0u64;
     let mut approvals = 0u64;
     let mut answer_ms: Vec<u64> = Vec::new();
-    for run in runs.iter().filter(|run| run.at >= from && run.at < to) {
+    let selected: Vec<&CachedRun> = runs
+        .iter()
+        .filter(|run| run.at >= from && run.at < to)
+        .copied()
+        .collect();
+    for run in &selected {
         let record = &run.record;
         let decisions = record["decisions"]
             .as_array()
@@ -567,7 +572,7 @@ fn next_stats(runs: &[&CachedRun], from: u64, to: u64) -> Value {
             }))
         })
         .collect();
-    let total = runs.len() as u64;
+    let total = selected.len() as u64;
     let stopped_total = stopped as u64;
     json!({
         "runs": total,

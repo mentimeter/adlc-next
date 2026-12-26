@@ -1163,8 +1163,8 @@ fn stats_reads_committed_run_records_in_window_for_me() {
     // (days, scope, runs, decisions answered by you, refusals of plan)
     for (days, scope, runs, owner, refusals) in [
         (30, "me", 1, 1, 2),
-        (30, "all", 2, 1, 2),
-        (7, "all", 2, 1, 2),
+        (30, "all", 2, 2, 4),
+        (7, "all", 2, 2, 4),
     ] {
         let stats = query(days, scope);
         assert_eq!(stats["next"]["runs"], runs, "{days} {scope}: {stats}");
@@ -1179,7 +1179,7 @@ fn stats_reads_committed_run_records_in_window_for_me() {
             .find(|s| s["step"] == "plan")
             .unwrap();
         assert_eq!(plan["refusals"], refusals, "{days} {scope}: {stats}");
-        assert_eq!(plan["rounds"], 0, "{days} {scope}: {stats}");
+        assert_eq!(plan["rounds"], runs, "{days} {scope}: {stats}");
     }
 }
 

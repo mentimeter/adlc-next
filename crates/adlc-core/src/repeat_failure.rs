@@ -433,6 +433,7 @@ mod tests {
                     command: command.into(),
                     exit: "exit code 1".into(),
                     tests: tests.iter().map(|t| (*t).to_owned()).collect(),
+                    targets: Vec::new(),
                     tail: String::new(),
                 }],
             );
