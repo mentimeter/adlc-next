@@ -14,7 +14,7 @@ fn unsafe_text(text: &str) -> bool {
             .any(|c| matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'))
 }
 
-fn checked_open(row: &Row) -> Option<(&Open, &str)> {
+pub(crate) fn checked_open(row: &Row) -> Option<(&Open, &str)> {
     let open = row.open.as_ref()?;
     let [program, flag, session] = open.command.as_slice() else {
         return None;
@@ -95,7 +95,8 @@ pub fn open_session(row: &Row) -> io::Result<std::process::ExitStatus> {
 #[cfg(unix)]
 mod unix {
     use super::super::{
-        chat, export,
+        actions::{delete_all, export_all, message_all, start_request, stop_all},
+        chat,
         keys::{Decoder, Key},
         opencode, render,
         view::{Action, View},
@@ -312,129 +313,6 @@ mod unix {
             .map_or(0, |t| t.as_millis().min(u64::MAX as u128) as u64)
     }
 
-    /// The person already answered the dashboard's own y/n question.
-    struct AnsweredInView;
-    impl crate::stop::Confirm for AnsweredInView {
-        fn confirm(&mut self, _text: &str) -> bool {
-            true
-        }
-    }
-    fn stop_one(row: &Row, eval: Option<&crate::eval::EvalMode>) -> Result<(), String> {
-        let repo = crate::git::Repo {
-            top: row.folder.clone().unwrap_or_else(|| row.common_dir.clone()),
-            common_dir: row.common_dir.clone(),
-            branch: row.branch.clone(),
-        };
-        crate::stop::stop_from_dashboard(&repo, &row.run, &mut AnsweredInView, eval)
-            .map(|_| ())
-            .map_err(|error| format!("{} {}", error.message, error.next))
-    }
-    fn stop(row: &Row, eval: Option<&crate::eval::EvalMode>) -> String {
-        match stop_one(row, eval) {
-            Ok(()) => format!(
-                "Stopped the run on {}.",
-                row.branch.as_deref().unwrap_or("(detached)")
-            ),
-            Err(error) => error,
-        }
-    }
-
-    /// Stop each run in order. One result line names the stopped runs and the first failure.
-    fn stop_all(rows: &[Row], eval: Option<&crate::eval::EvalMode>) -> String {
-        if let [row] = rows {
-            return stop(row, eval);
-        }
-        let mut stopped = vec![];
-        let mut failed = vec![];
-        for row in rows {
-            match stop_one(row, eval) {
-                Ok(()) => stopped.push(row.branch.as_deref().unwrap_or("(detached)")),
-                Err(error) => failed.push(format!("#{}: {error}", row.n)),
-            }
-        }
-        let mut message = format!("Stopped {} of {} runs", stopped.len(), rows.len());
-        if !stopped.is_empty() {
-            message.push_str(&format!(": {}", stopped.join(", ")));
-        }
-        message.push('.');
-        if let Some(first) = failed.first() {
-            message.push_str(&format!(" {first}"));
-        }
-        message
-    }
-
-    fn delete_one(row: &Row, eval: Option<&crate::eval::EvalMode>) -> Result<(), String> {
-        let open = match crate::state::load(&row.common_dir, &row.run) {
-            Ok(st) => st.status == crate::state::RunStatus::Open,
-            Err(error) if error.code == "unknown-run" => false,
-            Err(error) => return Err(format!("{} {}", error.message, error.next)),
-        };
-        if open {
-            stop_one(row, eval)?;
-        }
-        super::super::delete_run(row).map_err(|error| format!("{} {}", error.message, error.next))
-    }
-
-    /// Stop and delete each run in order. One result line names the deleted runs and the
-    /// first failure.
-    fn delete_all(rows: &[Row], eval: Option<&crate::eval::EvalMode>) -> String {
-        let mut deleted = vec![];
-        let mut failed = vec![];
-        for row in rows {
-            match delete_one(row, eval) {
-                Ok(()) => deleted.push(format!("#{}", row.n)),
-                Err(error) => failed.push(format!("#{}: {error}", row.n)),
-            }
-        }
-        let mut message = match deleted.as_slice() {
-            [] => String::new(),
-            [one] => format!("Deleted run {one}."),
-            many => format!("Deleted {} runs ({}).", many.len(), many.join(", ")),
-        };
-        if let Some(first) = failed.first() {
-            if message.is_empty() {
-                message.push_str("Deleted nothing. ");
-            } else {
-                message.push(' ');
-            }
-            message.push_str(&format!("Not deleted: {first}"));
-        }
-        message
-    }
-
-    /// Send `text` to each run's OpenCode session. One result line names where it went.
-    fn message_all(rows: &[Row], text: &str, skipped: &[String]) -> String {
-        let mut sent = vec![];
-        let mut failed = vec![];
-        match opencode::server() {
-            None => {
-                failed.push("no OpenCode server answers. Start OpenCode, then try again".into())
-            }
-            Some(mut server) => {
-                for row in rows {
-                    server.renew();
-                    match server.prompt(&row.session.open, text) {
-                        Ok(()) => sent.push(format!("#{}", row.n)),
-                        Err(error) => failed.push(format!("#{}: {error}", row.n)),
-                    }
-                }
-            }
-        }
-        let mut message = if sent.is_empty() {
-            "Sent no message".to_owned()
-        } else {
-            format!("Sent to {}", sent.join(", "))
-        };
-        if !skipped.is_empty() {
-            message.push_str(&format!(". Skipped {}", skipped.join(", ")));
-        }
-        if let Some(first) = failed.first() {
-            message.push_str(&format!(". Not sent: {first}"));
-        }
-        message.push('.');
-        message
-    }
-
     /// How long each frame of the working spinner shows. Input reads wake the loop at this
     /// pace too (`stty time 2`), so the spinner needs no timer of its own.
     const SPIN_FRAME: Duration = Duration::from_millis(200);
@@ -459,70 +337,6 @@ mod unix {
             })
             .ok()
             .map(|_| receiver)
-    }
-
-    /// Write each export. One result line names the saved files and the first failure.
-    fn export_all(
-        files: &[(Row, std::path::PathBuf)],
-        overwrite: bool,
-        skipped: &[String],
-    ) -> String {
-        let home = export::home();
-        let mut saved = vec![];
-        let mut size = 0;
-        let mut failed = vec![];
-        for (row, path) in files {
-            match export::content(row).and_then(|value| export::write(path, &value, overwrite)) {
-                Ok(bytes) => {
-                    size += bytes;
-                    saved.push(path.clone());
-                }
-                Err(error) => failed.push(format!("#{}: {error}", row.n)),
-            }
-        }
-        let mut message = match saved.as_slice() {
-            [] => "Saved no file".to_owned(),
-            [one] => format!(
-                "Saved {} ({})",
-                export::shown_path(one, home.as_deref()),
-                export::size_text(size)
-            ),
-            many => format!(
-                "Saved {} files to {} ({})",
-                many.len(),
-                many[0]
-                    .parent()
-                    .map(|folder| export::folder_text(folder, home.as_deref()))
-                    .unwrap_or_default(),
-                export::size_text(size)
-            ),
-        };
-        if !skipped.is_empty() {
-            message.push_str(&format!(". Skipped {}", skipped.join(", ")));
-        }
-        if let Some(first) = failed.first() {
-            message.push_str(&format!(". Not saved: {first}"));
-        }
-        message.push('.');
-        message
-    }
-
-    /// Start a new OpenCode session in the repository's main checkout and run `/adlc-next
-    /// <text>` in it. Returns the session id and its folder.
-    fn start_request(
-        common_dir: &std::path::Path,
-        text: &str,
-    ) -> Result<(String, std::path::PathBuf), String> {
-        let folder = super::super::worktrees(common_dir)
-            .into_iter()
-            .next()
-            .map(|(path, _)| path)
-            .ok_or("the repository has no checkout on this computer")?;
-        let mut server = opencode::server()
-            .ok_or("no OpenCode server answers. Start OpenCode, then try again")?;
-        server.renew();
-        let id = server.start_request(&folder, text)?;
-        Ok((id, folder))
     }
 
     /// Hand the terminal to `adlc-next resume --run <id>` in the run's checkout, where the

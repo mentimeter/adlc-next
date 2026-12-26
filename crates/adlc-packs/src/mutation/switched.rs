@@ -191,7 +191,7 @@ fn random_name() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(
-        std::time::SystemTime::now()
+        adlc_base::clock::system_now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_nanos()),
     );
@@ -897,12 +897,12 @@ impl Clock {
     /// Ends the stage that runs now, and starts `stage`.
     fn enter(&mut self, stage: &'static str) {
         self.stop();
-        self.at = Some((stage, Instant::now()));
+        self.at = Some((stage, adlc_base::clock::now()));
     }
 
     fn stop(&mut self) {
         if let Some((stage, began)) = self.at.take() {
-            *self.ms.entry(stage).or_default() += began.elapsed().as_millis();
+            *self.ms.entry(stage).or_default() += adlc_base::clock::since(began).as_millis();
         }
     }
 
@@ -1244,7 +1244,7 @@ pub(crate) fn prepare(
     if record["status"] != "building" {
         return Ok(Stages::Done);
     }
-    let started = Instant::now();
+    let started = adlc_base::clock::now();
     let earlier_ms = record["ms"].as_u64().unwrap_or(0);
     // The stages of one key use at most the cap over all calls. So a build that cannot
     // finish in it costs a bounded part of the step, and the classic way decides.
@@ -1258,8 +1258,9 @@ pub(crate) fn prepare(
     let mut clock = Clock::default();
     let mut result = stages(&capped, &commands, mutants, record, render, &mut clock);
     clock.save(record);
-    let ms =
-        earlier_ms.saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+    let ms = earlier_ms.saturating_add(
+        u64::try_from(adlc_base::clock::since(started).as_millis()).unwrap_or(u64::MAX),
+    );
     if let (Some(cap), Ok(Stages::Cut { .. })) = (ctx.cap, &result)
         && u128::from(ms) >= cap.as_millis()
     {
@@ -1621,14 +1622,14 @@ fn stages(
                     layout.set_unit("")?;
                     layout.set_active(RECORD)?;
                 }
-                let began = Instant::now();
+                let began = adlc_base::clock::now();
                 let ran = run(&list, "switched-build", timeout, token, None);
                 layout.set_active(OFF)?;
                 match ran {
                     Ok((ran, _)) if ran.passed() && ran.tail.len() + 3 < OUTPUT => {
                         if form.files.is_some() {
                             record["commands"][command]["listed"] = json!({
-                                "ms": began.elapsed().as_millis(),
+                                "ms": adlc_base::clock::since(began).as_millis(),
                                 "passedTests": passed_names(form, &ran, command::Watched::default()),
                             });
                         }
@@ -1708,7 +1709,7 @@ fn stages(
                 if left().is_zero() {
                     return cut("the reach map of the switched copy", advanced);
                 }
-                let began = Instant::now();
+                let began = adlc_base::clock::now();
                 let _ = fs::remove_file(layout.reach(&token));
                 // The units run one after the other, so a process that has no variable and
                 // reaches a switch while this unit runs writes to this unit's record.
@@ -1779,7 +1780,7 @@ fn stages(
                     .map(|records| numbers_of(&records));
                 saved.push(json!({
                     "select": select, "passed": ids.is_some(),
-                    "ms": began.elapsed().as_millis(), "reached": ids,
+                    "ms": adlc_base::clock::since(began).as_millis(), "reached": ids,
                     "passedTests": names.filter(|_| ids.is_some()),
                     "failure": failure, "retried": retried,
                 }));
@@ -1845,7 +1846,7 @@ fn stages(
                 if left().is_zero() {
                     return cut("the reach map of the switched copy", advanced);
                 }
-                let began = Instant::now();
+                let began = adlc_base::clock::now();
                 let _ = fs::remove_file(layout.reach("0"));
                 layout.set_unit("")?;
                 layout.set_active(RECORD)?;
@@ -1859,7 +1860,7 @@ fn stages(
                     _ => None,
                 };
                 record["commands"][command]["reach"]["rest"] = json!({
-                    "passed": names.is_some(), "ms": began.elapsed().as_millis(),
+                    "passed": names.is_some(), "ms": adlc_base::clock::since(began).as_millis(),
                     "passedTests": names,
                 });
                 save_record(ctx.state, record)?;
@@ -1902,7 +1903,7 @@ fn stages(
                 let _ = fs::remove_file(layout.reach("0"));
                 layout.set_unit("")?;
                 layout.set_active(RECORD)?;
-                let began = Instant::now();
+                let began = adlc_base::clock::now();
                 let ran = run(command, "switched-baseline", left(), Some("0"), collect());
                 layout.set_active(OFF)?;
                 match ran {
@@ -1931,7 +1932,7 @@ fn stages(
                     }
                     _ => {}
                 }
-                ms = began.elapsed().as_millis();
+                ms = adlc_base::clock::since(began).as_millis();
                 whole = true;
             }
             // In the run of the whole command, or of the tests that are no unit, a program
@@ -2600,7 +2601,7 @@ impl CommandRunner<'_> {
         // The form names its test files: a kill is read from the report of one test file.
         let by_file = build.by_file.contains_key(&plan.full);
         let limit = self.rechecks.limit;
-        let started = Instant::now();
+        let started = adlc_base::clock::now();
         let mut seen = Observed {
             complete: plan.reach.complete,
             units: plan.reach.units,
@@ -2616,7 +2617,7 @@ impl CommandRunner<'_> {
         };
         let mut line = None;
         let decision = loop {
-            let left = timeout.saturating_sub(started.elapsed());
+            let left = timeout.saturating_sub(adlc_base::clock::since(started));
             match decide(&seen) {
                 Decision::Run if by_file => {
                     // The likeliest test file runs alone first, then the other reaching files.
@@ -2626,7 +2627,7 @@ impl CommandRunner<'_> {
                     };
                     let mut result = SwitchRun::Passed;
                     for run in &runs {
-                        let left = timeout.saturating_sub(started.elapsed());
+                        let left = timeout.saturating_sub(adlc_base::clock::since(started));
                         set(self, &plan.number.to_string())?;
                         let ran = self.run_on_copy(&mutant.file, run, left, None);
                         set(self, OFF)?;

@@ -6,12 +6,9 @@ use adlc_packs::{
     test_record,
 };
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::Duration;
-use std::{
-    path::{Path, PathBuf},
-    time::Instant,
-};
 const RUN: &str = "T-00000000000000000000000000";
 const CARGO: &str = "cargo test --offline --quiet";
 struct Scenario {
@@ -72,7 +69,7 @@ impl Scenario {
             run: RUN,
             folder: RUN,
             run_dir: &self.state,
-            deadline: Instant::now() + steps::STEP_BUDGET,
+            deadline: adlc_base::clock::now() + steps::STEP_BUDGET,
             tests_required: false,
             config_only_no_test: false,
             frozen_at: None,
@@ -1369,12 +1366,26 @@ fn base_tree_stays_in_the_kept_folder_after_success_refusal_timeout_and_signal()
         ("sleep 2", Duration::from_secs(1)),
         ("kill -TERM $$", steps::STEP_BUDGET),
     ] {
+        let timeout = body == "sleep 2";
+        let marker_scratch = adlc_conformance::fixture::Scratch::temp("base-proof-tree-timeout");
+        let marker = marker_scratch.path.join("started");
+        let script_body = if timeout {
+            format!("touch '{}'; exec sleep 2", marker.display())
+        } else {
+            body.to_owned()
+        };
         let s = scripted(&format!(
-            "printf 'tree=%s\\n' \"$PWD\"\ntest -d .git || exit 9\ncase \"$CARGO_TARGET_DIR\" in */base/build/rust) ;; *) exit 9;; esac\n{body}"
+            "printf 'tree=%s\\n' \"$PWD\"\ntest -d .git || exit 9\ncase \"$CARGO_TARGET_DIR\" in */base/build/rust) ;; *) exit 9;; esac\n{script_body}"
         ));
         s.change();
+        // A timeout row reads the manual clock, whose budget starts at the command.
+        let clock = timeout.then(adlc_base::clock::Manual::new);
+        let _clock = clock.as_ref().map(adlc_base::clock::Manual::install);
+        let _advance = clock
+            .as_ref()
+            .map(|clock| support::AdvanceAfter::new(clock, marker.clone(), budget));
         let mut ctx = s.ctx();
-        ctx.deadline = Instant::now() + budget;
+        ctx.deadline = adlc_base::clock::now() + budget;
         let result = base_proof::check(&ctx, &s.base);
         let log = std::fs::read_to_string(s.state.join("output/base-proof/run-a.log")).unwrap();
         let path = log
@@ -1688,15 +1699,21 @@ fn extra_work_tests_that_fail_at_head_are_accepted() {
 #[cfg(unix)]
 #[test]
 fn head_run_timeout_is_not_proof() {
-    let s = scripted(
-        "if grep -q '{ 2 }' src/lib.rs; then sleep 8; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi",
-    );
+    let marker_scratch = adlc_conformance::fixture::Scratch::temp("base-proof-head-timeout");
+    let marker = marker_scratch.path.join("started");
+    let s = scripted(&format!(
+        "if grep -q '{{ 2 }}' src/lib.rs; then touch '{}'; sleep 8; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi",
+        marker.display()
+    ));
     s.change();
     let head = support::git(&s.top, &["rev-parse", "HEAD"]);
     write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
     support::commit(&s.top);
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = support::AdvanceAfter::new(&clock, marker.clone(), Duration::from_secs(5));
     let mut ctx = head_context(&s, &head, "request");
-    ctx.deadline = Instant::now() + Duration::from_secs(5);
+    ctx.deadline = adlc_base::clock::now() + Duration::from_secs(5);
     let err = base_proof::check(&ctx, &s.base).unwrap_err();
     assert!(err.message.contains("timed out"), "{err}");
     assert!(s.state.join("output/base-proof/run-c1.log").exists());

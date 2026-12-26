@@ -80,5 +80,6 @@ pub(super) fn row(repo: &Repository, dir: &Path, run: String, now: u64) -> Optio
         branch_url: None,
         run_part: None,
         placeholder: None,
+        health: super::Health::Ok,
     })
 }

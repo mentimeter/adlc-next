@@ -1641,7 +1641,7 @@ pub(crate) fn prepare_plans(
                 why.get_or_insert("no time was left for the related baseline");
                 break;
             }
-            let started = Instant::now();
+            let started = adlc_base::clock::now();
             let same = plan
                 .same_build
                 .iter()
@@ -1664,7 +1664,7 @@ pub(crate) fn prepare_plans(
                     && (!require_test.contains(command.as_str())
                         || test_report::reports_passing_test(&ran.tail))
             });
-            let ms = started.elapsed().as_millis();
+            let ms = adlc_base::clock::since(started).as_millis();
             verify()?;
             let mut record = json!({"baselineMs":ms,"passed":baseline_passed});
             if !plan.same_build.is_empty() {

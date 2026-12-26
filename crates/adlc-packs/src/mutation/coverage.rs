@@ -254,7 +254,7 @@ fn base<'a>(
 
 fn unavailable(command: &str, key: &str, note: String, started: Instant) -> Value {
     eprintln!("Covering tests are not used for `{command}`: {note}");
-    json!({"key":key,"status":"unavailable","note":note,"ms":started.elapsed().as_millis()})
+    json!({"key":key,"status":"unavailable","note":note,"ms":adlc_base::clock::since(started).as_millis()})
 }
 
 /// True when the record is a measurement of `command` under `key`.
@@ -302,8 +302,8 @@ pub(crate) fn measure(
         }
     }
     let left = super::time_left(ctx.deadline);
-    let until = Instant::now() + left / SHARE;
-    let left = || until.saturating_duration_since(Instant::now());
+    let until = adlc_base::clock::now() + left / SHARE;
+    let left = || until.saturating_duration_since(adlc_base::clock::now());
     let mut ran = false;
     for (command, files) in wanted {
         let done = records.get(command).is_some_and(|record| {
@@ -336,7 +336,7 @@ pub(crate) fn measure(
             .keys()
             .find_map(|file| base(prepared, ctx.selected, file))
             .expect("a wanted file has a form");
-        let started = Instant::now();
+        let started = adlc_base::clock::now();
         let earlier = records
             .get(command)
             .filter(|record| measured(record, ctx.key))
@@ -425,7 +425,7 @@ pub(crate) fn measure(
                 complete = false;
                 break;
             }
-            let unit_started = Instant::now();
+            let unit_started = adlc_base::clock::now();
             // Only this unit's processes may write the profiles that the report reads.
             let _ = fs::remove_dir_all(&raw);
             let _ = fs::remove_file(&profile);
@@ -472,7 +472,7 @@ pub(crate) fn measure(
             }
             let mut record = json!({
                 "select": unit.select, "passed": lines.is_some(),
-                "ms": unit_started.elapsed().as_millis(),
+                "ms": adlc_base::clock::since(unit_started).as_millis(),
             });
             if let Some(lines) = lines {
                 // Keep only the mutated lines: nothing else selects a unit.
@@ -499,7 +499,7 @@ pub(crate) fn measure(
             json!({
                 "key": ctx.key, "status": "measured", "complete": complete, "units": saved,
                 "keep": keep,
-                "ms": earlier_ms.saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                "ms": earlier_ms.saturating_add(u64::try_from(adlc_base::clock::since(started).as_millis()).unwrap_or(u64::MAX)),
             }),
         );
     }

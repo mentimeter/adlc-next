@@ -13,6 +13,7 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+adlc-base = { path = "../adlc-base" }
 adlc-mutator = { path = "../adlc-mutator" }
 adlc-paths = { path = "../adlc-paths" }
 tree-sitter = { version = "=0.27.3", features = ["wasm"] }

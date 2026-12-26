@@ -975,7 +975,7 @@ fn approval_packet(model: &mut Model) -> Value {
 
 #[cfg(unix)]
 #[test]
-fn notification_team_review_then_owner_approval() {
+fn notification_team_review_and_plan_approval_waits_are_silent() {
     use support::notifier::{Stub, events};
     let host = pull_server::Server::new();
     let (model, _) = setup(true, &host);
@@ -985,8 +985,8 @@ fn notification_team_review_then_owner_approval() {
     let mut model = model.with_personal_settings().with_env(env);
     let packet = open_approval(&mut model, true);
     waiting(&packet, "waiting");
+    assert!(packet.get("notification").is_none(), "{packet}");
     let run = packet["run"].as_str().unwrap();
-    stub.expect(&model.repo, &["Export rows waits for team review"]);
     waiting(&model.one(Call::send("next")), "waiting");
     let commit = git(&model.repo, &["rev-parse", "HEAD"]);
     host.respond_path(
@@ -996,17 +996,9 @@ fn notification_team_review_then_owner_approval() {
     );
     assert!(model.one(Call::send("next"))["approvalPrompt"].is_object());
     model.one(Call::send("next"));
-    stub.expect(
-        &model.repo,
-        &[
-            "Export rows waits for team review",
-            "Export rows waits for plan approval",
-        ],
-    );
-    assert_eq!(
-        events(model.log(run)),
-        vec![("team-review".into(), true), ("plan-approval".into(), true)]
-    );
+    assert!(model.one(Call::send("next")).get("notification").is_none());
+    stub.expect(&model.repo, &[]);
+    assert!(events(model.log(run)).is_empty());
 }
 
 fn open_approval(model: &mut Model, committed: bool) -> Value {
@@ -1134,9 +1126,13 @@ fn approve_without_a_question_names_the_open_approval_id() {
 }
 
 #[test]
-fn off_keeps_the_approval_packet() {
+fn diagram_off_keeps_the_approval_packet() {
     let mut model = Model::builtin("plan-review-off").with_personal_settings();
-    assert!(!model.repo.join(".git/personal/settings.json").exists());
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        r#"{"planReview":{"diagram":"off"}}"#,
+    )]);
+    assert!(model.repo.join(".git/personal/settings.json").exists());
     let packet = approval_packet(&mut model);
     let run = packet["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
@@ -1267,7 +1263,7 @@ fn off_keeps_the_approval_packet() {
     }
   ],
   "run": "<run>",
-  "sessionTitle": "⏳ P1 Plan · Waiting for your approval · Export rows",
+  "sessionTitle": "⏳ P1 · Export rows",
   "step": "plan-approval",
   "stepPhase": {
     "label": "P1 Plan",

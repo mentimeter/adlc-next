@@ -278,17 +278,6 @@ fn owner_words_change_settings_for_one_run() {
             ..Default::default()
         },
         Row {
-            name: "a personal inherit takes the repository's mode",
-            request: "Export rows",
-            start: json!([]),
-            start_values: json!({}),
-            next_values: json!({}),
-            repository: Some("on"),
-            personal: Some("inherit"),
-            mode: json!({"mode":"on","source":"repository"}),
-            ..Default::default()
-        },
-        Row {
             name: "the owner's words cannot turn on a personal off",
             request: "Run mutation on this one",
             start: json!([{"key":"mutation.mode","value":"on","quote":"run mutation"}]),

@@ -1360,7 +1360,7 @@ impl Engine {
         let notify = settings
             .as_ref()
             .is_some_and(|value| value.as_ref().is_ok_and(|settings| settings.notify_waiting));
-        let notifications = notifier::Transition::before(&dir, &st, notify);
+        let notifications = notifier::Transition::before(&st, notify);
         if !st.eval && matches!(op, "next" | "done" | "answer" | "status") {
             // An answer keeps its own questions from the away answer, one or a whole batch.
             let except: Vec<&str> = if op == "answer" {

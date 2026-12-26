@@ -1,5 +1,7 @@
 #![allow(dead_code)]
+mod advance;
 use adlc_conformance::fixture::Scratch;
+pub use advance::{AdvanceAfter, AdvanceAfterAll, AdvanceEach};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -312,7 +314,7 @@ impl TypeScriptScenario {
             run: "T-00000000000000000000000000",
             folder: "T-00000000000000000000000000",
             run_dir: &self.state,
-            deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
+            deadline: adlc_base::clock::now() + adlc_packs::steps::STEP_BUDGET,
             tests_required: self.required,
             config_only_no_test: false,
             frozen_at: None,

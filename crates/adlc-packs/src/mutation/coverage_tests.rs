@@ -129,7 +129,7 @@ fn measure_with(
             top,
             dir: &top.join("state/coverage"),
             key: "this-key",
-            deadline: Instant::now() + budget,
+            deadline: adlc_base::clock::now() + budget,
             selected: SELECTED,
             baselines: [(RELATED.to_owned(), 1000), (SELECTED.to_owned(), 1000)].into(),
             min_estimate: Duration::from_secs(4),
@@ -276,7 +276,7 @@ fn mutants_that_run_the_selected_command_measure_it_and_add_the_words_at_its_end
             top,
             dir: &top.join("state/coverage"),
             key: "this-key",
-            deadline: Instant::now() + Duration::from_secs(60),
+            deadline: adlc_base::clock::now() + Duration::from_secs(60),
             selected: SELECTED,
             baselines: [(RELATED.to_owned(), 1000), (SELECTED.to_owned(), 1000)].into(),
             min_estimate: Duration::from_secs(4),
@@ -404,7 +404,7 @@ fn pending_full_runs_that_would_take_little_time_measure_nothing() {
             top,
             dir: &top.join("state/coverage"),
             key: "this-key",
-            deadline: Instant::now() + Duration::from_secs(60),
+            deadline: adlc_base::clock::now() + Duration::from_secs(60),
             selected: SELECTED,
             baselines: [(RELATED.to_owned(), 10)].into(),
             min_estimate: MIN_ESTIMATE,
@@ -588,7 +588,12 @@ fn only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_t
         // would be a kill. The covering tests never get that benefit.
         ("exit 101", "exit 0", "survived", false),
         ("exit 0", "exit 0", "survived", false),
-        ("sleep 5", "exit 0", "survived", false),
+        (
+            "echo hit >> subset-slow-started; exec sleep 5",
+            "exit 0",
+            "survived",
+            false,
+        ),
         ("exit 0", FAILED_TEST, "killed", false),
         ("exit 101", "exit 101", "killed", false),
     ];
@@ -597,13 +602,25 @@ fn only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_t
         let top = &scratch.path;
         let mut mutants = two_mutants(top);
         check_script(top, PASSED_TEST, subset, full);
+        let clock = subset
+            .contains("subset-slow-started")
+            .then(adlc_base::clock::Manual::new);
+        let _clock = clock.as_ref().map(adlc_base::clock::Manual::install);
+        let _advance = clock.as_ref().map(|clock| {
+            crate::test_advance::AdvanceEach::new(
+                clock,
+                top.join("subset-slow-started"),
+                Duration::from_secs(2),
+            )
+        });
         run_with_subset(
             top,
             &mut mutants,
             Duration::from_secs(2),
-            Instant::now() + Duration::from_secs(120),
+            adlc_base::clock::now() + Duration::from_secs(120),
         )
         .unwrap();
+        drop(_advance);
         let calls = fs::read_to_string(top.join("calls")).unwrap();
         // The first mutant: the full command decided it.
         assert_eq!(mutants[0].tests, Some(TestSelection::Selected), "{index}");
@@ -658,7 +675,7 @@ fn a_test_that_fails_alone_without_the_mutant_never_kills_by_the_covering_tests(
             top,
             &mut mutants,
             Duration::from_secs(2),
-            Instant::now() + Duration::from_secs(120),
+            adlc_base::clock::now() + Duration::from_secs(120),
         )
         .unwrap();
         for mutant in &mutants {
@@ -679,16 +696,29 @@ fn a_test_that_fails_alone_without_the_mutant_never_kills_by_the_covering_tests(
 fn a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending() {
     let scratch = scratch("coverage-runner-cut");
     let top = &scratch.path;
-    script(top, "check", "sleep 5");
+    script(top, "check", "touch started-$1; exec sleep 5");
     let mut mutants = mutants(top);
     mutants.truncate(1);
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _subset = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        top.join("started-subset"),
+        Duration::from_secs(3),
+    );
+    let _full = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        top.join("started-full"),
+        Duration::from_millis(500),
+    );
     run_with_subset(
         top,
         &mut mutants,
         Duration::from_secs(3),
-        Instant::now() + Duration::from_millis(3500),
+        adlc_base::clock::now() + Duration::from_millis(3500),
     )
     .unwrap();
+    drop((_subset, _full));
     assert_eq!(mutants[0].outcome, "pending");
     assert_eq!(mutants[0].subset, None);
 }
@@ -703,7 +733,7 @@ fn a_mutant_without_a_covering_unit_runs_the_full_command_at_once() {
     let packs = manifest::builtin().unwrap();
     let mut pack = packs.iter().find(|p| p.id == "rust").unwrap().clone();
     pack.syntax_check = Some("true".into());
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(60);
     let mut runner = CommandRunner {
         switched: None,
         top,
@@ -820,7 +850,7 @@ fn a_check_of_the_run_kills_a_mutant_before_the_full_command_with_the_proof_of_t
         let packs = manifest::builtin().unwrap();
         let mut pack = packs.iter().find(|p| p.id == "rust").unwrap().clone();
         pack.syntax_check = Some("true".into());
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline = adlc_base::clock::now() + Duration::from_secs(120);
         let limit = Duration::from_secs(2);
         let mut runner = CommandRunner {
             switched: None,

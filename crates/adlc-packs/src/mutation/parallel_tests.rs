@@ -14,7 +14,7 @@ fn tree(label: &str, extra: &str) -> adlc_conformance::fixture::Scratch {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch = adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), label).unwrap();
     let top = &scratch.path;
-    let extra = extra.replace("{lock}", &top.join("lock").display().to_string());
+    let extra = extra.replace("{lock}", &top.join("state/lock").display().to_string());
     fs::create_dir_all(top.join("src")).unwrap();
     fs::create_dir_all(top.join("state")).unwrap();
     fs::write(top.join("src/value.ts"), SOURCE).unwrap();
@@ -199,7 +199,7 @@ fn sequential_verdicts(label: &str) -> Vec<Value> {
         &scratch.path,
         &packs(),
         &mut expected,
-        Instant::now() + Duration::from_secs(120),
+        adlc_base::clock::now() + Duration::from_secs(120),
     );
     let verdicts = verdicts(&expected);
     assert!(verdicts.iter().any(|v| v["outcome"] == "killed"));
@@ -215,7 +215,7 @@ fn workers_decide_the_same_verdicts_as_the_sequential_loop_and_never_write_the_b
     let packs = packs();
     let mut mutants = mutants(top);
     let before = files(top);
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(120);
     let decided = workers(top, &packs, &paths(), &mut mutants, deadline, None);
     assert_eq!(files(top), before, "workers wrote the builder's tree");
     assert!(!top.join("state/restore.json").exists());
@@ -242,7 +242,7 @@ fn a_crashed_worker_leaves_its_mutant_to_the_others_and_the_sequential_loop() {
     let packs = packs();
     let mut mutants = mutants(top);
     let before = files(top);
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(120);
     let decided = workers(top, &packs, &paths(), &mut mutants, deadline, Some(0));
     assert_eq!(files(top), before);
     assert_no_copies(top);
@@ -262,20 +262,27 @@ fn a_crashed_worker_leaves_its_mutant_to_the_others_and_the_sequential_loop() {
 #[test]
 fn a_cut_batch_leaves_no_mutated_file_and_the_next_call_finishes_with_the_same_verdicts() {
     let expected = sequential_verdicts("parallel-cut-seq");
-    let scratch = tree("parallel-cut", "sleep 1\n");
+    let scratch = tree(
+        "parallel-cut",
+        "if [ -f {lock}-slow ]; then sleep 0.1; fi\n",
+    );
     let top = &scratch.path;
+    fs::write(top.join("state/lock-slow"), "").unwrap();
     let packs = packs();
     let mut mutants = mutants(top);
     let before = files(top);
-    // Each copy's check and each mutant take about a second, so the time runs out mid-batch.
-    let decided = workers(
-        top,
-        &packs,
-        &paths(),
-        &mut mutants,
-        Instant::now() + Duration::from_millis(2500),
-        None,
+    // The first decided mutant saves the result. The manual clock then passes the deadline,
+    // so the remaining workers stop mid-batch.
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        top.join("state/result.json"),
+        Duration::from_secs(10),
     );
+    let deadline = adlc_base::clock::now() + Duration::from_millis(2500);
+    let decided = workers(top, &packs, &paths(), &mut mutants, deadline, None);
+    drop(_advance);
     assert_eq!(
         files(top),
         before,
@@ -303,7 +310,8 @@ fn a_cut_batch_leaves_no_mutated_file_and_the_next_call_finishes_with_the_same_v
     )
     .unwrap();
     assert!(left.exists());
-    let deadline = Instant::now() + Duration::from_secs(120);
+    fs::remove_file(top.join("state/lock-slow")).unwrap();
+    let deadline = adlc_base::clock::now() + Duration::from_secs(120);
     workers(top, &packs, &paths(), &mut mutants, deadline, None);
     assert_no_copies(top);
     assert_eq!(files(top), before);
@@ -323,7 +331,7 @@ fn a_copy_that_does_not_pass_unmutated_decides_nothing() {
         .into_iter()
         .filter(|path| path != "marker")
         .collect::<Vec<_>>();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(120);
     assert_eq!(
         workers(top, &packs, &paths, &mut mutants, deadline, None),
         0
@@ -342,7 +350,7 @@ fn a_write_into_the_shared_modules_folder_discards_the_workers_verdicts() {
     let packs = packs();
     let mut mutants = mutants(top);
     let original = mutants.clone();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(120);
     assert_eq!(
         workers(top, &packs, &paths(), &mut mutants, deadline, None),
         0
@@ -388,7 +396,7 @@ fn a_test_that_changes_its_worker_copy_voids_that_verdict() {
     let mut mutants = mutants(top);
     let original = mutants.clone();
     let before = files(top);
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(120);
     assert_eq!(
         workers(top, &packs, &paths(), &mut mutants, deadline, None),
         0
@@ -408,7 +416,7 @@ fn a_parent_folder_that_others_can_enter_is_refused_not_reused() {
     let packs = packs();
     let mut mutants = mutants(top);
     let original = mutants.clone();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(120);
     let decided = workers(top, &packs, &paths(), &mut mutants, deadline, None);
     fs::remove_dir_all(&parent).unwrap();
     assert_eq!(decided, 0);
@@ -435,17 +443,19 @@ fn a_kill_under_load_counts_only_when_it_fails_again_alone() {
     let expected = sequential_verdicts("parallel-load-seq");
     // Two runs at the same time fail: the second cannot take the lock folder. Only a
     // run alone shows the mutant's own verdict.
-    let contended = "mkdir {lock} 2>/dev/null || exit 1\nn=$(od -An -N1 -tu1 /dev/urandom)\nsleep 0.0$((n % 9 + 1))\nrmdir {lock}\n";
+    let contended = "mkdir {lock} 2>/dev/null || exit 1\nif [ -f {lock}-slow ]; then sleep 0.05; fi\nrmdir {lock}\n";
     for round in 0..3 {
         let scratch = tree(&format!("parallel-load-{round}"), contended);
         let top = &scratch.path;
+        fs::write(top.join("state/lock-slow"), "").unwrap();
         let packs = packs();
         let mut mutants = mutants(top);
         let before = files(top);
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline = adlc_base::clock::now() + Duration::from_secs(120);
         workers(top, &packs, &paths(), &mut mutants, deadline, None);
         assert_eq!(files(top), before);
         assert_no_copies(top);
+        fs::remove_file(top.join("state/lock-slow")).unwrap();
         sequential(top, &packs, &mut mutants, deadline);
         assert_eq!(verdicts(&mutants), expected, "round {round}");
     }
@@ -461,7 +471,7 @@ fn a_tracked_link_that_leaves_the_tree_keeps_every_mutant_on_the_sequential_path
     let original = mutants.clone();
     let mut paths = paths();
     paths.push("src/out".into());
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(120);
     assert_eq!(
         workers(top, &packs, &paths, &mut mutants, deadline, None),
         0

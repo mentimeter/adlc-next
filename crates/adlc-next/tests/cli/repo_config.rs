@@ -69,9 +69,9 @@ fn repository_config_is_accepted_by_every_reader() {
         );
     }
     // Core, conformance, the binary tests and the schema share one scope; every other crate
-    // scope belongs to exactly one crate. The scripts scope, the OpenCode adapter scope and each
-    // vector folder scope belong to no crate.
-    assert_eq!(scopes.len(), crates.len() - 1 + VECTOR_FOLDERS.len());
+    // scope belongs to exactly one crate. The scripts scope, the docs scope, the OpenCode
+    // adapter scope and each vector folder scope belong to no crate.
+    assert_eq!(scopes.len(), crates.len() + VECTOR_FOLDERS.len());
     for folder in VECTOR_FOLDERS {
         let paths = serde_json::json!([format!("conformance/vectors/{folder}/**")]);
         let matching: Vec<_> = scopes
@@ -111,6 +111,16 @@ fn repository_config_is_accepted_by_every_reader() {
         "expected exactly one scope for adlc-core, adlc-conformance, adlc-next and adlc-schema"
     );
     assert_eq!(shared[0]["command"], CORE_AND_CONFORMANCE_COMMAND);
+    let docs: Vec<_> = scopes
+        .iter()
+        .filter(|scope| scope["paths"] == serde_json::json!(DOCS_PATHS))
+        .collect();
+    assert_eq!(docs.len(), 1, "expected exactly one scope for docs");
+    assert_eq!(docs[0]["command"], DOCS_COMMAND);
+    assert!(
+        adlc_core::doctor::non_code_scope_lines(&root).is_empty(),
+        "doctor must not warn about this repository's test.scopes"
+    );
     let checks = adlc_packs::config::repository_checks_from(&text).unwrap();
     let root_clippy: Vec<_> = checks
         .iter()
@@ -288,10 +298,11 @@ const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
     "conformance/vectors/adapter/**",
     "conformance/vectors/feedback/**",
     "conformance/vectors/learn/**",
-    "docs/**",
 ];
 const CORE_AND_CONFORMANCE_COMMAND: &str =
     "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema";
+const DOCS_PATHS: &[&str] = &["docs/*"];
+const DOCS_COMMAND: &str = "cargo nextest run --offline -p adlc-conformance -p adlc-packs -- --exact rule_pack_vectors::contract_lists_every_built_in_rule_pack vectors::cited_sections_exist_in_the_contract";
 const OPENCODE_PATHS: &[&str] = &["adapters/opencode/**"];
 const VECTOR_FOLDERS: &[&str] = &[
     "evidence",
@@ -346,6 +357,10 @@ const GATE_MORE: &[ExpectedMore] = &[ExpectedMore {
 const OPENCODE_MORE: &[ExpectedMore] = &[ExpectedMore {
     command: OPENCODE_COMMAND,
     paths: Some(OPENCODE_PATHS),
+}];
+const DOCS_MORE: &[ExpectedMore] = &[ExpectedMore {
+    command: DOCS_COMMAND,
+    paths: Some(DOCS_PATHS),
 }];
 
 #[test]
@@ -448,13 +463,22 @@ fn repository_changed_files_select_the_expected_test_commands() {
             ],
             command: CORE_AND_CONFORMANCE_COMMAND,
             paths: Some(CORE_AND_CONFORMANCE_PATHS),
-            more: GATE_MORE,
+            more: &[
+                ExpectedMore {
+                    command: DOCS_COMMAND,
+                    paths: Some(DOCS_PATHS),
+                },
+                ExpectedMore {
+                    command: GATE_COMMAND,
+                    paths: Some(GATE_PATHS),
+                },
+            ],
         },
         SelectionCase {
             name: "gate and contract",
             files: &["crates/adlc-gate/src/git.rs", "docs/contract.md"],
-            command: CORE_AND_CONFORMANCE_COMMAND,
-            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            command: DOCS_COMMAND,
+            paths: Some(DOCS_PATHS),
             more: GATE_MORE,
         },
         SelectionCase {
@@ -489,8 +513,8 @@ fn repository_changed_files_select_the_expected_test_commands() {
         SelectionCase {
             name: "opencode file and a contract change",
             files: &["adapters/opencode/index.ts", "docs/contract.md"],
-            command: CORE_AND_CONFORMANCE_COMMAND,
-            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            command: DOCS_COMMAND,
+            paths: Some(DOCS_PATHS),
             more: OPENCODE_MORE,
         },
         SelectionCase {
@@ -522,7 +546,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
             files: &["crates/adlc-next/src/main.rs", "docs/contract.md"],
             command: CORE_AND_CONFORMANCE_COMMAND,
             paths: Some(CORE_AND_CONFORMANCE_PATHS),
-            more: NO_MORE,
+            more: DOCS_MORE,
         },
         SelectionCase {
             name: "conformance test and contract",
@@ -532,7 +556,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
             ],
             command: CORE_AND_CONFORMANCE_COMMAND,
             paths: Some(CORE_AND_CONFORMANCE_PATHS),
-            more: NO_MORE,
+            more: DOCS_MORE,
         },
         SelectionCase {
             name: "core main alone",
@@ -551,8 +575,8 @@ fn repository_changed_files_select_the_expected_test_commands() {
         SelectionCase {
             name: "contract alone",
             files: &["docs/contract.md"],
-            command: CORE_AND_CONFORMANCE_COMMAND,
-            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            command: DOCS_COMMAND,
+            paths: Some(DOCS_PATHS),
             more: NO_MORE,
         },
         SelectionCase {
@@ -577,7 +601,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
             ],
             command: CORE_AND_CONFORMANCE_COMMAND,
             paths: Some(CORE_AND_CONFORMANCE_PATHS),
-            more: NO_MORE,
+            more: DOCS_MORE,
         },
         SelectionCase {
             name: "contract, top-level vector and core",
@@ -588,7 +612,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
             ],
             command: CORE_AND_CONFORMANCE_COMMAND,
             paths: Some(CORE_AND_CONFORMANCE_PATHS),
-            more: NO_MORE,
+            more: DOCS_MORE,
         },
     ];
     for case in cases {
@@ -662,7 +686,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
         .unwrap();
         assert_eq!(
             selected.commands(),
-            [CORE_AND_CONFORMANCE_COMMAND, command],
+            [CORE_AND_CONFORMANCE_COMMAND, DOCS_COMMAND, command],
             "{data}"
         );
     }

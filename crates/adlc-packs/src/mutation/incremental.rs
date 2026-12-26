@@ -176,7 +176,7 @@ pub(crate) fn prepare(
     mut verify: impl FnMut() -> Result<(), PackError>,
 ) -> Result<BTreeMap<String, Recheck>, PackError> {
     let share = super::time_left(deadline) / BASELINE_SHARE;
-    let cap = Instant::now() + share;
+    let cap = adlc_base::clock::now() + share;
     let mut rechecks = BTreeMap::new();
     for mutant in mutants.iter().filter(|m| m.outcome == "pending") {
         let Some(file) = &mutant.recheck else {
@@ -201,12 +201,12 @@ pub(crate) fn prepare(
         };
         if !records.contains_key(&command) {
             let left = cap
-                .saturating_duration_since(Instant::now())
+                .saturating_duration_since(adlc_base::clock::now())
                 .min(super::time_left(deadline));
             if left.is_zero() {
                 continue;
             }
-            let started = Instant::now();
+            let started = adlc_base::clock::now();
             let ran = crate::trace::command_rerun(|| {
                 crate::trace::without_causes(|| {
                     run_tests(top, &command, left, Kind::Baseline, None)
@@ -221,7 +221,7 @@ pub(crate) fn prepare(
             });
             let ms = ran
                 .as_ref()
-                .map_or_else(|| started.elapsed(), |ran| ran.took)
+                .map_or_else(|| adlc_base::clock::since(started), |ran| ran.took)
                 .as_millis();
             verify()?;
             let mut record = json!({"baselineMs":ms,"passed":passed});
@@ -295,7 +295,7 @@ pub(crate) fn prepare_tests(
     rechecks: &mut BTreeMap<String, Recheck>,
     mut verify: impl FnMut() -> Result<(), PackError>,
 ) -> Result<(), PackError> {
-    let cap = Instant::now() + super::time_left(deadline) / BASELINE_SHARE;
+    let cap = adlc_base::clock::now() + super::time_left(deadline) / BASELINE_SHARE;
     for mutant in mutants.iter().filter(|m| m.outcome == "pending") {
         let Some(test) = &mutant.recheck_test else {
             continue;
@@ -314,12 +314,12 @@ pub(crate) fn prepare_tests(
         };
         if !records.contains_key(&command) {
             let left = cap
-                .saturating_duration_since(Instant::now())
+                .saturating_duration_since(adlc_base::clock::now())
                 .min(super::time_left(deadline));
             if left.is_zero() {
                 continue;
             }
-            let started = Instant::now();
+            let started = adlc_base::clock::now();
             let ran = crate::trace::command_rerun(|| {
                 crate::trace::without_causes(|| {
                     run_tests(top, &command, left, Kind::Baseline, None)
@@ -335,7 +335,7 @@ pub(crate) fn prepare_tests(
             });
             let ms = ran
                 .as_ref()
-                .map_or_else(|| started.elapsed(), |ran| ran.took)
+                .map_or_else(|| adlc_base::clock::since(started), |ran| ran.took)
                 .as_millis();
             verify()?;
             let mut record = json!({"baselineMs":ms,"passed":passed});

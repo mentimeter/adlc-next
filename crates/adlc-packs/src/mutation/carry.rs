@@ -56,7 +56,7 @@ pub(crate) fn tests(
     let root = ctx.top.canonicalize().map_err(|e| e.to_string())?;
     let mut tests = Map::new();
     for &path in &paths {
-        if Instant::now() >= ctx.deadline {
+        if adlc_base::clock::now() >= ctx.deadline {
             return Err("The deadline expired while checking the test snapshot.".into());
         }
         if !is_test(packs, path) {

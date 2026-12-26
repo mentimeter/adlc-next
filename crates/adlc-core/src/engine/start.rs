@@ -1735,7 +1735,9 @@ impl Engine {
         } else {
             // The run has its state now, so the dashboard reads that.
             crate::dashboard::starting::remove(&dir);
-            if let Some(path) = &self.repo_list {
+            if let Some(path) = &self.repo_list
+                && crate::dashboard::repos::kept(&repo.common_dir, path)
+            {
                 // A personal-state failure must not refuse a persisted start.
                 let _ = if crate::dashboard::repos::named_by_environment() {
                     crate::dashboard::repos::add_named(path, &repo.common_dir)

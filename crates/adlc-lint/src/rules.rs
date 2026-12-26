@@ -483,7 +483,7 @@ pub(crate) fn compile_selected(
             .map(|_| {
                 let jobs = &jobs;
                 let next = &next;
-                scope.spawn(move || {
+                scope.spawn(adlc_base::clock::carried(move || {
                     let mut results = Vec::new();
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
@@ -493,7 +493,7 @@ pub(crate) fn compile_selected(
                         results.push((index, compile(rule, grammar).map(|query| (ri, gi, query))));
                     }
                     results
-                })
+                }))
             })
             .collect();
         let mut results: Vec<_> = handles

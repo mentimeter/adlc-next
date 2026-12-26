@@ -92,7 +92,7 @@ impl Engine {
         let notify = settings
             .as_ref()
             .is_some_and(|value| value.as_ref().is_ok_and(|settings| settings.notify_waiting));
-        let notifications = notifier::Transition::before(&dir, &st, notify);
+        let notifications = notifier::Transition::before(&st, notify);
         let original = st.clone();
         let was_open = original.status == state::RunStatus::Open;
         let answers_before: Vec<_> = original

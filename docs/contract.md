@@ -7224,7 +7224,7 @@ The scenarios in [`mutation_recheck_steps.rs`](../crates/adlc-packs/tests/suppor
 tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules. The scenarios
 `after_a_test_edit_each_earlier_kill_runs_only_its_killing_test`,
 `a_kept_chain_saves_the_killing_test_with_its_own_command` and
-`a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time` pin the killing test.
+`a_one_line_test_edit_reruns_no_mutant_in_full` pin the killing test.
 
 Packs are data. The TypeScript, Rust and Python forms live in each pack's `pack.json`:
 
@@ -7583,7 +7583,7 @@ first of these that gives a value. A run override can change it until the plan a
 |---|---|
 | `eval` | The `mutation` policy of `eval.json` (§7.5). A missing policy means `on`. An eval run reads no other source. |
 | `run` | `off` from the owner's words or `--set` for this run (§12, "Settings for one run"), until the plan approval is recorded |
-| `personal` | The personal `mutation.mode`, when it is `off` or `on`. `inherit` gives no value. |
+| `personal` | The personal `mutation.mode`, when it is set: `off` or `on`. Unset gives no value. |
 | `repository` | `mutation.mode` in `.adlc/config.json` at the run base |
 | `default` | `off` |
 
@@ -9058,8 +9058,8 @@ read it, because the gate does not check the description.
 #### `pull-request`: the guide file
 
 At the `pull-request` step, each packet and each nudge writes `pull-request-guide.md` in the run folder. The instruction
-ends with lines that name the guide file and the body file, then the owner's `pullRequest.titleRule`. These lines are
-never cut. Eval runs get neither the lines nor the file.
+ends with lines that name the guide file and the body file, then the owner's title rule line when its template differs
+from `{type}({scope}): {title-50}`. These lines are never cut. Eval runs get neither the lines nor the file.
 
 The guide holds these parts, in this order:
 
@@ -9402,12 +9402,12 @@ The instruction says how to write the title, and the guide repeats it:
 1. Follow the repository's title format, from its contributing docs or its recent merged titles.
 2. Without one, use `type(scope): summary`, in lowercase and the imperative mood, with no final period.
 3. Then apply the repository's `pullRequest.titleRule` (§12). It wins over every rule except the repository's format.
-4. Then apply the owner's personal `pullRequest.titleRule`. The repository's format and its title rule win over it: the
-   agent applies it only where it does not conflict with them.
+4. Then fill the owner's personal `pullRequest.titleRule` template best effort. The repository's format and its title
+   rule win over it: the agent applies it only where it does not conflict with them.
 
 The agent tries once and does not ask. The `pull-request` instruction ends with `Repository title rule: <text>`, then
-`Title rule: <text>`, each on its own line that is never cut. The repository's `pullRequest.titlePattern` is the only
-title rule that the check enforces.
+`Title rule: <text>` when the personal template differs from `{type}({scope}): {title-50}`, each on its own line that
+is never cut. The repository's `pullRequest.titlePattern` is the only title rule that the check enforces.
 
 Commit subjects keep the conventional commit form. The builder's brief and the `build` and `minimal` instructions say
 "Write each commit subject as `type(scope): summary`." The title rules never reach a planner or builder brief.
@@ -9415,11 +9415,15 @@ Commit subjects keep the conventional commit form. The builder's brief and the `
 Two more rules shape commit subjects:
 
 - The repository's `commit.subjectPattern` (§12): a regular expression that each commit subject must match.
-- The owner's personal `commit.subjectRule` (§12): a sentence that the agent applies after the conventional form. It
-  never removes the type, the scope or the colon. The repository's pattern wins over it.
+- The owner's personal `commit.subjectRule` (§12): a template that the agent fills best effort, such as
+  `{type}({scope}): {title-50} {emoji}` or `{type}({scope}): {title-50} ({ticket-id})`. The placeholders are `{type}`,
+  `{scope}`, `{emoji}`, `{title-N}` and `{ticket-id}`. `{type}` is the commit type such as `feat` or `fix`; `{scope}`
+  is the scope such as `dashboard`. The core does not refuse a commit whose subject differs from the template. The
+  repository's pattern wins over it.
 
 The builder's brief, and the instruction of each step other than `pull-request`, end with a `Commit subject pattern:`
-line and a `Commit subject rule:` line, when they are set.
+line when one is set, and a `Commit subject template:` line when the personal template differs from the default
+`{type}({scope}): {title-50}`.
 
 Before the check of each `done`, the core reads the commits from the run base to HEAD. It leaves out merge commits and
 the commits that already left the machine or that a statement covers: the subject commit of each statement, the pushed
@@ -10704,6 +10708,31 @@ and that no entry covers, and the test data files that `test.dataFiles` covers a
   line names.
 - `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
   [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) pins this.
+
+**Non-code scopes.** A `test.scopes` entry can map paths that hold no code to a command that runs whole packages or
+the whole suite. A change to a file under those paths then runs a broad command.
+
+The rule reads the working-tree `.adlc/config.json`, the tracked files and the built-in packs. A path is a code path
+when a built-in pack owns, tests or declares test modules for a tracked file that the path glob matches. A command is
+broad when it has no test filter, no `--exact` and no file arguments.
+
+`doctor` and `init` print one `non-code-scope` line for each entry, in config order, when its command is broad and one
+of these holds:
+
+- Every path matches no code file, such as only documents, Markdown files or images.
+- A mix of code and non-code paths holds a whole top-level non-code folder, such as `docs/**`.
+
+| Line | When |
+|---|---|
+| `non-code-scope: warning: test.scopes paths <paths> map to the broad command <command>. A change to them runs whole packages or the whole suite. Fix: give those paths their own scope with a command that names the tests that read them.` | Such an entry. |
+| `non-code-scope: warning: <error>` | Doctor cannot read the config. |
+
+- The warning does not fail doctor or init.
+- A repository without such an entry gets no line.
+- The doctor rows of `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
+  [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) and
+  `present_owned_values_and_this_repository_are_unchanged` in
+  [`init.rs`](../crates/adlc-next/tests/cli/init.rs) pin this.
 
 **Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after
 the pack tool lines. The tests need the first number of that range, such as 24 for `>=24`. With alternatives, the
@@ -12787,7 +12816,8 @@ a control character other than a newline or a tab, `command` opens the harness w
 the owner to send `/adlc-next` with the request there. When the folder path is not UTF-8 or holds a control character,
 `command` is null and the text names the folder.
 For a fresh start from a merged branch, the instructions create a branch in a detached managed worktree before
-`start`. If the local tracking ref is stale, the instructions refresh it after the move.
+`start`, named by `branch.nameRule` (§12). If the local tracking ref is stale, the instructions refresh it after the
+move.
 
 The tests are in [`worktree.rs`](../crates/adlc-next/tests/it/worktree.rs). The
 [serve vectors](../conformance/vectors/adapter/serve.jsonl) pin the replies without an origin.
@@ -12796,6 +12826,13 @@ The tests are in [`worktree.rs`](../crates/adlc-next/tests/it/worktree.rs). The
 
 `adlc-next settings` prints the settings and ready-made question arguments as JSON.
 `adlc-next settings set <key> <value>` changes a personal choice. It needs no run and no engine.
+`adlc-next settings unset <key>` removes the key from the personal settings file, so its repository value or default
+applies again.
+
+- It removes a section that has no keys left, and keeps the order of the other keys.
+- A key that the file does not hold gives `unchanged:true` and leaves the file as it is.
+- An unknown key refuses `setting-unknown`.
+- A policy lock refuses `setting-locked`, unless the default of the key is the locked value.
 
 **The settings skill.** The skill `adlc-next-user-config` is the one entry point for the settings flow.
 
@@ -12832,8 +12869,10 @@ ends with ` (deleted)`. Linux reports that path after the running binary was rep
 the working tree's `.adlc/config.json` and its policy file. Without a section, the table shows level `strict` with
 source `default`, and `person` for every human gate. An invalid section refuses `config` and names the key to fix.
 
-**Text settings.** `pullRequest.titleRule`, `pullRequest.descriptionRule`, `branch.nameRule`, `session.titleRule` and
-`task.nameRule` have no options.
+**Text settings.** `pullRequest.titleRule`, `pullRequest.descriptionRule`, `branch.nameRule`, `commit.subjectRule`,
+`session.titleRule` and `task.nameRule` have no options. A template setting rejects a `{…}` token that is not one of
+its placeholders. The `settings` JSON lists each text setting's `placeholders` as `{token, hint}` and `agentic`, true
+when the agent fills the template and false when the core fills it.
 
 - Their question allows a typed answer only.
 - Their `apply.args` end with the placeholder `<text>`.
@@ -13443,8 +13482,10 @@ acted on. An `n` answer keeps it.
   as the owner's message. The line names where it went, the skipped runs and the first failure.
 - **New request.** `n` asks `🆕 New request in <repo>: /adlc-next <text>`. The command prefix is part of the prompt and
   is dimmed on a capable terminal, so the owner does not type it. On Enter, the live view starts a new OpenCode session
-  in the repository's main checkout and runs `/adlc-next <text>` in it. Escape starts nothing. Until ADLC saves the
-  run, a placeholder row shows the request:
+  in the repository's main checkout and runs `/adlc-next <text>` in it. When the main checkout is on origin's default
+  branch and clean, it first fetches origin's default branch and fast-forwards main to it. If that cannot happen, the
+  session starts in the main checkout as it is. Escape starts nothing. Until ADLC saves the run, a placeholder row
+  shows the request:
   - Its Phase shows `sending…`, then `waiting for ADLC…` once the session exists. It has no number, so the numbers of
     saved runs do not change.
   - It leaves when a run's session is the new session or one of its parents or children.
@@ -13659,14 +13700,14 @@ that page, so the terminal does not guess a link from the branch name. JSON does
 **The Run time column.** Run time shows the run's age: the time since the run's first event, `started`.
 
 - An open run shows the elapsed time from `started` to now. A done run shows the elapsed time from `started` to
-  `finished`.
+  `finished`. A stopped run shows the elapsed time from `started` to its stop time, `times.stopped`.
 - It uses the same form as In step, such as `45s`, `19m`, `1h 5m` or `2d 3h`.
 - It shows `--` when `started` is unknown, or when a done run has no finish time.
 - The widest selected cell sets the column width. In the live view, this includes rows selected before screen clipping.
   The header takes at least eight cells.
 - Run time is the first column that narrow terminals drop. It returns only when its full width fits.
 - It has no yellow or red. Only In step marks a slow step.
-- The JSON has no field of its own for it. `times.started` and `times.finished` give it.
+- The JSON has no field of its own for it. `times.started`, `times.finished` and `times.stopped` give it.
 
 A harness can show a timer of its own that counts something else, such as the time since the owner's last message. So
 In step, Run time and a harness timer can all show different values.
@@ -13701,6 +13742,14 @@ In step, Run time and a harness timer can all show different values.
    "session":{"holder":"child","open":"root","gone":null,"busy":null},
    "folder":"/sample","open":{"command":["opencode","--session","root"],"cwd":"/sample"}}]}
 ```
+
+**Health.** Each row has `health`: how the run is going, for the colour of its progress.
+
+- `error`: the row is `failed`, or the run stopped for a reason other than the owner or the leader chat, such as an
+  unresolved end or a human gate that needs a person.
+- `warning`: the run is open and its current step has a counted refusal or a failure that repeats after a retry
+  (§7.2). It goes back to `ok` when the next `done` passes or the step changes.
+- `ok`: anything else, including a run that the owner stopped.
 
 All times and thresholds are milliseconds since the Unix epoch, or elapsed milliseconds. Thresholds are inclusive.
 
@@ -14749,13 +14798,13 @@ When OpenChamber runs the core (`OPENCHAMBER_RUNTIME` is set), the instruction o
 of `mutants.leftMs` in whole minutes, rounded up, from 1 to 1440, else 5. The agent then ends its turn and does not
 poll. The guard allows the wait in every step (§8, "Harness read tools").
 
-The `sessionTitle` of such a `status` is `[<issue> · ]<phase>[ · <progress>]`, such as
-`#242 · P4 Build · Mutation 4/14` or `P3 Test · 2/3 targets finished`. It has no label, no step name, no command kind
-and no elapsed time.
+While such a check runs, `{status}` holds its progress and `{title}` is empty (§12, "Session titles"). With the
+rule `{ticket-id} · {phase-key} {phase-value} · {status} · {title}`, the title is such as `#242 · P4 Build · Mutation 4/14` or
+`P3 Test · 2/3 targets finished`. The progress has no step name, no command kind and no elapsed time.
 
 - The progress is the mutant count at `mutation`, then the finished count out of the started count of Cargo test
-  targets. A check without progress shows only the phase.
-- A feedback round follows the progress, as in other titles.
+  targets. A check without progress leaves `{status}` empty.
+- A feedback round follows the progress in `{status}`.
 - It never puts command text or target names in the title.
 - It has no `⏳`: that mark is only for a wait for a person. A run that waits for a person keeps its waiting title.
 
@@ -18606,7 +18655,7 @@ artifacts"):
 | `every` | ●●● | for every plan |
 
 - The level that `start` sets with `diagram` (`adlc-next start --diagram <level>`) wins for that run. Then the
-  personal value wins, then the run base's `planReview.diagram`. The default is `off`. An eval run is always `off`.
+  personal value wins, then the run base's `planReview.diagram`. The default is `complex`. An eval run is always `off`.
 - At `plan` and `questions`, before any approval request of the run, a planner dispatch instruction asks the agent to
   add the diagram task to the planner's brief. The planner returns a Markdown list under `Plan diagram`, with the
   headings `Parts`, `Flows` and `Changes`, or `No plan diagram`. It draws no diagram and writes no file.
@@ -21579,7 +21628,7 @@ Known limits:
   `owner`. Plan approval through the prompt is different; see its known limits.
   `source: prompt` is a record, not a proof.
 - The prompt notifies the person only as the harness does. Without either capability, the packet keeps the chat path,
-  and the core's own notifications (§12, "Notifications") apply when the owner turns on `notify.waiting`.
+  and only the harness's own notifications reach the person.
 
 ##### Plan approval in the chat under Claude Code
 
@@ -21712,8 +21761,7 @@ documentation (`cursor.com/docs/hooks`):
 - **Its own shape.** `AskQuestion` has another input shape than `AskUserQuestion`. The core then needs a rendering for
   that shape, named by `tool`.
 
-Without the capability, a Cursor run asks in plain chat text. The person gets the core's own notification only when
-they turned on `notify.waiting`.
+Without the capability, a Cursor run asks in plain chat text.
 
 #### The Claude Code adapter
 
@@ -29024,6 +29072,12 @@ narrows its runs as "`base-proof`" says.
 The scope evidence of the statement stays the same.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
+- `doctor` and `init` print one `non-code-scope` line for each entry whose paths hold no code file of a built-in pack,
+  or whose mix of code and non-code paths holds a whole top-level non-code folder such as `docs/**`,
+  when its command runs whole packages or the whole suite. The line names the paths and the fix: give those paths
+  their own scope with a command that names the tests that read them. A command is broad when it has no test filter,
+  no `--exact` and no file arguments. The warning does not fail `doctor` or `init`. See "Non-code scopes" under
+  "Check the setup: `adlc-next doctor`".
 
 With a related build, `build` and the build checks of `static-checks` do not run these commands. They run the related
 tests instead. See "Related test selection".
@@ -32565,7 +32619,10 @@ only the `repos` key. The core finds it at the first path that applies:
 Relative paths resolve against the current directory when the core reads the environment. This happens before the
 core constructs the engine.
 
-After it persists a successful `start`, the core adds the canonical shared git folder of the repository:
+After it persists a successful `start`, the core adds the canonical shared git folder of the repository. The personal
+list, the file in the state folder of the table above, leaves out a repository in a temporary folder. Temporary
+folders are `/tmp`, `/private/tmp`, `/var/folders`, `/private/var/folders` and the system temporary folder. Such
+repositories belong to tests and evals, not to the owner's work. Any other list keeps every repository.
 
 1. Lock `<path>.lock`. Append `.lock` to the full configured list path. Do not replace an extension.
 2. Read the list.
@@ -32579,7 +32636,8 @@ After the last attempt, the core skips registration. So a busy list cannot block
 
 Dashboard collection only reads the list. It:
 
-- adds the current repository in memory;
+- skips entries of the personal list in a temporary folder;
+- adds the current repository in memory, even in a temporary folder;
 - deduplicates linked worktrees;
 - keeps missing entries with `found:false` and skips their runs.
 
@@ -33531,25 +33589,40 @@ Examples for each level:
 | `planReview.team` | boolean | `false` |
 | `approval.express` | boolean | `false` |
 | `review.autofix` | `high`, `medium`, `low` | `medium` |
-| `mutation.mode` | `inherit`, `off`, `on` | `inherit` |
-| `planReview.diagram` | `off`, `complex`, `most`, `every` | unset |
+| `mutation.mode` | `off`, `on` | `off` |
+| `planReview.diagram` | `off`, `complex`, `most`, `every` | `complex` |
 
 - `pullRequest.hold`: `true` finishes the run after certification, without a pull request.
 - `worktree.mode`: the core reads it. Not built yet: the behaviour of each mode.
 - `owner.away`: the core takes due planning recommendations.
 - `planReview.team`: the core opens the plan for team review before approval.
 - `planReview.diagram`: how often the planner draws the plan diagram (§7.2, "Packet field: `planDiagram`"). Unset,
-  the run base's `planReview.diagram` applies.
+  the run base's `planReview.diagram` applies, then `complex`.
 - `approval.express`: the core may approve a plan without risk (§6).
 - `review.autofix`: the autofix level, the lowest severity that the review verifier checks and the fixer fixes (§6,
   "Review: rounds"). `start` fixes it for the run.
-- `mutation.mode`: whether the mutation step runs mutants (§6, "Mutation: off"). `inherit` takes the run base's
-  `mutation.mode`. When the working tree's config sets `mutation.mode`, `settings` adds a note with the value that
-  `inherit` takes.
+- `mutation.mode`: whether the mutation step runs mutants (§6, "Mutation: off"). Unset, the run base's
+  `mutation.mode` applies, then `off`.
 
 The settings JSON lists each personal key with title, meaning, labelled and described options, default, current,
 source and `lockedBy`. It lists `pullRequest.hold`, `worktree.mode` and `owner.away` first. Then it lists
 `planReview.team`, `approval.express` and `review.autofix`, then the more personal keys.
+
+Each setting also carries the fields that a settings view uses. The skill flow does not read them.
+
+| Field | Value |
+|---|---|
+| `group` | The id of the setting's group in the top-level `groups` list |
+| `tags` | Hidden words that also find the setting in a search, such as `diagram` for `pullRequest.artifacts` |
+| `examples` | Presets to pick for a text setting. A setting with options has none |
+| `placeholders` | The placeholder tokens of a template setting as `{token, hint}`. Empty for a setting with no template |
+| `agentic` | `true` when the agent fills the template, `false` when the core fills it |
+| `summary` | What the setting does at its default, in one to three sentences. A view shows it in place of `meaning`, which stays the question that the settings flow asks |
+| `experimental` | `true` for a setting whose options and effect may change in a later version: `mutation.mode` and `task.nameRule` |
+| `phase` | When the setting acts: `{short, label, steps}`. For steps, the phase comes from the step-to-phase table ("Phases in titles"), such as `P5` and `P5 • Review`, or `P1–P5` and `P1 • Plan to P5 • Review` across phases. A setting that acts mostly in some phases adds where else it acts to the label, as `humanGates.level` with `P1 • Plan, and handovers in any phase`. A setting that acts as the run starts has `P0` (`P0 • Start`); one that affects only the app UI or notifications has `UI`; one that acts in any phase has `Any`. Those have no steps |
+
+The top-level `groups` lists each group as `{id, title, keys}`, in the order that a view shows them. `keys` lists the
+group's settings in the order that a view shows them, which may differ from the order of the settings list.
 
 Sources are `default`, `repository`, `personal` and `organisation`, in increasing precedence.
 
@@ -33720,16 +33793,16 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `pullRequest.issueComment` | boolean | `false` |
 | `pullRequest.artifacts` | `off`, `complex`, `most`, `every` | unset |
 | `pullRequest.description` | `update`, `keep` | `keep` |
-| `pullRequest.titleRule` | text | empty |
+| `pullRequest.titleRule` | text with `{type}`, `{scope}`, `{emoji}`, `{title-N}`, `{ticket-id}` | `{type}({scope}): {title-50}` |
 | `pullRequest.descriptionRule` | text | empty |
-| `commit.subjectRule` | text | empty |
-| `branch.nameRule` | text | empty |
-| `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
-| `task.nameRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
+| `commit.subjectRule` | text with `{type}`, `{scope}`, `{emoji}`, `{title-N}`, `{ticket-id}` | `{type}({scope}): {title-50}` |
+| `branch.nameRule` | text with `{git-username}`, `{whoami}`, `{ticket-id}`, `{title-N}` | `{git-username}/{ticket-id}` |
+| `session.titleRule` | text with `{flag}`, `{ticket-id}`, `{phase-key}`, `{phase-value}`, `{status}`, `{title}`, `{pr}`, `{repo}`, `{id}` | `{flag}{ticket-id} · {phase-key} · {title}` |
+| `task.nameRule` | text with `{flag}`, `{ticket-id}`, `{phase-key}`, `{phase-value}`, `{status}`, `{title}`, `{pr}`, `{repo}`, `{id}` | `{flag}{ticket-id} · {title}` |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` |
 | `questions.agentAnswers` | boolean | `true` |
-| `notify.waiting` | boolean | `false` |
-| `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` |
+| `notify.waiting` | boolean | `true` |
+| `humanGates.level` | `strict`, `standard`, `autonomous` | `standard` |
 
 - `pullRequest.draft`: `true` makes the `pull-request` step name `gh pr create --draft`. For a draft that team review
   or the early draft before review opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check
@@ -33744,18 +33817,28 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   run (§6, "`pull-request`: an earlier description"). `keep`, the default, keeps the
   authors' text. `update` lets the run rewrite it. The core never asks the owner. A stored `ask` reads as unset. The
   footer block is written in every case.
-- `pullRequest.titleRule`: the `pull-request` instruction ends with `Title rule: <text>`, on its own line that is never
-  cut. The repository's `pullRequest.titleRule` wins over it. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
-  instruction or a commit subject (§6, "`pull-request`: the title and commit subjects").
+- `pullRequest.titleRule`: a template for pull request titles, filled best effort by the agent. The `pull-request`
+  instruction ends with a `Title rule:` line when the template differs from `{type}({scope}): {title-50}`, on its own
+  line that is never cut. `{title-N}` is a short title that fits N characters. An empty value goes back to
+  `{type}({scope}): {title-50}`. The repository's `pullRequest.titleRule` wins over it. The template applies to the
+  pull request title only. It never reaches a planner or builder brief, the `minimal` instruction or a commit subject
+  (§6, "`pull-request`: the title and commit subjects").
 - `pullRequest.descriptionRule`: the guide file of the `pull-request` step quotes it under "The owner's description
   rule", as data about the description. It never removes a heading of the repository's template.
-- `commit.subjectRule`: the builder's brief and the instruction of each step other than `pull-request` end with
-  `Commit subject rule: <text>`. The repository's `commit.subjectPattern` wins over it (§6, "`pull-request`: the title
+- `commit.subjectRule`: a template for commit subjects, filled best effort by the agent. The builder's brief and the
+  instruction of each step other than `pull-request` end with a `Commit subject template:` line when it differs from
+  `{type}({scope}): {title-50}`. `{title-N}` is a short title that fits N characters. An empty value goes back to
+  `{type}({scope}): {title-50}`. The repository's `commit.subjectPattern` wins over it (§6, "`pull-request`: the title
   and commit subjects").
-- `branch.nameRule`: the core reads and validates it. Not built yet: how a run names a branch that it creates.
-- `session.titleRule`: fills the label inside each root session title (§8). An explicit empty string turns title
-  updates off.
-- `task.nameRule`: fills the OpenChamber worktree task name (§8). An explicit empty string turns task names off.
+- `branch.nameRule`: a template for new branch names, filled best effort by the agent using `{git-username}`,
+  `{whoami}`, `{ticket-id}` or `{title-N}`. The rule's other text stays as it is: `{title-N}` is a kebab-case title
+  that fits N characters, and `{ticket-id}` keeps its case. It appears in worktree hand-off
+  messages and in the suggested branch name after a retroactive-on-default-branch refusal. An empty value goes back
+  to `{git-username}/{ticket-id}`.
+- `session.titleRule`: the template of each root session title (§8). The rule is the whole title, with its parts
+  filled; plain text names the session as written. An explicit empty string turns title updates off.
+- `task.nameRule`: fills the OpenChamber worktree task name (§8). It follows the same template rules as
+  `session.titleRule`. An explicit empty string turns task names off.
 - `questions.level`: the planner brief at `plan` and `questions` adds one sentence. Core-owned questions and the steps
   that signals schedule do not change.
   - `close-calls`: the planner asks only questions without a clear recommended answer. It records the other choices
@@ -33768,40 +33851,46 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   without the owner's confirmation. `false` asks the owner to confirm it (§4, "Questions the agent asked"). The same
   value decides whether `start` records agreed decisions (§7.2, "Agreed decisions").
 - `notify.waiting`: turns on notifications, below.
-- `humanGates.level`: the level that a standing grant carries (§12, "Run grants"). On its own, it loosens no gate.
+- `humanGates.level`: the level that a standing grant carries (§12, "Run grants"), `standard` by default. On its own, it loosens no gate.
 
 A text value is one line of at most 200 characters, with no control characters. For the other text rules, an empty
 value clears the rule.
 
 #### Session titles
 
-- A missing `session.titleRule` uses `{label}`.
+- A missing `session.titleRule` uses `{flag}{ticket-id} · {phase-key} · {title}`.
 - `adlc-next settings set session.titleRule ""` writes the explicit opt-out.
-- Other placeholders, including `{step}`, refuse `setting-value`.
-- `{request}` is the scrubbed first line of the request, without backticks.
-- `{label}` uses the Linear key of a [named Linear issue](#a-named-linear-issue), else the first `#N` or GitHub
-  issue URL in the request, shown as `#N`. The ticket title follows when known. Without an issue, it is the ticket
-  title. Before the plan writes the ticket, or when the ticket cannot be read in
-  time, it is about six scrubbed words from the request.
+- Other placeholders, including `{step}`, refuse `setting-value`. The allowed placeholders are `{flag}`,
+  `{ticket-id}`, `{phase-key}`, `{phase-value}`, `{status}`, `{title}`, `{pr}`, `{repo}` and `{id}`.
+- `{ticket-id}` is the Linear key of a [named Linear issue](#a-named-linear-issue), else the first `#N` or GitHub
+  issue URL in the request, shown as `#N`. It is empty when the request names no issue.
+- `{phase-key}` is the phase key of the open step (below), such as `P4`. At the end it is that of the phase where the
+  run ended: `P5` once it finished, else that of the step where it stopped.
+- `{phase-value}` is the name of that phase alone, such as `Build`. A step without a phase gives its ID here.
+- `{flag}` is `⏳` while the run waits for a person, `☑️` once the run finished with a certificate, and `⚠️` when it
+  ended without one or stopped. It is empty otherwise.
+- `{status}` is what the open run does: its wait (`Waiting for you`, `Waiting for your approval`, `Waiting for
+  team review` or `Waiting for an engineer`), else the progress of a running check, else `Opening the PR` at
+  `pull-request`. Then comes `Round N` for a reopened step. It is empty otherwise and at the end.
+- `{title}` is the ticket title when known, else about six scrubbed words from the request. It is empty while a check
+  runs, so the progress stays in sight.
+- `{pr}` is `#N` once the run has a pull request, else empty.
+- `{repo}` is the repository folder name, and `{id}` is the run id.
 
-A title is `[⏳ ][<issue> · ]<state> · <label>`. When the label starts with `#N` or an upper-case Linear key, the
-issue goes first and the rest of the label goes last. While the run is open, the state is the phase of the open step (below), its wait and its round. While one builder writes the tests and the
-code, the open `test-first` step shows `P4 Build`; the `stepPhase` and the other places that read the table keep
-`P3 Test`.
+The core fills the rule's parts, puts a space between parts written side by side, drops empty `[]` and `()`, collapses
+spaces and trims the result. It drops a separator (`·`, `•`, `|`, `-`, `–`, `—` or `/`) that starts or ends the title,
+follows another separator or follows a leading `{flag}`. The title fits 80 characters: only `{title}` is shortened,
+with `…`; any rest is cut with `…`. While one builder writes the tests and the code, the open `test-first` step shows
+`P4 Build`; the `stepPhase` and the other places that read the table keep `P3 Test`.
 
-| State | Title |
+| State | Title with the default |
 |---|---|
-| Running | `#123 · P4 Build · Scoped review reruns` |
-| Waiting for the owner's answer | `⏳ #123 · P1 Plan · Waiting for your answer · Scoped review reruns` |
-| Waiting for plan approval | `⏳ #123 · P1 Plan · Waiting for your approval · Scoped review reruns` |
-| Waiting for team review | `⏳ #123 · P1 Plan · Waiting for team review · Scoped review reruns` |
-| Waiting for an engineer | `⏳ #123 · P1 Plan · Waiting for an engineer · Scoped review reruns` |
-| Opening the pull request | `#123 · P5 Review · Opening the PR · Scoped review reruns` |
-| A `done` check runs | `#123 · P4 Build · 1/2 targets finished`, without the label (§7.2, "`status`: a running check") |
-| A feedback round | `#123 · P4 Build · Round 2 · Scoped review reruns`. The first pass counts as round 1. |
-| A step without a phase | The step ID as the state, such as `#123 · stub-one · Scoped review reruns` |
-| Pull request completed | `#123 · ✓ PR #470 · Scoped review reruns`, or `#123 · ⚠ PR #470 not certified · …` |
-| Hold recorded | `#123 · ✓ Ready, PR held · …` or `#123 · ⚠ Not certified · …`, without a pull request |
+| Running | `#123 · P4 · Scoped review reruns` |
+| Waiting for a person | `⏳ #123 · P1 · Scoped review reruns` |
+| A `done` check runs | `#123 · P4`, without the title (§7.2, "`status`: a running check") |
+| A step without a phase | `#123 · Scoped review reruns` |
+| Finished with a certificate | `☑️ #123 · P5 · Scoped review reruns` |
+| Finished without one, or stopped | `⚠️ #123 · P5 · …`, or the phase key where it stopped |
 | No pull request record otherwise | `#123 · Finished · …` |
 | Stopped | `#123 · Stopped · Scoped review reruns` |
 
@@ -33855,26 +33944,24 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 
 #### Task names
 
-- A missing `task.nameRule` uses `{label}`. Its placeholders are those of `session.titleRule`.
+- A missing `task.nameRule` uses `{flag}{ticket-id} · {title}`, such as `⏳ #242 · Export rows`. Its parts and
+  rules are those of `session.titleRule`.
 - `adlc-next settings set task.nameRule ""` turns task names off.
-- The name is the filled rule, then ` · PR #N` once the run's pull request is recorded, such as
-  `#242 · Export rows · PR #470`.
-- The name changes only when the label or the pull request changes, not at each step.
-- Names fit 80 characters. The core shortens the label with `…`, never the pull request.
+- The name changes only when its filled parts change, not at each step.
 
 #### Notifications
 
-With `notify.waiting` on, in a real run, the core sends one notification for each of these events:
+With `notify.waiting` on, in a real run, the core sends a notification when the run ends:
 
-- The run starts waiting for its owner or an engineer: a planning or intent question, plan approval, team review or
-  a handover.
 - The run finishes.
+- The run stops abruptly: the owner stops it, a handover answer stops it, or the core ends it at an unresolved failure.
 
-The core does not repeat a notification while the same questions stay open. A stop sends no notification.
+The core sends no notification when a run waits for its owner or an engineer. The harness shows its own notifications
+for questions. The core sends at most one notification for each end of a run.
 
 - The title is `adlc-next: <repository folder name>`.
-- The text is the ticket title, then `waits for <what>` or `finished`. Before the plan, the request's first line
-  replaces the ticket title. The core shortens the text like `sessionTitle`.
+- The text is the ticket title, then `finished` or `stopped`. Before the plan, the request's first line replaces the
+  ticket title. The core shortens the text like `sessionTitle`.
 - A notification never includes question text, code, paths or command output.
 
 The core delivers a notification in the first way that applies:
@@ -33893,23 +33980,24 @@ The core asks once whether to turn notifications on:
   `notify.waiting`. An eval run never asks. A core that cannot name the personal file or its own path does not ask.
 - `notifyQuestion` holds the yes/no question, an option for each answer with its `apply` command (§7.1, "Settings"),
   and an instruction. The agent asks the owner and runs the command of the answer. The run does not wait for it.
-- Either answer sets `notify.waiting`, so the question does not come again. The default stays off.
+- Either answer sets `notify.waiting`, so the question does not come again. Without an answer, notifications are on.
 
 A notifier gets five seconds. Its failure never fails the operation. The log records a `notified` event with the
 moment and whether the core sent it. State keeps the last notified moment.
 
 #### Settings errors
 
-The core refuses `settings-invalid`, naming the file and the key to fix, for:
+The core refuses `settings-invalid`, naming the file to fix, for:
 
 - an unreadable file;
 - invalid JSON;
 - a duplicate key at the top level or in a touched section;
 - a non-object;
-- a non-boolean `pullRequest.hold`;
-- an invalid `worktree.mode`;
-- an invalid `owner.away`;
-- an invalid `review.autofix`.
+- a section that is not an object.
+
+A bad value of one personal setting does not refuse. That setting reads as unset, so its default or repository value
+applies, and the other settings still work. This includes old values such as `ask` for `pullRequest.description` and
+`inherit` for `mutation.mode`.
 
 | Case | Refusal | The refusal names |
 |---|---|---|
@@ -34615,6 +34703,50 @@ A run that an older core saved under a renamed name refuses `run-saved-names` fi
 
 A new run does not need statements yet. Full `done` checks also verify the signal digests and the base.
 
+#### The Stats page
+
+The web dashboard's Stats item, at `/stats`, shows deterministic numbers from the committed run
+records (`.adlc/changes/<run>/run-record.json`) of the registered repositories. It reads no run folders, calls no model
+and sends nothing off the computer.
+
+- `GET /api/stats?days=7|30&scope=me|all&repo=<common dir>` takes the newest record of each run from the history of
+  every ref, and keeps records whose commit time is within the window. `scope=me` keeps records whose commit author
+  email matches the repository's `git config user.email`. Without `repo`, every registered repository counts.
+- The reply holds `runs`, `timed`, `stopped` (a `stop` decision in the record), `grew` (`level.start` different from
+  `level.final`), `medianWallMs` (total `wallMs` per timed run), `steps`, `struggles` and `decisions`.
+- `steps` has one row per step: medians of `wallMs`, `coreMs` and `ownerWaitMs`, and the agent time between them, with
+  the run count, refusals and rounds. `struggles` is the rows with a refusal, ordered by refusals, each with its top
+  reasons. `decisions` counts planning questions, approvals, answers by the owner and by others, and the median time
+  from `askedAt` to `answeredAt` for the owner's answers.
+- `phases` groups the step rows by phase key (`P0` to `P5`), with agent, check and waiting times.
+- `v1` is the tell-tale comparison: the number from `.adlc/manifest.d/*.jsonl` of the same
+  repositories. `run-request`, `spec-approval`, `phase-times`, `ticket-complete` and the `p5-finding-*` gates give
+  runs, finished runs, questions and approvals, and agent and waiting minutes per phase (`P1 interrogation` and the
+  other names map by their `P` key). Its window is the 28 days that end at v1's latest run in the repository that used v1 most, or, with
+  `scope=me`, at the person's own latest v1 run. `v1From` and `v1To` hold its start and end in Unix milliseconds.
+  `scope=me` uses the author email of each manifest's last commit.
+- Each repository's parsed summary is cached in `$XDG_STATE_HOME/adlc/stats/` (or `~/.local/state/adlc/stats/`).
+  The Next runs are read again only while the tips of all refs are unchanged. v1 is retired, so its parsed manifests
+  are kept whenever the `.adlc/manifest.d` tree of `HEAD` is unchanged, even when Next refs move. A cache file can be
+  deleted at any time. The page keeps each reply for a minute per query.
+
+#### Repository changes from the dashboard
+
+The web dashboard's Repository tab edits the settings of `.adlc/config.json` as drafts. It never writes the file. The
+core names the control of each key, its phase and the typed default, in
+[`repo_settings.rs`](../crates/adlc-core/src/dashboard/repo_settings.rs).
+
+- The page sends the drafts as one JSON merge patch (RFC 7396): only the changed keys, `null` for a key that goes back
+  to its default.
+- `POST /api/settings/repository/preview` merges the patch into the config at the tip of origin's default branch,
+  which runs read (§6, "The run's config"). It returns each change in words, the line diff, the problems that the run
+  readers and the controls find, and the request text. Removing a key that the file lacks leaves no empty section.
+- The request starts only when the preview has no problem. It is a new request, as the dashboard's New request starts
+  it, with the text `Update .adlc/config.json in <repository> by merging exactly this change, as a JSON merge patch:
+  a null removes the key. Change nothing else.` and the patch, pretty-printed in a `json` code block.
+- The run changes a trust root, so it raises `trust-root-change` (§5). The new values apply to runs only after its pull
+  request merges.
+
 #### Dashboard
 
 The dashboard snapshot is a view of `state.json` and of counted `log.jsonl` timestamps. The core does not store it.
@@ -34670,8 +34802,9 @@ Derive the state of a row in this order:
 4. A run that waits for `agent` or `ci` becomes `stalled` after 30 minutes without an event. It becomes `abandoned`
    after 7 days without an event.
 5. Otherwise, a run is `working` before 5 minutes without an event. It is `idle` from 5 minutes without an event.
-
-Not built yet: states that come from server data.
+6. A run that shows activity outside its log is `working` instead of `idle` or `stalled`. Activity is a `done` check
+   that still runs (its `runningCheck`), or a busy session: the open session or a watched session, as the harness
+   reports it. A `done` check writes no log entry until it ends, so a long check would otherwise look quiet.
 
 A new event clears `stalled`. An answer clears `waiting`.
 

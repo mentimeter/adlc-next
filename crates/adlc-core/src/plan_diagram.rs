@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 pub(crate) const RULES: &str = include_str!("diagram_rules.md");
 
 /// The plan diagram level of `st`: the level that `start` set for the run, else the personal
-/// `planReview.diagram`, else the run base's. A level that cannot be read is `off`.
+/// `planReview.diagram`, else the run base's. A level that cannot be read falls back to the
+/// default, `complex`.
 pub(crate) fn level(repo: &Repo, st: &RunState) -> ArtifactsLevel {
     if st.eval {
         return ArtifactsLevel::Off;
@@ -95,15 +96,10 @@ pub(crate) fn planner_instruction(level: ArtifactsLevel, repeat: bool) -> Option
 
 /// The sentence for plan approval, or `None` at `off`.
 pub(crate) fn approval_instruction(level: ArtifactsLevel, repeat: bool) -> Option<String> {
-    const SHOW: &str = "Post the diagram in this chat after the approval request text and before you open any approval prompt, so the owner sees it while they decide. The diagram is not part of the plan and approves nothing. If the spec or the approval request is shown above it, end with one short line that tells the owner to scroll up to read it; otherwise add no such line.";
     task(level)?;
     Some(if repeat {
-        format!(
-            "The packet has planDiagram with ask: this is a later approval request of the run. After the approval request text and before you open any approval prompt, ask the owner one short question: whether to redraw the plan diagram for the changed plan, with the options Redraw and Keep, never Approve. On Redraw, dispatch the planner with planDiagram.task as its only task, draw the diagram from the list that it returns with planDiagram.rules, and post it. When the planner returns `No plan diagram`, post nothing about it and go on to the approval prompt. On Keep, draw nothing. {SHOW}"
-        )
+        "The packet has planDiagram with ask: on a later approval, ask whether to redraw it, with Redraw and Keep, never Approve. On Redraw, dispatch the planner with planDiagram.task, draw the diagram from the list that it returns with planDiagram.rules. Post it after the approval request and before any approval prompt; it approves nothing.".into()
     } else {
-        format!(
-            "The packet has planDiagram: draw the plan diagram from the Parts, Flows and Changes list that the planner returned, with planDiagram.rules, and post it. If you have no list from this run's planner, dispatch the planner with planDiagram.task as its only task and draw from what it returns. When the planner returned `No plan diagram`, post nothing about it. {SHOW}"
-        )
+        "planDiagram: draw the plan diagram from the planner's Parts, Flows and Changes list, with planDiagram.rules, and post it. Without a list, dispatch the planner with planDiagram.task. Post it after the approval request, before any approval prompt; it approves nothing.".into()
     })
 }

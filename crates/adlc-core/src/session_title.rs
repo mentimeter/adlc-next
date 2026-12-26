@@ -1,6 +1,5 @@
 use crate::settings::{first_title_line, scrub_title, short_title, title_chars};
 
-const WIDTH: usize = 80;
 const SEP: &str = " · ";
 
 /// The plain action of a dispatch, by step and role. The step `*` matches every step, and the
@@ -108,7 +107,7 @@ pub(crate) enum Wait {
 impl Wait {
     fn text(self) -> &'static str {
         match self {
-            Self::Answer => "Waiting for your answer",
+            Self::Answer => "Waiting for you",
             Self::Approval => "Waiting for your approval",
             Self::TeamReview => "Waiting for team review",
             Self::Engineer => "Waiting for an engineer",
@@ -151,6 +150,7 @@ pub(crate) fn check_label(
     parts.join(SEP)
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum End {
     PullRequest { number: u64, certified: bool },
     Hold { certified: bool },
@@ -187,16 +187,26 @@ impl Marks {
     }
 }
 
-/// The run's label: `<issue> · <ticket title>` with an issue, else the ticket title, else
-/// the request's first words. The issue is the Linear key, else `#N` (contract §2, "Run
-/// folders"). The ticket title exists once `plan` writes the ticket.
-pub(crate) fn request_label(
+/// The parts of a request for a title: the issue, and the title without the issue.
+pub(crate) struct RequestParts {
+    pub issue: String,
+    pub title: String,
+}
+
+/// The title parts of a request: the issue, and the ticket title, else the request's first
+/// words when the request names no issue. The issue is the Linear key, else `#N` (contract §2,
+/// "Run folders"). The ticket title exists once `plan` writes the ticket.
+pub(crate) fn request_parts(
     request: &str,
     ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
-) -> String {
+) -> RequestParts {
     let request = scrub_title(request);
     let Ok(ticket) = ticket_title() else {
-        return first_words(&request);
+        let fallback = first_words(&request);
+        return RequestParts {
+            issue: String::new(),
+            title: fallback,
+        };
     };
     let title = ticket
         .map(|title| {
@@ -209,11 +219,100 @@ pub(crate) fn request_label(
     let issue = crate::named_issue::linear(&request)
         .map(|issue| issue.reference)
         .or_else(|| crate::named_issue::github_number(&request).map(|number| format!("#{number}")));
-    match (issue, title) {
-        (Some(issue), Some(title)) => format!("{issue}{SEP}{title}"),
-        (Some(issue), None) => issue,
-        (None, Some(title)) => title,
-        (None, None) => first_words(&request),
+    let fallback = (issue.is_none() && title.is_none()).then(|| first_words(&request));
+    RequestParts {
+        issue: issue.unwrap_or_default(),
+        title: title.or(fallback).unwrap_or_default(),
+    }
+}
+
+/// The title tokens that a custom session or task name template can place.
+pub(crate) struct TitleTokens {
+    /// The phase name alone, such as `Build`: the open step's, or the phase where the run ended.
+    pub phase: String,
+    /// The phase key alone, such as `P4`: the open step's, `P5` once the run finished, or the
+    /// step's where the run stopped.
+    pub phase_key: String,
+    pub wait: String,
+    pub pr: String,
+    /// What the run does now: a wait for a person, the progress of a running check or `Opening
+    /// the PR`, then the feedback round. Empty otherwise, and at the end of the run.
+    pub status: String,
+    /// A check runs now: `{title}` is empty, so the progress stays in sight.
+    pub checking: bool,
+}
+
+/// The values of the `{phase}`, `{flag}`, `{pr}` and `{status}` tokens for a run.
+pub(crate) fn title_tokens(open: Open, end: Option<End>, pull: Option<u64>) -> TitleTokens {
+    // The mark: ⏳ while the run waits for a person, ☑️ once it finished with a certificate,
+    // ⚠️ when it ended without one or stopped. Empty otherwise.
+    let wait = match end {
+        None if open.wait.is_some() => "⏳",
+        None => "",
+        Some(End::PullRequest {
+            certified: true, ..
+        })
+        | Some(End::Hold { certified: true }) => "☑️",
+        Some(_) => "⚠️",
+    }
+    .to_owned();
+    // The phase of the open step, such as `P4 Build`; at the end, the phase where the run ended.
+    let step_phase = match open.step {
+        Some("test-first") if open.joined => self::phase("build"),
+        Some(step) => self::phase(step),
+        None => None,
+    };
+    let ended_phase = match end {
+        Some(End::Stopped) | None => step_phase,
+        Some(_) => self::phase("review"),
+    };
+    let phase = ended_phase.clone().unwrap_or_else(|| match end {
+        None => open
+            .step
+            .map_or_else(|| "Finished".to_owned(), str::to_owned),
+        Some(_) => open.step.unwrap_or_default().to_owned(),
+    });
+    let phase_key = ended_phase
+        .as_deref()
+        .and_then(|name| name.split_whitespace().next().map(str::to_owned))
+        .unwrap_or_default();
+    // The phase name alone, such as `Build`; a step without a phase keeps its ID.
+    let phase = match ended_phase.as_deref().and_then(|name| name.split_once(' ')) {
+        Some((_, value)) => value.to_owned(),
+        None => phase,
+    };
+    let number = pull.or(match end {
+        Some(End::PullRequest { number, .. }) => Some(number),
+        _ => None,
+    });
+    let checking =
+        end.is_none() && open.wait.is_none() && open.check.is_some_and(|c| !c.is_empty());
+    let mut status = match end {
+        Some(_) => String::new(),
+        None => match (open.wait, open.check) {
+            (Some(wait), _) => wait.text().to_owned(),
+            (None, Some(check)) => check.to_owned(),
+            (None, None) if open.step == Some("pull-request") => "Opening the PR".to_owned(),
+            (None, None) => String::new(),
+        },
+    };
+    if end.is_none()
+        && let Some(round) = open.round
+    {
+        if !status.is_empty() {
+            status.push_str(SEP);
+        }
+        status.push_str(&format!("Round {}", round + 1));
+    }
+    TitleTokens {
+        phase,
+        phase_key,
+        wait,
+        pr: number
+            .map(|number| format!("#{number}"))
+            .unwrap_or_default(),
+        status,
+        checking,
     }
 }
 
@@ -279,100 +378,6 @@ fn issue_url_digits(text: &str) -> Option<&str> {
         }
     }
     (parts.next()? == "issues").then(|| parts.next()).flatten()
-}
-
-/// Splits `<issue> · detail`, or the issue alone, into the issue and the detail. The issue is
-/// `#N` or an upper-case Linear key.
-fn split_issue(label: &str) -> (Option<&str>, &str) {
-    let is_issue = |issue: &str| {
-        issue.strip_prefix('#').is_some_and(|number| {
-            number.len() <= 20
-                && number.as_bytes().first().is_some_and(u8::is_ascii_digit)
-                && number.parse::<u64>().is_ok_and(|n| n > 0)
-        }) || (crate::named_issue::linear_key(issue)
-            && !issue.bytes().any(|b| b.is_ascii_lowercase()))
-    };
-    if is_issue(label) {
-        return (Some(label), "");
-    }
-    label
-        .split_once(SEP)
-        .filter(|(issue, _)| is_issue(issue))
-        .map_or((None, label), |(issue, detail)| {
-            (Some(issue), detail.trim())
-        })
-}
-
-/// The root session title: `[⏳ ][#N · ]<state> · <label>`. The state is the phase of the open
-/// step with its wait and round, or the end of the run. Only the label is shortened. While a
-/// check runs, the title is `[#N · ]<phase>[ · <progress>]`, without the label.
-pub(crate) fn root_title(label: &str, open: Open, end: Option<End>) -> String {
-    let (issue, detail) = split_issue(label);
-    let checking = end.is_none() && open.wait.is_none() && open.check.is_some();
-    let (marker, state) = match end {
-        Some(end) => (
-            "",
-            match end {
-                End::PullRequest {
-                    number,
-                    certified: true,
-                } => format!("✓ PR #{number}"),
-                End::PullRequest {
-                    number,
-                    certified: false,
-                } => format!("⚠ PR #{number} not certified"),
-                End::Hold { certified: true } => "✓ Ready, PR held".to_owned(),
-                End::Hold { certified: false } | End::Uncertified => "⚠ Not certified".to_owned(),
-                End::Stopped => "Stopped".to_owned(),
-            },
-        ),
-        None => {
-            let mut state = match open.step {
-                Some("test-first") if open.joined => {
-                    phase("build").unwrap_or_else(|| "build".to_owned())
-                }
-                Some(step) => phase(step).unwrap_or_else(|| step.to_owned()),
-                None => "Finished".to_owned(),
-            };
-            if let Some(wait) = open.wait {
-                state.push_str(SEP);
-                state.push_str(wait.text());
-            } else if let Some(check) = open.check {
-                if !check.is_empty() {
-                    state.push_str(SEP);
-                    state.push_str(check);
-                }
-            } else if open.step == Some("pull-request") {
-                state.push_str(SEP);
-                state.push_str("Opening the PR");
-            }
-            if let Some(round) = open.round {
-                state.push_str(&format!("{SEP}Round {}", round + 1));
-            }
-            (if open.wait.is_some() { "⏳ " } else { "" }, state)
-        }
-    };
-    let prefix = match issue {
-        Some(issue) => format!("{marker}{issue}{SEP}{state}"),
-        None => format!("{marker}{state}"),
-    };
-    if detail.is_empty() || checking {
-        prefix
-    } else {
-        with_label(&format!("{prefix}{SEP}"), detail, "")
-    }
-}
-
-/// The worktree task name: the label, then the pull request once it is open.
-pub(crate) fn task_name(label: &str, pull_request: Option<u64>) -> String {
-    match pull_request {
-        Some(number) => with_label("", label, &format!("{SEP}PR #{number}")),
-        None => with_label("", label, ""),
-    }
-}
-
-fn with_label(prefix: &str, label: &str, suffix: &str) -> String {
-    fitted(WIDTH, prefix, label, suffix)
 }
 
 /// `prefix`, `label` and `suffix` in `width` characters: only the label is shortened, with `…`.
@@ -567,295 +572,17 @@ mod tests {
                 "Start the export for #123.",
             ),
         ] {
-            let label = request_label(request, || {
+            let label = request_parts(request, || {
                 ticket
                     .map(|title| title.map(str::to_owned))
                     .map_err(|()| std::io::ErrorKind::TimedOut.into())
             });
-            assert_eq!(label, expected, "{request}");
-        }
-    }
-
-    #[test]
-    fn root_titles_show_the_phase_the_wait_the_round_and_the_end() {
-        let open = |step, wait, round| Open {
-            step: Some(step),
-            wait,
-            round,
-            check: None,
-            joined: false,
-        };
-        let joined = |wait, check| Open {
-            step: Some("test-first"),
-            wait,
-            check,
-            joined: true,
-            ..Open::default()
-        };
-        let checking = |step, check| Open {
-            step: Some(step),
-            check: Some(check),
-            ..Open::default()
-        };
-        let pull = |certified| {
-            Some(End::PullRequest {
-                number: 470,
-                certified,
-            })
-        };
-        let issue = "#242 · Export rows";
-        for (label, state, end, expected) in [
-            (
-                issue,
-                open("plan", None, None),
-                None,
-                "#242 · P1 Plan · Export rows",
-            ),
-            ("#242", open("plan", None, None), None, "#242 · P1 Plan"),
-            (
-                "Export rows",
-                open("plan", None, None),
-                None,
-                "P1 Plan · Export rows",
-            ),
-            (
-                "Change: #242 · Export rows",
-                open("plan", None, None),
-                None,
-                "P1 Plan · Change: #242 · Export rows",
-            ),
-            (
-                issue,
-                open("questions", Some(Wait::Answer), None),
-                None,
-                "⏳ #242 · P1 Plan · Waiting for your answer · Export rows",
-            ),
-            (
-                issue,
-                checking("mutation", "Mutation 4/14"),
-                None,
-                "#242 · P4 Build · Mutation 4/14",
-            ),
-            (
-                issue,
-                checking("build", "0/1 targets finished"),
-                None,
-                "#242 · P4 Build · 0/1 targets finished",
-            ),
-            (
-                "Stop naming trust roots",
-                checking("test-first", "2/3 targets finished"),
-                None,
-                "P3 Test · 2/3 targets finished",
-            ),
-            (issue, checking("build", ""), None, "#242 · P4 Build"),
-            (
-                issue,
-                checking("stub-one", "1/2 targets finished"),
-                None,
-                "#242 · stub-one · 1/2 targets finished",
-            ),
-            ("Export rows", checking("base-proof", ""), None, "P3 Test"),
-            (
-                issue,
-                Open {
-                    round: Some(1),
-                    ..checking("build", "1/2 targets finished")
-                },
-                None,
-                "#242 · P4 Build · 1/2 targets finished · Round 2",
-            ),
-            (
-                issue,
-                Open {
-                    wait: Some(Wait::Answer),
-                    ..checking("build", "1/2 targets finished")
-                },
-                None,
-                "⏳ #242 · P4 Build · Waiting for your answer · Export rows",
-            ),
-            (
-                issue,
-                checking("build", "1/2 targets finished"),
-                Some(End::Stopped),
-                "#242 · Stopped · Export rows",
-            ),
-            (
-                issue,
-                open("plan-approval", Some(Wait::Approval), None),
-                None,
-                "⏳ #242 · P1 Plan · Waiting for your approval · Export rows",
-            ),
-            (
-                issue,
-                open("plan-approval", Some(Wait::TeamReview), None),
-                None,
-                "⏳ #242 · P1 Plan · Waiting for team review · Export rows",
-            ),
-            (
-                issue,
-                open("plan-approval", Some(Wait::Engineer), None),
-                None,
-                "⏳ #242 · P1 Plan · Waiting for an engineer · Export rows",
-            ),
-            (
-                issue,
-                open("test-first", None, None),
-                None,
-                "#242 · P3 Test · Export rows",
-            ),
-            (
-                issue,
-                joined(None, None),
-                None,
-                "#242 · P4 Build · Export rows",
-            ),
-            (
-                issue,
-                joined(Some(Wait::Answer), None),
-                None,
-                "⏳ #242 · P4 Build · Waiting for your answer · Export rows",
-            ),
-            (
-                issue,
-                joined(None, Some("0/1 targets finished")),
-                None,
-                "#242 · P4 Build · 0/1 targets finished",
-            ),
-            (
-                issue,
-                Open {
-                    joined: false,
-                    ..joined(None, None)
-                },
-                None,
-                "#242 · P3 Test · Export rows",
-            ),
-            (
-                issue,
-                open("static-checks", None, None),
-                None,
-                "#242 · P4 Build · Export rows",
-            ),
-            (
-                issue,
-                open("review", None, None),
-                None,
-                "#242 · P5 Review · Export rows",
-            ),
-            (
-                issue,
-                open("pull-request", None, None),
-                None,
-                "#242 · P5 Review · Opening the PR · Export rows",
-            ),
-            (
-                issue,
-                open("build", None, Some(1)),
-                None,
-                "#242 · P4 Build · Round 2 · Export rows",
-            ),
-            (
-                issue,
-                open("stub-one", None, None),
-                None,
-                "#242 · stub-one · Export rows",
-            ),
-            (
-                issue,
-                Open::default(),
-                None,
-                "#242 · Finished · Export rows",
-            ),
-            (
-                issue,
-                Open::default(),
-                pull(true),
-                "#242 · ✓ PR #470 · Export rows",
-            ),
-            (
-                issue,
-                Open::default(),
-                pull(false),
-                "#242 · ⚠ PR #470 not certified · Export rows",
-            ),
-            (
-                issue,
-                Open::default(),
-                Some(End::Hold { certified: true }),
-                "#242 · ✓ Ready, PR held · Export rows",
-            ),
-            (
-                issue,
-                Open::default(),
-                Some(End::Hold { certified: false }),
-                "#242 · ⚠ Not certified · Export rows",
-            ),
-            (
-                issue,
-                Open::default(),
-                Some(End::Uncertified),
-                "#242 · ⚠ Not certified · Export rows",
-            ),
-            (
-                issue,
-                Open::default(),
-                Some(End::Stopped),
-                "#242 · Stopped · Export rows",
-            ),
-            (
-                "Export rows",
-                Open::default(),
-                Some(End::Stopped),
-                "Stopped · Export rows",
-            ),
-        ] {
-            assert_eq!(root_title(label, state, end), expected);
-        }
-    }
-
-    #[test]
-    fn truncation_spends_label_space_before_it_cuts_state() {
-        let long = "é".repeat(100);
-        let end = End::PullRequest {
-            number: 470,
-            certified: false,
-        };
-        let title = root_title(&long, Open::default(), Some(end));
-        assert_eq!(title.chars().count(), 80);
-        assert!(title.starts_with("⚠ PR #470 not certified · é"), "{title}");
-        assert!(title.ends_with('…'), "{title}");
-        let waiting = Open {
-            step: Some("plan-approval"),
-            wait: Some(Wait::Approval),
-            round: None,
-            check: None,
-            joined: false,
-        };
-        let title = root_title(&format!("#123 · {long}"), waiting, None);
-        assert_eq!(title.chars().count(), 80);
-        assert!(
-            title.starts_with("⏳ #123 · P1 Plan · Waiting for your approval · "),
-            "{title}"
-        );
-        assert!(title.ends_with('…'), "{title}");
-        let task = task_name(&format!("#123 · {long}"), Some(470));
-        assert_eq!(task.chars().count(), 80);
-        assert!(task.ends_with("… · PR #470"), "{task}");
-    }
-
-    #[test]
-    fn task_names_add_the_pull_request_once_it_is_open() {
-        for (label, pull, expected) in [
-            ("#242 · Export rows", None, "#242 · Export rows"),
-            (
-                "#242 · Export rows",
-                Some(470),
-                "#242 · Export rows · PR #470",
-            ),
-            ("Export rows", None, "Export rows"),
-        ] {
-            assert_eq!(task_name(label, pull), expected);
+            let joined = [label.issue.as_str(), label.title.as_str()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(SEP);
+            assert_eq!(joined, expected, "{request}");
         }
     }
 
