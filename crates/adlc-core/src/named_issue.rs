@@ -483,7 +483,7 @@ fn inside(author: Option<&Author>, association: Option<&str>) -> bool {
 /// Read the issue and its first comments over REST. `gh issue view` uses GraphQL, which some
 /// environments refuse.
 fn fetch(top: &std::path::Path, slug: &str, number: u64, limit: Duration) -> Result<Issue, String> {
-    let deadline = Instant::now() + limit;
+    let deadline = adlc_base::clock::now() + limit;
     let explicit = crate::github_token::explicit_gh()?;
     let path = format!("repos/{slug}/issues/{number}");
     let rest: Rest = serde_json::from_slice(&gh_api(top, explicit.as_deref(), &path, deadline)?)
@@ -568,13 +568,27 @@ fn gh_api_args(
     let wait = || {
         reader.map_err(|_| "gh output reader could not start")?;
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+            if remaining.is_zero() {
+                return Err("gh timed out");
+            }
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    let output = receive
-                        .recv_timeout(remaining)
-                        .map_err(|_| "gh output did not arrive before the deadline")
-                        .and_then(|result| result.map_err(|_| "gh output could not be read"));
+                    let output = loop {
+                        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+                        if remaining.is_zero() {
+                            return Err("gh output did not arrive before the deadline");
+                        }
+                        match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+                            Ok(result) => {
+                                break result.map_err(|_| "gh output could not be read");
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                return Err("gh output did not arrive before the deadline");
+                            }
+                        }
+                    };
                     // Closing the pipe at the cap can make gh exit with an error.
                     if output
                         .as_ref()
@@ -588,8 +602,9 @@ fn gh_api_args(
                     return output;
                 }
                 Err(_) => return Err("gh could not be checked"),
-                Ok(None) if remaining.is_zero() => return Err("gh timed out"),
-                Ok(None) => std::thread::sleep(remaining.min(Duration::from_millis(20))),
+                Ok(None) => std::thread::sleep(adlc_base::clock::poll_slice(
+                    remaining.min(Duration::from_millis(20)),
+                )),
             }
         }
     };

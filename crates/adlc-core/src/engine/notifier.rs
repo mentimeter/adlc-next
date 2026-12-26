@@ -6,7 +6,7 @@ use crate::settings::{first_title_line, scrub_title, short_title, title_chars};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The capability of an adapter whose harness has a notification tool for the agent to call.
 pub(crate) const NOTIFY_TOOL: &str = "notifyTool";
@@ -203,7 +203,7 @@ fn send(title: &str, text: &str) -> bool {
         } else {
             return false;
         };
-    let deadline = Instant::now() + NOTIFIER_LIMIT;
+    let deadline = adlc_base::clock::now() + NOTIFIER_LIMIT;
     let Ok(mut child) = command
         .args([title, text])
         .stdin(Stdio::null())
@@ -217,9 +217,11 @@ fn send(title: &str, text: &str) -> bool {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
             Ok(None) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
+                let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
                 if !remaining.is_zero() {
-                    std::thread::sleep(remaining.min(Duration::from_millis(20)));
+                    std::thread::sleep(adlc_base::clock::poll_slice(
+                        remaining.min(Duration::from_millis(20)),
+                    ));
                     continue;
                 }
             }

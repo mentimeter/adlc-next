@@ -1793,7 +1793,7 @@ impl Engine {
                         })
                     })
                 };
-                let checked_at = std::time::Instant::now();
+                let checked_at = adlc_base::clock::now();
                 // A footer that may fit with a summary: settle it once, then check once more,
                 // so the check gives its usual body-file guidance.
                 let outcome = match check() {
@@ -1839,12 +1839,13 @@ impl Engine {
                     }
                     other => other,
                 };
-                check_ms = u64::try_from(checked_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                check_ms = u64::try_from(adlc_base::clock::since(checked_at).as_millis())
+                    .unwrap_or(u64::MAX);
                 // A passing check's time is the reference for the estimate in `status`.
                 if !skip_preflight
                     && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. })
                 {
-                    let ms = checked_at.elapsed().as_millis();
+                    let ms = adlc_base::clock::since(checked_at).as_millis();
                     crate::check_times::record_time(
                         &dir,
                         open.id,

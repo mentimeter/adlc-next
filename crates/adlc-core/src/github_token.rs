@@ -5,10 +5,22 @@ use std::{
     path::Path,
     process::Stdio,
     sync::mpsc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The limit that a lookup waits. A test build can shorten it with `ADLC_NEXT_TEST_LIMITS`.
+pub(crate) fn timeout() -> Duration {
+    #[cfg(feature = "fixture-tables")]
+    {
+        crate::test_limits::duration("github-token", TIMEOUT)
+    }
+    #[cfg(not(feature = "fixture-tables"))]
+    {
+        TIMEOUT
+    }
+}
 pub(crate) const NO_GH: &str = "gh is not installed; install gh or set a GitHub token";
 pub(crate) const GH_TIMED_OUT: &str = "gh timed out; check gh authentication and retry";
 const OUTPUT_LIMIT: usize = 8 * 1024;
@@ -23,7 +35,7 @@ pub(crate) fn explicit_gh() -> Result<Option<std::path::PathBuf>, &'static str> 
 }
 
 pub fn lookup(host: &str, repo: &Path) -> Result<Secret, &'static str> {
-    lookup_with_timeout(host, repo, TIMEOUT)
+    lookup_with_timeout(host, repo, timeout())
 }
 
 fn lookup_with_timeout(host: &str, repo: &Path, timeout: Duration) -> Result<Secret, &'static str> {
@@ -35,7 +47,7 @@ fn lookup_with_timeout(host: &str, repo: &Path, timeout: Duration) -> Result<Sec
         }
     }
 
-    let deadline = Instant::now() + timeout;
+    let deadline = adlc_base::clock::now() + timeout;
     let explicit = explicit_gh()?;
     let mut command =
         adlc_evidence::gh_auth_command(repo, explicit.as_deref()).map_err(|_| NO_GH)?;
@@ -103,11 +115,13 @@ fn lookup_with_timeout(host: &str, repo: &Path, timeout: Duration) -> Result<Sec
                 }
                 return Ok(Secret::new(text.to_owned()));
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
             if remaining.is_zero() {
                 return Err(GH_TIMED_OUT);
             }
-            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            std::thread::sleep(adlc_base::clock::poll_slice(
+                remaining.min(Duration::from_millis(10)),
+            ));
         }
     })();
     if result.is_err() {
@@ -151,7 +165,7 @@ case "$FIXTURE_MODE" in
   helper) dbus-launch ;;
   empty) printf ' \n\t' ;;
   fail) printf '%s' "$FIXTURE_VALUE"; printf '%s' "$FIXTURE_VALUE" >&2; exit 13 ;;
-  slow) exec /bin/sleep 10 ;;
+  slow) : > "$FIXTURE_START"; while [ ! -e "$FIXTURE_RELEASE" ]; do /bin/sleep 0.02; done ;;
   descendant) /bin/sleep 2 & exit 0 ;;
   large) printf '%s' "$FIXTURE_VALUE" ;;
   invalid) printf '\377' ;;
@@ -164,6 +178,10 @@ esac
         }
 
         fn run(&self, env: &[(&str, &str)]) {
+            let start = self.0.join("gh-started");
+            let release = self.0.join("gh-release");
+            let _ = fs::remove_file(&start);
+            let _ = fs::remove_file(&release);
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "github_token::tests::lookup_child",
@@ -174,6 +192,8 @@ esac
                 .env_clear()
                 .env("PATH", self.0.join("bin"))
                 .env("TMPDIR", &self.0)
+                .env("FIXTURE_START", &start)
+                .env("FIXTURE_RELEASE", &release)
                 .env("LOOKUP_TEST_CHILD", "1")
                 .envs(env.iter().copied())
                 .output()
@@ -194,6 +214,19 @@ esac
             return;
         }
         let started = Instant::now();
+        let real_timeout = std::env::var_os("LOOKUP_TEST_REAL_TIMEOUT").is_some();
+        let clock = real_timeout.then(adlc_base::clock::Manual::new);
+        let _guard = clock.as_ref().map(adlc_base::clock::Manual::install);
+        let _advance = clock.as_ref().map(|clock| {
+            let base = PathBuf::from(std::env::var_os("TMPDIR").unwrap());
+            crate::test_advance::AdvanceAfter::new_with_release(
+                clock,
+                base.join("gh-started"),
+                super::TIMEOUT,
+                Some(base.join("gh-release")),
+            )
+        });
+        let logical_started = adlc_base::clock::now();
         let repo = std::env::current_dir().unwrap();
         let result = if std::env::var_os("LOOKUP_TEST_SHORT").is_some() {
             lookup_with_timeout("example.test", &repo, Duration::from_millis(150))
@@ -214,9 +247,9 @@ esac
         if std::env::var_os("LOOKUP_TEST_SHORT").is_some() {
             assert!(started.elapsed() < Duration::from_secs(1));
         }
-        if std::env::var_os("LOOKUP_TEST_REAL_TIMEOUT").is_some() {
-            assert!(started.elapsed() >= Duration::from_millis(2_500));
-            assert!(started.elapsed() < Duration::from_secs(8));
+        if real_timeout {
+            let moved = adlc_base::clock::since(logical_started);
+            assert!(moved >= super::TIMEOUT, "logical time moved by {moved:?}");
         }
     }
 

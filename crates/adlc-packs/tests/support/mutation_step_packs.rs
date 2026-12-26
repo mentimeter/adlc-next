@@ -2568,7 +2568,9 @@ fn main() {
     }
     if Path::new(".git/mutant-wait").exists() && fs::read("src/lib.rs").unwrap() != fs::read(".git/source").unwrap() {
         fs::write(".git/mutant-started", "yes").unwrap();
-        thread::sleep(Duration::from_secs(30));
+        while !Path::new(".git/mutant-release").exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
     }
     println!("test result: FAILED. 0 passed; 1 failed;");
     if Path::new(".git/source").exists() && fs::read("src/lib.rs").unwrap() != fs::read(".git/source").unwrap() { process::exit(1); }
@@ -2624,6 +2626,7 @@ fn main() {
         let Verdict::NotReady { message, next } = self.check(crate::steps::STEP_BUDGET) else {
             panic!("the first mutant must be cut");
         };
+        let _ = fs::write(top.join(".git/mutant-release"), "go");
         assert!(adlc_base::clock::since(budget.started()) < Duration::from_secs(4));
         drop(budget);
         assert!(
@@ -3024,7 +3027,9 @@ fn main() {
     if !Path::new(".git/green").exists() { process::exit(1); }
     if Path::new(".git/baseline-wait").exists() {
         fs::write(".git/baseline-started", "yes").unwrap();
-        thread::sleep(Duration::from_secs(30));
+        while !Path::new(".git/baseline-release").exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 "#,
@@ -3040,7 +3045,9 @@ fn main() {
 fn baseline_cut(scenario: &Scenario) -> Verdict {
     let marker = scenario.scratch.path.join(".git/baseline-started");
     let _budget = CommandBudget::start(Duration::from_secs(2), marker);
-    crate::steps::mutation(&scenario.ctx())
+    let verdict = crate::steps::mutation(&scenario.ctx());
+    let _ = fs::write(scenario.scratch.path.join(".git/baseline-release"), "go");
+    verdict
 }
 
 fn mutation_refusal(verdict: Verdict) -> (String, String) {

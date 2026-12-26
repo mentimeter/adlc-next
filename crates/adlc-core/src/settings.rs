@@ -3049,7 +3049,7 @@ fn atomic_write(path: &Path, original: Option<&str>, bytes: &[u8]) -> std::io::R
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let nonce = std::time::SystemTime::now()
+    let nonce = adlc_base::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();

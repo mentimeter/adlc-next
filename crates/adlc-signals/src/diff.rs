@@ -725,6 +725,10 @@ impl Drop for CommittedRules {
 }
 
 impl CommittedRules {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a unique temporary folder name reads the system clock"
+    )]
     fn new(reader: &Git, base: &str) -> io::Result<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -915,11 +919,9 @@ impl CommittedRules {
         std::fs::File::options()
             .write(true)
             .open(&index)?
-            .set_times(
-                std::fs::FileTimes::new().set_modified(
-                    std::time::SystemTime::now() + std::time::Duration::from_secs(60),
-                ),
-            )?;
+            .set_times(std::fs::FileTimes::new().set_modified(
+                adlc_base::clock::system_now() + std::time::Duration::from_secs(60),
+            ))?;
         cached.index = Some(index);
         Ok(cached)
     }
@@ -1525,7 +1527,7 @@ fn complete_raw_diff(
     let mut mismatches = vec![];
     let mut stamps = vec![];
     // Taken before any file is read, so a later write cannot match a stored stamp.
-    let started = std::time::SystemTime::now();
+    let started = adlc_base::clock::system_now();
     for entry in tree.split(|b| *b == 0).filter(|b| !b.is_empty()) {
         let tab = entry.iter().position(|b| *b == b'\t').ok_or_else(|| {
             io::Error::other("Invalid base tree entry; repair the clone and retry the diff.")
@@ -1994,6 +1996,8 @@ mod tests {
         std::fs::write(top.join("b.rs"), "bbbb\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "--quiet", "-m", "base"]);
+        let clock = adlc_base::clock::Manual::new();
+        let _clock = clock.install();
         // Every base path is a candidate when the raw diff lists none.
         let scan = || {
             let reader = Git::new(&top).unwrap();
@@ -2021,7 +2025,7 @@ mod tests {
         assert!(scan().is_empty());
         let (a, a_stamp) = stamp("a.rs");
         assert!(cached_hash(&a, a_stamp).is_none());
-        std::thread::sleep(SETTLE + std::time::Duration::from_millis(100));
+        clock.advance(SETTLE + std::time::Duration::from_millis(100));
         assert!(scan().is_empty());
         assert!(cached_hash(&a, a_stamp).is_some());
         // A stored hash under a matching stamp is used as is.

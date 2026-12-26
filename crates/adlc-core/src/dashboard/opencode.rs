@@ -330,7 +330,7 @@ impl Server {
         }
         let mut server = Self {
             registration,
-            deadline: Instant::now() + TOTAL_BUDGET,
+            deadline: adlc_base::clock::now() + TOTAL_BUDGET,
             timeout: REQUEST_TIMEOUT,
             max_reply: MAX_REPLY,
         };
@@ -476,7 +476,7 @@ impl Server {
 
     /// Give each request of this server a fresh budget, for an action the owner asked for.
     pub fn renew(&mut self) {
-        self.deadline = Instant::now() + TOTAL_BUDGET;
+        self.deadline = adlc_base::clock::now() + TOTAL_BUDGET;
     }
 
     /// Wait longer and read bigger replies, for a page that the owner is reading: a page of
@@ -484,7 +484,7 @@ impl Server {
     pub fn patient(&mut self) {
         self.timeout = PATIENT_TIMEOUT;
         self.max_reply = PATIENT_MAX_REPLY;
-        self.deadline = Instant::now() + PATIENT_TIMEOUT * 2;
+        self.deadline = adlc_base::clock::now() + PATIENT_TIMEOUT * 2;
     }
 
     /// One page of the messages of session `id`, newest first, from `cursor` when given.
@@ -521,7 +521,7 @@ impl Server {
     fn send(&self, method: &str, path: &str, body: Option<&str>) -> Option<(u16, Value)> {
         let limit = self
             .deadline
-            .checked_duration_since(Instant::now())?
+            .checked_duration_since(adlc_base::clock::now())?
             .min(self.timeout);
         if limit.is_zero() {
             return None;

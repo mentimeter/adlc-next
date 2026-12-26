@@ -1176,17 +1176,20 @@ fn run_limited(
         .open(output)?;
     command.stdout(file.try_clone()?).stderr(file);
     let mut child = retry_busy(|| command.spawn())?;
-    let deadline = std::time::Instant::now() + limit;
+    let deadline = adlc_base::clock::now() + limit;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
-        if std::time::Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
             let _ = child.kill();
             let _ = child.wait();
             return Ok(None);
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(adlc_base::clock::poll_slice(
+            std::time::Duration::from_millis(100).min(remaining),
+        ));
     }
 }
 
@@ -1540,7 +1543,7 @@ fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<Vec<Stri
         std::env::current_dir().ok().as_deref(),
         crate::worktree::now_secs(),
     );
-    let nanos = std::time::SystemTime::now()
+    let nanos = adlc_base::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_nanos());
     // A new file with an unpredictable name: create_new refuses an existing file or link.
@@ -1676,7 +1679,7 @@ impl TempFolder {
     pub(crate) fn new() -> Result<Self, Failure> {
         // scratch: allow: production code; TempFolder removes its folder on drop.
         let base = std::env::temp_dir();
-        let nanos = std::time::SystemTime::now()
+        let nanos = adlc_base::clock::system_now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.subsec_nanos());
         let mut last = None;

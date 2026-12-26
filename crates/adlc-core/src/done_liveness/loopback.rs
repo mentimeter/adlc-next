@@ -54,7 +54,12 @@ pub(super) fn serve(listener: TcpListener, activity: &Activity, key: apple_key::
                         #[cfg(test)]
                         activity.evictions.fetch_add(1, Ordering::SeqCst);
                     }
-                    clients.push((stream, [0u8; MESSAGE], 0, Instant::now() + DEADLINE));
+                    clients.push((
+                        stream,
+                        [0u8; MESSAGE],
+                        0,
+                        adlc_base::clock::now() + DEADLINE,
+                    ));
                     if full {
                         break;
                     }
@@ -70,7 +75,7 @@ pub(super) fn serve(listener: TcpListener, activity: &Activity, key: apple_key::
             let held = activity.hold_clients.load(Ordering::SeqCst);
             #[cfg(not(test))]
             let held = false;
-            if !held && Instant::now() >= *until {
+            if !held && adlc_base::clock::now() >= *until {
                 return false;
             }
             match stream.read(&mut request[*read..]) {
@@ -111,7 +116,7 @@ pub(super) fn challenge(
     if port == 0 || owner_start(pid) != Some(start) {
         return Err(io::Error::other("The done process identity is uncertain"));
     }
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = adlc_base::clock::now() + DEADLINE;
     let mut request = [0u8; MESSAGE];
     request[..32].copy_from_slice(&crate::forward::random()?);
     request[32..].copy_from_slice(&digest);
@@ -155,7 +160,7 @@ pub(super) fn challenge(
 }
 
 fn remaining(deadline: Instant) -> io::Result<Duration> {
-    let left = deadline.saturating_duration_since(Instant::now());
+    let left = deadline.saturating_duration_since(adlc_base::clock::now());
     if left.is_zero() {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,

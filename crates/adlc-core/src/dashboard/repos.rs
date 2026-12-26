@@ -200,10 +200,7 @@ fn add(path: &Path, common_dir: &Path, repair: bool) -> io::Result<()> {
 }
 
 fn archive_invalid(path: &Path) -> io::Result<()> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    let millis = adlc_base::clock::now_ms();
     let mut number = 0_u64;
     loop {
         let backup = suffixed(path, &format!(".bad-{millis}-{number}"));

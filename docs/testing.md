@@ -24,6 +24,15 @@ Product code reads time through [clock.rs](../crates/adlc-base/src/clock.rs). Pr
 A test installs a `clock::Manual` clock and moves it forward. A helper thread advances the clock after a command
 writes its start marker. This starts a budget at its command, so setup time cannot spend it.
 
+CI refuses `Instant::now`, `Instant::elapsed`, `SystemTime::now` and `SystemTime::elapsed` in library and binary
+targets through [clippy.toml](../clippy.toml). A kept direct read carries
+`#[expect(clippy::disallowed_methods, reason = "...")]` with its reason. Test code may still read the system clock.
+
+A test that starts the core as a separate process cannot install a manual clock. A test build reads
+`ADLC_NEXT_TEST_LIMITS` for the Git start check (`git-start`), the doctor probes (`github-token`, `github-read`,
+`version`) and the zsh check (`zsh`). The value is a comma-separated list of `name=milliseconds` entries. A release
+build has no code that reads it.
+
 A command that waits writes a ready file and waits for a release file. It does not sleep for a time limit.
 Keep one real test for each process mechanism, such as a killed process group, a detached child, a core kill and a
 slot. These tests finish in about 100-300 ms.

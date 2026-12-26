@@ -1383,11 +1383,18 @@ fn doctor_names_missing_gh_a_gh_without_login_and_a_stalled_gh() {
     let path =
         std::env::join_paths([binary_dir(), tools.path.as_path(), stalled.path.as_path()]).unwrap();
     let start = Instant::now();
-    let output = repo_doctor(&root, &path, &[]);
+    let output = repo_doctor(
+        &root,
+        &path,
+        &[(
+            "ADLC_NEXT_TEST_LIMITS",
+            std::ffi::OsStr::new("github-token=200,version=200,github-read=200"),
+        )],
+    );
     let elapsed = start.elapsed();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
-    assert!(elapsed >= Duration::from_secs(3), "{elapsed:?}");
+    assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
     assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
     assert_eq!(
         line_with(&text, "gh-auth:"),

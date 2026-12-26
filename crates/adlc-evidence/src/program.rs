@@ -809,7 +809,7 @@ impl Publisher {
     ) -> Result<Option<String>, Error> {
         let mut command = self.command();
         command.args(args);
-        let deadline = std::time::Instant::now() + limit;
+        let deadline = adlc_base::clock::now() + limit;
         let output =
             crate::with_git_deadline(Some(deadline), || crate::git_output(&mut command, &[]));
         let output = match output {

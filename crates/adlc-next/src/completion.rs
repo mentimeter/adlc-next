@@ -3,7 +3,7 @@ use crate::verbs::{self, Values};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// `__complete` prints nothing when its answer is not ready within this time.
 pub const BUDGET: Duration = Duration::from_millis(50);
@@ -12,15 +12,25 @@ pub const BUDGET: Duration = Duration::from_millis(50);
 /// It never writes, never locks and never calls the network or a model. When the answer is
 /// not ready within [`BUDGET`], it prints nothing. It always exits zero.
 pub fn run(words: Vec<String>) -> i32 {
-    let started = Instant::now();
+    let deadline = adlc_base::clock::now() + BUDGET;
     let (send, receive) = mpsc::channel();
     // The thread can outlive the budget; the process exits without waiting for it.
     std::thread::spawn(move || {
         let cwd = std::env::current_dir().unwrap_or_default();
         let _ = send.send(candidates(&words, &Disk { cwd: &cwd }));
     });
-    let left = BUDGET.saturating_sub(started.elapsed());
-    if let Ok(found) = receive.recv_timeout(left) {
+    let found = loop {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
+            break None;
+        }
+        match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+            Ok(found) => break Some(found),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+        }
+    };
+    if let Some(found) = found {
         let mut out = io::stdout().lock();
         for candidate in found {
             if writeln!(out, "{candidate}").is_err() {
@@ -247,9 +257,7 @@ impl Sources for Disk<'_> {
 }
 
 fn now_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_millis() as u64)
+    adlc_base::clock::now_ms()
 }
 
 #[cfg(test)]

@@ -274,6 +274,7 @@ fn doctor_on_path(home: &Path, shell: &str, path: &std::ffi::OsStr) -> String {
         .env_remove("OPENCODE_CONFIG_DIR")
         .env_remove("USERPROFILE")
         .env("PATH", path)
+        .env("ADLC_NEXT_TEST_LIMITS", "zsh=200")
         .output()
         .unwrap();
     String::from_utf8(out.stdout).unwrap()

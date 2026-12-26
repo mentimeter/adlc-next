@@ -1,0 +1,8 @@
+# Product code reads time through `adlc_base::clock`. A direct read below is refused in CI
+# over library and binary targets. A kept direct read carries an `#[expect]` with its reason.
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "read time through adlc_base::clock" },
+    { path = "std::time::Instant::elapsed", reason = "read time through adlc_base::clock::since" },
+    { path = "std::time::SystemTime::now", reason = "read time through adlc_base::clock" },
+    { path = "std::time::SystemTime::elapsed", reason = "read time through adlc_base::clock" },
+]

@@ -1931,7 +1931,7 @@ impl Engine {
                     .ok()
             })
             .max()?;
-        let idle = std::time::SystemTime::now().duration_since(last).ok()?;
+        let idle = adlc_base::clock::system_now().duration_since(last).ok()?;
         let hours = idle.as_secs() / 3600;
         if hours < IDLE_HOURS {
             return None;

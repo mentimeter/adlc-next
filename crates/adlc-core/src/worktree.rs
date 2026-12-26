@@ -13,7 +13,7 @@ use crate::state::{self, RunStatus};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The file in a worktree's own git folder that marks it as made by adlc-next.
 pub const MARKER: &str = "adlc-next-worktree";
@@ -1229,9 +1229,10 @@ fn fetch(top: &Path, branch: &str) -> Result<(), String> {
         .env("GIT_TERMINAL_PROMPT", "0");
     // The evidence runner starts the fetch in a process tree of its own. At the limit it ends
     // the fetch and the helpers that it started, such as `git-remote-https`.
-    let output = adlc_evidence::with_git_deadline(Some(Instant::now() + FETCH_LIMIT), || {
-        adlc_evidence::git_output(&mut command, &[])
-    });
+    let output =
+        adlc_evidence::with_git_deadline(Some(adlc_base::clock::now() + FETCH_LIMIT), || {
+            adlc_evidence::git_output(&mut command, &[])
+        });
     match output {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => Err(format!("git fetch exited with {}", output.status)),
@@ -1811,9 +1812,7 @@ pub fn doctor_line(common_dir: &Path, now: u64) -> String {
 
 /// Whole seconds since the Unix epoch.
 pub fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs())
+    adlc_base::clock::now_ms() / 1000
 }
 
 #[cfg(test)]

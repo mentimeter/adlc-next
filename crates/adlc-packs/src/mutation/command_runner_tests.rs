@@ -299,7 +299,9 @@ fn slow_classification_counts_as_timeout_without_a_viability_decision() {
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("syntax") {
         std::fs::write("syntax-started", "yes").unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(30));
+        while !std::path::Path::new("syntax-release").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     } else {
         std::process::exit(1);
     }
@@ -496,7 +498,7 @@ fn a_kept_chain_stops_in_the_part_that_printed_the_line_and_runs_the_test_alone_
     // `alone-fails` says whether the run of `b` alone fails. Each start is logged.
     fs::write(
         top.join("suite"),
-        "#!/bin/sh\necho \"$*\" >> calls\ncase \"$*\" in\n  syntax*) exit 0;;\n  *--exact*) if test -f alone-fails; then echo 'test b ... FAILED'; exit 101; fi; echo 'test b ... ok'; exit 0;;\n  one*) echo 'test a ... ok'; exit 0;;\n  two*) echo 'test b ... FAILED'; if test -f full-hangs; then sleep 60; fi; exit 101;;\nesac\nexit 2\n",
+        "#!/bin/sh\necho \"$*\" >> calls\ncase \"$*\" in\n  syntax*) exit 0;;\n  *--exact*) if test -f alone-fails; then echo 'test b ... FAILED'; exit 101; fi; echo 'test b ... ok'; exit 0;;\n  one*) echo 'test a ... ok'; exit 0;;\n  two*) echo 'test b ... FAILED'; if test -f full-hangs; then while [ ! -e full-release ]; do sleep 0.02; done; fi; exit 101;;\nesac\nexit 2\n",
     )
     .unwrap();
     fs::set_permissions(top.join("suite"), fs::Permissions::from_mode(0o755)).unwrap();

@@ -1,5 +1,5 @@
 //! Read a whole-request GitHub pull request link for a retroactive run.
-use std::{path::Path, time::Instant};
+use std::path::Path;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Reference<'a> {
@@ -88,7 +88,7 @@ pub(crate) fn read(top: &Path, reference: &Reference<'_>) -> Result<Pull, String
             return Err("origin is unavailable or is not a recognized GitHub repository; check origin and retry".into());
         }
     }
-    let deadline = Instant::now() + super::TIMEOUT;
+    let deadline = adlc_base::clock::now() + super::TIMEOUT;
     let explicit = crate::github_token::explicit_gh()?;
     let path = format!("repos/{}/pulls/{}", reference.repository, reference.number);
     let bytes = super::gh_api(top, explicit.as_deref(), &path, deadline)?;

@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 pub mod adapter;
 mod ask;
@@ -222,6 +222,18 @@ fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refus
 const DONE_REPLY_MARGIN: Duration = Duration::from_secs(60);
 // Retain the previous 10-minute watchdog for long repository-host requests.
 const HOST_REPLY_LIMIT: Duration = Duration::from_secs(600);
+const GIT_START_LIMIT: Duration = Duration::from_secs(15);
+
+fn git_start_limit() -> Duration {
+    #[cfg(feature = "fixture-tables")]
+    {
+        crate::test_limits::duration("git-start", GIT_START_LIMIT)
+    }
+    #[cfg(not(feature = "fixture-tables"))]
+    {
+        GIT_START_LIMIT
+    }
+}
 
 pub(crate) enum ReplyBudget {
     Work(Duration),
@@ -496,11 +508,17 @@ impl Engine {
                     |announce: &mut dyn FnMut(ReplyBudget)| self.dispatch(req, announce, phased);
                 let result = if phased {
                     adlc_evidence::with_git_deadline(None, || {
-                        let mut stage = ("Git preflight", Duration::from_secs(15));
+                        let mut stage = ("Git preflight", git_start_limit());
                         let result = run(&mut |budget| {
                             match &budget {
                                 ReplyBudget::Staged(limit, name) => {
-                                    let git_limit = limit.saturating_sub(Duration::from_secs(5));
+                                    let mut git_limit =
+                                        limit.saturating_sub(Duration::from_secs(5));
+                                    // The 20 s preflight stage gives git 15 s. A test can shorten it;
+                                    // other stages keep their budget less the 5 s margin.
+                                    if *name == "git" && *limit == Duration::from_secs(20) {
+                                        git_limit = git_limit.min(git_start_limit());
+                                    }
                                     stage = (
                                         match *name {
                                             "issue" => "named issue",
@@ -510,7 +528,7 @@ impl Engine {
                                         git_limit,
                                     );
                                     adlc_evidence::set_git_deadline(Some(
-                                        std::time::Instant::now() + git_limit,
+                                        adlc_base::clock::now() + git_limit,
                                     ));
                                 }
                                 ReplyBudget::Publication(_) => {
@@ -4981,9 +4999,7 @@ pub(crate) fn state_io(path: &Path, error: &io::Error) -> Refusal {
 }
 
 pub fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+    adlc_base::clock::now_ms()
 }
 
 pub(crate) struct Adoption {

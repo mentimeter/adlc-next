@@ -162,6 +162,8 @@ pub mod stop;
 pub(crate) mod stop_point;
 pub mod stopped_run_page;
 mod team_review;
+#[cfg(feature = "fixture-tables")]
+mod test_limits;
 pub mod test_report;
 mod timing;
 mod trusted_setup;
@@ -182,6 +184,8 @@ mod human_gates;
 mod settle;
 mod statements;
 
+#[cfg(test)]
+mod test_advance;
 #[cfg(test)]
 mod testutil;
 

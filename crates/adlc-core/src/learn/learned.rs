@@ -260,9 +260,7 @@ fn default_window() -> Window {
     Window {
         days: super::DEFAULT_DAYS,
         runs: super::DEFAULT_RUNS,
-        now: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |time| time.as_secs()),
+        now: adlc_base::clock::now_ms() / 1000,
     }
 }
 
