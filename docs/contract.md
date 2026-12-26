@@ -4880,7 +4880,7 @@ The core flags the failure and continues when all of these hold:
   repeat on an unchanged tree, a static check that failed on the base, a red base or the owner time limit, flags at
   once. A cause that the agent can repair gets its tries and automatic rounds first; when they are spent, or when the
   time limit is crossed, the core flags it and continues.
-- The step is a check step after plan approval: `test-first`, `base-proof`, `build`, `static-checks` or `mutation`.
+- The step is a check step after plan approval: `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review` or `second-opinion`.
 - The run is signal-driven and has a step after the open one.
 - It is no eval run.
 
@@ -25367,7 +25367,8 @@ reads the record only when it is valid, names the step and tree of its statement
 A check step whose failure was carried forward while the owner answers `handover-build`, after the owner chose
 `continue`, or after the core flagged it under `test.onFailure: "flag"` (§6, "Build failure: fix or continue" and
 "Build failure: the core goes on"), has one `build-failure-continued` evidence entry. It appears only on a `test-first`,
-`base-proof`, `build`, `static-checks` or `mutation` statement with result `fail`, so it never rides on a pass. The chain
+`base-proof`, `build`, `static-checks`, `mutation`, `review` or `second-opinion` statement with result `fail`, so it
+never rides on a pass. The chain
 check refuses another placement or a repeated entry as `bad-result`. The `statements.build-failure-continued-*`
 vectors in [`statements.jsonl`](../conformance/vectors/evidence/statements.jsonl) pin this.
 
@@ -26914,7 +26915,7 @@ the finding and the lines.
 
 #### Continued check failures
 
-A `test-first`, `base-proof`, `build`, `static-checks` or `mutation` statement with `build-failure-continued`
+A `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review` or `second-opinion` statement with `build-failure-continued`
 evidence (§6, "Build failure: fix or continue" and "Build failure: the core goes on") has result `fail`. The gate
 keeps it red:
 
