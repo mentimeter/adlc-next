@@ -295,3 +295,208 @@ pub(crate) fn accept(repo: &Repo, run: &str, step: &str) -> Result<(), Refusal> 
 pub(crate) fn clear(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(FILE));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::retroactive::entry::{DIRTY_HIDDEN_NEXT, DIRTY_NEXT};
+    use crate::statements::{DONE_CLEAN_NEXT, require_clean_with_baseline};
+
+    fn write(dir: &Path, path: &str, text: &str) {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn plain_repo(label: &str, tracked: &[(&str, &str)]) -> (crate::testutil::Scratch, Repo) {
+        let tmp = crate::testutil::temp_repo(label);
+        write(&tmp, "README.md", "Base docs\n");
+        for (path, text) in tracked {
+            write(&tmp, path, text);
+        }
+        crate::testutil::git(&tmp, &["add", "."]).unwrap();
+        crate::testutil::git(&tmp, &["commit", "--quiet", "-m", "base"]).unwrap();
+        let repo = crate::git::discover(&tmp).unwrap();
+        (tmp, repo)
+    }
+
+    fn open_run(repo: &Repo) -> String {
+        let run = "T-01J0000000000000000000000A".to_owned();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let st: state::RunState = serde_json::from_value(serde_json::json!({
+            "run": run,
+            "request": "Edit README.md",
+            "branch": repo.branch.clone(),
+            "session": "s",
+            "open": 0,
+            "status": "open",
+            "waiting_for": "agent",
+            "questions": [],
+            "answers": [],
+            "flail": {},
+        }))
+        .unwrap();
+        state::save_atomic(&dir, &st).unwrap();
+        run
+    }
+
+    /// The tool-owned and new-ignore-file rows of `planning/start-ignore.jsonl`, checked where
+    /// the rule lives, without a `serve` process for each row.
+    #[test]
+    fn ignore_vector_cases_hold_their_rules() {
+        // A new tool-owned folder does not count and is named once.
+        let (_tmp, repo) = plain_repo("tool-owned-new", &[]);
+        let run = open_run(&repo);
+        write(&repo.top, ".husky/_/.gitignore", "*\n");
+        write(&repo.top, ".husky/_/h", "synthetic hook\n");
+        require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap();
+        let notice = take_notice(&repo).unwrap();
+        assert!(notice.contains(".husky/_/"), "{notice}");
+        assert_eq!(
+            recorded(&state::run_dir(&repo.common_dir, &run)),
+            [".husky/_/"]
+        );
+        assert!(take_notice(&repo).is_none());
+
+        // A tool-owned folder before start is named in the start reply; later changes in it do
+        // not count.
+        let (_tmp, repo) = plain_repo("tool-owned-before", &[]);
+        write(
+            &repo.top,
+            ".pytest_cache/.gitignore",
+            "# Created by pytest automatically.\n*\n",
+        );
+        write(&repo.top, ".pytest_cache/seed", "seed\n");
+        open_run(&repo);
+        require_clean_with_baseline(&repo, "start", (DIRTY_NEXT, DIRTY_HIDDEN_NEXT)).unwrap();
+        let notice = take_notice(&repo).unwrap();
+        assert!(notice.contains(".pytest_cache/"), "{notice}");
+        write(&repo.top, ".pytest_cache/seed", "changed\n");
+        write(&repo.top, ".pytest_cache/v/cache/lastfailed", "{}\n");
+        require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap();
+        assert!(take_notice(&repo).is_none());
+
+        // A tracked ignore file keeps the strict rule.
+        let (_tmp, repo) = plain_repo("tool-owned-tracked", &[]);
+        write(&repo.top, ".cache/.gitignore", "*\n");
+        crate::testutil::git(&repo.top, &["add", "--force", ".cache/.gitignore"]).unwrap();
+        crate::testutil::git(&repo.top, &["commit", "--quiet", "-m", "Tracked ignore"]).unwrap();
+        open_run(&repo);
+        write(&repo.top, ".cache/.gitignore", "*\n# edited\n");
+        let error = require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(error.message.contains(".cache/.gitignore"), "{error:?}");
+        let _ = take_notice(&repo);
+
+        // A new self-ignoring ignore file in a folder with a tracked file asks the owner, keeps
+        // the files, and a committed ignore rule clears the refusal.
+        let (_tmp, repo) = plain_repo("ignore-file-kept", &[(".hooks/_/run.sh", "tracked\n")]);
+        let run = open_run(&repo);
+        write(&repo.top, ".hooks/_/.gitignore", "*\n");
+        write(&repo.top, ".hooks/_/hook", "synthetic hook\n");
+        let error = require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(error.message.contains(".hooks/_/.gitignore"), "{error:?}");
+        assert_eq!(error.next, NEXT);
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let text = question_text(&dir, "build").unwrap();
+        assert!(text.contains(".hooks/_/.gitignore"), "{text}");
+        assert!(text.contains("They hide 1 file: .hooks/_/hook."), "{text}");
+        assert!(
+            text.contains("Reply accept if you expect these files"),
+            "{text}"
+        );
+        assert!(repo.top.join(".hooks/_/.gitignore").is_file());
+        assert!(repo.top.join(".hooks/_/hook").is_file());
+        write(&repo.top, ".gitignore", "/.hooks/_/\n");
+        crate::testutil::git(&repo.top, &["add", ".gitignore"]).unwrap();
+        crate::testutil::git(&repo.top, &["commit", "--quiet", "-m", "Ignore hooks"]).unwrap();
+        require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap();
+        let _ = take_notice(&repo);
+
+        // An accepted ignore file and its hidden files join the baseline; a later hidden file
+        // still counts and passes when removed.
+        let (_tmp, repo) = plain_repo("ignore-file-accepted", &[(".hooks/_/run.sh", "tracked\n")]);
+        let run = open_run(&repo);
+        write(&repo.top, ".hooks/_/.gitignore", "*\n");
+        write(&repo.top, ".hooks/_/hook", "synthetic hook\n");
+        let error = require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap_err();
+        assert_eq!(error.next, NEXT, "{error:?}");
+        accept(&repo, &run, "build").unwrap();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        assert!(!dir.join(FILE).exists());
+        let baseline: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("ignore-baseline.json")).unwrap())
+                .unwrap();
+        assert!(
+            baseline["ignoreFiles"][".hooks/_/.gitignore"].is_string(),
+            "{baseline}"
+        );
+        assert!(
+            baseline["hidden"][".hooks/_/hook"].is_string(),
+            "{baseline}"
+        );
+        write(&repo.top, ".hooks/_/late-hook", "late hook\n");
+        let error = require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(error.message.contains(".hooks/_/late-hook"), "{error:?}");
+        std::fs::remove_file(repo.top.join(".hooks/_/late-hook")).unwrap();
+        require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap();
+        let _ = take_notice(&repo);
+
+        // A non-self-ignoring or negated ignore file in a tracked folder is kept for the owner,
+        // and a committed rule clears the refusal.
+        for (label, content, hidden) in [
+            ("ignore-not-self-ignoring", "deps/\n", "deps/lib.js"),
+            ("ignore-negated", "*\n!keep.txt\n", "hook"),
+        ] {
+            let (_tmp, repo) = plain_repo(label, &[(".tool/run.sh", "tracked\n")]);
+            let run = open_run(&repo);
+            write(&repo.top, ".tool/.gitignore", content);
+            write(&repo.top, &format!(".tool/{hidden}"), "synthetic\n");
+            let error = require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap_err();
+            assert_eq!(error.code, "uncommitted-changes", "{label}: {error:?}");
+            assert!(
+                error.message.contains(".tool/.gitignore"),
+                "{label}: {error:?}"
+            );
+            assert_eq!(error.next, NEXT, "{label}: {error:?}");
+            let dir = state::run_dir(&repo.common_dir, &run);
+            let text = question_text(&dir, "build").unwrap();
+            assert!(
+                text.contains(&format!("They hide 1 file: .tool/{hidden}.")),
+                "{label}: {text}"
+            );
+            assert!(repo.top.join(".tool/.gitignore").is_file());
+            assert!(repo.top.join(format!(".tool/{hidden}")).is_file());
+            write(&repo.top, ".gitignore", "/.tool/\n");
+            crate::testutil::git(&repo.top, &["add", ".gitignore"]).unwrap();
+            crate::testutil::git(&repo.top, &["commit", "--quiet", "-m", "Ignore tool"]).unwrap();
+            require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap();
+            let _ = take_notice(&repo);
+        }
+
+        // An ignore file that a tool writes in a folder with no tracked file joins the baseline
+        // at once, and the reply names it.
+        let (_tmp, repo) = plain_repo("ignore-install-untracked", &[]);
+        let run = open_run(&repo);
+        write(&repo.top, ".tool/.gitignore", "deps/\n");
+        write(&repo.top, ".tool/deps/lib.js", "synthetic\n");
+        require_clean_with_baseline(&repo, "build", DONE_CLEAN_NEXT).unwrap();
+        let notice = take_notice(&repo).unwrap();
+        assert!(notice.contains(".tool/.gitignore"), "{notice}");
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let baseline: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("ignore-baseline.json")).unwrap())
+                .unwrap();
+        assert!(
+            baseline["ignoreFiles"][".tool/.gitignore"].is_string(),
+            "{baseline}"
+        );
+        assert!(
+            baseline["hidden"][".tool/deps/lib.js"].is_string(),
+            "{baseline}"
+        );
+    }
+}

@@ -603,4 +603,209 @@ mod tests {
         )
         .unwrap();
     }
+
+    /// A committed README and nothing else, discovered as the repository `Repo`.
+    fn plain_repo(label: &str) -> (crate::testutil::Scratch, Repo) {
+        let tmp = crate::testutil::temp_repo(label);
+        write(&tmp, "README.md", "Base docs\n");
+        crate::testutil::git(&tmp, &["add", "README.md"]).unwrap();
+        crate::testutil::git(&tmp, &["commit", "--quiet", "-m", "base"]).unwrap();
+        let repo = crate::git::discover(&tmp).unwrap();
+        (tmp, repo)
+    }
+
+    /// An open run on this branch with `baseline` saved in its run folder.
+    fn open_run(repo: &Repo, baseline: &Baseline) -> String {
+        let run = "T-01J0000000000000000000000A".to_owned();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let st: state::RunState = serde_json::from_value(serde_json::json!({
+            "run": run,
+            "request": "Edit README.md",
+            "branch": repo.branch.clone(),
+            "session": "s",
+            "open": 0,
+            "status": "open",
+            "waiting_for": "agent",
+            "questions": [],
+            "answers": [],
+            "flail": {},
+        }))
+        .unwrap();
+        state::save_atomic(&dir, &st).unwrap();
+        save(&dir, baseline).unwrap();
+        run
+    }
+
+    fn nested(dir: &Path, commit: bool) {
+        std::fs::create_dir_all(dir).unwrap();
+        crate::testutil::git(dir, &["init", "--quiet"]).unwrap();
+        crate::testutil::git(dir, &["config", "user.name", "Test"]).unwrap();
+        crate::testutil::git(dir, &["config", "user.email", "test@example.invalid"]).unwrap();
+        if commit {
+            write(dir, "entry.txt", "seed\n");
+            crate::testutil::git(dir, &["add", "entry.txt"]).unwrap();
+            crate::testutil::git(dir, &["commit", "--quiet", "-m", "Seed"]).unwrap();
+        }
+    }
+
+    /// The local-exclude rows of `planning/start-ignore.jsonl`, checked at the clean check
+    /// where the rule lives, without a `serve` process for each row.
+    #[test]
+    fn local_exclude_vector_cases_hold_at_start_and_done() {
+        use crate::retroactive::entry::{DIRTY_HIDDEN_NEXT, DIRTY_NEXT};
+        use crate::statements::{DONE_CLEAN_NEXT, require_clean_with_baseline};
+        let clean_at_start = |repo: &Repo| {
+            require_clean_with_baseline(repo, "start", (DIRTY_NEXT, DIRTY_HIDDEN_NEXT))
+        };
+        let clean_at_done =
+            |repo: &Repo| require_clean_with_baseline(repo, "build", DONE_CLEAN_NEXT);
+
+        // A plain untracked file hidden only by .git/info/exclude is accepted and named.
+        let (_tmp, repo) = plain_repo("local-exclude-accepted");
+        write(&repo.top, ".git/info/exclude", "bin/*.mjs\n");
+        write(&repo.top, "bin/x.mjs", "owner file\n");
+        let baseline = current(&repo).unwrap();
+        let notice = baseline.local_notice().unwrap();
+        assert!(
+            notice.contains("only .git/info/exclude hides: bin/x.mjs."),
+            "{notice}"
+        );
+        clean_at_start(&repo).unwrap();
+
+        // A new file hidden only by .git/info/exclude counts after start; the saved one does not.
+        let (_tmp, repo) = plain_repo("local-exclude-new-file");
+        write(&repo.top, ".git/info/exclude", "bin/*.mjs\n");
+        write(&repo.top, "bin/x.mjs", "owner file\n");
+        let baseline = current(&repo).unwrap();
+        open_run(&repo, &baseline);
+        write(&repo.top, "bin/y.mjs", "new file\n");
+        let error = clean_at_done(&repo).unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(error.message.contains("bin/y.mjs"), "{error:?}");
+        assert!(!error.message.contains("bin/x.mjs"), "{error:?}");
+        std::fs::remove_file(repo.top.join("bin/y.mjs")).unwrap();
+        clean_at_done(&repo).unwrap();
+
+        // A changed file hidden only by .git/info/exclude counts with the source named; restored
+        // bytes pass again.
+        let (_tmp, repo) = plain_repo("local-exclude-changed-file");
+        write(&repo.top, ".git/info/exclude", "bin/*.mjs\n");
+        write(&repo.top, "bin/x.mjs", "owner file\n");
+        let baseline = current(&repo).unwrap();
+        open_run(&repo, &baseline);
+        write(&repo.top, "bin/x.mjs", "changed after start\n");
+        let error = clean_at_done(&repo).unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(
+            error
+                .message
+                .contains("bin/x.mjs (changed since start; ignored only by .git/info/exclude)"),
+            "{error:?}"
+        );
+        write(&repo.top, "bin/x.mjs", "owner file\n");
+        clean_at_done(&repo).unwrap();
+
+        // A run file hidden only by .git/info/exclude is never exempt, at start.
+        let (_tmp, repo) = plain_repo("local-exclude-run-file");
+        write(&repo.top, ".git/info/exclude", ".adlc/changes/old/\n");
+        write(&repo.top, ".adlc/changes/old/spec.md", "old run\n");
+        let error = clean_at_start(&repo).unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(
+            error
+                .message
+                .contains(".adlc/changes/old/spec.md (ignored only by .git/info/exclude)"),
+            "{error:?}"
+        );
+        assert!(!repo.common_dir.join("adlc-next/runs").exists());
+
+        // A path with glob characters keeps its meaning as data.
+        let (_tmp, repo) = plain_repo("local-exclude-unusual-name");
+        write(&repo.top, ".git/info/exclude", "bin/\n");
+        write(&repo.top, "bin/odd [name] *.mjs", "owner file\n");
+        let notice = current(&repo).unwrap().local_notice().unwrap();
+        assert!(
+            notice.contains("only .git/info/exclude hides: bin/odd [name] *.mjs."),
+            "{notice}"
+        );
+        clean_at_start(&repo).unwrap();
+
+        // A leading colon in a name is a path, not a pattern attribute.
+        let (_tmp, repo) = plain_repo("local-exclude-colon-name");
+        write(&repo.top, ".git/info/exclude", "/:x.mjs\n");
+        write(&repo.top, ":x.mjs", "owner file\n");
+        let baseline = current(&repo).unwrap();
+        open_run(&repo, &baseline);
+        write(&repo.top, ":x.mjs", "changed after start\n");
+        let error = clean_at_done(&repo).unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(
+            error
+                .message
+                .contains(":x.mjs (changed since start; ignored only by .git/info/exclude)"),
+            "{error:?}"
+        );
+        write(&repo.top, ":x.mjs", "owner file\n");
+        clean_at_done(&repo).unwrap();
+
+        // A nested repository hidden by .git/info/exclude is accepted and named.
+        let (_tmp, repo) = plain_repo("local-exclude-nested-accepted");
+        nested(&repo.top.join("cache/nested"), true);
+        write(&repo.top, ".git/info/exclude", "cache/\n");
+        let baseline = current(&repo).unwrap();
+        let notice = baseline.local_notice().unwrap();
+        assert!(
+            notice.contains("only .git/info/exclude hides: cache/nested/."),
+            "{notice}"
+        );
+        open_run(&repo, &baseline);
+        clean_at_done(&repo).unwrap();
+
+        // Advancing the nested repository counts; its folder and source are named.
+        let (_tmp, repo) = plain_repo("local-exclude-nested-changed");
+        nested(&repo.top.join("cache/nested"), true);
+        write(&repo.top, ".git/info/exclude", "cache/\n");
+        let baseline = current(&repo).unwrap();
+        open_run(&repo, &baseline);
+        let at = repo.top.join("cache/nested");
+        write(&at, "entry.txt", "updated\n");
+        crate::testutil::git(&at, &["add", "entry.txt"]).unwrap();
+        crate::testutil::git(&at, &["commit", "--quiet", "-m", "Update"]).unwrap();
+        let error = clean_at_done(&repo).unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(
+            error
+                .message
+                .contains("cache/nested/ (changed since start; ignored only by .git/info/exclude)"),
+            "{error:?}"
+        );
+
+        // A nested repository under the run folder hidden only by .git/info/exclude is refused
+        // at start, and never exempt.
+        let (_tmp, repo) = plain_repo("local-exclude-nested-run-file");
+        nested(&repo.top.join(".adlc/changes/old/nested"), true);
+        write(&repo.top, ".git/info/exclude", ".adlc/changes/old/\n");
+        let error = clean_at_start(&repo).unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(
+            error
+                .message
+                .contains(".adlc/changes/old/nested/ (ignored only by .git/info/exclude)"),
+            "{error:?}"
+        );
+
+        // An unexcluded nested repository is refused at start with the local-exclude guidance.
+        let (_tmp, repo) = plain_repo("local-exclude-unexcluded-nested");
+        nested(&repo.top.join("cache/nested"), true);
+        let error = clean_at_start(&repo).unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(error.message.contains("cache/nested/"), "{error:?}");
+        assert!(
+            error.next.contains(
+                "Move the nested repository out of the checkout, or add its folder to `.git/info/exclude`, then retry. `git stash` does not save nested repositories."
+            ),
+            "{error:?}"
+        );
+    }
 }

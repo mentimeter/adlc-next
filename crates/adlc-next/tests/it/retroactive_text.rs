@@ -556,9 +556,12 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
         assert_eq!(repaired[0]["test"], "expected", "{record}");
         assert_eq!(repaired[0]["commit"], fix, "{record}");
         run.tail = true;
-        assert_eq!(run.call(&["done"])["step"], "mutation");
-        assert_eq!(run.call(&["done"])["step"], "review");
-        assert_eq!(run.call(&["done"])["step"], "pull-request");
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "mutation", "{packet}");
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "review", "{packet}");
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "pull-request", "{packet}");
         run.pull_request();
         let short = fix.get(..7).unwrap_or(&fix);
         let body = std::fs::read_to_string(run.dir().join("pull-request-body.md")).unwrap();

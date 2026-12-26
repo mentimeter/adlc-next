@@ -5445,6 +5445,15 @@ mod existing_test_change_tests {
 
     fn appended_test(path: &str, appended: &str) -> Diff {
         let old = "it('original', checkOriginal);\n\n";
+        diff(
+            path,
+            Status::Modified,
+            Some(old),
+            Some(&format!("{old}{appended}\n")),
+        )
+    }
+
+    fn diff(path: &str, status: Status, old: Option<&str>, new: Option<&str>) -> Diff {
         Diff {
             base_links: vec![],
             base_rule_imports: vec![],
@@ -5452,9 +5461,9 @@ mod existing_test_change_tests {
             generated_rename_sources: Default::default(),
             files: vec![FileChange {
                 path: path.into(),
-                status: Status::Modified,
-                old: Some(old.into()),
-                new: Some(format!("{old}{appended}\n")),
+                status,
+                old: old.map(str::to_owned),
+                new: new.map(str::to_owned),
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
@@ -5463,6 +5472,161 @@ mod existing_test_change_tests {
                 generated: false,
                 same_bytes: false,
             }],
+        }
+    }
+
+    type EditCase<'a> = (
+        &'a str,
+        &'a str,
+        Status,
+        Option<&'a str>,
+        Option<&'a str>,
+        bool,
+        bool,
+    );
+
+    #[test]
+    fn rust_test_edit_classification_rows() {
+        let base = "#[test]\nfn not_ready() {\n    assert!(!builder_fixture::ready());\n}\n";
+        let rewritten =
+            "#[test]\nfn ready_by_default() {\n    assert!(builder_fixture::ready());\n}\n";
+        let ignored_before = format!("#[ignore]\n{base}#[test]\nfn new_requirement() {{}}\n");
+        let appended_ignore = format!("{base}#[test]\n#[ignore]\nfn new_requirement() {{}}\n");
+        let appended_plain = format!("{base}#[test]\nfn new_requirement() {{}}\n");
+        // (name, path, status, old, new, changed, marker line)
+        let cases: [EditCase; 11] = [
+            (
+                "rewritten assertion",
+                "tests/ready.rs",
+                Status::Modified,
+                Some(base),
+                Some(rewritten),
+                true,
+                false,
+            ),
+            (
+                "inserted ignore",
+                "tests/ready.rs",
+                Status::Modified,
+                Some(base),
+                Some(&ignored_before),
+                true,
+                false,
+            ),
+            (
+                "appended ignore marker",
+                "tests/ready.rs",
+                Status::Modified,
+                Some(base),
+                Some(&appended_ignore),
+                true,
+                true,
+            ),
+            (
+                "appended plain test",
+                "tests/ready.rs",
+                Status::Modified,
+                Some(base),
+                Some(&appended_plain),
+                false,
+                false,
+            ),
+            (
+                "added test file",
+                "tests/new.rs",
+                Status::Added,
+                None,
+                Some("fn new() {}"),
+                false,
+                false,
+            ),
+            (
+                "deleted test file",
+                "tests/ready.rs",
+                Status::Deleted,
+                Some(base),
+                None,
+                true,
+                false,
+            ),
+            (
+                "renamed test file",
+                "tests/previous.rs",
+                Status::Renamed {
+                    from: "tests/ready.rs".into(),
+                },
+                None,
+                None,
+                true,
+                false,
+            ),
+            (
+                "mode only",
+                "tests/ready.rs",
+                Status::ModeOnly,
+                Some(base),
+                Some(base),
+                false,
+                false,
+            ),
+            (
+                "non-test file",
+                "src/lib.rs",
+                Status::Modified,
+                Some("a"),
+                Some("b"),
+                false,
+                false,
+            ),
+            (
+                "bad path outside tests",
+                "guide.md",
+                Status::Modified,
+                Some("a"),
+                Some("b"),
+                false,
+                false,
+            ),
+            (
+                "empty path",
+                "",
+                Status::Modified,
+                Some("a"),
+                Some("b"),
+                false,
+                false,
+            ),
+        ];
+        for (name, path, status, old, new, changed, marker) in cases {
+            let files = diff(path, status, old, new);
+            let tests = super::TestFiles::packs_only();
+            let details: Vec<(&str, bool)> = super::existing_test_change_details(&files, &tests)
+                .into_iter()
+                .map(|change| (change.path, change.marker_line.is_some()))
+                .collect();
+            let expected_path = if name == "renamed test file" {
+                "tests/ready.rs"
+            } else {
+                path
+            };
+            if changed {
+                assert_eq!(details.len(), 1, "{name}: {details:?}");
+                assert_eq!(details[0].0, expected_path, "{name}");
+                assert_eq!(details[0].1, marker, "{name}: {details:?}");
+            } else {
+                assert!(details.is_empty(), "{name}: {details:?}");
+            }
+        }
+        // A symlink or binary change to an existing test still counts.
+        for (name, symlink, binary) in [("symlink", true, false), ("binary", false, true)] {
+            let mut files = diff("tests/ready.rs", Status::Modified, Some(base), Some(base));
+            files.files[0].symlink_changed = symlink;
+            files.files[0].binary = binary;
+            assert_eq!(
+                existing_test_changes(&files).unwrap(),
+                ["tests/ready.rs"],
+                "{name}"
+            );
         }
     }
 

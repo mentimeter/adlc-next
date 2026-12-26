@@ -2263,4 +2263,155 @@ mod tests {
             assert_eq!(got, expect, "{held:?} at {open}, plan {plan}");
         }
     }
+
+    #[test]
+    fn a_secret_in_a_result_file_or_records_makes_the_attempt_inconclusive() {
+        use super::keep_secrets_out;
+        use adlc_packs::measure_run::{Measured, Ran, ResultFile};
+        use adlc_packs::measure_verdict::{Outcome, Verdict};
+        // Built at run time, so that no secret-shaped string is committed.
+        let token = format!("ghp_{}", "aB3dE5gH7".repeat(4));
+        let ran = |bytes: Vec<u8>| {
+            Ran::Measured(Box::new(Measured {
+                verdict: Verdict {
+                    outcome: Outcome::Pass,
+                    lines: vec![],
+                    trials: 1,
+                },
+                targets: vec![],
+                overlay: vec![],
+                files: vec![ResultFile {
+                    side: "head",
+                    trial: 1,
+                    bytes,
+                }],
+                failed_output: None,
+            }))
+        };
+        let clean = br#"{"schema":"adlc.measurement/1","observations":[]}"#.to_vec();
+        let (got, used) = keep_secrets_out(ran(clean.clone()), Some("records without secrets"));
+        assert!(matches!(got, Ran::Measured(_)));
+        assert_eq!(used, Some("records without secrets"));
+        let (got, used) =
+            keep_secrets_out(ran(format!("note {token}").into_bytes()), Some("records"));
+        match got {
+            Ran::Inconclusive(reason) => {
+                assert!(reason.contains("looks like a secret"), "{reason}");
+                assert!(reason.contains("head side, trial 1"), "{reason}");
+            }
+            other => panic!("a secret in a result file must be inconclusive: {other:?}"),
+        }
+        assert_eq!(used, Some("records"));
+        let secret_records = format!("note {token}");
+        let (got, used) = keep_secrets_out(ran(clean), Some(&secret_records));
+        match got {
+            Ran::Inconclusive(reason) => {
+                assert!(
+                    reason.contains("plan records hold a value that looks like a secret"),
+                    "{reason}"
+                );
+            }
+            other => panic!("a secret in the records must be inconclusive: {other:?}"),
+        }
+        assert_eq!(used, None);
+    }
+
+    #[test]
+    fn a_target_outside_the_approved_plan_asks_skip_run_or_stop() {
+        use super::{
+            Outside, OwnerChoice, RUN_TARGETS, SKIP_TARGETS, targets_choice, targets_question,
+        };
+        let scratch = adlc_conformance::fixture::Scratch::temp("targets-choice");
+        let dir = scratch.path.clone();
+        let id = "measure-sample.proof.targets";
+        let outside: Vec<Outside> = vec![(
+            "batch:core".to_owned(),
+            vec!["docs/chat/prompt.md".to_owned()],
+        )];
+        let question = targets_question(&sample_practice("sample", "proof"), id, &outside);
+        assert_eq!(question.id, id);
+        assert_eq!(
+            question.options,
+            vec![
+                SKIP_TARGETS.to_owned(),
+                RUN_TARGETS.to_owned(),
+                "stop".to_owned()
+            ]
+        );
+        assert_eq!(question.need.map(|need| need.as_str()), Some("decision"));
+        assert!(question.text.contains("`batch:core`"), "{}", question.text);
+        assert!(
+            question.text.contains("`docs/chat/prompt.md`"),
+            "{}",
+            question.text
+        );
+        assert!(!question.text.contains("`area:a`"), "{}", question.text);
+        assert_eq!(question.effects.len(), 3);
+        assert!(question.effects[0].contains("measures only the approved targets"));
+        assert!(
+            question.effects[1].contains("measures the approved targets and these targets too")
+        );
+        assert!(question.effects[2].contains("stops at this step"));
+        let choice = |answers: &[crate::state::Answer], outside: &[Outside]| {
+            let ctx = crate::steps::CheckCtx {
+                eval: None,
+                top: &dir,
+                run: "T-1",
+                folder: "T-1",
+                state_dir: &dir,
+                answers,
+                on_done: true,
+            };
+            targets_choice(&ctx, id, outside)
+        };
+        assert_eq!(choice(&[], &outside).unwrap(), OwnerChoice::Ask);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(super::TARGETS_ASKED_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(saved[id]["targets"], serde_json::json!(["batch:core"]));
+        assert_eq!(saved[id]["answers"], 0);
+        for (text, expected) in [
+            ("skip them", OwnerChoice::Skip),
+            ("run them", OwnerChoice::Run),
+            ("stop", OwnerChoice::Ask),
+        ] {
+            let answers = [answer(id, text)];
+            assert_eq!(choice(&answers, &outside).unwrap(), expected, "{text}");
+        }
+        let answers = [answer(id, "skip them")];
+        let different: Vec<Outside> = vec![(
+            "batch:other".to_owned(),
+            vec!["docs/chat/other.md".to_owned()],
+        )];
+        assert_eq!(choice(&answers, &different).unwrap(), OwnerChoice::Ask);
+    }
+
+    #[test]
+    fn a_judgment_without_a_harness_reply_fails_and_keeps_every_candidate() {
+        use adlc_packs::measure_judgment::{self, Entry, Judgments, Status};
+        let scratch = adlc_conformance::fixture::Scratch::temp("judgment-no-reply");
+        let dir = scratch.path.clone();
+        let key = measure_judgment::key("sample", "proof", 0);
+        let mut stored = Judgments::default();
+        stored.entries.insert(
+            key.clone(),
+            Entry::pending(
+                vec!["docs/stub.txt".to_owned()],
+                std::collections::BTreeMap::new(),
+                "synthetic packet".to_owned(),
+            ),
+        );
+        measure_judgment::save(&dir, &stored).unwrap();
+        super::settle_judgments(&dir, None).unwrap();
+        let got = measure_judgment::load(&dir);
+        let entry = &got.entries[&key];
+        assert_eq!(entry.status, Status::Failed);
+        assert_eq!(entry.candidates, ["docs/stub.txt"]);
+        assert!(entry.dropped.is_empty());
+        assert!(
+            entry.note.contains("no harness judge is available"),
+            "{}",
+            entry.note
+        );
+    }
 }

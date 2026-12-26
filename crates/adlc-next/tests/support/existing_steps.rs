@@ -26,6 +26,8 @@ pub struct Run {
     /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
     pub judge: std::cell::RefCell<adlc_conformance::core::HarnessJudge>,
     pub tail: bool,
+    /// Use the real cargo instead of the stand-in that prints recorded test output.
+    pub real_cargo: bool,
     host: pull_server::Server,
 }
 impl Run {
@@ -362,6 +364,7 @@ impl Run {
             judge: std::cell::RefCell::new(judge),
             host,
             tail: false,
+            real_cargo: false,
         };
         let reply = run.call_request(&["start"], request);
         assert_eq!(reply["step"], "plan", "{reply}");
@@ -470,19 +473,29 @@ impl Run {
             json!({"pullRequest":{"hold":!self.tail}}).to_string(),
         )
         .unwrap();
+        let path = if self.real_cargo {
+            None
+        } else {
+            Some(support::fake_cargo::path_env())
+        };
+        let model_url = self.models.url();
+        let mut env = vec![
+            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_AI_GATEWAY_URL", model_url.as_str()),
+            ("AI_GATEWAY_API_KEY", "synthetic-model-value"),
+            ("GH_TOKEN", "synthetic-host-value"),
+            ("GITHUB_API_URL", &self.host.url),
+            // The push URL is a local mirror, so name the repository explicitly.
+            ("GITHUB_REPOSITORY", "example/project"),
+        ];
+        if let Some(path) = path.as_deref() {
+            env.push(("PATH", path));
+        }
         let mut serve = adlc_conformance::core::Serve::start_with_env(
             std::path::Path::new(support::BIN),
             &self.repo.0,
-            &[
-                ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
-                ("ADLC_NEXT_STEP_TABLE", "builtin"),
-                ("ADLC_AI_GATEWAY_URL", &self.models.url()),
-                ("AI_GATEWAY_API_KEY", "synthetic-model-value"),
-                ("GH_TOKEN", "synthetic-host-value"),
-                ("GITHUB_API_URL", &self.host.url),
-                // The push URL is a local mirror, so name the repository explicitly.
-                ("GITHUB_REPOSITORY", "example/project"),
-            ],
+            &env,
         )
         .unwrap();
         let mut packet =

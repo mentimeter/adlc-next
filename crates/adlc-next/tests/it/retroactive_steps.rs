@@ -678,7 +678,9 @@ fn build_after_base_proof_lets_the_builder_fix_a_proved_test() {
     ) {
         return;
     }
-    let run = Run::open(true, false, false, false);
+    let mut run = Run::open(true, false, false, false);
+    // The one real-cargo path for a retroactive base proof.
+    run.real_cargo = true;
     run.prove();
     run.repo.commit(
         "tests/expected.rs",

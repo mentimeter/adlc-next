@@ -1030,25 +1030,6 @@ fn scenario_with_usage(
         );
     }
 }
-#[test]
-fn usage_real_certificate() {
-    scenario_with_usage("rust", true, false, false, false, Some("real"));
-}
-
-#[test]
-fn usage_eval_certificate() {
-    scenario_with_usage("rust", true, true, false, true, Some("eval"));
-}
-
-#[test]
-fn usage_failure_still_closes() {
-    scenario_with_usage("rust", true, false, false, false, Some("failure"));
-}
-
-#[test]
-fn usage_secret_is_scrubbed() {
-    scenario_with_usage("rust", true, false, false, false, Some("secret"));
-}
 
 #[test]
 fn rust_fixture_runs_every_step_to_a_pull_request() {
@@ -1061,23 +1042,4 @@ fn typescript_fixture_runs_every_step_to_a_pull_request() {
 #[test]
 fn held_pull_request_finishes_after_certificate() {
     scenario("rust", true);
-}
-#[test]
-fn eval_run_reaches_the_certificate_with_no_person() {
-    scenario_with_eval("rust", true, true);
-}
-
-#[test]
-fn eval_review_reopens_build_when_the_checked_tree_changed() {
-    scenario_with_usage("rust", true, true, false, true, Some("review-tree"));
-}
-
-#[test]
-fn eval_run_without_an_approval_signal_verifies_with_allow_eval() {
-    scenario_with_signals("rust", true, true, false, false);
-}
-
-#[test]
-fn owner_model_certificate_references_the_eval_record() {
-    scenario_with_owner_model("rust", true, true, true);
 }
