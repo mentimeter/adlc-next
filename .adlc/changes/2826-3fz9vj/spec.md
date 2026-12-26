@@ -8,6 +8,8 @@ Two time limits in the core and in the diff reader still read the system clock d
 
 1. The diff reader caches a file's hash only when the file's times are more than two seconds older than the read. Its test moves a manual clock past the two seconds and does not sleep.
 2. The GitHub token lookup still stops `gh` and times out at three seconds. Its test moves a manual clock by three seconds and does not wait three real seconds.
+3. The converted tests keep every assertion about behaviour. The pull request lists each converted test with the assertions it keeps.
+4. CI test-seconds for the converted tests go down. The pull request lists each test's time before and after.
 
 ## Behavior choices
 
@@ -16,14 +18,10 @@ Two time limits in the core and in the diff reader still read the system clock d
 
 ## Out of scope
 
-- The 15-second Git start check, the doctor probe limits and the other fixed waits in tests that start the core as a separate process. A clock that a test moves does not reach another process, so these need their own seam in a later change.
-- The other direct clock reads in the core and the CLI, and a source check that lists them.
-- The four tests that the issue names: on `main` they already start their time budget at the command.
-- Deleting duplicate real-time tests and the list of test times before and after.
-
-## Known gaps
-
-- The token lookup test that runs a child which holds `gh` output open stays a real 150 ms test. It is the kept real test of that mechanism.
+- No test sleeps or waits for a real deadline longer than one second, except the kept real-mechanism tests. List them in the pull request: later changes convert the tests that start the core as a separate process, such as the 15-second Git start check and the doctor probe limits. A clock that a test moves does not reach another process, so these need their own seam.
+- The four tests above pass with a time budget that starts at the command: on `main` they already start their time budget at the command.
+- Every product clock read goes through the shared clock. A source check or a review list in the pull request shows the remaining direct reads, each with its reason: the other direct reads in the core and the CLI move in later changes.
+- Deleting duplicate real-time tests: the token lookup test whose child holds `gh` output open stays a real 150 ms test, as the kept real test of that mechanism.
 
 ## Changed tests
 
@@ -74,8 +72,35 @@ Two time limits in the core and in the diff reader still read the system clock d
   - `crates/adlc-base/src/clock.rs`
 - Unchanged: the doctor test still stops a stalled `gh` through the real three-second lookup, across a process boundary.
   - `crates/adlc-next/tests/cli/doctor.rs`
+- Unchanged: these tests name the clock functions, `AdvanceAfter`, or their own `TIMEOUT`, `SETTLE` or `Cargo` items, which this plan reads without changing. The millisecond stamps keep their production values.
+  - `adapters/claude-code/test/hook.test.mjs`
+  - `crates/adlc-evidence/tests/it/evidence.rs`
+  - `crates/adlc-evidence/tests/it/isolation.rs`
+  - `crates/adlc-evidence/tests/it/sign.rs`
+  - `crates/adlc-gate/tests/it/gate.rs`
+  - `crates/adlc-mutator/tests/it/run_loop.rs`
+  - `crates/adlc-next/tests/cli/adapter_ops.rs`
+  - `crates/adlc-next/tests/cli/opencode_adapter.rs`
+  - `crates/adlc-next/tests/lifecycle/dispatch_in_flight.rs`
+  - `crates/adlc-next/tests/lifecycle/legacy_relation_budget.rs`
+  - `crates/adlc-next/tests/lifecycle/serve.rs`
+  - `crates/adlc-next/tests/lifecycle/stop.rs`
+  - `crates/adlc-next/tests/planning/start_request_relation.rs`
+  - `crates/adlc-next/tests/review/verify.rs`
+  - `crates/adlc-next/tests/support/mod.rs`
+  - `crates/adlc-packs/tests/it/base_proof.rs`
+  - `crates/adlc-packs/tests/it/command.rs`
+  - `crates/adlc-packs/tests/it/process_groups.rs`
+  - `crates/adlc-packs/tests/it/steps.rs`
+  - `crates/adlc-packs/tests/support/advance.rs`
+  - `crates/adlc-packs/tests/support/mod.rs`
+  - `crates/adlc-packs/tests/support/mutation_step_packs.rs`
+  - `crates/adlc-packs/tests/support/mutation_switched_steps.rs`
+  - `crates/adlc-paths/tests/it/unlisted_programs.rs`
 
 ### Checks
 
 Check 1: `cargo nextest run -p adlc-signals stat_cache_skips_settled_files_and_never_hides_a_rewrite`
 Check 2: `cargo nextest run -p adlc-core public_lookup_uses_the_three_second_timeout`
+Check 3: pull-request: lists each converted test and the behaviour assertions that it keeps
+Check 4: pull-request: lists each converted test's CI time before and after the change
