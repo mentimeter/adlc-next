@@ -434,8 +434,8 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         (
             "branch.nameRule",
             json!("{git-username}/{ticket-id}"),
-            "{git-username}/{ticket-id}-{title-50}",
-            json!("{git-username}/{ticket-id}-{title-50}"),
+            "{type}/{ticket-id}-{title-30}",
+            json!("{type}/{ticket-id}-{title-30}"),
             "{title-300}",
         ),
         (
@@ -1700,6 +1700,7 @@ fn settings_carry_their_view_group_search_words_and_examples() {
             &[
                 "{git-username}",
                 "{whoami}",
+                "{type}",
                 "{ticket-id}",
                 "{title-30}",
                 "{title-50}",

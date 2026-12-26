@@ -34302,7 +34302,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `pullRequest.titleRule` | text with `{type}`, `{scope}`, `{emoji}`, `{title-N}`, `{ticket-id}` | `{type}({scope}): {title-50}` |
 | `pullRequest.descriptionRule` | text | empty |
 | `commit.subjectRule` | text with `{type}`, `{scope}`, `{emoji}`, `{title-N}`, `{ticket-id}` | `{type}({scope}): {title-50}` |
-| `branch.nameRule` | text with `{git-username}`, `{whoami}`, `{ticket-id}`, `{title-N}` | `{git-username}/{ticket-id}` |
+| `branch.nameRule` | text with `{git-username}`, `{whoami}`, `{type}`, `{ticket-id}`, `{title-N}` | `{git-username}/{ticket-id}` |
 | `session.titleRule` | text with `{flag}`, `{ticket-id}`, `{phase-key}`, `{phase-value}`, `{status}`, `{title}`, `{pr}`, `{repo}`, `{id}` | `{flag}{ticket-id} · {phase-key} · {title}` |
 | `task.nameRule` | text with `{flag}`, `{ticket-id}`, `{phase-key}`, `{phase-value}`, `{status}`, `{title}`, `{pr}`, `{repo}`, `{id}` | `{flag}{ticket-id} · {title}` |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` |
@@ -34337,10 +34337,11 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   `{type}({scope}): {title-50}`. The repository's `commit.subjectPattern` wins over it (§6, "`pull-request`: the title
   and commit subjects").
 - `branch.nameRule`: a template for new branch names, filled best effort by the agent using `{git-username}`,
-  `{whoami}`, `{ticket-id}` or `{title-N}`. The rule's other text stays as it is: `{title-N}` is a kebab-case title
-  that fits N characters, and `{ticket-id}` keeps its case. It appears in worktree hand-off
-  messages and in the suggested branch name after a retroactive-on-default-branch refusal. An empty value goes back
-  to `{git-username}/{ticket-id}`.
+  `{whoami}`, `{type}`, `{ticket-id}` or `{title-N}`. The rule's other text stays as it is: `{title-N}` is a
+  kebab-case title that fits N characters, and `{ticket-id}` keeps its case. `{type}` is the commit type in lower
+  case, such as `feat` or `fix`. It appears in worktree hand-off messages and in the suggested branch name after a
+  retroactive-on-default-branch refusal, where `{type}` comes from the newest commit's conventional prefix. An empty
+  value goes back to `{git-username}/{ticket-id}`.
 - `session.titleRule`: the template of each root session title (§8). The rule is the whole title, with its parts
   filled; plain text names the session as written. An explicit empty string turns title updates off.
 - `task.nameRule`: fills the OpenChamber worktree task name (§8). It follows the same template rules as

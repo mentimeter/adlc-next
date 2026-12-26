@@ -71,27 +71,35 @@ fn clean(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
-/// The subject without a conventional prefix such as `chore: `, `fix!: ` or `feat(core): `.
-pub(crate) fn strip_prefix(subject: &str) -> &str {
+/// The conventional commit prefix of `subject`, as its type and the text after the prefix.
+fn conventional(subject: &str) -> Option<(&str, &str)> {
     let trimmed = subject.trim_start();
-    let Some((head, rest)) = trimmed.split_once(": ") else {
-        return trimmed;
-    };
+    let (head, rest) = trimmed.split_once(": ")?;
     let head = head.strip_suffix('!').unwrap_or(head);
     let kind = match head.split_once('(') {
         Some((kind, scope)) if scope.ends_with(')') && scope.len() > 1 => kind,
-        Some(_) => return trimmed,
+        Some(_) => return None,
         None => head,
     };
     const TYPES: &[&str] = &[
         "feat", "fix", "docs", "test", "refactor", "perf", "ci", "build", "chore", "style",
         "revert",
     ];
-    if TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind)) {
-        rest.trim_start()
-    } else {
-        trimmed
+    TYPES
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(kind))
+        .then_some((kind, rest.trim_start()))
+}
+/// The subject without a conventional prefix such as `chore: `, `fix!: ` or `feat(core): `.
+pub(crate) fn strip_prefix(subject: &str) -> &str {
+    match conventional(subject) {
+        Some((_, rest)) => rest,
+        None => subject.trim_start(),
     }
+}
+/// The conventional commit type of `subject`, such as `feat` or `fix`, in lower case.
+pub(crate) fn conventional_type(subject: &str) -> Option<String> {
+    conventional(subject).map(|(kind, _)| kind.to_ascii_lowercase())
 }
 /// The text with a conventional prefix removed from its first line only.
 fn without_prefix(text: &str) -> String {
