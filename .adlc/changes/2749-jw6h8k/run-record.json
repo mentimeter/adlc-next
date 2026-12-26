@@ -1,0 +1,65 @@
+{
+  "decisions": [
+    {
+      "answer": "Every part in the issue",
+      "answeredAt": 1798306548287,
+      "askedAt": 1798306425724,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Every part in the issue",
+        "Tab first, icon later",
+        "Title and spinner only"
+      ],
+      "question": "The issue lists several parts: the tab status, the spinner, the new tab title, and the iTerm2 icon that setup and uninstall manage. Which parts must this change ship, and which can wait?",
+      "reply": "1",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798306624994,
+      "id": "approval-687acfdfd290",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "final": "full",
+    "start": "light"
+  },
+  "run": "T-01MASPFP2WMFJAXG8HKDJW6H8K",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "Status, spinner, title and the iTerm2 icon with setup and uninstall all ship in this change.",
+            "label": "Every part in the issue"
+          },
+          {
+            "effect": "Status, spinner and title ship now. The iTerm2 icon and its setup and uninstall steps wait for a later change.",
+            "label": "Tab first, icon later"
+          },
+          {
+            "effect": "Only the new tab title and the spinner ship now. The status reports and the icon wait.",
+            "label": "Title and spinner only"
+          }
+        ],
+        "reason": "The issue names each part with its own done-when checks, and the parts touch separate code.",
+        "recommended": "Every part in the issue",
+        "scopeOnly": true,
+        "text": "The issue lists several parts: the tab status, the spinner, the new tab title, and the iTerm2 icon that setup and uninstall manage. Which parts must this change ship, and which can wait?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
