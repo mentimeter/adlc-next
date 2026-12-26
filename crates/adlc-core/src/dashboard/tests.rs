@@ -293,3 +293,32 @@ fn the_run_fills_by_the_typical_time_of_its_steps() {
         );
     }
 }
+
+#[test]
+fn a_locked_worktree_gets_a_short_message_with_two_ways_forward() {
+    // (git's words, the message that the owner reads)
+    let rows = [
+        (
+            "fatal: cannot remove a locked working tree, lock reason: claude session x (pid 4242 start Sat) use 'remove -f -f' to override or unlock first",
+            "A Claude session (pid 4242) is still using this worktree.",
+        ),
+        (
+            "fatal: cannot remove a locked working tree",
+            "A Claude session is still using this worktree.",
+        ),
+    ];
+    for (detail, message) in rows {
+        let refusal = locked_worktree_error(detail, Path::new("/synthetic/wt"));
+        assert_eq!(refusal.message, message);
+        assert!(
+            refusal
+                .next
+                .starts_with("Close that session and delete again")
+        );
+        assert!(
+            refusal
+                .next
+                .ends_with("git worktree remove -f -f /synthetic/wt")
+        );
+    }
+}

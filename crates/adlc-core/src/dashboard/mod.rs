@@ -1007,6 +1007,30 @@ fn delete_git_error(output: &std::process::Output, what: &str) -> Refusal {
     )
 }
 
+/// The refusal for a worktree that git keeps locked, as a live Claude session does. It names the
+/// session and offers two ways forward instead of repeating git's text.
+fn locked_worktree_error(detail: &str, folder: &Path) -> Refusal {
+    let owner = detail
+        .split_once("(pid ")
+        .map(|(_, rest)| {
+            rest.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .filter(|pid| !pid.is_empty())
+        .map_or("A Claude session".to_owned(), |pid| {
+            format!("A Claude session (pid {pid})")
+        });
+    Refusal::new(
+        "delete-run",
+        format!("{owner} is still using this worktree."),
+        format!(
+            "Close that session and delete again, or force it with: git worktree remove -f -f {}",
+            folder.display()
+        ),
+    )
+}
+
 fn delete_command_error(action: &str, error: std::io::Error) -> Refusal {
     Refusal::new(
         "delete-run",
@@ -1061,6 +1085,10 @@ pub fn delete_run(row: &Row) -> Result<(), Refusal> {
                 .output()
                 .map_err(|error| delete_command_error("run git worktree remove", error))?;
             if !output.status.success() {
+                let detail = String::from_utf8_lossy(&output.stderr);
+                if detail.contains("locked working tree") {
+                    return Err(locked_worktree_error(&detail, folder));
+                }
                 return Err(delete_git_error(&output, "remove the run worktree"));
             }
             if let Some(parent) = folder.parent()
