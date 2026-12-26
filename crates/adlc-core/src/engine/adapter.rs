@@ -1456,9 +1456,12 @@ impl Engine {
             return Ok(silent);
         }
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        let _lock = match state::try_lock(&dir) {
+        // A busy lock belongs to a short operation on the run. Wait for it so the delivery
+        // report is logged and the resend wake is armed instead of lost.
+        let _lock = match state::lock(&dir) {
             Ok(lock) => lock,
-            Err(_) => return Ok(silent),
+            Err(_) if !dir.exists() => return Ok(silent),
+            Err(error) => return Err(error),
         };
         let Ok(mut current) = state::load(&repo.common_dir, &st.run) else {
             return Ok(silent);

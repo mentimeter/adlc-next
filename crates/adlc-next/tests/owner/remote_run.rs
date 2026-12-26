@@ -2797,16 +2797,20 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                 );
                 let planner_end =
                     child_turn_ended(&mut model, "planner", "turn-planner", "opencode");
+                assert!(
+                    planner_end.get("leaderNotice").is_none_or(Value::is_null),
+                    "{}: the planner turn end must not carry the leader notice: {planner_end}",
+                    case.at()
+                );
                 let back = model.one(Call::send_with("next", json!({"session":"holder"})));
                 assert_eq!(back["ok"], true, "{}: {back}", case.at());
                 let main_end = child_turn_ended(&mut model, "holder", "turn-main", "opencode");
-                let notice = planner_end
+                let notice = main_end
                     .get("leaderNotice")
                     .filter(|value| !value.is_null())
-                    .or_else(|| main_end.get("leaderNotice").filter(|value| !value.is_null()))
                     .unwrap_or_else(|| {
                         panic!(
-                            "{}: no leader notice after planner hand-back: planner={planner_end}, main={main_end}",
+                            "{}: the main holder's turn end after next has no leader notice: planner={planner_end}, main={main_end}",
                             case.at()
                         )
                     });
@@ -2834,6 +2838,38 @@ fn expect_no_notice(reply: &Value, at: &str) {
         reply.get("notice").is_none() || reply["notice"].is_null(),
         "{at}: unexpected notice: {reply}"
     );
+}
+
+/// A scratch repository and a `serve` process for the start-origin scenarios that dispatch a judge.
+fn origin_serve(
+    label: &str,
+) -> (
+    adlc_conformance::fixture::Scratch,
+    adlc_conformance::core::Serve,
+) {
+    let scratch = support::scratch_repo(label);
+    let repo = scratch.path.clone();
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    )
+    .unwrap();
+    for args in [
+        vec!["config", "user.name", "Synthetic"],
+        vec!["config", "user.email", "a@example.org"],
+        vec!["add", "."],
+        vec!["commit", "--no-gpg-sign", "-m", "Base"],
+    ] {
+        support::git(&repo, &args);
+    }
+    let serve = adlc_conformance::core::Serve::start_with_env(
+        Path::new(support::BIN),
+        &repo,
+        &[("ADLC_NEXT_STEP_TABLE", "builtin")],
+    )
+    .unwrap();
+    (scratch, serve)
 }
 
 /// Contract §7.2, §8 "Session undo", and §12: a run started by another session with no lead
@@ -2897,29 +2933,8 @@ fn an_unlinked_start_from_another_session_shows_one_notice() {
                 assert_eq!(started["ok"], true, "{at}: {started}");
                 expect_no_notice(&started, &at);
             }
-            "judge-refusal" | "triage-retry" => {
-                let scratch = support::scratch_repo(&label);
-                let repo = scratch.path.clone();
-                std::fs::create_dir_all(repo.join(".adlc")).unwrap();
-                std::fs::write(
-                    repo.join(".adlc/config.json"),
-                    r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
-                )
-                .unwrap();
-                for args in [
-                    vec!["config", "user.name", "Synthetic"],
-                    vec!["config", "user.email", "a@example.org"],
-                    vec!["add", "."],
-                    vec!["commit", "--no-gpg-sign", "-m", "Base"],
-                ] {
-                    support::git(&repo, &args);
-                }
-                let mut serve = adlc_conformance::core::Serve::start_with_env(
-                    Path::new(support::BIN),
-                    &repo,
-                    &[("ADLC_NEXT_STEP_TABLE", "builtin")],
-                )
-                .unwrap();
+            "judge-refusal" => {
+                let (_scratch, mut serve) = origin_serve(&label);
                 let mut judge = adlc_conformance::core::HarnessJudge::answering([json!({
                     "verdicts":[
                         {"signal":"behavior-change","verdict":"add","reason":"Synthetic change"},
@@ -2940,6 +2955,78 @@ fn an_unlinked_start_from_another_session_shows_one_notice() {
                 for refused in &judge.refusals {
                     expect_no_notice(refused, &at);
                 }
+                assert_eq!(reply["ok"], true, "{at}: {reply}");
+                assert_eq!(reply["notice"], expect["notice"], "{at}: {reply}");
+            }
+            "triage-retry" => {
+                let (_scratch, mut serve) = origin_serve(&label);
+                let mut request = json!({
+                    "id":"start","op":"start","session":"child",
+                    "request":"Fix a typo in the documentation","startOrigin":"origin-session",
+                    "capabilities":{"triageDispatch":true}
+                });
+                let refused = serve
+                    .ask(&request.to_string(), std::time::Duration::from_secs(60))
+                    .unwrap();
+                assert_eq!(expect["refusal"], json!(true), "{at}");
+                assert_eq!(refused["ok"], false, "{at}: {refused}");
+                assert_eq!(
+                    refused["refusal"]["code"], "judge-dispatch",
+                    "{at}: {refused}"
+                );
+                assert!(
+                    refused["refusal"]["next"]
+                        .as_str()
+                        .is_some_and(|next| next.contains("triageReplies")),
+                    "{at}: {refused}"
+                );
+                expect_no_notice(&refused, &at);
+                let brief = refused["refusal"]["dispatch"]["brief"]
+                    .as_str()
+                    .unwrap_or_default();
+                let packet = brief
+                    .split_once("Read the file ")
+                    .and_then(|(_, rest)| rest.split_once(" and follow it."))
+                    .map(|(path, _)| Path::new(path).to_path_buf())
+                    .unwrap_or_else(|| {
+                        panic!("{at}: the judge brief names no packet file: {refused}")
+                    });
+                let id = packet.file_stem().unwrap().to_string_lossy().into_owned();
+                let text = std::fs::read_to_string(&packet).unwrap();
+                let asked: Vec<String> = text
+                    .lines()
+                    .rev()
+                    .find_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .and_then(|data| {
+                        data["undecided"].as_array().map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| item["signal"].as_str().map(str::to_owned))
+                                .collect()
+                        })
+                    })
+                    .unwrap_or_default();
+                let verdicts: Vec<Value> = json!([
+                    {"signal":"behavior-change","verdict":"add","reason":"Synthetic change"},
+                    {"signal":"unclear-request","verdict":"none","reason":"Clear request"}
+                ])
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|verdict| {
+                    verdict["signal"]
+                        .as_str()
+                        .is_some_and(|signal| asked.iter().any(|asked| asked == signal))
+                })
+                .cloned()
+                .collect();
+                let mut replies = serde_json::Map::new();
+                replies.insert(id, Value::String(json!({"verdicts": verdicts}).to_string()));
+                request["id"] = json!("start-retry");
+                request["triageReplies"] = Value::Object(replies);
+                let reply = serve
+                    .ask(&request.to_string(), std::time::Duration::from_secs(60))
+                    .unwrap();
                 assert_eq!(reply["ok"], true, "{at}: {reply}");
                 assert_eq!(reply["notice"], expect["notice"], "{at}: {reply}");
             }

@@ -866,20 +866,32 @@ async function harness(ctx, look, sessionID) {
 
 // The end of a turn: the core may send a nudge, a session title, a task name, and a time to wake the session again.
 function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
+  // Each wake call owns the session's wake slot until a later call takes it. A delayed reply
+  // from an older call must not clear or replace the newer call's timer.
+  const owners = new Map();
   const wake = async (id, woken = false, turnId, generation) => {
+    const owner = Symbol();
+    owners.set(id, owner);
+    const owns = () => owners.get(id) === owner;
     const clear = () => {
       clearTimeout(wakes.get(id));
       wakes.delete(id);
     };
     const arm = r => {
+      if (!owns()) return;
       const ms = r?.wakeAfterMs;
-      if (Number.isFinite(ms) && ms >= 0) wakes.set(id, setTimeout(() => void wake(id, true, r.wakeId, r.wakeGeneration), ms));
+      if (Number.isFinite(ms) && ms >= 0) {
+        clear();
+        wakes.set(id, setTimeout(() => void wake(id, true, r.wakeId, r.wakeGeneration), ms));
+      }
     };
     try {
       clear();
       const r = await ask(id, "turn-ended", { wake: woken, turnId, wakeGeneration: generation, harness: "opencode" });
-      clear();
-      arm(r);
+      if (owns()) {
+        clear();
+        arm(r);
+      }
       if (r.duplicate) return;
       titles.apply(id, r.sessionTitle, r.run || undo.current(id));
       tasks.apply(id, r.taskName);
@@ -907,8 +919,10 @@ function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
         if (typeof notice.wait === "string" && notice.wait) {
           try {
             const report = await ask(id, "leader-notice", { wait: notice.wait, delivered, harness: "opencode" });
-            clear();
-            arm(report);
+            if (owns()) {
+              clear();
+              arm(report);
+            }
           } catch {
             // The next write reports recovery.
           }
@@ -920,6 +934,7 @@ function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
   };
   // An aborted or failed session: the core ends a dispatch that it served, and sends no nudge.
   wake.aborted = async id => {
+    owners.delete(id);
     clearTimeout(wakes.get(id));
     wakes.delete(id);
     await ask(id, "turn-ended", { aborted: true, harness: "opencode" }).catch(() => {});
