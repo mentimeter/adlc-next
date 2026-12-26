@@ -1,0 +1,25 @@
+{
+  "decisions": [
+    {
+      "answer": "approve",
+      "answeredAt": 1798288910610,
+      "id": "approval-d725ab338480",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "final": "full",
+    "start": "light"
+  },
+  "run": "T-01MAS5PTBS89RAX5E7WASVPYDT",
+  "schema": "adlc.run-record/1"
+}
