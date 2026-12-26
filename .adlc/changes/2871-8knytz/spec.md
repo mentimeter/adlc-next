@@ -30,8 +30,8 @@ A run id is unique on the machine, but the owner must enter the run's repository
 
 ## Changed tests
 
-- [`crates/adlc-next/tests/cli/cli.rs`](https://github.com/mentimeter/adlc-next/blob/847fef7719cfe896353e1463636de76c21c23295/crates/adlc-next/tests/cli/cli.rs#L575-L697): new rows for the lookup from another folder, next to the stop and status rows.
-- [`crates/adlc-next/tests/lifecycle/stop.rs`](https://github.com/mentimeter/adlc-next/blob/847fef7719cfe896353e1463636de76c21c23295/crates/adlc-next/tests/lifecycle/stop.rs#L589-L613): may gain a row next to the worktree case.
+- `crates/adlc-next/tests/cli/cli.rs`: new rows for the lookup from another folder, next to the stop and status rows.
+- `crates/adlc-next/tests/lifecycle/stop.rs`: may gain a row next to the worktree case.
 
 ---
 
