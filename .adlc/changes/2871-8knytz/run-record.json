@@ -107,7 +107,67 @@
         "recommended": "Leave archive as is",
         "text": "The issue lists archive --run, but archive has no local form today: without --remote it refuses and points to the chat confirm. What should this change do with archive?"
       }
-    ]
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1310,
+          "path": "crates/adlc-core/src/state.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "`working_tree_for` selects the worktree with the run's branch checked out and falls back to the first worktree when none matches, but every lookup test in `crates/adlc-next/tests/cli/cli.rs` uses a repository with a single worktree on the run's branch, where both paths return the same folder. Add a test case with a linked worktree (and a case where the run's branch is not checked out) to verify both branches."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2871'",
+                "exit": 3
+              },
+              {
+                "command": "cargo nextest run -p adlc-next --test cli --test lifecycle -E 'test(stop_finds_a_run_from_) | test(read_verbs_find_a_run_from_another_repository) | test(resume_and_reopen_find_a_run_from_another_repository) | test(unknown_run_names_the_places_searched) | test(temporary_run_is_found_only_from_its_repository) | test(lookup_leaves_the_other_run_folder_unchanged) | test(lookup_outside_the_repository_takes_only_a_run_id) | test(resolves_this_branch_or_explicit_id_from_another_worktree)'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2871-8knytz/spec.md",
+              ".adlc/changes/2871-8knytz/ticket.json",
+              "crates/adlc-core/src/state.rs",
+              "crates/adlc-core/src/dashboard/mod.rs",
+              "crates/adlc-next/src/cli.rs",
+              "crates/adlc-next/tests/cli/cli.rs",
+              "crates/adlc-next/tests/lifecycle/stop.rs",
+              "crates/adlc-next/tests/support/mod.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-tests-1",
+          "reason": "The contract and spec appendix require cross-repository lookup to return the worktree that checks out the run's branch, or the clone's main worktree if none matches. The successful CLI lookup fixtures start the run in a single worktree and leave it on that branch, so returning the first worktree unconditionally would give the same path. The negative cases do not test selection for a found run. The lifecycle test creates a linked worktree but calls stop::stop directly, bypassing the CLI lookup. All nine selected tests passed. The suggested test can distinguish the paths: start the run on a branch checked out in a linked worktree, look it up by id from a different repository and assert the returned path, then detach the linked worktree and assert that the lookup returns the main worktree. Calling state::lookup_run in a focused test makes the selected path directly observable without changing the CLI contract.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
   },
   "schema": "adlc.run-record/1"
 }
