@@ -259,11 +259,22 @@ fn fish_script_completes_verbs_and_open_questions() {
 }
 
 fn doctor(home: &Path, shell: &str) -> String {
-    doctor_on_path(home, shell, Path::new(BIN).parent().unwrap().as_os_str())
+    doctor_on_path(
+        home,
+        shell,
+        Path::new(BIN).parent().unwrap().as_os_str(),
+        None,
+    )
 }
 
-fn doctor_on_path(home: &Path, shell: &str, path: &std::ffi::OsStr) -> String {
-    let out = support::command()
+fn doctor_on_path(
+    home: &Path,
+    shell: &str,
+    path: &std::ffi::OsStr,
+    limits: Option<&str>,
+) -> String {
+    let mut command = support::command();
+    command
         .arg("doctor")
         .current_dir(home)
         .env("HOME", home)
@@ -273,10 +284,11 @@ fn doctor_on_path(home: &Path, shell: &str, path: &std::ffi::OsStr) -> String {
         .env_remove("BASH_COMPLETION_USER_DIR")
         .env_remove("OPENCODE_CONFIG_DIR")
         .env_remove("USERPROFILE")
-        .env("PATH", path)
-        .env("ADLC_NEXT_TEST_LIMITS", "zsh=200")
-        .output()
-        .unwrap();
+        .env("PATH", path);
+    if let Some(limits) = limits {
+        command.env("ADLC_NEXT_TEST_LIMITS", limits);
+    }
+    let out = command.output().unwrap();
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -336,16 +348,18 @@ fn doctor_tells_a_slow_zsh_from_a_missing_zsh() {
     let cases = [
         (
             vec![bin.clone()],
+            None,
             "completion: missing (cannot read fpath from zsh). Fix: check that zsh is on PATH, then run adlc-next doctor again",
         ),
         (
             vec![slow, bin],
+            Some("zsh=200"),
             "completion: missing (zsh did not answer within 3 s; a slow shell start is the likely cause). Fix: run adlc-next doctor again",
         ),
     ];
-    for (dirs, line) in cases {
+    for (dirs, limits, line) in cases {
         let path = std::env::join_paths(dirs).unwrap();
-        let text = doctor_on_path(&home, "zsh", &path);
+        let text = doctor_on_path(&home, "zsh", &path, limits);
         assert_eq!(completion_line(&text), line, "{text}");
     }
 }

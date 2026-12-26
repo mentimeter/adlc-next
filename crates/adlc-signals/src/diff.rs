@@ -2021,15 +2021,25 @@ mod tests {
                 Stamp::of(&std::fs::symlink_metadata(path).unwrap()).unwrap(),
             )
         };
+        let (a, a_stamp) = stamp("a.rs");
+        let (b, b_stamp) = stamp("b.rs");
+        // Anchor the manual clock to the files, so real time before the test cannot
+        // move their stamps out of the settle window.
+        let latest = [a_stamp, b_stamp]
+            .into_iter()
+            .flat_map(|stamp| [stamp.mtime, stamp.ctime])
+            .max()
+            .unwrap();
+        let latest =
+            std::time::UNIX_EPOCH + std::time::Duration::new(latest.0 as u64, latest.1 as u32);
+        clock.set_system(latest);
         // A file written within the settle time is not stored.
         assert!(scan().is_empty());
-        let (a, a_stamp) = stamp("a.rs");
         assert!(cached_hash(&a, a_stamp).is_none());
         clock.advance(SETTLE + std::time::Duration::from_millis(100));
         assert!(scan().is_empty());
         assert!(cached_hash(&a, a_stamp).is_some());
         // A stored hash under a matching stamp is used as is.
-        let (b, b_stamp) = stamp("b.rs");
         cache_hash(b, b_stamp, &[b'0'; 40]);
         assert_eq!(scan(), HashSet::from(["b.rs".to_string()]));
         // A same-size rewrite with its modified time put back gets a new stamp.
