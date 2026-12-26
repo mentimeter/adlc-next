@@ -18,9 +18,10 @@ Two time limits in the core and in the diff reader still read the system clock d
 
 ## Out of scope
 
-- No test sleeps or waits for a real deadline longer than one second, except the kept real-mechanism tests. List them in the pull request: later changes convert the tests that start the core as a separate process, such as the 15-second Git start check and the doctor probe limits. A clock that a test moves does not reach another process, so these need their own seam.
+- No test sleeps or waits for a real deadline longer than one second, except the kept real-mechanism tests. List them in the pull request: later changes convert the tests that start the core as a separate process.
+- The 15-second Git start check and the doctor probe limits. Their tests start the core as a separate process, which a moved clock does not reach.
 - The four tests above pass with a time budget that starts at the command: on `main` they already start their time budget at the command.
-- Every product clock read goes through the shared clock. A source check or a review list in the pull request shows the remaining direct reads, each with its reason: the other direct reads in the core and the CLI move in later changes.
+- Every product clock read goes through the shared clock. A source check or a review list in the pull request shows the remaining direct reads, each with its reason: later changes move them.
 - Deleting duplicate real-time tests: the token lookup test whose child holds `gh` output open stays a real 150 ms test, as the kept real test of that mechanism.
 
 ## Changed tests
