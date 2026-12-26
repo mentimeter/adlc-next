@@ -60,7 +60,6 @@ A light run now moves to full when the start context holds agreed decisions. The
 - Test: `crates/adlc-ticket/tests/it/approval.rs` — new table test `agreed_decisions_count_for_the_level_only_with_a_spec_link`: linked, unlinked, mixed with an owner answer, empty.
 - Test: `crates/adlc-next/tests/planning/start_context.rs` — vectors for a light run with a linked agreed decision (light, plan approval, no raise) and with only unlinked ones (light, no plan approval).
 - Test: `crates/adlc-gate/tests/it/gate.rs` — rows "light agreed decision with a plan approval" and "light agreed decision with a risk signal".
-- Test: `crates/adlc-signals/src/gates.rs` — rows for the agreed cause, alone and with `owner-decision`.
 - Unchanged: they match a searched name only; they do not test the light check or approval gates.
   - `crates/adlc-next/tests/cli/test_scopes.rs`
   - `crates/adlc-next/tests/signals/signals.rs`
