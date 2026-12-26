@@ -27,7 +27,7 @@ On a harness that reports no subagent turn end, such as Claude Code, a second pl
 ## Changed tests
 
 - `crates/adlc-next/tests/lifecycle/dispatch_in_flight.rs`: one new table test for the release, and planner rows in the renewal table.
-- `crates/adlc-core/src/dispatch_state.rs`: rows for the planner release guard and the released child's late turn end in existing unit tests.
+- `crates/adlc-core/src/dispatch_state.rs`: one existing unit test gains rows where the wrong step, session or role keeps the record. Another gains a row where a released planner's late turn end keeps a new offer.
 
 ---
 
@@ -66,8 +66,6 @@ Code that matters but does not change:
   - planner, holder, asks: kept.
   - The reason for one new test: no existing table varies the role and the `done` outcome together.
 - Test: `crates/adlc-next/tests/lifecycle/dispatch_in_flight.rs`, `only_the_bound_child_renews_an_expired_record` gets a planner row for "bound child done" that still renews.
-- Test: `crates/adlc-core/src/dispatch_state.rs`, `child_turn_end_and_open_index_change_clear_the_record` gets planner rows for `record_child_handback`: wrong open, wrong session and wrong role keep the record.
-- Test: `crates/adlc-core/src/dispatch_state.rs`, `turn_ends_of_an_unbound_record` gets a row: a released child's late turn end with a background holder keeps the new unbound offer.
 - Unchanged: these only share words such as `dispatch`, `packet`, `turnId` or `in_flight`; the plan changes no rule that they read.
   - `adapters/opencode/test/phased-budget.test.mjs`
   - `adapters/opencode/test/turn-identity.test.mjs`
