@@ -76,25 +76,40 @@ struct Switched {
     home: Scratch,
 }
 
-impl Switched {
-    fn new() -> Self {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let home = Scratch::new(&root.join("target/tmp"), "pack-step-switched-runner").unwrap();
-        fs::write(home.path.join("helper.source"), RUNNER).unwrap();
-        let program = home
-            .path
-            .canonicalize()
-            .unwrap()
-            .join(format!("helper{}", std::env::consts::EXE_SUFFIX));
+/// The compiled runner, built once for this test binary build and copied into each fixture.
+fn compiled_runner() -> adlc_conformance::template::Template {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    RUNNER.hash(&mut hasher);
+    let name = format!("pack-step-switched-runner-{:016x}", hasher.finish());
+    adlc_conformance::template::prepared(&name, |tree| {
+        let source = tree.join("helper.source");
+        fs::write(&source, RUNNER).unwrap();
+        let program = tree.join(format!("helper{}", std::env::consts::EXE_SUFFIX));
         assert!(
             std::process::Command::new("rustc")
-                .arg(home.path.join("helper.source"))
+                .arg(&source)
                 .arg("-o")
                 .arg(&program)
                 .status()
                 .unwrap()
                 .success()
         );
+        let _ = fs::remove_file(source);
+        String::new()
+    })
+}
+
+impl Switched {
+    fn new() -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let home = Scratch::new(&root.join("target/tmp"), "pack-step-switched-runner").unwrap();
+        adlc_conformance::template::copy(&compiled_runner().path, &home.path);
+        let program = home
+            .path
+            .canonicalize()
+            .unwrap()
+            .join(format!("helper{}", std::env::consts::EXE_SUFFIX));
         let scenario = Scenario::with_test(
             true,
             Some(json!({"command": format!("{} run", program.display())})),

@@ -77,13 +77,75 @@ impl Scenario {
         Self::with_base_files(mixed, config, helper, lib_change, &[])
     }
     /// A scenario whose run base also holds `base_files`, each a path and its text.
+    ///
+    /// The test binary builds each distinct setup once into a template, and each call copies
+    /// it, so a test compiles each Rust helper once and makes no repository twice.
     fn with_base_files(
         mixed: bool,
-        mut config: Value,
+        config: Value,
         helper: Option<&str>,
         lib_change: Option<(&str, &str)>,
         base_files: &[(&str, &str)],
     ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        mixed.hash(&mut hasher);
+        config.to_string().hash(&mut hasher);
+        helper.hash(&mut hasher);
+        lib_change.hash(&mut hasher);
+        base_files.hash(&mut hasher);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let source = root.join("conformance/packs/rust/test-repo");
+        let name = format!(
+            "pack-step-{:016x}-{:016x}",
+            hasher.finish(),
+            adlc_conformance::template::digest(&source)
+        );
+        let template = adlc_conformance::template::prepared(&name, |tree| {
+            let scenario = Self::build_scenario(mixed, &config, helper, lib_change, base_files);
+            adlc_conformance::template::copy(&scenario.scratch.path, tree);
+            scenario
+                .scratch
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        });
+        Self::from_template(template)
+    }
+
+    /// Copies the scenario template into a fresh scratch folder.
+    fn from_template(template: adlc_conformance::template::Template) -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let scratch = Scratch::new(&root, "pack-step-unmatched").unwrap();
+        let top = &scratch.path;
+        adlc_conformance::template::copy(&template.path, top);
+        adlc_conformance::template::relocate(top, &template.note);
+        // The copy has new file times, so git checks each file again once, as after a checkout.
+        let refresh = adlc_conformance::test_env::git()
+            .args(["update-index", "-q", "--refresh"])
+            .current_dir(top)
+            .output()
+            .unwrap();
+        assert!(
+            refresh.status.success(),
+            "git update-index --refresh: {}",
+            String::from_utf8_lossy(&refresh.stderr)
+        );
+        let state = top.join(".git/run");
+        Self { scratch, state }
+    }
+
+    /// Builds one scenario in a fresh scratch folder, used to build a template.
+    fn build_scenario(
+        mixed: bool,
+        config: &Value,
+        helper: Option<&str>,
+        lib_change: Option<(&str, &str)>,
+        base_files: &[(&str, &str)],
+    ) -> Self {
+        let mut config = config.clone();
         // These mutation fixtures pin configured behaviour. A row that tests `"auto"` or
         // `"related"` names its setting in the configuration it passes.
         if let Some(test) = config.get_mut("test").and_then(Value::as_object_mut)

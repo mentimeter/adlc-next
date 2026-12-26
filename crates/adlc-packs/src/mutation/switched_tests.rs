@@ -1,7 +1,7 @@
 //! The stages and the verdict rules of the switched build, with scripts in place of a
 //! build tool (contract, "Mutation: switched build").
 use super::{incremental::Rechecks, switched::*, *};
-use adlc_mutator::{Reach, Site, SwitchVars};
+use adlc_mutator::{Reach, Site, SwitchAbsence, SwitchVars};
 use std::os::unix::fs::PermissionsExt;
 
 const RELATED: &str = "./runner test --kept";
@@ -1229,6 +1229,12 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
         "{}\n"
     );
     assert!(!copy.join(".adlc/changes").exists());
+    // The copy is a Git repository of its own, so tests that find the clone of their folder
+    // see it.
+    assert!(copy.join(".git/HEAD").is_file());
+    assert!(copy.join(".git/objects").is_dir());
+    assert!(!copy.join(".git/objects/info/alternates").exists());
+    assert!(!copy.join(".git/commondir").exists());
     // A run's state is in the Git folder. The write guard and some test runners treat every
     // path under a Git folder as Git's own, so there the copy and its build are in the system
     // temporary folder, in a folder that only the owner can enter.
@@ -1790,6 +1796,173 @@ fn each_test_that_reaches_a_mutant_is_recorded_and_only_those_tests_run() {
         text.contains("4 of them ran only the single tests that reach the mutant."),
         "{text}"
     );
+}
+
+#[test]
+fn a_mutant_that_no_test_reaches_survives_without_a_run() {
+    let world = World::new("switched-unreached");
+    let record = world.ready();
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[2],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "survived", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch", "{}", ran[0]);
+    assert_eq!(
+        ran[0]["reach"],
+        json!({"units":0,"complete":true}),
+        "{}",
+        ran[0]
+    );
+    // No command ran: a rebuild and a test run take far longer.
+    assert_eq!(world.calls().len(), before);
+}
+
+#[test]
+fn mutants_without_a_switch_absence_keep_their_classic_reason() {
+    for (absence, code, index) in [
+        (SwitchAbsence::OutsideCode, "outside-code", 1usize),
+        (SwitchAbsence::NoSwitch, "noswitch", 4usize),
+    ] {
+        let mut world = World::new(&format!("switched-absence-{code}"));
+        world.mutants[index].wrap = None;
+        world.mutants[index].switch_absence = Some(absence);
+        let record = world.ready();
+        assert_eq!(record["status"], "ready", "{record}");
+        assert!(record["dropped"].is_null(), "{record}");
+        let id = world.mutants[index].id.clone();
+        assert!(record["numbers"].get(&id).is_none(), "{record}");
+        let ran = world.run(
+            &record,
+            &[index + 1],
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        assert_eq!(ran[0]["path"], "classic", "{}", ran[0]);
+        assert_eq!(ran[0]["classicReason"], code, "{}", ran[0]);
+        assert_eq!(ran[0]["command"], RELATED, "{}", ran[0]);
+        assert_eq!(ran[0]["tests"], "related", "{}", ran[0]);
+        assert!(ran[0].get("reach").is_none(), "{}", ran[0]);
+    }
+}
+
+#[test]
+fn a_child_with_a_cleared_environment_keeps_its_unit_and_the_unit_decides() {
+    let world = World::new("switched-cleared");
+    world.set("cleared");
+    let record = world.ready();
+    let reach = &record["commands"][RELATED]["reach"];
+    assert_eq!(reach["complete"], true, "{reach}");
+    let plan = plan_of(&world, &record, 2);
+    assert_eq!(
+        plan.reach,
+        Reach {
+            units: 1,
+            tests: None,
+            complete: true,
+            command: Some("./runner test --unit one --kept".into()),
+        }
+    );
+    let ran = world.run(
+        &record,
+        &[2],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "killed", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch", "{}", ran[0]);
+    assert_eq!(ran[0]["command"], RELATED, "{}", ran[0]);
+    assert_eq!(ran[0]["tests"], "related", "{}", ran[0]);
+    assert_eq!(ran[0]["stoppedAt"], "test alpha ... FAILED", "{}", ran[0]);
+}
+
+#[test]
+fn a_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs() {
+    let world = World::new("switched-thread");
+    world.set("thread");
+    let record = world.ready();
+    let reach = &record["commands"][RELATED]["reach"];
+    assert_eq!(reach["complete"], true, "{reach}");
+    let plan = plan_of(&world, &record, 6);
+    assert_eq!(
+        plan.reach,
+        Reach {
+            units: 2,
+            tests: None,
+            complete: true,
+            command: Some("./runner test --unit one --unit two --kept".into()),
+        }
+    );
+    let ran = world.run(
+        &record,
+        &[6],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "killed", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch", "{}", ran[0]);
+    assert_eq!(ran[0]["stoppedAt"], "test gamma ... FAILED", "{}", ran[0]);
+    assert_eq!(ran[0]["reach"]["units"], 2, "{}", ran[0]);
+    assert_eq!(ran[0]["reach"]["complete"], true, "{}", ran[0]);
+}
+
+#[test]
+fn a_test_that_panics_in_setup_keeps_its_reach() {
+    let world = World::new("switched-should-panic");
+    world.set("should-panic");
+    world.set("by-test");
+    let record = world.ready();
+    let plan = plan_of(&world, &record, 11);
+    assert_eq!(plan.reach.tests, Some(1), "{plan:?}");
+    assert_eq!(
+        plan.reach.command.as_deref(),
+        Some("./runner test --unit one --kept -- --exact beta")
+    );
+    let ran = world.run(
+        &record,
+        &[11],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    // The test panics on purpose after it reached the switch. Its run is no failure of the
+    // baseline, and the single test lets the mutant survive.
+    assert_eq!(ran[0]["outcome"], "survived", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch", "{}", ran[0]);
+    assert_eq!(ran[0]["reach"]["tests"], 1, "{}", ran[0]);
+}
+
+#[test]
+fn a_test_whose_name_starts_another_name_runs_alone() {
+    let world = World::new("switched-prefix");
+    world.set("prefix");
+    world.set("by-test");
+    let record = world.ready();
+    let plan = plan_of(&world, &record, 5);
+    assert_eq!(
+        plan.reach,
+        Reach {
+            units: 1,
+            tests: Some(1),
+            complete: true,
+            command: Some("./runner test --unit one --kept -- --exact alpha".into()),
+        }
+    );
+    assert_eq!(plan.tests, ["alpha"]);
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[5],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "survived", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch", "{}", ran[0]);
+    for call in &world.calls()[before..] {
+        assert!(!call.contains("alpha_two"), "{call}");
+    }
 }
 
 #[test]

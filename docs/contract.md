@@ -6555,8 +6555,8 @@ no part of the checkout. The switched folder also holds the build and the folder
   compiler names the line of `else`, not the line of the switch, so the syntax check cannot drop that switch. The
   mutants in that block run the classic path. The pinning checks are `a_switch_that_does_not_parse_is_left_out` in
   [`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs) and
-  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds` in
-  [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs).
+  `mutants_without_a_switch_absence_keep_their_classic_reason` in
+  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 - Each mutant has a number in the build. Nested nodes give nested switches, so only one mutant is ever active.
 - The copy is a Git repository of its own, so its tests run inside a clone, as on the builder's tree. After the files
   are written, the core runs `git init` in the copy with the isolated Git of the core: without the person's config,
@@ -7791,8 +7791,8 @@ The checks are `each_earlier_survivor_gets_one_transition`,
 `reuse_counts_each_finished_mutant_once_and_names_why_it_ran_in_full` in
 [`telemetry.rs`](../crates/adlc-packs/src/mutation/telemetry.rs),
 `the_first_line_of_a_test_run_ends_the_build_phase` in [`phases.rs`](../crates/adlc-packs/src/command/phases.rs),
-`rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way` in
-[`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs), and
+`mutants_on_the_lines_of_a_build_error_lose_their_switch` in
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
 `survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun` and
 `new_exact_test_kills_survivors_and_is_frozen` in [`mutation_step.rs`](../crates/adlc-next/tests/it/mutation_step.rs).
 
